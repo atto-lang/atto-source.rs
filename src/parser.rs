@@ -3172,10 +3172,10 @@ impl Parser {
     /// erase the Map/Record distinction, even for identifier-like strings.
     /// Empty braces remain unresolved until contextual typing. Never treat
     /// expression braces as statement blocks or silently coerce mixed entries.
-    fn parse_brace_literal(&mut self) -> R<ExprKind> {
+    fn parse_brace_literal(&mut self, explicit_record: bool) -> R<ExprKind> {
         self.expect(Tok::LBrace, "'{'")?;
         if self.eat(&Tok::RBrace) {
-            return Ok(ExprKind::EmptyBraces);
+            return Ok(if explicit_record { ExprKind::Record(Vec::new()) } else { ExprKind::EmptyBraces });
         }
         let mut record = Vec::new();
         let mut map = Vec::new();
@@ -3183,7 +3183,8 @@ impl Parser {
         // scanning all prior fields/keys for untrusted guest source.
         let mut seen_record_names = BTreeSet::<String>::new();
         let mut seen_constant_map_keys = BTreeSet::<String>::new();
-        let mut record_mode = None::<bool>;
+        // Explicit dot Record cannot be reclassified as Map.
+        let mut record_mode = if explicit_record { Some(true) } else { None::<bool> };
         loop {
             if record.len() + map.len() >= 1024 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
@@ -3367,6 +3368,36 @@ impl Parser {
         false
     }
 
+    fn parse_dot_product(&mut self) -> R<ExprKind> {
+        let dot = self.pos();
+        let next = self.toks.get(self.i + 1).ok_or_else(|| self.expected("contiguous '(' or '{' after '.'"))?;
+        if next.pos.line != dot.line || next.pos.col != dot.col + 1 ||
+            !matches!(&next.tok, Tok::LParen | Tok::LBrace)
+        {
+            return Err(Diagnostic::new(dot, "E_LITERAL_KIND",
+                "explicit product requires contiguous .( or .{"));
+        }
+        self.advance();
+        if *self.peek() == Tok::LBrace {
+            return self.parse_brace_literal(true);
+        }
+        self.expect(Tok::LParen, "'(' after '.'")?;
+        let mut items = Vec::new();
+        if !self.eat(&Tok::RParen) {
+            loop {
+                if items.len() >= 1024 {
+                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
+                        "explicit tuple exceeds 1024 elements"));
+                }
+                items.push(self.parse_expr()?);
+                if !self.eat(&Tok::Comma) { break; }
+                if *self.peek() == Tok::RParen { break; }
+            }
+            self.expect(Tok::RParen, "')' after explicit tuple elements")?;
+        }
+        Ok(ExprKind::Tuple(items))
+    }
+
     fn parse_primary(&mut self) -> R<Expr> {
         let pos = self.pos();
         let t = self.peek().clone();
@@ -3493,17 +3524,8 @@ impl Parser {
             },
             Tok::Pipe => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
-            Tok::LBrace => self.parse_brace_literal()?,
-            Tok::Dot if *self.peek_at(1) == Tok::LBrace => {
-                self.advance();
-                // Explicit .{...} is a Record, never an inferred Map.
-                match self.parse_brace_literal()? {
-                    ExprKind::EmptyBraces => ExprKind::Record(Vec::new()),
-                    kind @ ExprKind::Record(_) => kind,
-                    _ => return Err(Diagnostic::new(pos, "E_LITERAL_KIND",
-                        "dot braces require identifier Record fields")),
-                }
-            }
+            Tok::LBrace => self.parse_brace_literal(false)?,
+            Tok::Dot => self.parse_dot_product()?,
             _ => return Err(self.expected("an expression")),
         };
         Ok(Expr { kind, pos })
