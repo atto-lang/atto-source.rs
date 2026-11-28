@@ -263,3 +263,31 @@ fn spread_is_explicitly_fail_closed_until_typed_lowering_is_connected() {
     let source = "fnc f(int a, int b): int { return a*10+b; } pub fnc main(): int { return f(...(4,2)); }";
     assert!(atto_compiler::compile(source).is_err());
 }
+
+#[test]
+fn inline_named_pairs_share_existing_named_slot_plan() {
+    let prefix = "fnc f(int a, int b): int { return a * 10 + b; } pub fnc main(): int { return ";
+    let canonical = atto_compiler::compile(&format!("{prefix}f(a=4,b=2); }}")).unwrap();
+    for call in ["f(a:=4,b:=2)", "f(b:=2,a:=4)", "f(\"b\" := 2, a := 4)", "f(a:4,b:=2)"] {
+        let source = format!("{prefix}{call}; }}");
+        ok(&source);
+        // Compare same source-order spelling against ordinary named labels;
+        // do not require different evaluation orders to emit identical code.
+        let equivalent = source.replace("\"b\" :=", "b=").replace(":=", "=");
+        assert_eq!(atto_compiler::compile(&source).unwrap(),
+                   atto_compiler::compile(&equivalent).unwrap());
+    }
+    assert_eq!(atto_compiler::compile(&format!("{prefix}f(a:=4,b:=2); }}")).unwrap(),canonical);
+    for (call, code) in [
+        ("f(a:=4,a=2)", "E_DUPLICATE"),
+        ("f(4,a:=2)", "E_DUPLICATE"),
+        ("f(a:=4,2)", "E_SYNTAX"),
+        ("f(z:=4,b:=2)", "E_NAMED_ARG"),
+        ("f(\"a b\" := 4,b:=2)", "E_SYNTAX"),
+    ] {
+        bad(&format!("{prefix}{call}; }}"),code);
+    }
+    for call in ["f(a : = 4,b:=2)", "f(a:/*gap*/=4,b:=2)"] {
+        assert!(atto_compiler::compile(&format!("{prefix}{call}; }}")).is_err());
+    }
+}
