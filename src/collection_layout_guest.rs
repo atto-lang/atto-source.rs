@@ -107,7 +107,11 @@ fn collection_type(p: &mut Parser<'_>, nominal: &str) -> Result<ResolvedType, Di
 
 fn struct_row(p: &mut Parser<'_>, struct_name: &str, fields: &[String]) -> Result<Vec<i64>, Diagnostic> {
     let pos = p.pos();
-    p.word(struct_name)?;
+    // The Array element type has already resolved to this exact nominal
+    // struct. Contextual make cannot select a different same-shape type.
+    // Allocation-bearing new/placement syntax is deliberately not admitted.
+    let contextual = matches!(p.peek(), Tok::Ident(w) if w == "make");
+    if contextual { p.word("make")?; } else { p.word(struct_name)?; }
     let braces = if p.eat(Tok::LParen) { false } else {
         p.expect(Tok::LBrace, "'(' or '{' after struct constructor")?;
         true
@@ -117,7 +121,7 @@ fn struct_row(p: &mut Parser<'_>, struct_name: &str, fields: &[String]) -> Resul
     loop {
         let field_pos = p.pos();
         let field = p.ident()?;
-        if braces { p.expect(Tok::Colon, "':' in struct initializer")?; }
+        if braces && !contextual { p.expect(Tok::Colon, "':' in struct initializer")?; }
         else { p.expect(Tok::Assign, "'=' in struct initializer")?; }
         let value = p.number()?;
         let idx = fields.iter().position(|f| f == &field)
@@ -361,6 +365,50 @@ fnc main() -> int {
             .replace("Particle(x=30, y=40, velocity=2)",
             "Particle{velocity: 2, x: 30, y: 40}");
         assert_eq!(compiler(PROGRAM).unwrap(), compiler(&braces).unwrap());
+    }
+
+    #[test]
+    fn contextual_make_rows_compile_to_identical_wasm_for_each_layout() {
+        let baseline = include_str!("../tests/fixtures/pass/collection-layout-aosoa-tail-5.atto");
+        let parentheses = baseline.replace("Particle(", "make (");
+        let braces = parentheses.replace("make (", "make {")
+            .replace("velocity=100)", "velocity=100}")
+            .replace("velocity=200)", "velocity=200}")
+            .replace("velocity=300)", "velocity=300}")
+            .replace("velocity=400)", "velocity=400}")
+            .replace("velocity=500)", "velocity=500}");
+        for layout in ["aos", "soa", "aosoa(4)", "aosoa(1)", "aosoa(8)"] {
+            let expected = compiler(&baseline.replace("aosoa(4)", layout)).unwrap();
+            assert_eq!(expected, compiler(&parentheses.replace("aosoa(4)", layout)).unwrap());
+            assert_eq!(expected, compiler(&braces.replace("aosoa(4)", layout)).unwrap());
+        }
+        assert_eq!(compiler(baseline).unwrap(),
+            compiler(&baseline.replace("Particle(x=5, y=50, velocity=500)",
+                "make {velocity=500, x=5, y=50}")).unwrap());
+    }
+
+    #[test]
+    fn contextual_make_rejects_invalid_fields_and_unverified_allocation() {
+        for (row, code) in [
+            ("make (x=10, x=20, velocity=1)", "E_STRUCT_FIELD"),
+            ("make {x=10, unknown=20, velocity=1}", "E_STRUCT_FIELD"),
+            ("make {x=10, y=20}", "E_STRUCT_FIELD"),
+            ("make (x=10, y=20, velocity=1+2)", "E_LAYOUT_SYNTAX"),
+            ("make {x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
+            ("make Other(x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
+            ("new (x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
+            ("new {x=10, y=20, velocity=1}", "E_LAYOUT_SYNTAX"),
+            ("make {x=10, y=20, velocity=9223372036854775808}", "E_INTEGER_RANGE"),
+        ] {
+            assert_eq!(compiler(&PROGRAM.replace("Particle(x=10, y=20, velocity=1)", row))
+                .unwrap_err().code, code, "{row}");
+        }
+        assert_eq!(compiler(&PROGRAM.replace("Particle(", "make (")
+            .replace("Array<Particle,", "Array<Other,")).unwrap_err().code, "E_UNKNOWN_TYPE");
+        assert_eq!(compiler(&PROGRAM.replace("Particle(", "make (")
+            .replace("layout=soa", "layout=aosoa(0)")).unwrap_err().code, "E_LAYOUT_SIZE");
+        assert_eq!(compiler(&PROGRAM.replace("Particle(", "make (")
+            .replace("columns.x[0]", "columns.x[2]")).unwrap_err().code, "E_LAYOUT_BOUNDS");
     }
 
     #[test]
