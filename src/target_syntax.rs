@@ -171,32 +171,7 @@ impl Cursor<'_> {
     /// Bounded type-only lookahead for '<-' before a named callable.
     /// No expression operators are accepted in this declaration position.
     fn return_first_header(&self) -> bool {
-        if !matches!(self.tok(), Tok::Ident(_)) { return false; }
-        if self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::LeftArrow) {
-            return true;
-        }
-        if !self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::Lt) {
-            return false;
-        }
-        let mut depth = 0usize;
-        // Even malicious generic nesting cannot scan an unbounded source.
-        for off in 1..=128 {
-            let Some(token) = self.toks.get(self.i + off) else { return false };
-            match &token.tok {
-                Tok::Lt => depth += 1,
-                Tok::Gt => {
-                    if depth == 0 { return false; }
-                    depth -= 1;
-                    if depth == 0 {
-                        return self.toks.get(self.i + off + 1)
-                            .is_some_and(|t| t.tok == Tok::LeftArrow);
-                    }
-                }
-                Tok::Ident(_) | Tok::Comma | Tok::Dot => {}
-                _ => return false,
-            }
-        }
-        false
+        Parser::return_first_header_tokens(&self.toks[self.i..])
     }
     fn type_name(&mut self) -> R<String> {
         self.type_name_depth(0)
@@ -388,13 +363,15 @@ impl Cursor<'_> {
         let angle_type = self.take(&Tok::Lt);
         let return_first = !angle_type && self.return_first_header();
         let prefix_type = if angle_type {
-            let t = self.type_name()?;
+            let ty = self.type_name()?;
             self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
-            self.take(&Tok::LeftArrow);
-            Some(t)
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
+            Some(ty)
         } else if return_first {
             let t = self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
             Some(t)
         } else { None };
         let name = self.ident()?;
@@ -479,10 +456,12 @@ impl Cursor<'_> {
         if angle_type {
             self.type_name()?;
             self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
-            self.take(&Tok::LeftArrow);
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
         } else if return_first {
             self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
         }
         let name = self.ident()?;
         self.params()?;

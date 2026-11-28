@@ -271,3 +271,37 @@ fn angle_optional_separator_target_scanner_agrees_with_named_parser() {
         assert!(parse_target_declarations(&lex(&header).unwrap()).is_err(), "{header}");
     }
 }
+
+// Finite grammar-refinement check over real lexer, scanner and compiler.
+#[test]
+fn bounded_angle_separator_language_refines_reference() {
+    let tokens = ["<-", "•", "< -", "*", "->", ":"];
+    let mut words = vec![String::new()];
+    for a in tokens {
+        words.push(a.to_string());
+        for b in tokens {
+            words.push(format!("{a} {b}"));
+        }
+    }
+    for intro in ["", "fnc ", "routine "] {
+        for word in &words {
+            let expected = matches!(word.as_str(), "" | "<-" | "•");
+            let src = format!("{intro}<int> {word} twice(int x) {{ return x * 2; }}\npub fnc main(): int {{ return twice(21); }}");
+            let scanned = lex(&src).ok().is_some_and(|t| parse_target_declarations(&t).is_ok());
+            let parsed = lex(&src).ok().is_some_and(|t| Parser::new(t).parse_program().is_ok());
+            assert_eq!(scanned, expected, "scanner {src}");
+            assert_eq!(parsed, expected, "parser {src}");
+            assert_eq!(compile(&src).is_ok(), expected, "compiler {src}");
+        }
+    }
+}
+#[test]
+fn angle_inline_class_method_headers_are_typed() {
+    for intro in ["", "mtd ", "fnc "] {
+        for sep in ["", "<-", "•"] {
+            let src = format!("define class Counter as {intro}<int> {sep} twice(int x) {{ return x * 2; }} end\npub fnc main(): int {{ return 0; }}");
+            let p = Parser::new(lex(&src).unwrap()).parse_program().unwrap();
+            assert_eq!(p.classes[0].methods[0].ret, Type::Int, "{src}");
+        }
+    }
+}
