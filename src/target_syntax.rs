@@ -171,32 +171,7 @@ impl Cursor<'_> {
     /// Bounded type-only lookahead for '<-' before a named callable.
     /// No expression operators are accepted in this declaration position.
     fn return_first_header(&self) -> bool {
-        if !matches!(self.tok(), Tok::Ident(_)) { return false; }
-        if self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::LeftArrow) {
-            return true;
-        }
-        if !self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::Lt) {
-            return false;
-        }
-        let mut depth = 0usize;
-        // Even malicious generic nesting cannot scan an unbounded source.
-        for off in 1..=128 {
-            let Some(token) = self.toks.get(self.i + off) else { return false };
-            match &token.tok {
-                Tok::Lt => depth += 1,
-                Tok::Gt => {
-                    if depth == 0 { return false; }
-                    depth -= 1;
-                    if depth == 0 {
-                        return self.toks.get(self.i + off + 1)
-                            .is_some_and(|t| t.tok == Tok::LeftArrow);
-                    }
-                }
-                Tok::Ident(_) | Tok::Comma | Tok::Dot => {}
-                _ => return false,
-            }
-        }
-        false
+        Parser::return_first_header_tokens(&self.toks[self.i..])
     }
     fn type_name(&mut self) -> R<String> {
         self.type_name_depth(0)
@@ -385,17 +360,25 @@ impl Cursor<'_> {
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
         let method_start = self.i;
-        let return_first = self.return_first_header();
-        let prefix_type = if return_first {
+        let angle_type = self.take(&Tok::Lt);
+        let return_first = !angle_type && self.return_first_header();
+        let prefix_type = if angle_type {
+            let ty = self.type_name()?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
+            Some(ty)
+        } else if return_first {
             let t = self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
             Some(t)
         } else { None };
         let name = self.ident()?;
         let params = self.params()?;
         let arity = params.len();
-        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
-        let colon_type = !return_first && *self.tok() == Tok::Colon;
+        let arrow_type = prefix_type.is_none() && *self.tok() == Tok::Arrow;
+        let colon_type = prefix_type.is_none() && *self.tok() == Tok::Colon;
         let return_type = if let Some(t) = prefix_type {
             if matches!(self.tok(), Tok::Colon | Tok::Arrow) {
                 return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
@@ -468,16 +451,23 @@ impl Cursor<'_> {
         Ok(decl)
     }
     fn function(&mut self) -> R<(String, usize, usize)> {
-        let return_first = self.return_first_header();
-        if return_first {
+        let angle_type = self.take(&Tok::Lt);
+        let return_first = !angle_type && self.return_first_header();
+        if angle_type {
             self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
+        } else if return_first {
+            self.type_name()?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
         }
         let name = self.ident()?;
         self.params()?;
-        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
-        let colon_type = !return_first && *self.tok() == Tok::Colon;
-        if !return_first {
+        let arrow_type = !angle_type && !return_first && *self.tok() == Tok::Arrow;
+        let colon_type = !angle_type && !return_first && *self.tok() == Tok::Colon;
+        if !angle_type && !return_first {
             if !(self.take(&Tok::Colon) || self.take(&Tok::Arrow)) {
                 return Err(self.err("E_RETURN_ANNOTATION",
                     "named function requires -> T, -> void, -> infer or T <- name"));

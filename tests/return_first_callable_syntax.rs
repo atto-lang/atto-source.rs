@@ -8,6 +8,9 @@ use atto_compiler::target_syntax::parse_target_declarations;
 const INT_FORMS: &[&str] = &[
     "fnc calculate(int x) -> int { return x * 2; }",
     "fnc calculate(int x): int { return x * 2; }",
+    "fnc <int> calculate(int x) { return x * 2; }",
+    "fnc <int> <- calculate(int x) { return x * 2; }",
+    "fnc <int> • calculate(int x) { return x * 2; }",
     "fnc calculate(int x): int -> { return x * 2; }",
     "fnc int <- calculate(int x) { return x * 2; }",
     "int <- calculate(int x) { return x * 2; }",
@@ -206,5 +209,99 @@ fn return_first_out_of_line_class_method_compiles_through_checked_guest_lowering
         let guest = compile(&src).unwrap_or_else(|e|
             panic!("return-first out-of-line class method {body}: {e}"));
         assert_eq!(&guest[..8], &[0, 97, 115, 109, 1, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn angle_return_header_uses_normal_typed_parser_and_target_scanner() {
+    let prefix = "fnc <int> twice(int x) { return x * 2; }\npub fnc main() -> int { return twice(21); }";
+    let suffix = "fnc twice(int x): int { return x * 2; }\npub fnc main() -> int { return twice(21); }";
+    let a = Parser::new(lex(prefix).unwrap()).parse_program().unwrap();
+    let b = Parser::new(lex(suffix).unwrap()).parse_program().unwrap();
+    assert_eq!(a.funcs[0].ret, b.funcs[0].ret);
+    assert_eq!(a.funcs[0].params[0].ty, b.funcs[0].params[0].ty);
+    parse_target_declarations(&lex(prefix).unwrap()).unwrap();
+    // These sources have identical executable meaning; emitted bytes may
+    // retain source location metadata, so check executable compilation here.
+    for source in [prefix, suffix] {
+        assert_eq!(&compile(source).unwrap()[..8], &[0, 97, 115, 109, 1, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn angle_return_nested_type_and_negative_controls() {
+    let src = "fnc <Option<Result<int,string>>> nested() { return None; }\npub fnc main() -> int { return 0; }";
+    let p = Parser::new(lex(src).unwrap()).parse_program().unwrap();
+    assert_eq!(p.funcs[0].ret, Type::OptionResultIntStr);
+    for (decl, code) in [
+        ("fnc <int> f(): int { return 1; }", "E_RETURN_ANNOTATION"),
+        ("fnc <int> f() {}", "E_RETURN"),
+    ] {
+        let src = format!("{decl}\npub fnc main() -> int {{ return 0; }}");
+        assert_eq!(compile(&src).unwrap_err().code, code, "{decl}");
+    }
+    for decl in [
+        "fnc <> f() { return 1; }",
+        "fnc <int f() { return 1; }",
+        "fnc <int,string> f() { return 1; }",
+        "fnc <Missing> f() { return 1; }",
+        "fnc <int> <- • f() { return 1; }",
+        "fnc <int> • <- f() { return 1; }",
+        "fnc <int> <- <- f() { return 1; }",
+        "fnc <int> • • f() { return 1; }",
+        "fnc <int> < - f() { return 1; }",
+        "fnc <int> <- f(): int { return 1; }",
+    ] {
+        let src = format!("{decl}\npub fnc main() -> int {{ return 0; }}");
+        assert!(compile(&src).is_err(), "{decl}");
+    }
+}
+
+#[test]
+fn angle_optional_separator_target_scanner_agrees_with_named_parser() {
+    for marker in ["", "<-", "•"] {
+        let header = format!("fnc <int> {marker} twice(int x) {{ return x * 2; }}");
+        parse_target_declarations(&lex(&header).unwrap()).unwrap();
+        let src = format!("{header}\npub fnc main() -> int {{ return twice(21); }}");
+        assert_eq!(Parser::new(lex(&src).unwrap()).parse_program().unwrap().funcs[0].ret, Type::Int);
+        assert_eq!(&compile(&src).unwrap()[..8], &[0,97,115,109,1,0,0,0]);
+    }
+    for marker in ["<- •", "• <-", "<- <-", "• •", "< -"] {
+        let header = format!("fnc <int> {marker} twice(int x) {{ return x * 2; }}");
+        assert!(parse_target_declarations(&lex(&header).unwrap()).is_err(), "{header}");
+    }
+}
+
+// Finite grammar-refinement check over real lexer, scanner and compiler.
+#[test]
+fn bounded_angle_separator_language_refines_reference() {
+    let tokens = ["<-", "•", "< -", "*", "->", ":"];
+    let mut words = vec![String::new()];
+    for a in tokens {
+        words.push(a.to_string());
+        for b in tokens {
+            words.push(format!("{a} {b}"));
+        }
+    }
+    for intro in ["", "fnc ", "routine "] {
+        for word in &words {
+            let expected = matches!(word.as_str(), "" | "<-" | "•");
+            let src = format!("{intro}<int> {word} twice(int x) {{ return x * 2; }}\npub fnc main(): int {{ return twice(21); }}");
+            let scanned = lex(&src).ok().is_some_and(|t| parse_target_declarations(&t).is_ok());
+            let parsed = lex(&src).ok().is_some_and(|t| Parser::new(t).parse_program().is_ok());
+            assert_eq!(scanned, expected, "scanner {src}");
+            assert_eq!(parsed, expected, "parser {src}");
+            assert_eq!(compile(&src).is_ok(), expected, "compiler {src}");
+        }
+    }
+}
+#[test]
+fn angle_inline_class_method_headers_are_typed() {
+    for intro in ["", "mtd ", "fnc "] {
+        for sep in ["", "<-", "•"] {
+            let src = format!("define class Counter as {intro}<int> {sep} twice(int x) {{ return x * 2; }} end\npub fnc main(): int {{ return 0; }}");
+            let p = Parser::new(lex(&src).unwrap()).parse_program().unwrap();
+            assert_eq!(p.classes[0].methods[0].ret, Type::Int, "{src}");
+        }
     }
 }
