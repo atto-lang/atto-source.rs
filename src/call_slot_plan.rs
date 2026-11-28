@@ -163,4 +163,116 @@ mod tests {
         assert_eq!(plan(&[Item::Named("$ignored_lambda_0")], &["$ignored_lambda_0"], &[false]).unwrap_err().1,Error::UnknownName);
         assert!(plan(&[Item::Positional], &["$ignored_lambda_0"], &[false]).is_ok());
     }
+
+    // Bounded refinement oracle: enumerate all injective assignments, rather
+    // than replaying the planner's greedy state machine or its name map.
+    // This establishes agreement on the finite domain, not arbitrary source
+    // parsing, runtime operand evaluation, defaults evaluation or ownership.
+    fn assignment_oracle(
+        items: &[Item<'_>], formals: &[&str], defaults: &[bool],
+    ) -> Option<Vec<Slot>> {
+        let mut projections = Vec::new();
+        for (operand, item) in items.iter().enumerate() {
+            match item {
+                Item::Positional => projections.push((operand, None, None)),
+                Item::Named(label) => projections.push((operand, None, Some(*label))),
+                Item::Tuple(n) => projections.extend((0..*n).map(|i| (operand, Some(i), None))),
+                Item::Record(fields) => projections.extend(fields.iter().enumerate()
+                    .map(|(i, label)| (operand, Some(i), Some(*label)))),
+                Item::Unsupported => return None,
+            }
+        }
+        if projections.len() > formals.len() {
+            return None;
+        }
+        // Positional projections must occupy the initial contiguous prefix.
+        if projections.iter().enumerate().any(|(i, (_, _, label))| {
+            label.is_none() && projections[..i].iter().any(|(_, _, prior)| prior.is_some())
+        }) {
+            return None;
+        }
+        fn search(
+            projections: &[(usize, Option<usize>, Option<&str>)],
+            formals: &[&str], defaults: &[bool], candidate: &mut Vec<Slot>,
+            solutions: &mut Vec<Vec<Slot>>,
+        ) {
+            let i = candidate.len();
+            if i == projections.len() {
+                if defaults.iter().enumerate().all(|(j, default)| {
+                    *default || candidate.iter().any(|s| s.parameter == j)
+                }) {
+                    solutions.push(candidate.clone());
+                }
+                return;
+            }
+            let (operand, projection, label) = projections[i];
+            for (parameter, formal) in formals.iter().enumerate() {
+                let matches = match label {
+                    None => parameter == i,
+                    Some(name) => *formal == name && !formal.is_empty()
+                        && *formal != "_" && !formal.starts_with('$'),
+                };
+                if matches && !candidate.iter().any(|s| s.parameter == parameter) {
+                    candidate.push(Slot { operand, projection, parameter });
+                    search(projections, formals, defaults, candidate, solutions);
+                    candidate.pop();
+                }
+            }
+        }
+        let mut solutions = Vec::new();
+        search(&projections, formals, defaults, &mut Vec::new(), &mut solutions);
+        assert!(solutions.len() <= 1, "valid signatures have unique plans");
+        solutions.pop()
+    }
+
+    #[test]
+    fn bounded_assignment_refinement() {
+        let alphabet = [
+            Item::Positional, Item::Named("a"), Item::Named("b"), Item::Named("z"),
+            Item::Named("_"), Item::Named("$x"), Item::Tuple(0), Item::Tuple(1),
+            Item::Tuple(2), Item::Record(&[]), Item::Record(&["a", "b"]),
+            Item::Record(&["b", "a"]), Item::Record(&["a", "a"]), Item::Unsupported,
+        ];
+        let signatures: &[&[&str]] = &[&[], &["a"], &["a", "b"], &["b", "a", "c"], &["_", "a"], &["$x", ""]];
+        let mut checked = 0;
+        for formals in signatures {
+            for mask in 0..(1usize << formals.len()) {
+                let defaults: Vec<bool> = (0..formals.len()).map(|i| mask & (1 << i) != 0).collect();
+                for length in 0..=3u32 {
+                    for encoded in 0..alphabet.len().pow(length) {
+                        let mut digits = encoded;
+                        let items: Vec<Item<'_>> = (0..length).map(|_| {
+                            let item = alphabet[digits % alphabet.len()].clone();
+                            digits /= alphabet.len();
+                            item
+                        }).collect();
+                        let expected = assignment_oracle(&items, formals, &defaults);
+                        assert_eq!(plan(&items, formals, &defaults).ok(), expected,
+                            "items={items:?}, formals={formals:?}, defaults={defaults:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 67_965);
+        println!("bounded assignment refinement: {checked} cases (planner only)");
+    }
+
+    #[test]
+    fn exact_error_position_and_empty_spread_phase() {
+        assert_eq!(plan(&[Item::Named("b"), Item::Record(&[]), Item::Tuple(0),
+                         Item::Positional], &["a", "b"], &[false; 2]),
+                   Err((3, Error::PositionalAfterNamed)));
+        assert_eq!(plan(&[Item::Tuple(0), Item::Record(&["b", "b"])],
+                        &["a", "b"], &[true, false]), Err((1, Error::Duplicate)));
+        assert_eq!(plan(&[Item::Record(&[]), Item::Named("z")],
+                        &["a"], &[true]), Err((1, Error::UnknownName)));
+        assert_eq!(plan(&[Item::Record(&[]), Item::Tuple(0)],
+                        &["a"], &[false]), Err((2, Error::Missing)));
+        assert_eq!(plan(&[Item::Tuple(1), Item::Tuple(MAX_SLOTS)],
+                        &["a"], &[false]), Err((1, Error::Limit)));
+        assert_eq!(plan(&[Item::Named("b"), Item::Record(&[]), Item::Tuple(0)],
+                        &["a", "b"], &[true, false]).unwrap(),
+                   vec![Slot { operand: 0, projection: None, parameter: 1 }]);
+    }
 }
