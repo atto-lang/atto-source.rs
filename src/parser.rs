@@ -3494,6 +3494,15 @@ impl Parser {
             Tok::Pipe => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
             Tok::LBrace => self.parse_brace_literal()?,
+            Tok::Dot if *self.peek() == Tok::LBrace => {
+                // Explicit .{...} is a Record, never an inferred Map.
+                match self.parse_brace_literal()? {
+                    ExprKind::EmptyBraces => ExprKind::Record(Vec::new()),
+                    kind @ ExprKind::Record(_) => kind,
+                    _ => return Err(Diagnostic::new(pos, "E_LITERAL_KIND",
+                        "dot braces require identifier Record fields")),
+                }
+            }
             _ => return Err(self.expected("an expression")),
         };
         Ok(Expr { kind, pos })
