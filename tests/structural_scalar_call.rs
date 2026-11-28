@@ -153,3 +153,42 @@ pub fnc main(): int {
     let e2 = compile(&same_nominal).expect_err("method-bearing ABI stays gated");
     assert_eq!(e2.code, "E_UNSUPPORTED");
 }
+
+#[test]
+fn synthetic_scalar_arity_is_never_a_source_callable() {
+    // A valid structural call used to enable lowering of the function,
+    // after which an invalid two-scalar call could match its synthetic ABI.
+    for invalid in ["length_squared(3, 4)", "length_squared()", "length_squared(1, 2, 3)"] {
+        let source = format!("{CLASSES}
+pub fnc main(): int {{
+    val v = new Staggered();
+    return length_squared(v) + {invalid};
+}}");
+        let err = compile(&source).expect_err("synthetic signature must never be source-callable");
+        assert_eq!(err.code, "E_UNSUPPORTED", "{source}: {err}");
+        assert!(err.message.contains("exactly one original source argument"), "{err}");
+    }
+}
+
+#[test]
+fn wrong_arity_before_valid_projection_is_also_rejected() {
+    let source = format!("{CLASSES}
+pub fnc main(): int {{
+    val v = new Staggered();
+    return length_squared(3, 4) + length_squared(v);
+}}");
+    let err = compile(&source).expect_err("source order cannot bypass structural arity");
+    assert_eq!(err.code, "E_UNSUPPORTED");
+    assert!(err.message.contains("exactly one original source argument"), "{err}");
+}
+
+#[test]
+fn source_name_overloads_do_not_select_a_synthetic_signature() {
+    let source = format!("{CLASSES}
+pub fnc length_squared(int x, int y): int {{ return x + y; }}
+pub fnc main(): int {{
+    val v = new Staggered();
+    return length_squared(v) + length_squared(3, 4);
+}}");
+    assert!(compile(&source).is_err(), "overloaded names need declaration-identity resolution");
+}
