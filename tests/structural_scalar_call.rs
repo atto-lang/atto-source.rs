@@ -192,3 +192,42 @@ pub fnc main(): int {{
 }}");
     assert!(compile(&source).is_err(), "overloaded names need declaration-identity resolution");
 }
+
+#[test]
+fn synthetic_callable_has_no_source_lexable_identifier() {
+    use atto_compiler::{lexer, parser::Parser, structural_call_lower};
+    let source = format!("{CLASSES}
+pub fnc main(): int {{
+    val v = new Staggered();
+    return length_squared(v);
+}}");
+    let parsed = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+    let lowered = structural_call_lower::lower(&parsed).unwrap();
+    assert!(!lowered.funcs.iter().any(|f| f.name == "length_squared"));
+    let hidden = lowered.funcs.iter().find(|f| f.name.starts_with("$shape_call_")).unwrap();
+    assert_eq!(hidden.params.len(), 2);
+    assert!(lexer::lex(&format!("{}(3, 4)", hidden.name)).is_err());
+    assert!(compile(&source).is_ok());
+}
+
+#[test]
+fn class_field_initializer_cannot_reach_synthetic_scalar_signature() {
+    let source = format!("{CLASSES}
+define class Bad as
+    pub int x = length_squared(3, 4);
+end
+pub fnc main(): int {{
+    val v = new Staggered();
+    return length_squared(v);
+}}");
+    let err = compile(&source).expect_err("initializer must not reach synthetic ABI");
+    assert!(err.message.contains("exactly one original source argument"), "{err}");
+}
+
+#[test]
+fn structural_main_cannot_be_rewritten_into_a_hidden_entrypoint() {
+    let source = "define class Point as pub int x = 1; end
+pub fnc main(~Point p): int { return p.x; }";
+    let err = compile(source).expect_err("entrypoint must retain its source contract");
+    assert!(err.message.contains("structural entrypoint ABI"), "{err}");
+}
