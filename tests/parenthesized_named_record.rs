@@ -335,3 +335,31 @@ fn parenthesized_capture_rejects_duplicate_positional_and_path_items() {
         assert!(compile(&source).is_err(),"{source}");
     }
 }
+
+#[test]
+fn nested_brace_capture_and_positional_arguments_preserve_record_ast() {
+    let p = binding("val v={x:42}; val r={v:v}; sink(v,{:v},{:r,:v});");
+    let Stmt::Expr(call) = &p.funcs[0].body[2] else {panic!("missing call")};
+    let ExprKind::Call(name,args) = &call.kind else {panic!("not a call")};
+    assert_eq!(name,"sink");
+    assert_eq!(args.len(),3);
+    assert!(matches!(&args[0].kind, ExprKind::Var(n) if n=="v"));
+    assert!(matches!(&args[1].kind, ExprKind::Record(fields)
+        if fields.len()==1 && fields[0].0=="v" &&
+           matches!(&fields[0].1.kind,ExprKind::Var(n) if n=="v")));
+    assert!(matches!(&args[2].kind, ExprKind::Record(fields)
+        if fields.len()==2 && fields[0].0=="r" && fields[1].0=="v"));
+    let p = binding("val v={x:42}; val r={v:{:v}};");
+    let Stmt::Bind {init,..} = &p.funcs[0].body[1] else {panic!("missing binding")};
+    assert!(matches!(&init.kind,ExprKind::Record(outer)
+        if outer.len()==1 && outer[0].0=="v" &&
+           matches!(&outer[0].1.kind,ExprKind::Record(inner)
+             if inner.len()==1 && inner[0].0=="v")));
+}
+#[test]
+fn bare_rhs_capture_and_nested_duplicate_do_not_compile() {
+    for expression in ["{v: :v}", "{v:{:v,v:v}}", "{v:v,:v}"] {
+        let source=format!("pub fnc main():int {{ const v=42; val r={expression}; return 0; }}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+}
