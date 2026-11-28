@@ -25,6 +25,9 @@ const MAX_PROJECTED_INTS: usize = 8;
 
 struct Profile {
     name: String,
+    // Internal ABI symbol is not a source identifier. Unvisited source calls
+    // can never resolve against the expanded scalar signature.
+    internal_name: String,
     formal: String,
     fields: Vec<String>,
     replacements: BTreeMap<String, String>,
@@ -69,6 +72,9 @@ fn profile(p: &Program) -> R<Option<Profile>> {
             "overloaded structural callable requires resolved declaration identity"));
     }
     let param = &f.params[0];
+    if f.name == "main" {
+        return Err(unsupported(param.pos, "structural entrypoint ABI is unsupported"));
+    }
     if param.mutable {
         return Err(Diagnostic::new(param.pos, "E_BORROW",
             "structural parameters must be read-only"));
@@ -100,7 +106,8 @@ fn profile(p: &Program) -> R<Option<Profile>> {
         replacements.insert(field.name.clone(), hidden);
     }
     Ok(Some(Profile {
-        name: f.name.clone(), formal: param.name.clone(),
+        name: f.name.clone(), internal_name: format!("$shape_call_{}", f.name),
+        formal: param.name.clone(),
         fields, replacements, pos: param.pos, rewrites: Cell::new(0)
     }))
 }
@@ -278,7 +285,7 @@ fn rewrite_calls_expr(
                 ),
                 pos: arg.pos,
             }).collect();
-            e.kind = ExprKind::Call(name.clone(), expanded);
+            e.kind = ExprKind::Call(s.internal_name.clone(), expanded);
             s.rewrites.set(s.rewrites.get() + 1);
             return Ok(());
         }
@@ -408,6 +415,7 @@ pub fn lower(p: &Program) -> R<Program> {
     // Lower only safe projections. By-value scalar snapshots have no loan to
     // escape and no dynamic cross-class pointer layout in the callee.
     replace_formal_stmts(&mut out.funcs[i].body, &s)?;
+    out.funcs[i].name = s.internal_name.clone();
     out.funcs[i].params = s.fields.iter().map(|name| Param {
         name: s.replacements[name].clone(),
         ty: Type::Int,
@@ -428,6 +436,9 @@ pub fn lower(p: &Program) -> R<Program> {
         rewrite_calls_stmts(p, &mut f.body, &s, &mut env)?;
     }
     for c in &mut out.classes {
+        for field in &mut c.fields {
+            rewrite_calls_expr(p, &mut field.init, &s, &BTreeMap::new())?;
+        }
         for m in &mut c.methods {
             let mut env = BTreeMap::new();
             for param in &m.params {
@@ -448,6 +459,9 @@ pub fn lower(p: &Program) -> R<Program> {
         }
     }
     for a in &mut out.actors {
+        for field in &mut a.fields {
+            rewrite_calls_expr(p, &mut field.init, &s, &BTreeMap::new())?;
+        }
         if let Some(r) = &mut a.receive {
             rewrite_calls_stmts(p, &mut r.body, &s, &mut BTreeMap::new())?;
         }
