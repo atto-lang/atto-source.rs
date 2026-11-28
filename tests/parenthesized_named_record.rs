@@ -400,3 +400,15 @@ fn normalized_record_marker_rejects_duplicate_and_positional_fields() {
         rejected(&format!("pub fnc main():int {{ const x=1; val r={expression}; return 0; }}"),code);
     }
 }
+
+#[test]
+fn unmarked_record_commitment_never_falls_back_to_tuple_or_map() {
+    for expression in ["(:v,v)", "(:v,r)", "{:v,r}", "{outer:(:v,r)}"] {
+        let source=format!("pub fnc main():int {{ const v=40; const r=2; val b={expression}; return 0; }}");
+        assert!(Parser::new(lexer::lex(&source).unwrap()).parse_program().is_err(),"{source}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+    for expression in ["(:v,:r)", "(:,v,r)", "(:, :v,r)", "{:v,:r}"] {
+        guest(&format!("pub fnc main():int {{ const v=40; const r=2; val b={expression}; return b.v+b.r; }}"));
+    }
+}
