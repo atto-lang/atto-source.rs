@@ -760,6 +760,8 @@ impl Parser {
         let mut prog = Program::default();
         let mut decls = 0usize;
         loop {
+            // File-level export proofs are transparent to prefix declarations.
+            if self.eat(&Tok::CheckedFileExport) { continue; }
             if self.is_word("const") && self.word_at(1) == Some("Pattern") {
                 self.parse_pattern_constant()?;
             } else if self.is_word("type") && matches!(self.peek_at(2), Tok::Assign)
@@ -769,6 +771,8 @@ impl Parser {
         }
         let mut denotation_prefix = true;
         while *self.peek() != Tok::Eof {
+            // Only the file-root grammar may consume a validated export.
+            if self.eat(&Tok::CheckedFileExport) { continue; }
             if decls >= MAX_FUNCS {
                 return Err(Diagnostic::new(
                     self.pos(),
