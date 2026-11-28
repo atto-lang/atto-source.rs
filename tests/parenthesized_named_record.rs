@@ -103,7 +103,6 @@ fn named_record_mixes_duplicates_and_quoted_labels_reject_before_wasm() {
     for (expr, code) in [
         ("(foo=1,foo=2)","E_DUPLICATE"),
         ("(foo=1,2)","E_LITERAL_KIND"),
-        ("(foo=1,bar:2)","E_LITERAL_KIND"),
         ("(foo=1,\"bar\"=2)","E_LITERAL_KIND"),
         ("(\"foo\"=1)","E_LITERAL_KIND"),
         ("(foo=1,,bar=2)","E_LITERAL_KIND"),
@@ -180,7 +179,6 @@ fn parser_rejects_ambiguous_nested_and_mixed_named_syntax() {
         "(foo=1,bar)",
         "(foo=1,bar==2)",
         "(foo=1,if=2)",
-        "(foo=1,bar:2)",
         "(foo=1,\"bar\"=2)",
         "(foo=1,bar=2,3)",
     ] {
@@ -361,5 +359,44 @@ fn bare_rhs_capture_and_nested_duplicate_do_not_compile() {
     for expression in ["{v: :v}", "{v:{:v,v:v}}", "{v:v,:v}"] {
         let source=format!("pub fnc main():int {{ const v=42; val r={expression}; return 0; }}");
         assert!(compile(&source).is_err(),"{source}");
+    }
+}
+
+#[test]
+fn normalized_record_marker_and_inferred_forms_share_typed_shape() {
+    let p = binding("const name=\"Alice\"; const age=30; val a=(name:\"Alice\",age:30); val b=(:,name:\"Alice\",age:30); val c=(name=\"Alice\",age=30); val d=(:,name=\"Alice\",age=30); val e=(:,name,age); val f=(:, :name,:age);");
+    let typed = collection_types::analyze(&p).unwrap();
+    let records = ["a","b","c","d","e","f"].map(|name| typed.iter().find(|b| b.name==name).unwrap());
+    for r in &records {
+        assert_eq!(r.value.ty,records[0].value.ty);
+        assert_eq!(r.value.source_to_record_slot,records[0].value.source_to_record_slot);
+    }
+    assert_eq!(records[0].value.ty,LiteralType::Record(vec![
+        ("age".into(),LiteralType::Int),("name".into(),LiteralType::String)]));
+    for expression in ["(age:42)","(:,age:42)","(age=42)","(:,age=42)","(:,age)","(:, :age)"] {
+        guest(&format!("pub fnc main():int {{ const age=42; val r={expression}; return r.age; }}"));
+    }
+}
+#[test]
+fn normalized_record_marker_distinguishes_empty_and_nested_products() {
+    let p=binding("val a=(:); val b=(); val c=(:,inner:(:,x:42)); sink((:,x:42),(:));");
+    let Stmt::Bind{init,..}=&p.funcs[0].body[0] else {panic!("missing record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[1] else {panic!("missing tuple")};
+    assert!(matches!(&init.kind,ExprKind::Tuple(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[2] else {panic!("missing nested record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.len()==1 &&
+        matches!(&fields[0].1.kind,ExprKind::Record(inner) if inner.len()==1 && inner[0].0=="x")));
+    let Stmt::Expr(call)=&p.funcs[0].body[3] else {panic!("missing call")};
+    assert!(matches!(&call.kind,ExprKind::Call(_,args) if args.len()==2 &&
+        args.iter().all(|arg|matches!(&arg.kind,ExprKind::Record(_)))));
+}
+#[test]
+fn normalized_record_marker_rejects_duplicate_and_positional_fields() {
+    for (expression,code) in [("(:,)","E_LITERAL_KIND"),("(:,42)","E_LITERAL_KIND"),
+        ("(:,x,x:2)","E_DUPLICATE"),("(:,x,:x)","E_DUPLICATE"),
+        ("(:,x:1,x=2)","E_DUPLICATE"),("(:,x:1,2)","E_LITERAL_KIND"),
+        ("(:,\"first name\"=1)","E_LITERAL_KIND"),("(x:1,2)","E_LITERAL_KIND")] {
+        rejected(&format!("pub fnc main():int {{ const x=1; val r={expression}; return 0; }}"),code);
     }
 }
