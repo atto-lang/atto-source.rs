@@ -2222,9 +2222,15 @@ impl Parser {
         let has_keyword = self.eat_word("fnc") || self.eat_word("routine");
         // mtd is a receiverless surface alias only for return-first free
         // headers; do not consume it when it is itself a return type.
-        if !has_keyword && self.is_word("mtd") && !self.is_return_first_header()
-            && (*self.peek_at(1) == Tok::Lt
-                || Self::return_first_header_tokens(&self.toks[self.i + 1..])) {
+        let wrapped_mtd = self.is_word("mtd") && *self.peek_at(1) == Tok::Lt
+            && self.toks.get(self.i + 1).is_some_and(|next| {
+                let marker = self.pos();
+                next.pos.line != marker.line || next.pos.col != marker.col + 3
+            });
+        if !has_keyword && self.is_word("mtd")
+            && (wrapped_mtd || (*self.peek_at(1) != Tok::Lt
+                && !self.is_return_first_header()
+                && Self::return_first_header_tokens(&self.toks[self.i + 1..]))) {
             self.advance();
         }
         if !has_keyword && *self.peek() != Tok::Lt && !self.is_return_first_header() {
