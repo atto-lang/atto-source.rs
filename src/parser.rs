@@ -1904,6 +1904,9 @@ impl Parser {
         let prefixed_type = if angle_type {
             let ty = self.parse_type()?;
             self.expect(Tok::Gt, "'>' after prefix return type")?;
+            // Legacy lexer maps both contiguous <- and U+2022 to LeftArrow.
+            // Consume at most one separator; the following name rejects a second.
+            self.eat(&Tok::LeftArrow);
             Some((ty, false))
         } else if return_first {
             let annotation = if self.eat_word("infer") {

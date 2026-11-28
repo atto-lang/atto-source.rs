@@ -9,6 +9,8 @@ const INT_FORMS: &[&str] = &[
     "fnc calculate(int x) -> int { return x * 2; }",
     "fnc calculate(int x): int { return x * 2; }",
     "fnc <int> calculate(int x) { return x * 2; }",
+    "fnc <int> <- calculate(int x) { return x * 2; }",
+    "fnc <int> • calculate(int x) { return x * 2; }",
     "fnc calculate(int x): int -> { return x * 2; }",
     "fnc int <- calculate(int x) { return x * 2; }",
     "int <- calculate(int x) { return x * 2; }",
@@ -243,8 +245,29 @@ fn angle_return_nested_type_and_negative_controls() {
         "fnc <int f() { return 1; }",
         "fnc <int,string> f() { return 1; }",
         "fnc <Missing> f() { return 1; }",
+        "fnc <int> <- • f() { return 1; }",
+        "fnc <int> • <- f() { return 1; }",
+        "fnc <int> <- <- f() { return 1; }",
+        "fnc <int> • • f() { return 1; }",
+        "fnc <int> < - f() { return 1; }",
+        "fnc <int> <- f(): int { return 1; }",
     ] {
         let src = format!("{decl}\npub fnc main() -> int {{ return 0; }}");
         assert!(compile(&src).is_err(), "{decl}");
+    }
+}
+
+#[test]
+fn angle_optional_separator_target_scanner_agrees_with_named_parser() {
+    for marker in ["", "<-", "•"] {
+        let header = format!("fnc <int> {marker} twice(int x) {{ return x * 2; }}");
+        parse_target_declarations(&lex(&header).unwrap()).unwrap();
+        let src = format!("{header}\npub fnc main() -> int {{ return twice(21); }}");
+        assert_eq!(Parser::new(lex(&src).unwrap()).parse_program().unwrap().funcs[0].ret, Type::Int);
+        assert_eq!(&compile(&src).unwrap()[..8], &[0,97,115,109,1,0,0,0]);
+    }
+    for marker in ["<- •", "• <-", "<- <-", "• •", "< -"] {
+        let header = format!("fnc <int> {marker} twice(int x) {{ return x * 2; }}");
+        assert!(parse_target_declarations(&lex(&header).unwrap()).is_err(), "{header}");
     }
 }

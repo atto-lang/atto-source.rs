@@ -390,6 +390,7 @@ impl Cursor<'_> {
         let prefix_type = if angle_type {
             let t = self.type_name()?;
             self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            self.take(&Tok::LeftArrow);
             Some(t)
         } else if return_first {
             let t = self.type_name()?;
@@ -478,6 +479,7 @@ impl Cursor<'_> {
         if angle_type {
             self.type_name()?;
             self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            self.take(&Tok::LeftArrow);
         } else if return_first {
             self.type_name()?;
             self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
