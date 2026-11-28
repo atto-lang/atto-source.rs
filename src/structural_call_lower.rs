@@ -61,6 +61,13 @@ fn profile(p: &Program) -> R<Option<Profile>> {
     if f.is_generator || f.params.len() != 1 || !f.params[0].structural {
         return Ok(None);
     }
+    // This bounded rewrite dispatches by bare source name. Never select
+    // an overloaded declaration by name or expose a synthetic scalar ABI
+    // when another source callable owns the same name.
+    if p.funcs.iter().filter(|other| other.name == f.name).count() != 1 {
+        return Err(unsupported(f.params[0].pos,
+            "overloaded structural callable requires resolved declaration identity"));
+    }
     let param = &f.params[0];
     if param.mutable {
         return Err(Diagnostic::new(param.pos, "E_BORROW",
@@ -246,7 +253,14 @@ fn rewrite_calls_expr(
     p: &Program, e: &mut Expr, s: &Profile, env: &BTreeMap<String, String>
 ) -> R<()> {
     if let ExprKind::Call(name, args) = &e.kind {
-        if name == &s.name && args.len() == 1 {
+        if name == &s.name {
+            // Validate against the ORIGINAL source signature. A call with
+            // the expanded scalar arity must never reach the rewritten
+            // signature: it has no source object or structural witness.
+            if args.len() != 1 {
+                return Err(unsupported(e.pos,
+                    "structural call must supply exactly one original source argument"));
+            }
             let arg = &args[0];
             // This profile cannot safely read computed/new temporary twice:
             // a later view IR must evaluate it once and hold a loan.
