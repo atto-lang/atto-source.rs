@@ -1899,8 +1899,20 @@ impl Parser {
     fn parse_named_callable_header(
         &mut self, what: &'static str,
     ) -> R<CallableHeader> {
-        let return_first = self.is_return_first_header();
-        let prefixed_type = if return_first {
+        // First slice: free callables only. Actor/receiver method grammar
+        // retains its own existing admission rules.
+        let angle_type = what == "a function name" && self.eat(&Tok::Lt);
+        let return_first = angle_type || self.is_return_first_header();
+        let prefixed_type = if angle_type {
+            let annotation = if self.eat_word("infer") {
+                (Type::Void, true)
+            } else {
+                (self.parse_type()?, false)
+            };
+            self.expect(Tok::Gt, "'>' after wrapped return type")?;
+            self.eat(&Tok::LeftArrow);
+            Some(annotation)
+        } else if return_first {
             let annotation = if self.eat_word("infer") {
                 (Type::Void, true)
             } else {
@@ -2208,9 +2220,14 @@ impl Parser {
             }
         }
         let has_keyword = self.eat_word("fnc") || self.eat_word("routine");
-        // The only permitted keyword-free top-level callable is the
-        // unambiguous, return-first T <- name(args) declaration.
-        if !has_keyword && !self.is_return_first_header() {
+        // mtd is a receiverless surface alias only for return-first free
+        // headers; do not consume it when it is itself a return type.
+        if !has_keyword && self.is_word("mtd") && !self.is_return_first_header()
+            && (*self.peek_at(1) == Tok::Lt
+                || Self::return_first_header_tokens(&self.toks[self.i + 1..])) {
+            self.advance();
+        }
+        if !has_keyword && *self.peek() != Tok::Lt && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
                 if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
                     return Err(unsupported(self.pos(), &format!("top-level '{w}'")));

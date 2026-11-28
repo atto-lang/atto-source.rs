@@ -208,3 +208,53 @@ fn return_first_out_of_line_class_method_compiles_through_checked_guest_lowering
         assert_eq!(&guest[..8], &[0, 97, 115, 109, 1, 0, 0, 0]);
     }
 }
+
+
+#[test]
+fn angle_and_optional_mtd_free_headers_execute_real_wasm_guests() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let script = r#"
+      const fs = require('node:fs');
+      (async () => {
+        const deny = () => { throw Error('unexpected host import'); };
+        const {instance} = await WebAssembly.instantiate(fs.readFileSync(0), {
+          atto: {print_i64:deny,print_bool:deny,print_str:deny,print_newline:deny,
+                 actor_spawn:deny,actor_send:deny}
+        });
+        if (instance.exports.main() !== 42n) throw Error('wrong guest main result');
+        if (instance.exports.panic_code && instance.exports.panic_code.value !== 0)
+          throw Error('guest panic');
+      })().catch(e => {console.error(e); process.exitCode=1;});
+    "#;
+    for prefix in ["", "mtd "] {
+        for result in ["int <-", "int •", "<int>", "<int> <-", "<int> •"] {
+            let source = format!("pub {prefix}{result} main() {{ return 42; }}");
+            let bytes = compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+            assert!(bytes.starts_with(b"\0asm"));
+            let mut child = Command::new("node").arg("-e").arg(script)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().expect("Node required for real guest execution");
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{source}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+#[test]
+fn angle_free_headers_fail_closed_on_mixed_markers_and_duplicate_annotations() {
+    for source in [
+        "pub <int> <- • main() { return 42; }",
+        "pub <int> • <- main() { return 42; }",
+        "pub <int> <- <- main() { return 42; }",
+        "pub <int> main(): int { return 42; }",
+        "pub mtd <int> main() -> int { return 42; }",
+        "pub <> main() { return 42; }",
+        "pub <int,string> main() { return 42; }",
+        "pub <int> main() {}",
+        "pub <int> main();",
+        "int <- foo() { return 1; } <int> • foo() { return 2; } pub fnc main(): int { return foo(); }",
+    ] {
+        assert!(compile(source).is_err(), "unexpected executable artifact: {source}");
+    }
+}
