@@ -415,3 +415,23 @@ fn record_bracket_fields_preserve_array_kind_and_heterogeneous_child_shapes() {
     let p = binding("const Record a={x:[1,true]};");
     assert_eq!(collection_types::analyze(&p).unwrap_err().code,"E_TYPE");
 }
+
+#[test]
+fn explicit_dot_braces_and_captures_keep_record_ast() {
+    let p = binding("let v=.{x:5}; let a={:v}; let b=.{v:v}; let c=.{}; let d={v:{:v}};");
+    let body=&p.funcs[0].body;
+    for (i, name) in [(0,"x"),(1,"v"),(2,"v"),(4,"v")] {
+        let Stmt::Bind {init,..}=&body[i] else {panic!("binding")};
+        assert!(matches!(&init.kind, ExprKind::Record(fields) if fields.len()==1 && fields[0].0==name));
+    }
+    assert!(matches!(&body[3], Stmt::Bind {init,..}
+        if matches!(&init.kind,ExprKind::Record(fields) if fields.is_empty())));
+    for i in [1,2] {
+        let Stmt::Bind {init,..}=&body[i] else {panic!("binding")};
+        let ExprKind::Record(fields)=&init.kind else {panic!("record")};
+        assert!(matches!(&fields[0].1.kind,ExprKind::Var(name) if name=="v"));
+    }
+    for expr in [".{\"x\" => 5}", ".{x => 5}", "{v: :v}", "{:v,v:5}", "{v:{:v,:v}}"] {
+        assert!(compile(&format!("pub fnc main():int {{let v=5;let r={expr};return 0;}}")).is_err(),"{expr}");
+    }
+}
