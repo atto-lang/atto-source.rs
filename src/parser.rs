@@ -3560,9 +3560,32 @@ impl Parser {
                 if matches!(self.peek(), Tok::Dot | Tok::Ellipsis) {
                     return Err(unsupported(self.pos(), "spread arguments"));
                 }
-                if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
-                    let (name, pos) = self.ident("a named argument")?;
+                // This stack still lexes colon and equals separately.
+                // Require physical adjacency for the new-profile := call
+                // role; reconcile with the atomic token on #766 later.
+                let pair_label = *self.peek_at(1) == Tok::Colon
+                    && *self.peek_at(2) == Tok::Assign && self.joined_at(1);
+                if (matches!(self.peek(), Tok::Ident(_))
+                    && matches!(self.peek_at(1), Tok::Colon | Tok::Assign))
+                    || (pair_label && matches!(self.peek(), Tok::Str(_)))
+                {
+                    let (name, pos) = if pair_label && matches!(self.peek(), Tok::Str(_)) {
+                        let token = self.advance();
+                        let Tok::Str(name) = token.tok else { unreachable!() };
+                        let mut chars = name.chars();
+                        if !chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                            || !chars.all(|c| c.is_alphanumeric() || c == '_')
+                            || is_reserved(&name)
+                        {
+                            return Err(Diagnostic::new(token.pos, "E_SYNTAX",
+                                "named Pair argument requires a valid static identifier"));
+                        }
+                        (name, token.pos)
+                    } else {
+                        self.ident("a named argument")?
+                    };
                     self.advance(); // ':' or '='
+                    if pair_label { self.advance(); } // adjacent '=' of ':='
                     if !names.insert(name.clone()) {
                         return Err(Diagnostic::new(pos, "E_DUPLICATE",
                             format!("duplicate named argument '{name}'")));
