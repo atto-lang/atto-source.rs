@@ -3494,7 +3494,8 @@ impl Parser {
             Tok::Pipe => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
             Tok::LBrace => self.parse_brace_literal()?,
-            Tok::Dot if *self.peek() == Tok::LBrace => {
+            Tok::Dot if *self.peek_at(1) == Tok::LBrace => {
+                self.advance();
                 // Explicit .{...} is a Record, never an inferred Map.
                 match self.parse_brace_literal()? {
                     ExprKind::EmptyBraces => ExprKind::Record(Vec::new()),
