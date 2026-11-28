@@ -382,3 +382,45 @@ fn inline_pair_record_admission_rejects_ambiguous_and_duplicate_entries() {
         assert!(compile(&format!("pub fnc main():int {{let r={expr};return 0;}}")).is_err(),"{expr}");
     }
 }
+
+#[test]
+fn dot_primary_products_share_existing_structural_types() {
+    let p = binding("let a=.{x=42}; let b=(x=42); let c=.(42); let d=(42,); let e=.{}; let f=.();");
+    let typed = collection_types::analyze(&p).unwrap();
+    assert_eq!(typed.len(), 6);
+    assert_eq!(typed[0].value.ty, typed[1].value.ty);
+    assert_eq!(typed[2].value.ty, typed[3].value.ty);
+    assert_eq!(typed[4].value.ty, LiteralType::Record(vec![]));
+    assert_eq!(typed[5].value.ty, LiteralType::Tuple(vec![]));
+    guest("pub fnc main():int {let r=.{x=40,y:2};return r.x+r.y;}");
+}
+
+#[test]
+fn dot_primary_requires_contiguous_delimiter_and_preserves_kind() {
+    for expr in [". (42)", ". /*gap*/{}", ".\n{}", ".{\"x\":42}", ".{1=>42}"] {
+        rejected(&format!("pub fnc main():int {{let v={expr};return 0;}}"), "E_LITERAL_KIND");
+    }
+    rejected("pub fnc main():int {let r=.{x=1,x=2};return 0;}", "E_DUPLICATE");
+    rejected("pub fnc main():int {let r: Record=.();return 0;}", "E_TYPE");
+    rejected("pub fnc main():int {let r: Tuple=.{};return 0;}", "E_TYPE");
+    for expr in ["r.(42)", "r.{}"] {
+        let src = format!("pub fnc main():int {{let r=.{{x=1}};let t={expr};return 0;}}");
+        assert!(compile(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn recursive_dot_record_tuple_ast_is_distinct_from_call_arguments() {
+    let p = binding("let t=.(.{a=.(.{b=42})}); let r=.{a=.(.{b=42})};");
+    let Stmt::Bind {init,..} = &p.funcs[0].body[0] else {panic!("missing tuple")};
+    let ExprKind::Tuple(outer) = &init.kind else {panic!("expected tuple")};
+    let ExprKind::Record(fields) = &outer[0].kind else {panic!("expected Record")};
+    let ExprKind::Tuple(inner) = &fields[0].1.kind else {panic!("expected nested Tuple")};
+    assert!(matches!(&inner[0].kind, ExprKind::Record(_)));
+    let Stmt::Bind {init,..} = &p.funcs[0].body[1] else {panic!("missing Record")};
+    assert!(matches!(&init.kind, ExprKind::Record(_)));
+    let p = parse("fnc f(int a):int{return a;} pub fnc main():int{return f(.(42));}");
+    assert!(matches!(&p.funcs[1].body[0], Stmt::Return(Some(e),_)
+        if matches!(&e.kind, ExprKind::Call(_,args)
+            if args.len()==1 && matches!(&args[0].kind, ExprKind::Tuple(items) if items.len()==1))));
+}
