@@ -48,22 +48,27 @@ fn literal_type(e: &Expr) -> Option<Type> {
 // ownership admission. This walk cannot execute or fold an initializer.
 fn capture_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
                        budget: &mut usize, depth: usize) -> Option<Type> {
+    scalar_source_type(e, initialized, budget, depth, false)
+}
+fn scalar_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
+                      budget: &mut usize, depth: usize, allow_str: bool) -> Option<Type> {
     if depth >= 32 || *budget == 0 { return None; }
     *budget -= 1;
     match &e.kind {
         ExprKind::Int(_) => Some(Type::Int),
         ExprKind::Bool(_) => Some(Type::Bool),
         ExprKind::Float(_) => Some(Type::Float),
+        ExprKind::Str(_) if allow_str => Some(Type::Str),
         ExprKind::Var(name) => initialized.get(name).copied(),
         ExprKind::Ascribe(inner, ty, _) =>
-            capture_source_type(inner, initialized, budget, depth + 1)
+            scalar_source_type(inner, initialized, budget, depth + 1, allow_str)
                 .filter(|actual| actual == ty),
         ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) =>
-            capture_source_type(inner, initialized, budget, depth + 1)
+            scalar_source_type(inner, initialized, budget, depth + 1, allow_str)
                 .filter(|ty| matches!(ty, Type::Int | Type::Float)),
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
-            let lhs = capture_source_type(left, initialized, budget, depth + 1)?;
-            let rhs = capture_source_type(right, initialized, budget, depth + 1)?;
+            let lhs = scalar_source_type(left, initialized, budget, depth + 1, allow_str)?;
+            let rhs = scalar_source_type(right, initialized, budget, depth + 1, allow_str)?;
             if lhs == Type::Int && rhs == Type::Int { Some(Type::Int) } else { None }
         }
         _ => None,
@@ -554,16 +559,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                     let mut budget = 128;
                     let empty = BTreeMap::new();
                     let types = args.iter().map(|arg| {
-                        capture_source_type(arg, &empty, &mut budget, 0)
-                            .or_else(|| match &arg.kind {
-                                // Keep the existing direct string-literal ABI;
-                                // do not broaden capture provenance to strings.
-                                ExprKind::Str(_) if budget > 0 => {
-                                    budget -= 1;
-                                    Some(Type::Str)
-                                }
-                                _ => None,
-                            })
+                        scalar_source_type(arg, &empty, &mut budget, 0, true)
                     }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
                             "first direct call must have scalar literals or admitted closed integer arguments"))?;
