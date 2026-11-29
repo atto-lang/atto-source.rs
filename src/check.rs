@@ -2517,7 +2517,7 @@ fn body_check(
         cx.ix = Some(ix);
     }
     if crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
-        cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
+        cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],source_issues:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
     }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
@@ -2564,7 +2564,7 @@ fn body_check(
     let tbody = checked?;
     if let Some(mut r)=cx.loan_census.take(){
         let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
-        if expected!=r.bindings.iter().map(|b|b.issue).collect::<Vec<_>>(){r.valid=false;}
+        r.source_issues=expected;
         crate::loan_binding_census::record(r);
     }
     Ok((tbody, cx.locals))
