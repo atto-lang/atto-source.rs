@@ -5883,6 +5883,10 @@ impl Parser {
             let body = LambdaBody::Block(self.parse_block_contents()?);
             return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
         }
+        // Preserve the contiguous Rust-style double-pipe token for omitted
+        // arrows; an ordinary explicit empty parameter list is unchanged.
+        let contiguous_empty_head = *self.peek() == Tok::Pipe
+            && *self.peek_at(1) == Tok::Pipe && self.joined_at(0);
         let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
         if !prefix_arrow {
@@ -5904,6 +5908,10 @@ impl Parser {
             }
         }
         if !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+            if !contiguous_empty_head {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "omitted lambda arrow requires a contiguous '||' head"));
+            }
             let body = LambdaBody::Block(self.parse_block()?);
             return Ok(ExprKind::Lambda { params, return_type: None, body });
         }
