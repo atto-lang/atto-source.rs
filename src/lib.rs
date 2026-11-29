@@ -50,6 +50,7 @@ pub mod detached_io;
 pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
+mod bounded_set_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
@@ -242,11 +243,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     compile_prelexed(tokens, Some(logical_path))
 }
 
-// Only select the typed lane for a file-leading sequence of dimension/unit
-// declarations followed by a scalar refinement alias. In particular, do not
-// revive the retired closed-expression evaluator, scan inside function bodies,
-// or hijack arbitrary type declarations. This is a routing predicate, not
-// semantic admission: verified_quantities validates every declaration and body.
+// Select the typed lane for file-leading dimension/unit declarations followed
+// by a scalar refinement alias or a standalone public main. Alias-free
+// quantities use the same checked IR emitter, never the retired closed-expression
+// evaluator. Do not scan function bodies or hijack arbitrary type declarations.
 fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |i: usize, s: &str| tokens.get(i)
@@ -261,6 +261,13 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         }
         if !tokens.get(i).is_some_and(|t| t.tok == Tok::Semi) { return false; }
         i += 1;
+    }
+    if i != 0 && word(i, "pub") && word(i + 1, "fnc") && word(i + 2, "main")
+        && tokens.get(i + 3).is_some_and(|t| t.tok == Tok::LParen)
+        && tokens.get(i + 4).is_some_and(|t| t.tok == Tok::RParen)
+        && tokens.get(i + 5).is_some_and(|t| t.tok == Tok::Arrow)
+        && word(i + 6, "int") {
+        return true;
     }
     word(i, "type") &&
         tokens.get(i + 1).is_some_and(|t| matches!(&t.tok, Tok::Ident(_))) &&
@@ -622,7 +629,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     let ordinary = if target && !explicit_target {
         parser::Parser::new(toks.clone()).parse_program().ok()
     } else { None };
-    let program = if let Some(program) = ordinary {
+    let mut program = if let Some(program) = ordinary {
         program
     } else if target {
         let headers = target_syntax::parse_target_declarations(&toks)?;
@@ -670,6 +677,9 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
+    if visibility.exports.is_empty() {
+        bounded_set_guest::lower(&mut program);
+    }
     let typed = check::check(&program)?;
     actor_stack_bound::verify(&typed)?;
     if javascript {
