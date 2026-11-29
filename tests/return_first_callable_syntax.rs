@@ -305,3 +305,54 @@ fn angle_inline_class_method_headers_are_typed() {
         }
     }
 }
+
+
+#[test]
+fn receiverless_mtd_and_bare_left_returns_execute_identically() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let script = r#"
+      const fs = require('node:fs');
+      (async () => {
+        const deny = () => { throw Error('unexpected host import'); };
+        const {instance} = await WebAssembly.instantiate(fs.readFileSync(0), {
+          atto: {print_i64:deny,print_bool:deny,print_str:deny,print_newline:deny,
+                 actor_spawn:deny,actor_send:deny}
+        });
+        if (instance.exports.main() !== 42n) throw Error('wrong guest main result');
+        if (instance.exports.panic_code && instance.exports.panic_code.value !== 0)
+          throw Error('guest panic');
+      })().catch(e => {console.error(e); process.exitCode=1;});
+    "#;
+    for intro in ["", "mtd "] {
+        for result in ["int <-", "int •", "<int>", "<int> <-", "<int> •"] {
+            let source = format!("pub {intro}{result} main() {{ return 42; }}");
+            let headers = parse_target_declarations(&lex(&source).unwrap()).unwrap();
+            assert!(headers.receivers.is_empty(), "{source}");
+            assert_eq!(headers.function_sites.len(), 1, "{source}");
+            let bytes = compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+            let mut child = Command::new("node").arg("-e").arg(script)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().expect("Node required for real guest execution");
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{source}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+#[test]
+fn receiverless_mtd_rejects_name_first_and_mixed_markers() {
+    for source in [
+        "pub mtd main(): int { return 42; }",
+        "pub mtd <int> <- • main() { return 42; }",
+        "pub mtd <int> • <- main() { return 42; }",
+        "pub mtd <int> <- <- main() { return 42; }",
+        "pub mtd <int> main(): int { return 42; }",
+        "pub mtd <> main() { return 42; }",
+        "pub mtd<int> main() { return 42; }",
+    ] {
+        assert!(parse_target_declarations(&lex(source).unwrap()).is_err(), "{source}");
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
