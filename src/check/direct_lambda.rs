@@ -547,9 +547,22 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                         d.params.len(), args.len())));
                 }
                 if d.inferred.is_none() {
-                    let types = args.iter().map(literal_type).collect::<Option<Vec<_>>>()
+                    // For a capturing val, infer from bounded closed scalar
+                    // arithmetic without evaluating it. Preserve the existing
+                    // literal-only inference contract for capture-free calls;
+                    // normal checking/lowering owns overflow and effects.
+                    let mut budget = 128;
+                    let empty = BTreeMap::new();
+                    let types = args.iter().map(|arg| {
+                        literal_type(arg).or_else(|| {
+                            if d.captures.is_empty() { None } else {
+                                capture_source_type(arg, &empty, &mut budget, 0)
+                                    .filter(|ty| *ty == Type::Int)
+                            }
+                        })
+                    }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
-                            "first direct call must have scalar literal arguments"))?;
+                            "first direct call must have scalar literals or admitted closed integer arguments"))?;
                     d.inferred = Some(types);
                 }
                 *name = d.hidden.clone();
