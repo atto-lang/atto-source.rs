@@ -202,10 +202,10 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
 
     let plan = Plan::new(ty.layout, vec![ScalarField { size: 8, align: 8 }; fields.len()], rows.len() as u64)
         .map_err(|e| error(p.pos(), "E_LAYOUT_SIZE", format!("cannot represent collection physical layout: {e:?}")))?;
-    if plan.total_bytes > MAX_GUEST_ARRAY_BYTES {
+    if plan.total_bytes() > MAX_GUEST_ARRAY_BYTES {
         return Err(error(p.pos(), "E_LAYOUT_SIZE", "array exceeds the guest heap budget"));
     }
-    let bytes = u32::try_from(plan.total_bytes.max(8))
+    let bytes = u32::try_from(plan.total_bytes().max(8))
         .map_err(|_| error(p.pos(), "E_LAYOUT_SIZE", "array is too large for wasm32"))?;
     let mut body = vec![TStmt::Set(0, TE { e: TExpr::CollectionAlloc(bytes), ty: Type::Array(0) })];
     for (row, values) in rows.iter().enumerate() {
