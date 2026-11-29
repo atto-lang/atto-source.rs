@@ -103,7 +103,6 @@ fn named_record_mixes_duplicates_and_quoted_labels_reject_before_wasm() {
     for (expr, code) in [
         ("(foo=1,foo=2)","E_DUPLICATE"),
         ("(foo=1,2)","E_LITERAL_KIND"),
-        ("(foo=1,bar:2)","E_LITERAL_KIND"),
         ("(foo=1,\"bar\"=2)","E_LITERAL_KIND"),
         ("(\"foo\"=1)","E_LITERAL_KIND"),
         ("(foo=1,,bar=2)","E_LITERAL_KIND"),
@@ -180,7 +179,6 @@ fn parser_rejects_ambiguous_nested_and_mixed_named_syntax() {
         "(foo=1,bar)",
         "(foo=1,bar==2)",
         "(foo=1,if=2)",
-        "(foo=1,bar:2)",
         "(foo=1,\"bar\"=2)",
         "(foo=1,bar=2,3)",
     ] {
@@ -260,4 +258,199 @@ fn wrong_context_and_nested_owned_fields_do_not_bypass_guest_types() {
     rejected("pub fnc main():int {let m:Map<string,int>=(foo=1);return 0;}","E_TYPE");
     rejected("pub fnc main():int {let y=(foo=(bar=1));return 0;}","E_UNSUPPORTED");
     rejected("pub fnc main():int {let y=(foo=1,bar=[1,2]);return 0;}","E_UNSUPPORTED");
+}
+
+#[test]
+fn lexical_capture_matches_explicit_record_ast_and_type() {
+    let p = binding("const name = \"Alice\"; const age = 42; val a = {:name,:age}; val b = {name:name,age:age};");
+    let Stmt::Bind {init,..} = &p.funcs[0].body[2] else {panic!("missing capture")};
+    let ExprKind::Record(fields) = &init.kind else {panic!("not a Record")};
+    assert_eq!(fields.len(),2);
+    assert_eq!(fields[0].0,"name");
+    assert!(matches!(&fields[0].1.kind, ExprKind::Var(n) if n=="name"));
+    assert!(matches!(&fields[1].1.kind, ExprKind::Var(n) if n=="age"));
+    let typed = collection_types::analyze(&p).unwrap();
+    let a = typed.iter().find(|b| b.name == "a").expect("missing typed Record a");
+    let b = typed.iter().find(|b| b.name == "b").expect("missing typed Record b");
+    assert_eq!(a.value.ty, b.value.ty);
+    assert_eq!(a.value.source_to_record_slot, b.value.source_to_record_slot);
+}
+
+#[test]
+fn lexical_capture_compiles_checked_scalar_record() {
+    guest("pub fnc main(): int { const name=\"Alice\"; const age=42; val z={:name,:age}; stdio.println(z.name); return z[\"age\"]; }");
+    guest("pub fnc main(): int { val age=40; val z={:age,offset:2}; return z.age+z.offset; }");
+}
+
+#[test]
+fn lexical_capture_rejects_duplicate_mixed_and_nonidentifier_items() {
+    for (expr,code) in [
+        ("{:age,age:1}","E_DUPLICATE"),
+        ("{:age,\"x\"=>1}","E_LITERAL_KIND"),
+        ("{\"x\"=>1,:age}","E_LITERAL_KIND"),
+    ] {
+        rejected(&format!("pub fnc main(): int {{ const age=42; val z={expr}; return 0; }}"),code);
+    }
+    for expr in ["{:age.value}","{:42}","{:return}","{:missing}"] {
+        let s=format!("pub fnc main(): int {{ const age=42; val z={expr}; return 0; }}");
+        assert!(compile(&s).is_err(),"{s}");
+    }
+}
+
+#[test]
+fn parenthesized_capture_is_record_including_anonymous_call_argument() {
+    for expr in ["{:name,:age}", "(:name,:age)", "{foo:5,:name,:age}", "(foo=5,:name,:age)", "(:age,)"] {
+        let p = binding(&format!("const name=\"Alice\"; const age=42; val z={expr}; sink(z); sink({expr});"));
+        let Stmt::Bind {init,..} = &p.funcs[0].body[2] else {panic!("missing binding")};
+        let ExprKind::Record(fields) = &init.kind else {panic!("not a Record")};
+        let Stmt::Expr(call) = &p.funcs[0].body[4] else {panic!("missing call")};
+        let ExprKind::Call(_,args) = &call.kind else {panic!("not a call")};
+        assert_eq!(args.len(),1);
+        let ExprKind::Record(anonymous) = &args[0].kind else {panic!("not an anonymous Record")};
+        assert_eq!(fields.iter().map(|f|&f.0).collect::<Vec<_>>(),
+                   anonymous.iter().map(|f|&f.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn parenthesized_capture_uses_existing_scalar_record_lowering() {
+    for expr in ["{foo:5,:name,:age}", "(foo=5,:name,:age)", "(:name,:age)"] {
+        guest(&format!("pub fnc main(): int {{ const name=\"Alice\"; const age=42; val z={expr}; return z.age; }}"));
+    }
+}
+
+#[test]
+fn parenthesized_capture_rejects_duplicate_positional_and_path_items() {
+    for (expr, code) in [
+        ("(:age,age=1)", "E_DUPLICATE"),
+        ("(age=1,:age)", "E_DUPLICATE"),
+        ("(:age,5)", "E_LITERAL_KIND"),
+    ] {
+        rejected(&format!("pub fnc main():int {{ const age=42; val z={expr}; return 0; }}"),code);
+    }
+    for expr in ["(:age.value)", "(:42)", "(:return)", "(:missing)"] {
+        let source=format!("pub fnc main():int {{ const age=42; val z={expr}; return 0; }}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+}
+
+#[test]
+fn nested_brace_capture_and_positional_arguments_preserve_record_ast() {
+    let p = binding("val v={x:42}; val r={v:v}; sink(v,{:v},{:r,:v});");
+    let Stmt::Expr(call) = &p.funcs[0].body[2] else {panic!("missing call")};
+    let ExprKind::Call(name,args) = &call.kind else {panic!("not a call")};
+    assert_eq!(name,"sink");
+    assert_eq!(args.len(),3);
+    assert!(matches!(&args[0].kind, ExprKind::Var(n) if n=="v"));
+    assert!(matches!(&args[1].kind, ExprKind::Record(fields)
+        if fields.len()==1 && fields[0].0=="v" &&
+           matches!(&fields[0].1.kind,ExprKind::Var(n) if n=="v")));
+    assert!(matches!(&args[2].kind, ExprKind::Record(fields)
+        if fields.len()==2 && fields[0].0=="r" && fields[1].0=="v"));
+    let p = binding("val v={x:42}; val r={v:{:v}};");
+    let Stmt::Bind {init,..} = &p.funcs[0].body[1] else {panic!("missing binding")};
+    assert!(matches!(&init.kind,ExprKind::Record(outer)
+        if outer.len()==1 && outer[0].0=="v" &&
+           matches!(&outer[0].1.kind,ExprKind::Record(inner)
+             if inner.len()==1 && inner[0].0=="v")));
+}
+#[test]
+fn bare_rhs_capture_and_nested_duplicate_do_not_compile() {
+    for expression in ["{v: :v}", "{v:{:v,v:v}}", "{v:v,:v}"] {
+        let source=format!("pub fnc main():int {{ const v=42; val r={expression}; return 0; }}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+}
+
+#[test]
+fn normalized_record_marker_and_inferred_forms_share_typed_shape() {
+    let p = binding("const name=\"Alice\"; const age=30; val a=(name:\"Alice\",age:30); val b=(:,name:\"Alice\",age:30); val c=(name=\"Alice\",age=30); val d=(:,name=\"Alice\",age=30); val e=(:,name,age); val f=(:, :name,:age);");
+    let typed = collection_types::analyze(&p).unwrap();
+    let records = ["a","b","c","d","e","f"].map(|name| typed.iter().find(|b| b.name==name).unwrap());
+    for r in &records {
+        assert_eq!(r.value.ty,records[0].value.ty);
+        assert_eq!(r.value.source_to_record_slot,records[0].value.source_to_record_slot);
+    }
+    assert_eq!(records[0].value.ty,LiteralType::Record(vec![
+        ("age".into(),LiteralType::Int),("name".into(),LiteralType::String)]));
+    for expression in ["(age:42)","(:,age:42)","(age=42)","(:,age=42)","(:,age)","(:, :age)"] {
+        guest(&format!("pub fnc main():int {{ const age=42; val r={expression}; return r.age; }}"));
+    }
+}
+#[test]
+fn normalized_record_marker_distinguishes_empty_and_nested_products() {
+    let p=binding("val a=(:); val b=(); val c=(:,inner:(:,x:42)); sink((:,x:42),(:));");
+    let Stmt::Bind{init,..}=&p.funcs[0].body[0] else {panic!("missing record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[1] else {panic!("missing tuple")};
+    assert!(matches!(&init.kind,ExprKind::Tuple(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[2] else {panic!("missing nested record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.len()==1 &&
+        matches!(&fields[0].1.kind,ExprKind::Record(inner) if inner.len()==1 && inner[0].0=="x")));
+    let Stmt::Expr(call)=&p.funcs[0].body[3] else {panic!("missing call")};
+    assert!(matches!(&call.kind,ExprKind::Call(_,args) if args.len()==2 &&
+        args.iter().all(|arg|matches!(&arg.kind,ExprKind::Record(_)))));
+}
+#[test]
+fn normalized_record_marker_rejects_duplicate_and_positional_fields() {
+    for (expression,code) in [("(:,)","E_LITERAL_KIND"),("(:,42)","E_LITERAL_KIND"),
+        ("(:,x,x:2)","E_DUPLICATE"),("(:,x,:x)","E_DUPLICATE"),
+        ("(:,x:1,x=2)","E_DUPLICATE"),("(:,x:1,2)","E_LITERAL_KIND"),
+        ("(:,\"first name\"=1)","E_LITERAL_KIND"),("(x:1,2)","E_LITERAL_KIND")] {
+        rejected(&format!("pub fnc main():int {{ const x=1; val r={expression}; return 0; }}"),code);
+    }
+}
+
+#[test]
+fn unmarked_record_commitment_never_falls_back_to_tuple_or_map() {
+    for expression in ["(:v,v)", "(:v,r)", "{:v,r}", "{outer:(:v,r)}"] {
+        let source=format!("pub fnc main():int {{ const v=40; const r=2; val b={expression}; return 0; }}");
+        assert!(Parser::new(lexer::lex(&source).unwrap()).parse_program().is_err(),"{source}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+    for expression in ["(:v,:r)", "(:,v,r)", "(:, :v,r)", "{:v,:r}"] {
+        guest(&format!("pub fnc main():int {{ const v=40; const r=2; val b={expression}; return b.v+b.r; }}"));
+    }
+}
+
+#[test]
+fn brace_colon_record_shapes_and_scalar_guest() {
+    let p = binding("const name=\"Alice\"; const age=42; val a={:,name,age}; val b={:,:name,:age}; val c={:,name:name,age=age};");
+    let typed = collection_types::analyze(&p).unwrap();
+    let records = ["a","b","c"].map(|name| typed.iter().find(|b| b.name==name).unwrap());
+    for r in &records {
+        assert_eq!(r.value.ty, records[0].value.ty);
+        assert_eq!(r.value.source_to_record_slot, records[0].value.source_to_record_slot);
+    }
+    for expression in ["{:,age}", "{:,:age}", "{:,age:42}", "{:,age=42}",
+        "{:,\n age,\n}", "{:,\n :age,\n}"] {
+        guest(&format!("pub fnc main():int {{ const age=42; val r={expression}; return r.age; }}"));
+    }
+}
+
+#[test]
+fn brace_colon_record_parser_preserves_kind_and_exact_labels() {
+    let p = binding("val a={:}; val b={}; val c={:,empty:{:},\"first-name\"=42}; sink({:},{:,x=42});");
+    let Stmt::Bind{init,..}=&p.funcs[0].body[0] else {panic!("missing Record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[1] else {panic!("missing contextual braces")};
+    assert!(matches!(&init.kind,ExprKind::EmptyBraces));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[2] else {panic!("missing nested Record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields)
+        if fields.len()==2 && fields[0].0=="empty" && fields[1].0=="first-name"
+        && matches!(&fields[0].1.kind,ExprKind::Record(inner) if inner.is_empty())));
+    let Stmt::Expr(call)=&p.funcs[0].body[3] else {panic!("missing call")};
+    assert!(matches!(&call.kind,ExprKind::Call(_,args) if args.len()==2 &&
+        args.iter().all(|arg|matches!(&arg.kind,ExprKind::Record(_)))));
+}
+
+#[test]
+fn brace_colon_record_rejects_malformed_fields_and_map_items() {
+    for expression in ["{:,}", "{:,42}", "{:,age,:age}", "{:age,other}",
+        "{:,age,\"age\"=1}", "{:,\"x\":1}", "{:,age=>1}", "{:,age\nother}"] {
+        let source=format!("pub fnc main():int {{ const age=42; const other=1; val r={expression}; return 0; }}");
+        assert!(Parser::new(lexer::lex(&source).unwrap()).parse_program().is_err(),"{source}");
+    }
+    let source="pub fnc main():int {val r={:,missing};return 0;}";
+    assert!(compile(source).is_err());
 }
