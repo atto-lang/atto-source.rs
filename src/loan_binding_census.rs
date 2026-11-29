@@ -14,7 +14,7 @@ pub struct Binding{
  pub issue:usize,pub end:Option<usize>,pub reads:Vec<usize>,
 }
 #[derive(Debug,Default)]
-pub(crate) struct Record{pub function:u32,pub bindings:Vec<Binding>,pub valid:bool}
+pub(crate) struct Record{pub function:u32,pub bindings:Vec<Binding>,pub source_issues:Vec<usize>,pub valid:bool}
 impl Record{
  pub(crate) fn issue(&mut self,alias:u32,owner:u32,field:Option<u32>,kind:Kind){
   self.bindings.push(Binding{alias,owner,field,kind,issue:usize::MAX,end:None,reads:vec![]});
@@ -54,6 +54,7 @@ fn expr(e:&TE,reads:&mut Vec<u32>,calls:&mut Vec<u32>,depth:usize,fuel:&mut usiz
 }
 pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  if !r.valid||r.function!=p.main||p.strings||!p.data.is_empty()||!p.imports.is_empty()||!p.actors.is_empty()||!p.globals.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth{return Err(deny("outside loan census profile"))}
+ if r.source_issues!=r.bindings.iter().map(|b|b.issue).collect::<Vec<_>>(){return Err(deny("source binding census mismatch"))}
  let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
  if f.name!="main"||!f.params.is_empty()||f.ret!=Type::Int||f.body.len()>4096||r.bindings.len()>1024{return Err(deny("main profile"))}
  let ty=|s:u32|f.locals.get(s as usize).copied().ok_or_else(||deny("unknown slot"));
@@ -101,4 +102,33 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
   }
  }
  Ok(r.bindings)
+}
+
+#[cfg(test)]
+mod mutation_tests{
+ use super::*;
+ fn fixture()->(TProgram,Record){
+  let _guard=Guard::begin().unwrap();
+  let source="define class C as pub let int x = 21; end pub fnc main(): int { val c = new C(); val v = borrow! c; return v.x + v.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let program=crate::check::check(&ast).unwrap();
+  (program,_guard.finish().unwrap())
+ }
+ #[test]
+ fn independently_detect_malformed_checked_binding_provenance(){
+  for mode in 0..7{
+   let (mut p,mut r)=fixture();
+   match mode{
+    0=>r.bindings.clear(),
+    1=>r.bindings[0].owner=r.bindings[0].alias,
+    2=>r.bindings[0].issue=0,
+    3=>r.bindings[0].end=Some(1),
+    4=>r.bindings[0].kind=Kind::ScalarSnapshot,
+    5=>{let b=r.bindings[0].clone();r.bindings.push(b);},
+    6=>{let f=&mut p.funcs[p.main as usize];if let TStmt::Set(_,v)=&mut f.body[1]{v.e=TExpr::Local(99);}else{panic!("fixture");}},
+    _=>unreachable!()
+   }
+   assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS","mutant {mode}");
+  }
+ }
 }
