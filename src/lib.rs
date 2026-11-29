@@ -293,6 +293,9 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
         ));
     }
     let tokens = lexer::lex(source)?;
+    if contextual_specialization::present(&tokens) {
+        return compile_prelexed_target(tokens, logical_path, javascript);
+    }
     if raw_pointer_slot::present(&tokens) {
         if javascript { return Err(js_scalar::unsupported()); }
         let lowered = raw_pointer_slot::lower_slot(tokens, source)?;
@@ -301,9 +304,6 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
     if allocation_guarantees::present(&tokens) {
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
-    }
-    if contextual_specialization::present(&tokens) {
-        return compile_prelexed_target(tokens, logical_path, javascript);
     }
     // Admit bounded typed quantity/refinement sources and explicitly
     // contracted private scalar headers. The typed lowerer checks the entire
@@ -361,6 +361,16 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
+    if contextual_specialization::present(&tokens) {
+        let typed = contextual_specialization::checked_program(tokens)?;
+        actor_stack_bound::verify(&typed)?;
+        if javascript { return js_scalar::emit(&typed).map(String::into_bytes); }
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     if raw_pointer_slot::present(&tokens) {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_POINTER_SLOT_PROFILE", "reusable slots require the original closed source"));
     }
@@ -368,7 +378,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
-    let tokens = contextual_specialization::lower(tokens)?;
+
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
