@@ -26,6 +26,12 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+fn valid_index_unit(path: &str) -> bool {
+    !path.is_empty() && !path.contains(':') && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut args = Vec::new();
@@ -81,6 +87,7 @@ fn main() -> ExitCode {
             "--index-unit" => &mut index_unit,
             _ => { args.push(a); continue; }
         };
+        if matches!(a.as_str(), "--index" | "--index-unit") && slot.is_some() { return usage(); }
         match it.next() {
             Some(v) => *slot = Some(v),
             None => return usage(),
@@ -100,8 +107,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if index_path.is_some() {
-        if report_path.is_some() || owned_unwind || javascript {
-            eprintln!("--index cannot be combined with borrow reports, --emit=js or --owned-unwind-v1");
+        if report_path.is_some() || owned_unwind || javascript || strict {
+            eprintln!("--index cannot be combined with borrow reports, --emit=js, --verify=strict or --owned-unwind-v1");
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
@@ -150,6 +157,18 @@ fn main() -> ExitCode {
         eprintln!("strict verification currently supports only single-source inputs");
         return ExitCode::from(2);
     }
+    if index_path.is_some() && !matches!(&input, Input::Single(_) | Input::Check(_)) { return usage(); }
+    if index_path.is_some() {
+        let source_path = match &input {
+            Input::Single(p) | Input::Check(p) => p.as_str(),
+            _ => return usage(),
+        };
+        if !valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
+            eprintln!("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path; no facts published");
+            return ExitCode::from(2);
+        }
+    }
+    let mut external_index_dependency = false;
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -180,6 +199,12 @@ fn main() -> ExitCode {
             let result = match relative {
                 Some(name) => match std::env::current_dir().and_then(|p| p.canonicalize()) {
                     Ok(root) => atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
+                        // Do not publish root-only freshness for a linked input.
+                        if index_path.is_some() {
+                            external_index_dependency = true;
+                            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+                                "index v1 requires a closed source unit; linked dependency facts unsupported"));
+                        }
                         // Restrict file imports to canonical paths inside this project root.
                         let resolved = root.join(path).canonicalize()?;
                         if !resolved.starts_with(&root) {
@@ -221,6 +246,10 @@ fn main() -> ExitCode {
         }
     };
     if let Some(out) = &index_path {
+        if external_index_dependency {
+            eprintln!("E_INDEX_DEPENDENCY_UNVERIFIED: linked unit requires dependency manifest; no facts published");
+            return ExitCode::from(2);
+        }
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
             return ExitCode::from(2);

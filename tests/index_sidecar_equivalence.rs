@@ -145,3 +145,51 @@ fn rejected_compilation_publishes_only_diagnostic_header_even_after_checked_help
         }
     }
 }
+
+
+#[test]
+fn unsupported_index_modes_never_publish_a_sidecar(){
+    let temp=Temp::new();let root=&temp.0;
+    std::fs::write(root.join("case.atto"),"fnc main() -> int { return 42; }").unwrap();
+    for args in [&["--verify=strict","--check","case.atto","--index","facts.jsonl"][..],
+                 &["--package","case.atto","--index","facts.jsonl"][..]] {
+        assert!(!run(root,args).status.success());
+        assert!(!root.join("facts.jsonl").exists());
+    }
+}
+
+#[test]
+fn canonical_unit_identity_admission(){
+    let temp=Temp::new();let root=&temp.0;
+    std::fs::write(root.join("main.atto"),"fnc main(): int { return 42; }").unwrap();
+    for bad in ["", "/main.atto", "./main.atto", "a/../main.atto", "a//main.atto", "a\\main.atto", "a:b.atto", "a\u{85}.atto"] {
+        let out=run(root,&["--check","main.atto","--index","facts.jsonl","--index-unit",bad]);
+        assert_eq!(out.status.code(),Some(2),"{bad:?}");
+        assert!(!root.join("facts.jsonl").exists());
+    }
+    let absolute=root.join("main.atto");
+    assert_eq!(run(root,&["--check",absolute.to_str().unwrap(),"--index","facts.jsonl"]).status.code(),Some(2));
+    assert!(!root.join("facts.jsonl").exists());
+    let out=run(root,&["--check","main.atto","--index","facts.jsonl","--index-unit","src/日本.atto"]);
+    assert!(out.status.success(),"{:?}",out.stderr);
+    assert!(std::fs::read_to_string(root.join("facts.jsonl")).unwrap().contains("src/日本.atto"));
+}
+
+#[test]
+fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    std::fs::write(root.join("math.atto"), "pub fnc square(int x): int { return x * x; }").unwrap();
+    std::fs::write(root.join("main.atto"), "import square from \"./math.atto\"; pub fnc main(): int { return square(7); }").unwrap();
+    let ordinary = run(root, &["main.atto", "-o", "linked.wasm"]);
+    assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
+    assert!(std::fs::read(root.join("linked.wasm")).unwrap().starts_with(b"\0asm"));
+    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl"],
+                 vec!["main.atto", "--index", "facts.jsonl", "-o", "indexed.wasm"]] {
+        let result = run(root, &args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("E_INDEX_DEPENDENCY_UNVERIFIED"));
+        assert!(!root.join("facts.jsonl").exists());
+        assert!(!root.join("indexed.wasm").exists());
+    }
+}
