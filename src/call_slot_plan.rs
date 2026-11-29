@@ -7,7 +7,8 @@ pub enum Item<'a> {
     Positional,
     Named(&'a str),
     Record(&'a [&'a str]),
-    /// Every fixed Tuple spreads by index; preserve each complete element.
+    /// Explicit spread of a proven fixed Tuple only; preserve each complete element.
+    /// An ordinary Tuple-valued call argument is Positional or Named, never this variant.
     Tuple(usize),
     Unsupported,
 }
@@ -275,4 +276,28 @@ mod tests {
                         &["a", "b"], &[true, false]).unwrap(),
                    vec![Slot { operand: 0, projection: None, parameter: 1 }]);
     }
+    #[test]
+    fn inline_tuple_payload_is_one_whole_call_item_not_spread() {
+        let names = &["v", "g"];
+        let defaults = &[false; 2];
+        // The payload type is checked separately. This tests the planner's
+        // representation contract for a whole tuple value in either slot.
+        for inputs in [
+            vec![Item::Positional, Item::Positional],
+            vec![Item::Named("v"), Item::Named("g")],
+            vec![Item::Positional, Item::Named("g")],
+        ] {
+            assert_eq!(plan(&inputs, names, defaults).unwrap(), vec![
+                Slot { operand: 0, projection: None, parameter: 0 },
+                Slot { operand: 1, projection: None, parameter: 1 },
+            ]);
+        }
+        assert_eq!(plan(&[Item::Named("g"), Item::Named("v")], names, defaults).unwrap(), vec![
+            Slot { operand: 0, projection: None, parameter: 1 },
+            Slot { operand: 1, projection: None, parameter: 0 },
+        ]);
+        assert_eq!(plan(&[Item::Positional, Item::Tuple(3)], names, defaults).unwrap_err().1, Error::Arity);
+        assert_eq!(plan(&[Item::Positional, Item::Named("v"), Item::Named("g")], names, defaults).unwrap_err().1, Error::Duplicate);
+    }
+
 }
