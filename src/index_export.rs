@@ -378,11 +378,23 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
-    let fkey = |r: &FnRecord| format!("{}/{}", r.qname, r.arity);
+    // A name/arity pair is not an overload identity. Preserve legacy keys
+    // for unique signatures; disambiguate collisions using the checker's
+    // resolved function index (valid within this exact build).
+    let mut counts = std::collections::BTreeMap::<(&str,u32),usize>::new();
+    for r in records { *counts.entry((r.qname.as_str(),r.arity)).or_default() += 1; }
+    let fkey = |r: &FnRecord| {
+        let base=format!("{}/{}",r.qname,r.arity);
+        if counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1 {
+            format!("{base}~{}",r.index)
+        } else { base }
+    };
     let by_index: std::collections::BTreeMap<u32, String> =
         records.iter().map(|r| (r.index, fkey(r))).collect();
-    let by_name: std::collections::BTreeMap<&str, String> =
-        records.iter().map(|r| (r.qname.as_str(), fkey(r))).collect();
+    let mut by_name = std::collections::BTreeMap::<&str,Option<String>>::new();
+    for r in records {
+        by_name.entry(r.qname.as_str()).and_modify(|k| *k=None).or_insert_with(||Some(fkey(r)));
+    }
     let callee_key = |c: &Callee| -> (String, &'static str) {
         match c {
             Callee::Func(i) => match by_index.get(i) {
@@ -390,14 +402,14 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 None => (format!("#fn{i}"), "UNKNOWN"),
             },
             Callee::Named(n) => match by_name.get(n.as_str()) {
-                Some(k) => (k.clone(), "EXACT"),
-                None => (n.clone(), "UNKNOWN"),
+                Some(Some(k)) => (k.clone(), "EXACT"),
+                _ => (n.clone(), "UNKNOWN"),
             },
             Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
             Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
             Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
-                Some(k) => (k.clone(), "EXACT"),
-                None => (format!("actor:{a}.receive"), "UNKNOWN"),
+                Some(Some(k)) => (k.clone(), "EXACT"),
+                _ => (format!("actor:{a}.receive"), "UNKNOWN"),
             },
             Callee::Send(None) => ("actor:?".into(), "MAY"),
         }
@@ -517,6 +529,28 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
 #[cfg(test)]
 mod site_identity_tests {
     use super::*;
+    #[test]
+    fn same_arity_overloads_keep_distinct_exact_keys() {
+        let pos=Pos { line:1, col:1 };
+        let record=|index|FnRecord {
+            index,qname:"foo".into(),arity:1,owner:"top".into(),pos,ret:"int".into(),
+            suspends:false,rejected:None,ix:FnIx::new()
+        };
+        let mut a=record(0);
+        a.ix.site(pos);
+        a.ix.call(Callee::Func(1),pos,vec![],vec![]);
+        a.ix.call(Callee::Named("foo".into()),pos,vec![],vec![]);
+        let mut b=record(1);
+        b.ix.site(pos);
+        let out=facts_lines(&[a,b],&FactsContext{
+            unit:"foo.atto",source:"",source_sha256:"test",compiler:"test",
+            compiler_version:"test",compiler_git_sha:None,rejected:None
+        });
+        assert!(out.contains(r#""id":"foo/1~0/site/0""#));
+        assert!(out.contains(r#""id":"foo/1~1/site/0""#));
+        assert!(out.contains(r#""callee":"foo/1~1","call_kind":"call","certainty":"EXACT""#));
+        assert!(out.contains(r#""callee":"foo","call_kind":"call","certainty":"UNKNOWN""#));
+    }
     #[test]
     fn site_ids_are_distinct_and_do_not_use_source_positions() {
         assert_eq!(site_key("process/1", 0), "process/1/site/0");
