@@ -842,9 +842,15 @@ mod abi {
         if !valid_index_unit(unit) {
             return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
         }
-        // Use the existing checked compiler and recorder; no external loader.
+        // Root-only source identity: builtin library expansion may append
+        // declarations whose spans do not belong to this source unit.
+        if super::library::expand(source)? != source {
+            return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "library-expanded units require dependency manifests"));
+        }
+        // Same checked compiler path as the ordinary browser export, with
+        // the already-validated unchanged expansion and no external loader.
         index_export::begin();
-        let result = super::compile(source);
+        let result = super::compile_inner(source, None);
         let records = index_export::finish();
         result?;
         if records.is_empty() {
