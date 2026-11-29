@@ -368,6 +368,13 @@ fn condition_text(source: &str, pos: Pos) -> String {
     t.chars().take(200).collect()
 }
 
+/// Compiler-issued region identity, scoped to a checked body and its site
+/// enumeration. Qualification additionally requires the exact build/map and
+/// static manifest. An edit can renumber sites; never migrate hits by ordinal.
+pub fn site_key(function_key: &str, ordinal: usize) -> String {
+    format!("{function_key}/site/{ordinal}")
+}
+
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
@@ -497,12 +504,23 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 p.line, p.col, opt_guard(&fid, *g)));
             out.push('\n');
         }
-        for (p, g) in &r.ix.sites {
+        for (ordinal, (p, g)) in r.ix.sites.iter().enumerate() {
             out.push_str(&format!(
-                r#"{{"kind":"site","fn":{},"line":{},"col":{},"guard":{}}}"#,
-                esc(&fid), p.line, p.col, opt_guard(&fid, *g)));
+                r#"{{"kind":"site","id":{},"fn":{},"line":{},"col":{},"guard":{}}}"#,
+                esc(&site_key(&fid, ordinal)), esc(&fid), p.line, p.col, opt_guard(&fid, *g)));
             out.push('\n');
         }
     }
     out
+}
+
+#[cfg(test)]
+mod site_identity_tests {
+    use super::*;
+    #[test]
+    fn site_ids_are_distinct_and_do_not_use_source_positions() {
+        assert_eq!(site_key("process/1", 0), "process/1/site/0");
+        assert_ne!(site_key("process/1", 0), site_key("process/1", 1));
+        assert_ne!(site_key("process/1", 0), site_key("other/1", 0));
+    }
 }
