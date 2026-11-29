@@ -34,6 +34,7 @@ pub mod collection_layout_type;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+mod index_scalar_cfg;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -143,12 +144,26 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
+/// Ordinary closed guest compile plus a bounded projection of its final checked IR.
+/// Specialized emission paths that do not reach the capture hook fail closed.
+pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let receipt = index_scalar_cfg::emit(&program, source, unit)?;
+    Ok((bytes, receipt))
+}
+
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
 /// admission/lowering pipeline and select instrumentation at the final typed
 /// emission boundary. Specialized emission paths fail closed.
 pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
-    compile_inner_mode(&source, None, false, true)
+    compile_inner_mode(&source, None, false, true, None)
 }
 
 fn coverage_unsupported() -> Diagnostic {
@@ -301,10 +316,10 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
 
 fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode(source, logical_path, javascript, false)
+    compile_inner_mode(source, logical_path, javascript, false, None)
 }
 
-fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool)
+fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -350,7 +365,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -389,10 +404,10 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode(tokens, logical_path, javascript, false)
+    compile_prelexed_mode(tokens, logical_path, javascript, false, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool)
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -749,6 +764,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             "generated module exceeds 1 MiB",
         ));
     }
+    if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
 
