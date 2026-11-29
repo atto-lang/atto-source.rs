@@ -203,6 +203,23 @@ try {
     }
     console.log('PASS dynamic checked callable guest',id);
   }
+  // Eight-parameter witness shared with native LLVM #1203. The last
+  // two positions carry full-width values, not narrowed process statuses.
+  {
+    const source = join(work,'callable-eight-parameter.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int,int,int,int,int,int,int)->int = |a,b,c,d,e,k,g,h| -> g-h; return f(1,2,3,4,5,6,9223372036854775807,9223372036854775796); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes));
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),11n);
+    assert.equal(guest.exports.panic_code.value,0);
+  }
   // Recover the unique nullary coverage from #890 on the current parser.
   for (const [id, head] of [
     ['prefix','-> 42'],
