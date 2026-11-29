@@ -356,3 +356,36 @@ fn receiverless_mtd_rejects_name_first_and_mixed_markers() {
         assert!(compile(source).is_err(), "{source}");
     }
 }
+
+
+#[test]
+fn wrapped_infer_and_explicit_end_bodies_execute_real_guests() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for intro in ["", "mtd ", "fnc "] {
+        for ty in ["int", "infer"] {
+            for sep in ["", "<-", "•"] {
+                for body in ["{ return 42; }", "begin return 42; end", "return 42; end"] {
+                    let source = format!("pub {intro}<{ty}> {sep} main() {body}");
+                    let tokens = lex(&source).unwrap();
+                    parse_target_declarations(&tokens).unwrap_or_else(|e| panic!("{source}: {e}"));
+                    let program = Parser::new(tokens).parse_program().unwrap_or_else(|e| panic!("{source}: {e}"));
+                    assert_eq!(program.funcs[0].ret, Type::Int, "{source}");
+                    let bytes = compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+                    let script = "const fs=require('node:fs');const m=new WebAssembly.Module(fs.readFileSync(0));const i=new WebAssembly.Instance(m,{});if(i.exports.main()!==42n)process.exit(1)";
+                    let mut child = Command::new("node").args(["-e",script]).stdin(Stdio::piped()).spawn().expect("Node required");
+                    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+                    assert!(child.wait().unwrap().success(), "{source}");
+                }
+            }
+        }
+    }
+    for source in [
+        "pub <infer> main(): int { return 42; }",
+        "pub <infer> <- • main() { return 42; }",
+        "pub <int> main() 42; end",
+        "pub <int> main() return 42;",
+    ] {
+        assert!(compile(source).is_err(), "unexpected artifact: {source}");
+    }
+}
