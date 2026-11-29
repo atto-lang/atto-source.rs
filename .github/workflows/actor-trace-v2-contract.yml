@@ -6,6 +6,9 @@ on:
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.py'
+      - 'tests/check_actor_trace_v2.py'
+      - 'tests/actor_trace_lifecycle_model.py'
+      - 'tests/actor_trace_concurrent_model.py'
       - '.github/workflows/actor-trace-v2-contract.yml'
   push:
     branches: [main]
@@ -14,6 +17,9 @@ on:
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.py'
+      - 'tests/check_actor_trace_v2.py'
+      - 'tests/actor_trace_lifecycle_model.py'
+      - 'tests/actor_trace_concurrent_model.py'
       - '.github/workflows/actor-trace-v2-contract.yml'
   workflow_dispatch:
 permissions:
@@ -38,4 +44,8 @@ jobs:
           python3 -m unittest discover -s tests -p test_actor_trace_v2_contract.py -v
           python3 tests/actor_trace_evidence_model.py
           python3 -O tests/actor_trace_evidence_model.py
+          python3 tests/actor_trace_lifecycle_model.py
+          python3 -O tests/actor_trace_lifecycle_model.py
+          python3 tests/actor_trace_concurrent_model.py
+          python3 -O tests/actor_trace_concurrent_model.py
           echo "ACTOR_TRACE_CONTRACT_REFERENCE_PASS"
