@@ -392,7 +392,7 @@ impl Cursor<'_> {
             self.type_name()?
         };
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first)?;
+        self.body(arrow_type, colon_type, return_first || angle_type)?;
         let end = self.i;
         Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, public, pos }, start, end, method_start))
     }
@@ -477,7 +477,7 @@ impl Cursor<'_> {
             return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
         }
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first)?;
+        self.body(arrow_type, colon_type, return_first || angle_type)?;
         Ok((name, start, self.i))
     }
 }

@@ -1947,10 +1947,14 @@ impl Parser {
         let angle_type = self.eat(&Tok::Lt);
         let return_first = !angle_type && self.is_return_first_header();
         let prefixed_type = if angle_type {
-            let ty = self.parse_type()?;
+            let annotation = if self.eat_word("infer") {
+                (Type::Void, true)
+            } else {
+                (self.parse_type()?, false)
+            };
             self.expect(Tok::Gt, "'>' after prefix return type")?;
             if !self.eat(&Tok::SignatureBullet) { self.eat(&Tok::LeftArrow); }
-            Some((ty, false))
+            Some(annotation)
         } else if return_first {
             let annotation = if self.eat_word("infer") {
                 (Type::Void, true)
@@ -1988,7 +1992,7 @@ impl Parser {
             self.parse_return_spec(&params)?
         };
         Ok(CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, params, ret, infer, arrow_type, colon_type, return_first: return_first || angle_type,
         })
     }
 
