@@ -2887,6 +2887,10 @@ impl Parser {
 
     fn parse_block(&mut self) -> R<Vec<Stmt>> {
         self.expect(Tok::LBrace, "'{'")?;
+        self.parse_block_contents()
+    }
+
+    fn parse_block_contents(&mut self) -> R<Vec<Stmt>> {
         self.enter()?;
         let previous = self.erlang_body;
         self.erlang_body = false;
@@ -5839,9 +5843,18 @@ impl Parser {
     }
 
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
-        self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
+        // All shorthand paths enter through parse_lambda's nesting budget.
+        if self.eat(&Tok::LBrace) {
+            self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
+            let body = LambdaBody::Block(self.parse_block_contents()?);
+            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
+        }
+        let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
-        if !self.eat(&Tok::Pipe) {
+        if !prefix_arrow {
+            self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
+        }
+        if !prefix_arrow && !self.eat(&Tok::Pipe) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
@@ -5856,10 +5869,14 @@ impl Parser {
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
-        let mut return_type = if self.eat(&Tok::Colon) {
+        if !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+            let body = LambdaBody::Block(self.parse_block()?);
+            return Ok(ExprKind::Lambda { params, return_type: None, body });
+        }
+        let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
-        if self.eat(&Tok::FatArrow) {
+        if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                     "use ':' rather than combining a return annotation with '=>'"));
@@ -5867,8 +5884,13 @@ impl Parser {
             return_type = Some(self.parse_lambda_type()?);
             self.expect(Tok::Arrow, "'->' after legacy '=>' return type")?;
         } else {
-            self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
-            if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
+            if !prefix_arrow {
+                self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
+            }
+            if return_type.is_none() && self.eat(&Tok::Lt) {
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
                 let checkpoint = (self.i, self.depth, self.height);
@@ -6140,7 +6162,8 @@ impl Parser {
                     ExprKind::Var(s)
                 }
             },
-            Tok::Pipe => self.parse_lambda()?,
+            Tok::Pipe | Tok::Arrow => self.parse_lambda()?,
+            Tok::LBrace if *self.peek_at(1) == Tok::Arrow => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
             Tok::LBrace => return Err(unsupported(pos, "record literals")),
             _ => return Err(self.expected("an expression")),
