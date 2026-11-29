@@ -55,7 +55,7 @@ fn capture_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
         ExprKind::Bool(_) => Some(Type::Bool),
         ExprKind::Float(_) => Some(Type::Float),
         ExprKind::Var(name) => initialized.get(name).copied(),
-        ExprKind::Ascribe(inner, ty, false) =>
+        ExprKind::Ascribe(inner, ty, _) =>
             capture_source_type(inner, initialized, budget, depth + 1)
                 .filter(|actual| actual == ty),
         ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) =>
@@ -247,8 +247,7 @@ pub fn lower(input: &Program) -> R<Program> {
                 if fresh && matches!(kind, BindKind::Val | BindKind::Const) {
                     let mut budget = 256;
                     let scalar_ty = capture_source_type(init, &scalar_immutables, &mut budget, 0)
-                        .or_else(|| literal_type(init))
-                        .filter(|actual| ty.is_none_or(|declared| declared == *actual));
+                        .filter(|actual| ty.as_ref().map_or(true, |declared| declared == actual));
                     if let Some(ty @ (Type::Int | Type::Bool | Type::Float)) = scalar_ty {
                         scalar_immutables.insert(name.clone(), ty);
                     }
