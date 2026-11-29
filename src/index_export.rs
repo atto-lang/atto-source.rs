@@ -144,10 +144,17 @@ impl FnIx {
         }
     }
 
-    pub fn call(&mut self, callee: Callee, pos: Pos, args: Vec<Vec<u32>>, direct: Vec<bool>) {
+    pub fn call(&mut self, callee: Callee, pos: Pos, mut args: Vec<Vec<u32>>, direct: Vec<bool>) {
         if args.len() != direct.len() {
             self.gap("call argument metadata length mismatch");
             return; // never publish a zip-truncated argument inventory
+        }
+        // Argument reads describe lexical dependencies, not evaluation counts.
+        // Preserve first occurrence order, matching Java and LLVM. Emit the
+        // same normalized inventory in both call and PASSED_* facts.
+        for reads in &mut args {
+            let mut seen = BTreeSet::new();
+            reads.retain(|slot| seen.insert(*slot));
         }
         if args.iter().zip(&direct).any(|(reads, d)| *d && reads.len() != 1) {
             self.gap("direct argument without one resolved lexical read");
@@ -564,6 +571,16 @@ mod site_identity_tests {
         assert!(out.contains(r#""callee":"foo/1~1","call_kind":"call","certainty":"EXACT""#));
         assert!(out.contains(r#""callee":"foo","call_kind":"call","certainty":"UNKNOWN""#));
     }
+    #[test]
+    fn repeated_argument_reads_preserve_first_occurrence_without_extra_flows() {
+        let pos=Pos { line:1, col:1 };
+        let mut ix=FnIx::new();
+        ix.call(Callee::Func(1),pos,vec![vec![9,2,9,4,2],vec![9]],vec![false,true]);
+        assert_eq!(ix.calls[0].args,vec![vec![9,2,4],vec![9]]);
+        assert_eq!(ix.flows.len(),4);
+        assert!(ix.gaps.is_empty());
+    }
+
     #[test]
     fn inconsistent_call_argument_metadata_is_partial_and_never_truncated() {
         let pos=Pos { line:1, col:1 };
