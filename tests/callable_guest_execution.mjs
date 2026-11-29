@@ -59,6 +59,33 @@ try {
     assert.equal(guest.exports.panic_code.value, 0, name + ': unexpected panic');
     console.log('PASS guest execution', name, String(actual));
   }
+  // Five result annotations, with one inferred scalar parameter, must
+  // lower to identical Wasm and execute with no host imports.
+  for (const [arity, heads, args] of [
+    [0, ['|| : int -> 42','|| => int -> 42','-> <int> 42','-> (int) 42',
+         '-> int { return 42; }','-> (int) { return 42; }'], ''],
+    [1, ['|x| : int -> x+1','|x| => int -> x+1','|x| -> <int> x+1',
+         '|x| -> (int) x+1','|x| -> int { return x+1; }'], '41'],
+  ]) {
+    let baseline;
+    for (const [index, head] of heads.entries()) {
+      const source = join(work, 'result-annotation-'+arity+'-'+index+'.atto');
+      const out = source+'.wasm';
+      await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f('+args+'); }');
+      const built = run(source,out);
+      assert.equal(built.status,0,head+': '+built.stderr);
+      const bytes = await readFile(out);
+      assert.ok(WebAssembly.validate(bytes),head);
+      if (baseline) assert.deepEqual(bytes,baseline,head+': byte drift');
+      else baseline=bytes;
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module), [], head);
+      const guest = new WebAssembly.Instance(module,{});
+      assert.equal(guest.exports.main(),42n,head);
+      assert.equal(guest.exports.panic_code.value,0,head);
+      console.log('PASS result annotation guest',arity,head);
+    }
+  }
   // Separately compile and execute each current-main intrinsic spelling.
   for (const [index,sig,lambda,args,tuple] of [
     [0,'fnc(int,int)->int','|a,b| : int -> a+b','20,22','(20,22)'],
