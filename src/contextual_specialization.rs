@@ -315,6 +315,30 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     Ok(out)
 }
 
+// Close the profile at checked IR, not merely at the token rewrite. No
+// other source-lowering profile may intercept these contextual programs.
+pub(crate) fn checked_program(tokens: Vec<Token>) -> Result<crate::check::TProgram, Diagnostic> {
+    let pos = tokens[0].pos;
+    let tokens = lower(tokens)?;
+    // No recursive main entry or exported synthetic helper references.
+    if tokens.iter().filter(|t| word(t)==Some("main")).count()!=1 {
+        return Err(Diagnostic::new(pos,"E_CONTEXT_PROFILE","recursive main is outside contextual scalar profile"));
+    }
+    let ast = crate::parser::Parser::new(tokens).parse_program()?;
+    let typed = crate::check::check(&ast)?;
+    use crate::ast::Type;
+    let scalar = |t: &Type| matches!(t, Type::Int | Type::Bool);
+    if typed.heap || typed.strings || typed.guest_eh || !typed.data.is_empty()
+        || !typed.imports.is_empty() || !typed.actors.is_empty()
+        || !typed.generators.is_empty() || !typed.globals.is_empty()
+        || !typed.tasks.is_empty() || typed.task_main || typed.raise_tag || typed.catch_depth
+        || typed.funcs.iter().any(|f| !scalar(&f.ret) || f.params.iter().chain(f.locals.iter()).any(|t| !scalar(t)))
+    {
+        return Err(Diagnostic::new(pos,"E_CONTEXT_PROFILE","contextual scalar IR must be resource-free, synchronous and scalar"));
+    }
+    Ok(typed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +465,16 @@ mod tests {
             program("return Scale::(2).apply(3);").replace("factor * value", "super.factor"),
         ] {
             assert!(lower(crate::lexer::lex(&source).unwrap()).is_err(), "{source}");
+        }
+    }
+    #[test] fn reject_resourceful_and_recursive_contextual_ir() {
+        for source in [
+            program("return main();"),
+            program("return Scale::(2).apply(3);").replace("factor * value", "main()"),
+            program("return Scale::(2).apply(3);").replace("return factor * value;", "print(factor); return factor * value;"),
+            program("let s = \"hello\"; return Scale::(2).apply(3);"),
+        ] {
+            assert!(crate::compile(&source).is_err(), "{source}");
         }
     }
     #[test] fn separate_bindings_compile() {
