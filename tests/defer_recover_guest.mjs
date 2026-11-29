@@ -13,6 +13,35 @@ const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc'
 
 const cases = [
   {
+    name: 'outer caller catch outranks pipeline-stage recovery',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      try { return 5 |> stage; }
+      catch (Error e) { stdio.println(e.message); return 42; }
+      finally { stdio.println("caller finally"); }
+    }`,
+    stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
+  },
+  {
+    name: 'uncaught pipeline throw delegates with original error after cleanup',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println(err.message); cursor.next(); };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("caller cleanup"); };
+      return 5 |> stage;
+    }`,
+    stdout: 'stage cleanup\ncaller cleanup\npipeline error\npipeline error\n', value: 42n,
+  },
+
+  {
     name: 'function pipeline defer belongs to the invoked stage, never its caller',
     src: `fnc stage(int x): int {
       defer { stdio.println("stage cleanup"); };
