@@ -28,7 +28,7 @@ fn all_three_function_call_graphs_match_noalloc_admission_and_execute() {
                 }
                 source.push_str(&format!("fnc f{node}(int x): int {{ return {}; }}\n", terms.join(" | ")));
             }
-            source.push_str("pub fnc main(): int { return f0(8) | (f1(8) << 4) | (f2(8) << 8); }");
+            source.push_str("pub fnc main(): int { return f0(8) | (f1(8) <<< 4) | (f2(8) <<< 8); }");
             let expected = eligible == 7 && (0..3).all(|n| acyclic_from(edges,n,0));
             let result = atto_compiler::compile(&source);
             if !expected {
