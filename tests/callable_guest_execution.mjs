@@ -157,6 +157,46 @@ try {
     assert.match(built.stderr,/E_[A-Z_]+/,id+': missing compiler diagnostic');
     await assert.rejects(stat(out),{code:'ENOENT'},id+': rejected source emitted an artifact');
   }
+  // Captureless inferred const callables share the same static lowering as
+  // val. No callable object, table dispatch, or runtime capture is needed.
+  for (const [id, head, args] of [
+    ['nullary','-> 42',''],
+    ['block','-> (int) { return 42; }',''],
+    ['unary','|x| -> <int> x + 1','41'],
+    ['ordered','|x,y| -> (int) x*10+y','4,2'],
+  ]) {
+    let baseline;
+    for (const binding of ['val','const']) {
+      const source = join(work,'inferred-closed-'+id+'-'+binding+'.atto');
+      const out = source+'.wasm';
+      await writeFile(source,'pub fnc main():int { '+binding+' f = '+head+'; return f('+args+'); }');
+      const built = run(source,out);
+      assert.ifError(built.error);
+      assert.equal(built.status,0,id+': '+built.stderr);
+      const bytes = await readFile(out);
+      if (baseline) assert.deepEqual(bytes,baseline,id+': const/val artifact drift');
+      else baseline = bytes;
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+      const guest = new WebAssembly.Instance(module,{});
+      assert.equal(guest.exports.main(),42n,id);
+      assert.equal(guest.exports.panic_code.value,0,id);
+    }
+  }
+  for (const [id, body, diagnostic] of [
+    ['const-capture','val offset = 2; const f = |x| -> x+offset; return f(40);','E_CAPTURE'],
+    ['mutable-binding','let f = -> 42; return f();','E_UNSUPPORTED'],
+    ['escaping-const','const f = -> 42; val g = f; return 0;','E_UNSUPPORTED'],
+  ]) {
+    const source = join(work,'inferred-closed-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+body+' }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.ok(built.stderr.includes(diagnostic),id+': '+built.stderr);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
   // Separately compile and execute each current-main intrinsic spelling.
   for (const [index,sig,lambda,args,tuple] of [
     [0,'fnc(int,int)->int','|a,b| : int -> a+b','20,22','(20,22)'],
