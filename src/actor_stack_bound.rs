@@ -198,6 +198,35 @@ mod tests {
         }
         assert!(verify(&program(bodies, 0)).is_err());
     }
+    // Visit the shared leaf first so the longer path reaches an already
+    // completed node at the depth boundary. The DFS stack limit alone
+    // would miss the additional frame; memoized longest depth must count it.
+    fn shared_tail_program(frames: usize) -> TProgram {
+        let mut bodies = vec![vec![]; frames];
+        bodies[0] = vec![call(1), call(2)];
+        for i in 2..frames - 1 {
+            bodies[i].push(call((i + 1) as u32));
+        }
+        bodies[frames - 1].push(call(1));
+        program(bodies, 0)
+    }
+
+    #[test] fn accepts_shared_tail_at_exact_frame_limit() {
+        assert!(verify(&shared_tail_program(MAX_ACTOR_STATIC_CALL_DEPTH)).is_ok());
+    }
+
+    #[test] fn rejects_shared_tail_one_frame_over_limit() {
+        assert!(verify(&shared_tail_program(MAX_ACTOR_STATIC_CALL_DEPTH + 1)).is_err());
+    }
+
+    #[test] fn accepts_exact_depth_linear_chain() {
+        let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
+        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
+            bodies[i].push(call((i + 1) as u32));
+        }
+        assert!(verify(&program(bodies, 0)).is_ok());
+    }
+
     #[test] fn ignores_unreachable_recursive_helpers() {
         let p = program(vec![vec![], vec![call(1)]], 0);
         assert!(verify(&p).is_ok());
