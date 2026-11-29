@@ -194,6 +194,7 @@ const UNSUPPORTED_TYPES: &[&str] = &[
 fn collection_type_name(name: &str) -> Option<&'static str> {
     match name {
         "Record" | "record" => Some("Record"),
+        "DynRecord" => Some("DynRecord"),
         "Map" | "map" => Some("Map"),
         "List" | "list" => Some("List"),
         "Array" | "array" => Some("Array"),
@@ -463,7 +464,7 @@ impl Parser {
                     self.expect_type_close("'>' to close collection type arguments")?;
                 }
                 let correct_arity = match builtin {
-                    "Record" => !generic,
+                    "Record" | "DynRecord" => !generic,
                     "Array" | "List" => !generic || args.len() == 1,
                     "Map" => !generic || args.len() == 2,
                     "Tuple" => !generic || !args.is_empty(),
@@ -2087,10 +2088,14 @@ impl Parser {
         // Referent mutation is independent of binding rebinding.
         // `val mut` and `let mut` are both legal; neither bypasses ownership.
         let referent_mutable = self.eat_word("mut");
-        if kind == BindKind::Const && referent_mutable {
-            return Err(Diagnostic::new(pos, "E_CONST_MUT_TARGET",
-                "const mut is not supported for the scalar/Record guest profile"));
+        if referent_mutable && self.is_word("mut") {
+            return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate mut qualifier"));
         }
+        // Owner-confirmed const mut spelling is an alias for val, not
+        // permission to rebind or mutate a readonly val referent.
+        let (kind, referent_mutable) = if kind == BindKind::Const && referent_mutable {
+            (BindKind::Val, false)
+        } else { (kind, referent_mutable) };
         let (name, ty) = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
             let (name, _) = self.ident("a variable name")?;
             self.advance();
@@ -3294,8 +3299,8 @@ impl Parser {
         }
     }
 
-    /// Parenthesized quoted-key Record literal. This is the same
-    /// closed structural Record AST as {foo: 1}, never a tuple or a call.
+    /// Parenthesized quoted-key DynRecord literal, distinct from brace Record,
+    /// never a tuple or a call.
     /// The source-order field inventory and static shape checks are shared.
     fn parse_named_record_parens(&mut self, pos: Pos) -> R<Expr> {
         let mut fields: Vec<(String, Expr)> = Vec::new();
@@ -3347,7 +3352,7 @@ impl Parser {
             self.expect(Tok::RParen, "')' after parenthesized Record")?;
             break;
         }
-        Ok(Expr { kind: ExprKind::Record(fields), pos })
+        Ok(Expr { kind: ExprKind::DynRecord(fields), pos })
     }
 
     // Called only when the first item is an inline Pair. A later explicit
