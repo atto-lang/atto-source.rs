@@ -344,6 +344,12 @@ try {
   }
   for (const [id, body, diagnostic] of [
     ['const-capture','val offset = 2; const f = |x| -> x+offset; return f(40);','E_CAPTURE'],
+    // Immutable capture lowering is not yet admitted by this closed
+    // compiler profile. Preserve the explicit capture rejection until
+    // the scalar-lifting implementation is qualified (LLVM #1207).
+    ['immutable-capture','const offset = 10; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
+    ['capture-repeat','const offset = 10; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
+    ['capture-two','const a = 20; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
     ['mutable-binding','let f = -> 42; return f();','E_UNSUPPORTED'],
     ['escaping-const','const f = -> 42; val g = f; return 0;','E_UNSUPPORTED'],
   ]) {
