@@ -583,6 +583,7 @@ struct FnCx<'a> {
     recover_error: Option<String>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
+    loan_census: Option<crate::loan_binding_census::Record>,
     /// Opt-in AttoIndex fact export (`index_export`); `None` normally.
     ix: Option<crate::index_export::FnIx>,
     /// Checking the body of a top-level `susp` callable: await is legal.
@@ -2515,6 +2516,9 @@ fn body_check(
         }
         cx.ix = Some(ix);
     }
+    if crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
+        cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
+    }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
     let unwind = cx.unwind;
@@ -2558,6 +2562,11 @@ fn body_check(
         }, checked.as_ref().err());
     }
     let tbody = checked?;
+    if let Some(mut r)=cx.loan_census.take(){
+        let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
+        if expected!=r.bindings.iter().map(|b|b.issue).collect::<Vec<_>>(){r.valid=false;}
+        crate::loan_binding_census::record(r);
+    }
     Ok((tbody, cx.locals))
 }
 
@@ -2790,6 +2799,7 @@ impl<'a> FnCx<'a> {
             recover_cursor: None,
             recover_error: None,
             trace: None,
+            loan_census: None,
             ix: None,
             suspending: false,
             consuming_future: false,
@@ -3060,6 +3070,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
+        if let Some(r)=self.loan_census.as_mut(){if self.scopes.len()!=2||self.cleanup_depth!=0{r.valid=false;}}
         let mut checked = Vec::with_capacity(body.len());
         // A syntactic future-use witness is stable within this immutable body.
         // Slots (not names) distinguish shadowed or newly introduced loans.
@@ -3077,6 +3088,7 @@ impl<'a> FnCx<'a> {
                         fuel, &mut next_use))
                 .map(|local| local.slot)
                 .collect();
+            if let Some(r)=self.loan_census.as_mut(){r.after(i,&ended);}
             if let Some(tr) = self.trace.as_mut() { tr.loans_expired(&ended, Pos::default()); }
             for alias in ended {
                 next_use.remove(&alias);
@@ -4460,6 +4472,7 @@ impl<'a> FnCx<'a> {
             // independent, while the field's original storage remains protected.
             let slot = self.declare(name, value.ty, false, pos)?;
             self.loans.insert(slot, ScopedLoan { owner, field: Some(field), mutable: false });
+            if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,Some(field),crate::loan_binding_census::Kind::FieldSnapshot);}
             return Ok(TStmt::Set(slot, value));
         }
         // Tuple roots are value-aggregate anchors. Their non-Copy storage
@@ -4483,6 +4496,7 @@ impl<'a> FnCx<'a> {
             }
             let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
             if let Some(tr) = self.trace.as_mut() { tr.bind(slot, true, false, pos); }
+            if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,None,crate::loan_binding_census::Kind::ScalarSnapshot);}
             return Ok(TStmt::Set(slot, value));
         }
         let slot = self.declare(name, value.ty, false, pos)?;
@@ -4492,6 +4506,7 @@ impl<'a> FnCx<'a> {
             }
         }
         self.loans.insert(slot, ScopedLoan { owner, field: None, mutable });
+        if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,None,if mutable{crate::loan_binding_census::Kind::MutableClass}else{crate::loan_binding_census::Kind::SharedClass});}
         self.borrowed_slots.insert(slot);
         Ok(TStmt::Set(slot, value))
     }
