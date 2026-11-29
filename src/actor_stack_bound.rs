@@ -24,6 +24,8 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     work.push(Work::Expr(obj)); work.push(Work::Expr(value));
                 }
                 TStmt::Return(v) => if let Some(v) = v { work.push(Work::Expr(v)); },
+                TStmt::Suspend { op, .. } =>
+                    work.extend(crate::check::suspend_operands(op).into_iter().map(Work::Expr)),
                 TStmt::Try { body, catch, finally, .. } => {
                     work.extend(body.iter().map(Work::Stmt));
                     if let Some(catch) = catch { work.extend(catch.iter().map(Work::Stmt)); }
@@ -65,6 +67,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::StateFieldRead { obj: v, .. } |
                 TExpr::CollectionLoad { array: v, .. } |
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
+                TExpr::AdtExpect { source: v, .. } |
                 TExpr::Print { value: v, .. } | TExpr::PrintStrVal { value: v, .. } |
                 TExpr::Trap { value: v, .. } | TExpr::PrintObj { obj: v, .. } => {
                     work.push(Work::Expr(v));
@@ -191,11 +194,13 @@ mod tests {
     }
     fn program(bodies: Vec<Vec<TStmt>>, root: u32) -> TProgram {
         TProgram {
+            tasks: vec![], task_main: false,
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
             heap: false, globals: vec![], strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false,
-            actors: vec![TActor { name: "Worker".into(), inits: vec![],
+            actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
+                                 payload: Type::Int, inits: vec![],
                                  receive: Some(root) }],
         }
     }
@@ -213,8 +218,8 @@ mod tests {
     }
     #[test] fn accepts_exact_frame_limit() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1) {
+            body.push(call((i + 1) as u32));
         }
         assert!(verify(&program(bodies, 0)).is_ok());
     }
@@ -223,16 +228,16 @@ mod tests {
         // The cached tail depth must still be counted in the second path.
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
         bodies[0] = vec![call(1), call(MAX_ACTOR_STATIC_CALL_DEPTH as u32)];
-        for i in 1..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1).skip(1) {
+            body.push(call((i + 1) as u32));
         }
         bodies[MAX_ACTOR_STATIC_CALL_DEPTH].push(call(1));
         assert!(verify(&program(bodies, 0)).is_err());
     }
     #[test] fn rejects_deep_acyclic_chains() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH) {
+            body.push(call((i + 1) as u32));
         }
         assert!(verify(&program(bodies, 0)).is_err());
     }
@@ -248,8 +253,8 @@ mod tests {
     }
     #[test] fn initializer_charges_its_entry_frame() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1) {
+            body.push(call((i + 1) as u32));
         }
         let mut p = program(bodies, 0);
         p.actors[0].receive = None;
