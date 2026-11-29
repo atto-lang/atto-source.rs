@@ -330,7 +330,7 @@ fn build(values:&[i64],arm:&Arm)->R<TProgram>{
     Ok(TProgram {
         funcs:vec![TFunc{name:"main".into(),params:vec![],ret:Type::Int,
             locals:vec![Type::Array(0)],body}],
-        generators:vec![],main:0,imports:vec![],data:vec![],
+        generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
         heap:true,globals:vec![],actors:vec![],
         strings:false,guest_eh:false,raise_tag:false,catch_depth:false
     })

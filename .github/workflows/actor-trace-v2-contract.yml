@@ -1,0 +1,41 @@
+name: Actor trace v2 contract reference
+on:
+  pull_request:
+    paths:
+      - 'contracts/actor-trace-v2.json'
+      - 'contracts/ACTOR_TRACE_EVIDENCE.md'
+      - 'tests/test_actor_trace_v2_contract.py'
+      - 'tests/actor_trace_evidence_model.py'
+      - '.github/workflows/actor-trace-v2-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/actor-trace-v2.json'
+      - 'contracts/ACTOR_TRACE_EVIDENCE.md'
+      - 'tests/test_actor_trace_v2_contract.py'
+      - 'tests/actor_trace_evidence_model.py'
+      - '.github/workflows/actor-trace-v2-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify pinned reference and execute model
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object contracts/actor-trace-v2.json)" = "732cf613c10a49bc75280f31ecfe6559614d4702"
+          python3 -m unittest discover -s tests -p test_actor_trace_v2_contract.py -v
+          python3 tests/actor_trace_evidence_model.py
+          python3 -O tests/actor_trace_evidence_model.py
+          echo "ACTOR_TRACE_CONTRACT_REFERENCE_PASS"

@@ -1,65 +1,55 @@
 > **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
+## Bounded relative-file constant import guest candidate (not CI-verified)
+
+This branch implements a first **scalar-literal-only** executable import path:
+
+```atto
+// config.atto
+define pub const int status_valid = 200;
+
+// main.atto
+import const status_valid as ok from "./config.atto";
+pub fnc main(): int { return ok; }
+```
+
+`src/const_import_link.rs` accepts only directly declared public/private
+`int`, `bool`, and `string` literal values in bounded one-hop relative
+`.atto` files. It checks declared type against the literal, visibility,
+duplicate aliases, assignment attempts, caller-supplied path normalization,
+and other unsupported uses. Proven scalar literals enter the existing
+production type checker and Wasm emitter, with no runtime mutable global.
+
+**Remaining unsupported:** package selector `"std.http"`, mixed kinds of
+import, initializer expressions, and runtime-once `std.env.read_env` /
+legacy `os.read_env`. In particular, the build host environment must
+**never** be substituted for a guest startup environment. These forms
+fail closed rather than producing an unverified guest executable.
+The native CLI must separately canonicalize the actual file it loads.
+
+The added Rust `tests/const_import_link.rs` and Node
+`tests/constant_import_guest.mjs` tests cover a Wasm guest and negative
+no-artifact paths, including symlink escape denial. Once source-owned CI
+admits a real runner, verify with:
+
+```sh
+cargo test --locked --test const_import_link
+cargo test --locked --test constant_import_syntax
+cargo build --locked --release --bin attoc
+ATTOC=target/release/attoc node tests/constant_import_guest.mjs
+```
+
+**Evidence:** not executed on exact head, no positive guest CI claim.
+The source repository's private-source export allowlist currently has
+zero destinations approved; do not use cross-org Git-tree mirroring
+without a separately authenticated, reviewed authorization and active
+export guard.
+
 ## Named callable return annotations (strict target)
 
 Under the new strict named-callable rule, every function, routine, class/actor method (including static and out-of-line methods) and actor `receive` handler must explicitly specify a result. Write `-> int`, `-> void`, or opt into `-> infer`. The `: T` / `: infer` spelling is also legal; concrete types are preferred. Missing annotations produce `E_RETURN_ANNOTATION`, never a silently inferred `void`. Constructors and contextual lambdas are separate grammar categories.
 
 The browser compiler branch implements conservative return inference for simple literal, parameter and arithmetic returns, with `E_RETURN_INFER` on opaque or conflicting results. It does **not** provide complete typed whole-program inference. This is a source-breaking change: existing fixtures and examples that omit a return result need an individually checked migration. Do not blindly rewrite omissions to `void`. CI execution and native/other-backend parity are **not verified** by this README.
-
-## Restricted source-compiled List<int> pattern guest candidate (draft PR #415)
-
-This deliberately restricted Rust/Wasm backend profile compiles one immutable, locally declared fixed-size List<int> literal into an owned **guest heap allocation** with a checked length header and i64 cells. A single return match<int> on that local List supports leading/trailing bare rests, exact integer literals, underscores, immutable typed integer captures, a simple scalar capture guard, and an int addition result with required wildcard fallback. The checker enumerates no more than 32 statically bounded candidate starts; generated Wasm performs the actual comparisons and element loads. First matching witness is leftmost-shortest. A failed guard does not retry a later witness.
-
-This is a **separate List<int> guest ABI** from draft immutable Array<int> work in Rust #111/#178. They must be reconciled before promoting general collections. No dynamic List, arbitrary iterator, mutation, actor transfer, borrow-view lifetime, pattern.of<T> compiler intrinsic, counted repetition, multiple internal rest wildcards, custom extractor, runtime interpreter, or library integration is implied. The standalone typed template parser remains **host reference only**; imported std.pattern templates still fail closed. This profile permits only a single source-local main with literal data and no user-defined List declarations/imports.
-
-**Normal source checkout**: pin the 40-character original PR head before
-running the proof. This mode requires the actual Git commit SHA to match:
-
-```sh
-ATTO_EXPECT_HEAD=<40-character-PR-head-SHA> bash scripts/verify-list-pattern-guest.sh
-```
-
-**Token-free private whole-tree carrier**: GitHub creates a *different commit
-SHA* when source blobs are recreated in another repository. Record the original
-source commit and its tree SHA **from the trusted source repository**, before
-mirroring. Compare the carrier's entire Git tree (including paths, modes and
-blobs) against that independently recorded original tree, not against a SHA
-read back from the carrier itself:
-
-```sh
-ATTO_VERIFY_MODE=mirror \
-ATTO_EXPECT_HEAD=<40-character-original-source-commit-SHA> \
-ATTO_EXPECT_TREE=<40-character-original-source-Git-tree-SHA> \
-  bash scripts/verify-list-pattern-guest.sh
-```
-
-Missing/malformed source provenance, a mismatched complete tree, an untracked
-or ignored in-tree build input, an unverified gitlink/submodule, or a dirty
-checkout fails **before** any compiler run. Run on a fresh checkout: even an
-ignored prior `target/` directory is rejected by this proof mode. Mirror mode prints both the pinned
-source commit and the distinct carrier commit; it never presents carrier commit
-identity as a source commit proof. `ATTO_EXPECT_TREE` may also be set in
-normal mode for defense-in-depth. Verify that the externally supplied tree SHA
-really belongs to the declared original source commit; the isolated carrier
-cannot independently authenticate a private upstream repository. **Do not copy
-the upstream GitHub Actions workflow unchanged and let it check its own carrier
-`github.sha`**: that source-mode workflow intentionally rejects runs outside
-`atto-lang/atto-source.rs`. Create a separate restricted carrier workflow that
-checks out the exact mirrored tree and invokes the script in mirror mode with
-the previously trusted original source HEAD/tree SHA values. No tokens or
-cross-repository checkout are needed.
-
-`node --test tests/verify-list-pattern-proof.test.mjs` executes only negative
-provenance guards in disposable repositories and deliberately makes Cargo
-unavailable. It cannot establish compiler or guest success. The real proof
-requires the clean exact commit or tree, executes all four Rust test binaries,
-strict Clippy, the release `attoc` build, and compiled guest Wasm including
-overflow/negative tests. If toolchain or test execution fails, there is no
-PASS. See [List ABI reconciliation #434](https://github.com/atto-lang/atto-source.rs/issues/434)
-before combining this matcher with the incompatible `List.of` factory/typed
-empty storage in #425/#429.
-
-Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Tests are authored, but were NOT EXECUTED or verified on the exact current branch head at documentation time.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
 
 ## Experimental source-compiled scalar collection guest (draft PR #320)
 
@@ -495,9 +485,38 @@ These are recorded in fixtures and checked by the differential run:
 v2 extends v1. Every v1 guest is still a valid v2 guest.
 
 - **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
-- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. There are no other capabilities.
+- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
 - **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
+
+### Synchronous scoped spans
+
+`using telemetry.span("checkout") as span { ... }` accepts one nonempty
+string literal in a synchronous top-level function. The operation bytes are
+passed to the host using the guest's exported `memory`. The compiler keeps
+the token private and closes recorded scopes on fallthrough, return, `?`,
+or escaping guest exceptions. Scope observers, suspension and control
+transfers across an enclosing loop boundary require further lowering.
+
+Bind a recorder per instance using the reference host
+`runtime/scoped-telemetry.mjs`:
+
+```js
+import { createScopedTelemetry } from './runtime/scoped-telemetry.mjs';
+
+const telemetry = createScopedTelemetry();
+const guest = new WebAssembly.Instance(module, { atto: telemetry.imports });
+telemetry.bindMemory(guest.exports.memory);
+telemetry.setEnabled(true);
+const result = telemetry.invoke(guest.exports.main);
+const spans = telemetry.drain();
+```
+
+Hosts can supply the guest's other imports alongside the recorder. Recording
+starts disabled. A disabled begin returns token zero, and end accepts zero
+as a no-op. The host's `invoke` boundary retires any remaining frames after
+a fatal Wasm trap, preserving the trap. The reference host records bounded
+carrier-local receipts with parent token IDs.
 
 ## Compiler ABI v2 (wasm32 build)
 
@@ -564,6 +583,47 @@ The fixture corpus is in `tests/fixtures/`:
 - With `ATTOC` set, it requires byte-identical native output.
 - With `ATTO_JAVA` set, it requires the Java reference to agree on exit status, stdout and acceptance for each fixture.
 
+
+## Source-free actual guest execution receipt (experimental)
+
+The repository's own CI already builds the real Rust compiler for WebAssembly,
+compiles the positive and panic fixtures using that Wasm compiler, and
+**executes their generated Wasm guests**. To make the evidence inspectable
+without exporting source, the CI additionally:
+
+- resolves its own numeric GitHub Actions **job ID** through the authenticated,
+  fixed-repository GitHub API and generates a fresh attempt-specific nonce;
+- requires every fixture to have passed before producing a receipt with the
+  exact source HEAD/tree, run and attempt, job ID, SHA-256 of compiler Wasm,
+  each source fixture and each emitted guest binary, plus observed output hashes;
+- executes a concrete Wasm guest which prints `42` and returns `42`;
+- starts a **separate Node process** that loads the exact compiler Wasm again,
+  recompiles and re-executes that guest, and compares all witness digests/results;
+- uploads only three files in a private GitHub Actions artifact named
+  `atto-guest-evidence-<head>`: `guest-receipt.json`,
+  `fixture-set.json` (case names and digests, no source), and
+  `guest-stdout.bin` (the literal `42\n` witness).
+  
+The v1 guest receipt is shaped for the canonical Rust verifier in
+`atto-compilers-parity-testing`: `run_id`, `run_attempt`,
+`job_id`, `source_sha`, `tree_sha`, `case_sha256`,
+`backend=wasm`, `feature=browser.compiler.guest.v1` and guest
+execution counts.
+
+**Evidence distinction:** this is a *source-owned executed guest test* with
+a source-free **self-reported claim**. The second process proves that the test
+runner really can execute the witness with the compiler bytes it built, but
+does not independently attest the identity or integrity of the runner.
+The artifact must be downloaded and hashed by an independent, authenticated
+read-only verifier, with signed provenance and durable replay enforcement.
+Therefore **NOT_CERTIFIED** is mandatory until those additional gates pass.
+It is **not** five-backend parity; Java, LLVM, Forge, and .NET remain unproven by
+this browser compiler CI alone.
+
+CI fails closed if run/job identity resolution, witness execution, exact
+checkout, or artifact upload fails. It does not mirror any private source
+outside this repository.
+
 ## Repository ownership and contribution routing
 
 **Belongs in this repository:** The Rust-authored compiler frontend/backend, its documented .atto subset, source-to-Wasm generation, native Rust tests, and wasm32-unknown-unknown compiler artifact for the playground.
@@ -601,3 +661,60 @@ commit, source/private-carrier Actions have not reported executed test steps;
 treat guest conformance as **NOT_EXECUTED** until a real run succeeds.
 See [language spec](https://github.com/atto-lang/atto-spec/pull/32) and
 [remaining implementation tracker](https://github.com/atto-lang/atto-source.rs/issues/180).
+
+
+## Restricted source-compiled List<int> pattern guest candidate (draft PR #415)
+
+This deliberately restricted Rust/Wasm backend profile compiles one immutable, locally declared fixed-size List<int> literal into an owned **guest heap allocation** with a checked length header and i64 cells. A single return match<int> on that local List supports leading/trailing bare rests, exact integer literals, underscores, immutable typed integer captures, a simple scalar capture guard, and an int addition result with required wildcard fallback. The checker enumerates no more than 32 statically bounded candidate starts; generated Wasm performs the actual comparisons and element loads. First matching witness is leftmost-shortest. A failed guard does not retry a later witness.
+
+This is a **separate List<int> guest ABI** from draft immutable Array<int> work in Rust #111/#178. They must be reconciled before promoting general collections. No dynamic List, arbitrary iterator, mutation, actor transfer, borrow-view lifetime, pattern.of<T> compiler intrinsic, counted repetition, multiple internal rest wildcards, custom extractor, runtime interpreter, or library integration is implied. The standalone typed template parser remains **host reference only**; imported std.pattern templates still fail closed. This profile permits only a single source-local main with literal data and no user-defined List declarations/imports.
+
+**Normal source checkout**: pin the 40-character original PR head before
+running the proof. This mode requires the actual Git commit SHA to match:
+
+```sh
+ATTO_EXPECT_HEAD=<40-character-PR-head-SHA> bash scripts/verify-list-pattern-guest.sh
+```
+
+**Token-free private whole-tree carrier**: GitHub creates a *different commit
+SHA* when source blobs are recreated in another repository. Record the original
+source commit and its tree SHA **from the trusted source repository**, before
+mirroring. Compare the carrier's entire Git tree (including paths, modes and
+blobs) against that independently recorded original tree, not against a SHA
+read back from the carrier itself:
+
+```sh
+ATTO_VERIFY_MODE=mirror \
+ATTO_EXPECT_HEAD=<40-character-original-source-commit-SHA> \
+ATTO_EXPECT_TREE=<40-character-original-source-Git-tree-SHA> \
+  bash scripts/verify-list-pattern-guest.sh
+```
+
+Missing/malformed source provenance, a mismatched complete tree, an untracked
+or ignored in-tree build input, an unverified gitlink/submodule, or a dirty
+checkout fails **before** any compiler run. Run on a fresh checkout: even an
+ignored prior `target/` directory is rejected by this proof mode. Mirror mode prints both the pinned
+source commit and the distinct carrier commit; it never presents carrier commit
+identity as a source commit proof. `ATTO_EXPECT_TREE` may also be set in
+normal mode for defense-in-depth. Verify that the externally supplied tree SHA
+really belongs to the declared original source commit; the isolated carrier
+cannot independently authenticate a private upstream repository. **Do not copy
+the upstream GitHub Actions workflow unchanged and let it check its own carrier
+`github.sha`**: that source-mode workflow intentionally rejects runs outside
+`atto-lang/atto-source.rs`. Create a separate restricted carrier workflow that
+checks out the exact mirrored tree and invokes the script in mirror mode with
+the previously trusted original source HEAD/tree SHA values. No tokens or
+cross-repository checkout are needed.
+
+`node --test tests/verify-list-pattern-proof.test.mjs` executes only negative
+provenance guards in disposable repositories and deliberately makes Cargo
+unavailable. It cannot establish compiler or guest success. The real proof
+requires the clean exact commit or tree, executes all four Rust test binaries,
+strict Clippy, the release `attoc` build, and compiled guest Wasm including
+overflow/negative tests. If toolchain or test execution fails, there is no
+PASS. See [List ABI reconciliation #434](https://github.com/atto-lang/atto-source.rs/issues/434)
+before combining this matcher with the incompatible `List.of` factory/typed
+empty storage in #425/#429.
+
+Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Prior exact-head guest proof passed at f49283ac; current-main integration requires fresh qualification.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
+
