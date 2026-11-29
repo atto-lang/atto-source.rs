@@ -3659,22 +3659,59 @@ impl<'a> FnCx<'a> {
                     if values.is_empty() || values.len() > 64 {
                         return Err(Diagnostic::new(arm.pos, "E_MATCH", "invalid membership list size"));
                     }
-                    // Reuse the once-evaluated scrutinee and existing lazy
-                    // conditional IR; emit one body, no temporary guest array.
-                    let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
-                    for v in values.iter().rev() {
-                        let eq = TE {
-                            e: TExpr::Bin(BinOp::Eq, Box::new(get()),
-                                Box::new(TE { e: TExpr::I64(*v), ty: Type::Int })),
-                            ty: Type::Bool,
+                    // Reuse the once-evaluated scrutinee. For sufficiently
+                    // large bounded groups, encode membership by absolute
+                    // residue modulo 128. Signed bounds make residues injective;
+                    // no checked subtraction, guest array or allocation.
+                    // Retain the original comparison chain for other groups.
+                    let lo = *values.iter().min().unwrap();
+                    let hi = *values.iter().max().unwrap();
+                    let span = (hi as u64).wrapping_sub(lo as u64);
+                    let test = if values.len() >= 8 && span < 128 {
+                        let mut words = [0u64; 2];
+                        for &value in values {
+                            let residue = (value as u64 & 127) as usize;
+                            words[residue >> 6] |= 1u64 << (residue & 63);
+                        }
+                        let lit = |v: i64| TE { e: TExpr::I64(v), ty: Type::Int };
+                        let bin = |op, a: TE, b: TE, ty| TE {
+                            e: TExpr::Bin(op, Box::new(a), Box::new(b)), ty
                         };
-                        test = TE {
-                            e: TExpr::Ternary(Box::new(eq),
-                                Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }),
-                                Box::new(test)),
-                            ty: Type::Bool,
+                        let choose = |c: TE, a: TE, b: TE, ty| TE {
+                            e: TExpr::Ternary(Box::new(c), Box::new(a), Box::new(b)), ty
                         };
-                    }
+                        let miss = || TE { e: TExpr::Bool(false), ty: Type::Bool };
+                        let low_word = bin(BinOp::Eq,
+                            bin(BinOp::BitAnd, get(), lit(64), Type::Int),
+                            lit(0), Type::Bool);
+                        let word = choose(low_word, lit(words[0] as i64),
+                            lit(words[1] as i64), Type::Int);
+                        let distance = bin(BinOp::BitAnd, get(), lit(63), Type::Int);
+                        let shifted = bin(BinOp::LShr, word, distance, Type::Int);
+                        let hit = bin(BinOp::Eq,
+                            bin(BinOp::BitAnd, shifted, lit(1), Type::Int),
+                            lit(1), Type::Bool);
+                        choose(bin(BinOp::Ge, get(), lit(lo), Type::Bool),
+                            choose(bin(BinOp::Le, get(), lit(hi), Type::Bool),
+                                hit, miss(), Type::Bool),
+                            miss(), Type::Bool)
+                    } else {
+                        let mut test = TE { e: TExpr::Bool(false), ty: Type::Bool };
+                        for v in values.iter().rev() {
+                            let eq = TE {
+                                e: TExpr::Bin(BinOp::Eq, Box::new(get()),
+                                    Box::new(TE { e: TExpr::I64(*v), ty: Type::Int })),
+                                ty: Type::Bool,
+                            };
+                            test = TE {
+                                e: TExpr::Ternary(Box::new(eq),
+                                    Box::new(TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                                    Box::new(test)),
+                                ty: Type::Bool,
+                            };
+                        }
+                        test
+                    };
                     (Some(test), Some(values.clone()), None)
                 }
                 Pattern::Bool(b) => {
@@ -4756,6 +4793,14 @@ impl<'a> FnCx<'a> {
                     }
                     if *op == UnOp::Plus {
                         v
+                    } else if let TExpr::I64(n) = &v.e {
+                        // A representable literal negation has no checked-runtime
+                        // effect. Preserve the checked operation on overflow.
+                        if let Some(n) = n.checked_neg() {
+                            TE { e: TExpr::I64(n), ty: Type::Int }
+                        } else {
+                            TE { e: TExpr::Neg(Box::new(v)), ty: Type::Int }
+                        }
                     } else {
                         TE {
                             e: TExpr::Neg(Box::new(v)),

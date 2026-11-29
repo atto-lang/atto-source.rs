@@ -157,6 +157,19 @@ fn memoryless_sections(bytes: &[u8]) -> bool {
 mod tests {
     use super::memoryless_sections;
     #[test]
+    fn signed_literal_is_not_dynamic_checked_negation() {
+        let signed = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return -130; }").unwrap();
+        assert!(memoryless_sections(&signed));
+        let minimum = crate::compile("@noalloc\npub fnc main():int { return -9223372036854775808; }").unwrap();
+        assert!(memoryless_sections(&minimum));
+        for source in [
+            "@noalloc\nfnc f(int x):int { return -x; } pub fnc main():int { return f(1); }",
+            "@noalloc\npub fnc main():int { return -(-9223372036854775808); }",
+        ] {
+            assert!(crate::compile(source).is_err(), "{source}");
+        }
+    }
+    #[test]
     fn rejects_forbidden_sections_and_truncation() {
         let actual = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return 42; }").unwrap();
         assert!(memoryless_sections(&actual));
