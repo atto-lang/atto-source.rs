@@ -36,6 +36,7 @@ pub mod borrow_export;
 pub mod index_export;
 mod index_scalar_cfg;
 pub mod allocation_census;
+pub mod loan_binding_census;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -171,6 +172,20 @@ pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_c
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","specialized emission unavailable"))?;
     let census=allocation_census::from_checked(&p)?;
     Ok((bytes,census))
+}
+
+
+/// Diagnostic provenance for actual checked straight-line main loan bindings.
+/// Normal compile semantics and guest bytes are unchanged.
+pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    Ok((bytes,bindings))
 }
 
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
