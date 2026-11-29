@@ -387,7 +387,7 @@ pub fn bind_registry_aliases(scope: &mut Scope, declarations: &str,
 /// namespace objects are possible. The ordinary compiler still handles
 /// type checking, private module lowering and Wasm emission.
 pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, None, None)
+    compile_registry_guest_inner(source, packages, None, None, None)
 }
 
 /// Compile an application root using an explicitly supplied, verified current
@@ -396,11 +396,52 @@ pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<V
 /// is trusted package-relative metadata for default namespace normalization.
 pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
     packages: &[&FrozenRegistry], logical: Option<&Path>) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, Some(current), logical)
+    compile_registry_guest_inner(source, packages, Some(current), logical, None)
+}
+
+/// A bounded process-local memo of successful isolated namespace checks.
+/// Each package must still be constructed through FrozenRegistry::verify.
+/// The complete joined program is still checked on every successful build.
+#[derive(Default)]
+pub struct RegistryCheckSession {
+    prior: BTreeSet<(PackageId,String)>,
+    target: Option<crate::library::TargetOs>,
+}
+#[derive(Debug)]
+pub struct RegistryCheckBuild {
+    pub bytes: Vec<u8>,
+    pub checked_namespaces: usize,
+    pub reused_namespaces: usize,
+}
+struct RegistryCheckPass<'a> {
+    prior: Option<&'a BTreeSet<(PackageId,String)>>,
+    next: BTreeSet<(PackageId,String)>,
+    checked: usize,
+    reused: usize,
+}
+impl RegistryCheckSession {
+    pub fn build(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool) -> R<RegistryCheckBuild> {
+        let target=crate::library::target_os();
+        let evidence=crate::borrow_export::enabled();
+        let mut pass=RegistryCheckPass {
+            prior: if !cold && !evidence && self.target==Some(target) {Some(&self.prior)} else {None},
+            next:BTreeSet::new(),checked:0,reused:0,
+        };
+        let bytes=crate::library::with_target_os(target,||
+            compile_registry_guest_inner(source,packages,None,None,Some(&mut pass)))?;
+        let result=RegistryCheckBuild {bytes,checked_namespaces:pass.checked,reused_namespaces:pass.reused};
+        // Do not let a failed build or report-mode compilation replace a
+        // previous ordinary successful generation.
+        if !evidence {
+            self.prior=pass.next;
+            self.target=Some(target);
+        }
+        Ok(result)
+    }
 }
 
 fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry],
-    current: Option<&'a FrozenRegistry>, logical: Option<&Path>) -> R<Vec<u8>> {
+    current: Option<&'a FrozenRegistry>, logical: Option<&Path>, mut memo: Option<&mut RegistryCheckPass<'_>>) -> R<Vec<u8>> {
     use crate::lexer::{self, Tok, Token};
     use crate::import_v2::{self, Source};
     fn word(t: Option<&Token>, value: &str) -> bool {
@@ -1006,11 +1047,22 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     }
                 }
             }
-            let mut isolated=funcs[..funcs.len()-1].to_vec();
-            isolated.extend(lexer::lex("pub fnc main(): int { return 0; }")?);
-            let parsed=crate::parser::Parser::new(isolated).parse_program()?;
-            let checked=crate::check::check(&parsed)?;
-            if !checked.imports.is_empty() { return Err(err("E_UNSUPPORTED","registry dependency cannot request ambient host imports")); }
+            // Lock identity includes the verified manifest and complete source
+            // inventory. Namespace admission, closed-call restrictions and
+            // linked-program checking are never bypassed by this memo.
+            let key=(p.id.clone(),ns.clone());
+            let hit=memo.as_ref().is_some_and(|pass|pass.prior.is_some_and(|prior|prior.contains(&key)));
+            if !hit {
+                let mut isolated=funcs[..funcs.len()-1].to_vec();
+                isolated.extend(lexer::lex("pub fnc main(): int { return 0; }")?);
+                let parsed=crate::parser::Parser::new(isolated).parse_program()?;
+                let checked=crate::check::check(&parsed)?;
+                if !checked.imports.is_empty() { return Err(err("E_UNSUPPORTED","registry dependency cannot request ambient host imports")); }
+            }
+            if let Some(pass)=memo.as_deref_mut(){
+                if hit {pass.reused+=1;}else{pass.checked+=1;}
+                pass.next.insert(key);
+            }
             let pos=normalized[0].pos;
             linked.extend([id("define",pos),id("module",pos),id(&owner,pos),id("as",pos)]);
             for (j,t) in funcs.iter().enumerate() {

@@ -863,3 +863,37 @@ fn authenticated_external_enum_matches_nominal_variants_exhaustively() {
         assert_eq!(compile_registry_guest(&source,&[&p]).unwrap_err().code,code,"{source}");
     }
 }
+
+#[test]
+fn registry_session_reuses_only_successful_lock_pinned_isolated_checks() {
+    use atto_compiler::{registry_namespace::{RegistryCheckSession,compile_registry_guest},library::{TargetOs,with_target_os}};
+    let p=verify(MANIFEST,&INPUTS).unwrap();
+    let root="import pkg '@org/project/package'; pub fnc main(): int { return package.http.get(41); }";
+    let edited=root.replace("get(41)","get(42)");
+    let mut session=RegistryCheckSession::default();
+    let first=with_target_os(TargetOs::Posix,||session.build(root,&[&p],false)).unwrap();
+    assert_eq!((first.checked_namespaces,first.reused_namespaces),(3,0));
+    let warm=with_target_os(TargetOs::Posix,||session.build(&edited,&[&p],false)).unwrap();
+    assert_eq!((warm.checked_namespaces,warm.reused_namespaces),(0,3));
+    assert_eq!(warm.bytes,with_target_os(TargetOs::Posix,||compile_registry_guest(&edited,&[&p])).unwrap());
+    let bad=edited.replace("http.get","http.secret");
+    assert_eq!(with_target_os(TargetOs::Posix,||session.build(&bad,&[&p],false)).unwrap_err().code,"E_PRIVATE");
+    let restored=with_target_os(TargetOs::Posix,||session.build(root,&[&p],false)).unwrap();
+    assert_eq!((restored.checked_namespaces,restored.reused_namespaces),(0,3));
+    assert_eq!(restored.bytes,first.bytes);
+    let mut inputs=INPUTS; inputs[0].source="use namespace http; pub fnc get(int x): int { return x+2; }";
+    let q=verify(MANIFEST,&inputs).unwrap();
+    let repinned=with_target_os(TargetOs::Posix,||session.build(root,&[&q],false)).unwrap();
+    assert_eq!((repinned.checked_namespaces,repinned.reused_namespaces),(3,0));
+    assert_eq!(repinned.bytes,warm.bytes);
+    let target=with_target_os(TargetOs::Windows,||session.build(root,&[&q],false)).unwrap();
+    assert_eq!((target.checked_namespaces,target.reused_namespaces),(3,0));
+    let cold=with_target_os(TargetOs::Windows,||session.build(root,&[&q],true)).unwrap();
+    assert_eq!((cold.checked_namespaces,cold.reused_namespaces),(3,0));
+    assert_eq!(target.bytes,cold.bytes);
+    if let Ok(dir)=std::env::var("ATTO_REGISTRY_GUEST_DIR"){
+        for (name,bytes) in [("memo-cold",first.bytes),("memo-root-edit",warm.bytes),("memo-repinned",repinned.bytes)]{
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wasm")),bytes).unwrap();
+        }
+    }
+}
