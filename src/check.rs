@@ -583,6 +583,8 @@ struct FnCx<'a> {
     recover_error: Option<String>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
+    /// Opt-in AttoIndex fact export (`index_export`); `None` normally.
+    ix: Option<crate::index_export::FnIx>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -1445,7 +1447,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let mut body = body_check(
             &g,
             BodyCheckInput {
-                owner: Owner::TopLevel, named: &named, mail: None,
+                owner: Owner::TopLevel, index: i as u32, named: &named, mail: None,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
             &mut imports, &mut data,
@@ -1533,7 +1535,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: Type::Void,
+                    owner, index: kidx, named: &named, mail: None, ret: Type::Void,
                     body: &k.body, label: "constructor", pos: k.pos,
                 },
                 &mut imports, &mut data,
@@ -1639,7 +1641,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: mi.ret,
+                    owner, index: mi.idx, named: &named, mail: None, ret: mi.ret,
                     body: &m.body, label: &label, pos: m.pos,
                 },
                 &mut imports, &mut data,
@@ -1674,7 +1676,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named,
+                    owner, index: ridx, named: &named,
                     mail: if r.envelope { Some((r.mail.as_str(), info.payload)) } else { None },
                     ret: Type::Void, body: &r.body, label: &label, pos: r.pos,
                 },
@@ -1711,7 +1713,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: mi.ret,
+                    owner, index: mi.idx, named: &named, mail: None, ret: mi.ret,
                     body: &m.body, label: &label, pos: m.pos,
                 },
                 &mut imports, &mut data,
@@ -2450,6 +2452,8 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// authority could accidentally be swapped between checker call sites.
 struct BodyCheckInput<'a> {
     owner: Owner,
+    /// Function index of the checked body in `TProgram::funcs`.
+    index: u32,
     named: &'a [(&'a str, Type, bool)],
     mail: Option<(&'a str, Type)>,
     ret: Type,
@@ -2464,7 +2468,7 @@ fn body_check(
     imports: &mut Vec<Import>,
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
-    let BodyCheckInput { owner, named, mail, ret, body, label, pos } = input;
+    let BodyCheckInput { owner, index, named, mail, ret, body, label, pos } = input;
     // This is shared by inline class constructors and out-of-line headers
     // after they are lowered to the same production ClassDecl AST.
     if matches!(owner, Owner::Class { ctor: true, .. }) {
@@ -2502,6 +2506,15 @@ fn body_check(
         }
         cx.trace = Some(trace);
     }
+    let indexed = crate::index_export::enabled();
+    if indexed {
+        let mut ix = crate::index_export::FnIx::new();
+        for l in &cx.scopes[0] {
+            let role = if l.mail.is_some() { "mail" } else if l.name == "self" { "self" } else { "param" };
+            ix.bind(l.slot, &l.name, g.tn(l.ty), l.mutable, role, pos);
+        }
+        cx.ix = Some(ix);
+    }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
     let unwind = cx.unwind;
@@ -2526,6 +2539,24 @@ fn body_check(
         checked.as_ref().err(),
         pos,
     );
+    if indexed {
+        let qname = match owner {
+            Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
+            _ => label.to_string(),
+        };
+        let owner_s = match owner {
+            Owner::TopLevel => "top".to_string(),
+            Owner::Class { c, .. } => format!("class:{}", g.classes[c as usize].name),
+            Owner::Actor { a } => format!("actor:{}", g.actors[a as usize].name),
+            Owner::FieldInit { .. } => "field-init".to_string(),
+        };
+        let arity = if mail.is_some() { 1 } else { named.iter().filter(|(n, _, _)| !n.starts_with('\0') && !n.starts_with('$') && *n != "self").count() as u32 };
+        crate::index_export::record(crate::index_export::FnRecord {
+            index, qname, arity, owner: owner_s, pos, ret: g.tn(ret),
+            suspends: cx.suspending, rejected: None,
+            ix: cx.ix.take().unwrap_or_default(),
+        }, checked.as_ref().err());
+    }
     let tbody = checked?;
     Ok((tbody, cx.locals))
 }
@@ -2759,6 +2790,7 @@ impl<'a> FnCx<'a> {
             recover_cursor: None,
             recover_error: None,
             trace: None,
+            ix: None,
             suspending: false,
             consuming_future: false,
         }
@@ -2957,6 +2989,10 @@ impl<'a> FnCx<'a> {
             mutable,
             mail: None,
         });
+        if self.ix.is_some() {
+            let tn = self.tn(ty);
+            if let Some(ix) = self.ix.as_mut() { ix.bind(slot, name, tn, mutable, "local", pos); }
+        }
         Ok(slot)
     }
 
@@ -3064,6 +3100,11 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        if self.ix.is_none() { return self.stmt_checked(s); }
+        self.ix_stmt(s)
+    }
+
+    fn stmt_checked(&mut self, s: &Stmt) -> R<TStmt> {
         if let Some(tr) = self.trace.as_mut() {
             let outside = match s {
                 Stmt::Bind { .. } | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_) => None,
@@ -3325,7 +3366,9 @@ impl<'a> FnCx<'a> {
                 self.scopes.push(Vec::new());
                 let checked = (|| {
                     let value_slot = self.declare(name, Type::Int, false, *pos)?;
+                    let ix_g = self.ix_guard("for-in", Some(source), *pos, 0, &[]);
                     let body = self.looped(body)?;
+                    self.ix_unguard(ix_g);
                     Ok(TStmt::ForIn { source: gen, handle_slot, value_slot, body })
                 })();
                 self.pop_scope();
@@ -3360,7 +3403,7 @@ impl<'a> FnCx<'a> {
                     TStmt::Return(Some(v))
                 }
             },
-            Stmt::If { arms, otherwise, .. } => {
+            Stmt::If { arms, otherwise, pos: if_pos } => {
                 // Ownership after the if is the union over arms that can
                 // fall through; arms that always return do not contribute.
                 let mut out = Vec::new();
@@ -3368,11 +3411,16 @@ impl<'a> FnCx<'a> {
                 // L3 export: each condition runs in a test block; arms and the
                 // false path rejoin in a join block (see borrow_export).
                 let mut branch = self.trace.as_mut().map(|t| t.branch_begin());
-                for (c, b) in arms {
+                let mut ix_prior: Vec<u32> = Vec::new();
+                for (arm_i, (c, b)) in arms.iter().enumerate() {
+                    let c_src = c;
                     let c = self.cond(c, "if")?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
                     let at_cond = self.moved.clone();
+                    let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let body = self.scoped(b)?;
+                    self.ix_unguard(ix_g);
+                    ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
                     if !returns(&body) {
                         after.extend(self.moved.iter().copied());
@@ -3382,7 +3430,9 @@ impl<'a> FnCx<'a> {
                 }
                 let other = match otherwise {
                     Some(b) => {
+                        let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
                         let body = self.scoped(b)?;
+                        self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
                         }
@@ -3402,7 +3452,9 @@ impl<'a> FnCx<'a> {
                 if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
                 let c = self.repeated_cond(cond, "while")?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
+                let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
                 let body = self.looped(body)?;
+                self.ix_unguard(ix_g);
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
                     cond: Some(c),
@@ -3445,7 +3497,9 @@ impl<'a> FnCx<'a> {
                         None => None,
                     };
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
+                    let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
                     let b = self.looped(body)?;
+                    self.ix_unguard(ix_g);
                     if let Some(t) = self.trace.as_mut() {
                         // Back-edges run through the update block (also after continue).
                         t.loop_update_begin();
@@ -4656,6 +4710,11 @@ impl<'a> FnCx<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> R<TE> {
+        if self.ix.is_none() { return self.expr_checked(e); }
+        self.ix_expr(e)
+    }
+
+    fn expr_checked(&mut self, e: &Expr) -> R<TE> {
         let reference = match &e.kind {
             ExprKind::Var(name) | ExprKind::Call(name, _) => Some(name),
             ExprKind::Member(base, _) | ExprKind::MethodCall(base, _, _) => match &base.kind {
@@ -6433,4 +6492,210 @@ fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
         | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr)
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in AttoIndex fact recording (`index_export`). Only reached when
+// `FnCx::ix` is `Some`; the ordinary checker path is the `*_checked` methods.
+// Every name is resolved through the live lexical scope, so the recorded
+// binding is the compiler's own resolution (shadowing is exact).
+// ---------------------------------------------------------------------------
+impl FnCx<'_> {
+    /// Bindings read by `e`, resolved in the current scope, plus coverage gaps.
+    fn ix_slots(&self, e: &Expr) -> (Vec<u32>, Vec<&'static str>) {
+        let (slots, _, gaps) = self.ix_sources(e);
+        (slots, gaps)
+    }
+
+    /// `Owner` name for state-field keys (`Counter.total`).
+    fn ix_owner_name(&self) -> Option<String> {
+        match self.owner {
+            Owner::Class { c, .. } => self.g.classes.get(c as usize).map(|x| x.name.clone()),
+            Owner::Actor { a } => self.g.actors.get(a as usize).map(|x| x.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// Bindings and `self` state fields read by `e`, plus coverage gaps.
+    fn ix_sources(&self, e: &Expr) -> (Vec<u32>, Vec<String>, Vec<&'static str>) {
+        let mut names = Vec::new();
+        let mut gaps = Vec::new();
+        crate::index_export::expr_names(e, &mut names, &mut gaps);
+        let owner = self.ix_owner_name();
+        let mut out = Vec::new();
+        let mut fields = Vec::new();
+        for (n, _) in names {
+            if let Some(f) = n.strip_prefix("self.") {
+                if let Some(o) = &owner {
+                    let k = format!("{o}.{f}");
+                    if !fields.contains(&k) { fields.push(k); }
+                }
+            } else if let Some(l) = self.lookup(&n) {
+                if !out.contains(&l.slot) { out.push(l.slot); }
+            }
+        }
+        (out, fields, gaps)
+    }
+
+    fn ix_callee(&self, e: &Expr, te: &TE) -> Option<crate::index_export::Callee> {
+        use crate::index_export::Callee;
+        let actor = |a: u32| self.g.actors.get(a as usize).map(|x| x.name.clone());
+        Some(match (&e.kind, &te.e) {
+            (ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..), TExpr::Call(i, _)) => Callee::Func(*i),
+            (ExprKind::Spawn(_), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
+            (ExprKind::Spawn(n), _) => Callee::Spawn(n.clone()),
+            (ExprKind::MethodCall(..), TExpr::Send { target, .. }) => Callee::Send(match target.ty {
+                Type::ActorRef(a) => actor(a),
+                _ => None,
+            }),
+            (ExprKind::New(c, _), _) => Callee::Named(format!("{c}.constructor")),
+            (ExprKind::Call(n, _), _) => Callee::Builtin(n.clone()),
+            (ExprKind::MethodCall(base, m, _), _) => {
+                let recv = match &base.kind { ExprKind::Var(v) => v.as_str(), _ => "?" };
+                Callee::Builtin(format!("{recv}.{m}"))
+            }
+            _ => return None,
+        })
+    }
+
+    fn ix_expr(&mut self, e: &Expr) -> R<TE> {
+        if let ExprKind::Var(n) = &e.kind {
+            if let Some(slot) = self.lookup(n).map(|l| l.slot) {
+                if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, e.pos); }
+            }
+        }
+        if let ExprKind::Member(base, _) | ExprKind::MethodCall(base, _, _) = &e.kind {
+            if let ExprKind::Var(n) = &base.kind {
+                if let Some(slot) = self.lookup(n).map(|l| l.slot) {
+                    if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, base.pos); }
+                }
+            }
+        }
+        let field = match &e.kind {
+            ExprKind::Member(base, f) if matches!(base.kind, ExprKind::SelfRef) => Some(f),
+            ExprKind::StateRead(f) => Some(f),
+            _ => None,
+        };
+        if let (Some(f), Some(o)) = (field, self.ix_owner_name()) {
+            if let Some(ix) = self.ix.as_mut() { ix.field_ref(format!("{o}.{f}"), false, e.pos); }
+        }
+        let r = self.expr_checked(e);
+        if let Ok(te) = &r {
+            if let Some(callee) = self.ix_callee(e, te) {
+                let args: &[Expr] = match &e.kind {
+                    ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
+                    _ => &[],
+                };
+                let mut reads = Vec::new();
+                let mut direct = Vec::new();
+                let mut gaps = Vec::new();
+                for a in args {
+                    let (s, g) = self.ix_slots(a);
+                    reads.push(s);
+                    gaps.extend(g);
+                    direct.push(matches!(a.kind, ExprKind::Var(_)));
+                }
+                if let Some(ix) = self.ix.as_mut() {
+                    for g in gaps { ix.gap(g); }
+                    ix.call(callee, e.pos, reads, direct);
+                }
+            }
+        }
+        if let Some(ix) = self.ix.as_mut() {
+            match &e.kind {
+                ExprKind::Lambda { .. } => ix.gap("closure bodies are not indexed"),
+                ExprKind::Task { .. } | ExprKind::SuspLambda { .. } | ExprKind::SpawnTask { .. } =>
+                    ix.gap("task bodies are not indexed"),
+                ExprKind::Ternary(..) => ix.gap("ternary arms are not guard-indexed"),
+                _ => {}
+            }
+        }
+        r
+    }
+
+    fn ix_stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        use crate::index_export::{init_relation, stmt_pos, Callee, Node};
+        if let Some(p) = stmt_pos(s) {
+            if let Some(ix) = self.ix.as_mut() { ix.site(p); }
+        }
+        let pre = match s {
+            Stmt::Bind { init, .. } => Some(self.ix_sources(init)),
+            Stmt::Assign { value, .. } => Some(self.ix_sources(value)),
+            Stmt::Return(Some(e), _) => Some(self.ix_sources(e)),
+            Stmt::FieldAssign { target, value, .. } if matches!(target.kind, ExprKind::SelfRef) =>
+                Some(self.ix_sources(value)),
+            _ => None,
+        };
+        let assigned = match s {
+            Stmt::Assign { name, .. } => self.lookup(name).map(|l| (l.slot, l.ty)),
+            _ => None,
+        };
+        // A match is indexed as one guard on its subject (arms are a gap).
+        let match_guard = if let Stmt::Match { subject, pos, .. } = s {
+            let (reads, _) = self.ix_slots(subject);
+            self.ix.as_mut().map(|ix| {
+                ix.gap("match arms are guarded by the subject only");
+                ix.push_guard("match", *pos, 0, reads, Vec::new())
+            })
+        } else { None };
+        let r = self.stmt_checked(s);
+        if match_guard.is_some() {
+            if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); }
+        }
+        let (Ok(ts), Some((reads, fields, gaps))) = (&r, pre) else { return r };
+        let call_of = |v: &TE, src: &Expr| match (&v.e, &src.kind) {
+            (TExpr::Call(i, _), ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..)) =>
+                Some(Callee::Func(*i)),
+            _ => None,
+        };
+        let target = match (s, ts) {
+            (Stmt::Bind { name, init, pos, .. }, _) =>
+                self.lookup(name).map(|l| (Node::Slot(l.slot), l.slot, l.ty, init, *pos)),
+            (Stmt::Assign { value, pos, .. }, _) =>
+                assigned.map(|(slot, ty)| (Node::Slot(slot), slot, ty, value, *pos)),
+            (Stmt::Return(Some(e), pos), _) => Some((Node::Ret, u32::MAX, self.ret, e, *pos)),
+            (Stmt::FieldAssign { field, value, pos, .. }, _) => {
+                let owner = self.ix_owner_name();
+                owner.map(|o| {
+                    let k = format!("{o}.{field}");
+                    if let Some(ix) = self.ix.as_mut() { ix.field_ref(k.clone(), true, *pos); }
+                    (Node::Field(k), u32::MAX, Type::Int, value, *pos)
+                })
+            }
+            _ => None,
+        };
+        let value = match ts {
+            TStmt::Set(_, v) | TStmt::Return(Some(v)) => Some(v),
+            TStmt::FieldSet { value, .. } | TStmt::StateFieldWrite { value, .. } => Some(value),
+| TStmt::Return(Some(v)) => Some(v),
+            _ => None,
+        };
+        if let (Some((dst, slot, ty, src, pos)), Some(ix)) = (target, self.ix.as_mut()) {
+            for g in gaps { ix.gap(g); }
+            if slot != u32::MAX { ix.reference(slot, true, pos); }
+            match value.and_then(|v| call_of(v, src)) {
+                Some(callee) => ix.flow(dst, Node::CalleeRet(callee), "RETURNED_FROM", pos),
+                None => {
+                    let rel = init_relation(src, is_copy_scalar(ty));
+                    for r in reads { ix.flow(dst.clone(), Node::Slot(r), rel, pos); }
+                    for f in fields { ix.flow(dst.clone(), Node::Field(f), "DERIVED_FROM", pos); }
+                }
+            }
+        }
+        r
+    }
+}
+
+impl FnCx<'_> {
+    /// Enter a guarded region (no-op unless indexing).
+    fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        self.ix.as_ref()?;
+        let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
+        let pos = cond.map(|c| c.pos).unwrap_or(pos);
+        self.ix.as_mut().map(|ix| ix.push_guard(form, pos, arm, reads, negates.to_vec()))
+    }
+
+    fn ix_unguard(&mut self, g: Option<u32>) {
+        if g.is_some() { if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); } }
+    }
 }
