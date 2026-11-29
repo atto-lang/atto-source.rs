@@ -12,6 +12,8 @@
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
+//! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
+//!   --index-unit. This is an operator-declared tree, not Git membership proof.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,6 +31,18 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+// The orchestrator must independently verify this tree and source membership.
+// A bare full Git OID and a sha256: single-file digest are different domains.
+fn valid_pr_tree(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
+}
+fn valid_pr_unit(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 1024 && s.ends_with(".atto")
+        && !s.contains('\\') && !s.contains(':') && !s.chars().any(char::is_control)
+        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut args = Vec::new();
@@ -37,6 +51,7 @@ fn main() -> ExitCode {
     let mut owned_unwind = false;
     let mut coverage = false;
     let mut coverage_map: Option<String> = None;
+    let mut coverage_git_tree: Option<String> = None;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -47,7 +62,16 @@ fn main() -> ExitCode {
             continue;
         }
         if a == "--coverage-map" {
+            if coverage_map.is_some() { return usage(); }
             match it.next() { Some(v) => coverage_map = Some(v), None => return usage() }
+            continue;
+        }
+        if a == "--coverage-git-tree" {
+            if coverage_git_tree.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if valid_pr_tree(&v) => coverage_git_tree = Some(v),
+                _ => return usage(),
+            }
             continue;
         }
         if a == "--owned-unwind-v1" {
@@ -90,6 +114,11 @@ fn main() -> ExitCode {
             Some(v) => *slot = Some(v),
             None => return usage(),
         }
+    }
+    if coverage_git_tree.is_some() && (!coverage || coverage_map.is_none() || index_path.is_none()
+        || !index_unit.as_deref().is_some_and(valid_pr_unit)) {
+        eprintln!("--coverage-git-tree requires coverage, map, index and canonical logical --index-unit");
+        return ExitCode::from(2);
     }
     if owned_unwind && (javascript || strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) { return usage(); }
     if javascript && (strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
@@ -267,7 +296,10 @@ fn main() -> ExitCode {
             _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
         };
         let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
-        let source_tree = format!("sha256:{}", hex(source));
+        // In standalone mode retain the explicitly namespaced source-file digest.
+        // In PR mode retain the caller-declared Git tree; the single-unit static
+        // manifest still binds the exact compiled source bytes. No attestation.
+        let source_tree = coverage_git_tree.clone().unwrap_or_else(|| format!("sha256:{}", hex(source)));
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
@@ -336,6 +368,29 @@ fn main() -> ExitCode {
         Err(d) => {
             eprintln!("{label}: {d}");
             ExitCode::from(1)
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod pr_coverage_identity_tests {
+    use super::*;
+    #[test]
+    fn git_oid_and_single_source_digest_are_distinct() {
+        assert!(valid_pr_tree(&"a".repeat(40)));
+        assert!(valid_pr_tree(&"b".repeat(64)));
+        assert!(!valid_pr_tree(&format!("sha256:{}", "b".repeat(64))));
+        assert!(!valid_pr_tree(&"A".repeat(40)));
+        assert!(!valid_pr_tree(&"0".repeat(40)));
+        assert!(!valid_pr_tree("HEAD"));
+    }
+    #[test]
+    fn canonical_unit_paths_only() {
+        assert!(valid_pr_unit("src/é.atto"));
+        for path in ["", "/src/a.atto", "src//a.atto", "./a.atto", "src/../a.atto",
+                     "C:/a.atto", "src\\a.atto", "a.txt", "a\n.atto"] {
+            assert!(!valid_pr_unit(path), "{path:?}");
         }
     }
 }
