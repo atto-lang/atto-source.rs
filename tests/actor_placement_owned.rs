@@ -84,3 +84,46 @@ fn constructor_unwind_cleans_in_reverse(){
     assert_eq!(arena.live_count(),0);
     arena.free(s).unwrap();drop(arena);log.expect(&[2,1]);
 }
+
+#[test]
+fn exhaustive_single_destructor_fault_boundaries() {
+    // Every prefix of a six-field reservation; every initialized field can
+    // be the one failing destructor. Exercise explicit failure, incomplete
+    // success and full published destruction. Compare exact reverse trace.
+    let mut cases = 0;
+    for count in 1..=6 {
+        for fail in 0..count {
+            for mode in 0..3 {
+                if (mode == 1 && count == 6) || (mode == 2 && count != 6) {
+                    continue;
+                }
+                let log = Log::new();
+                let mut arena = PlacementArena::<Owned<'_>, 6, 1>::new(1, 2, 3).unwrap();
+                let s = arena.reserve().unwrap();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let init = arena.initialize(s, |d| {
+                        for i in 0..count {
+                            d.write(i, Owned { id: (i + 1) as u8, log: &log, panic: i == fail }).unwrap();
+                        }
+                        if mode == 0 { Err("failure") } else { Ok(()) }
+                    });
+                    if mode == 2 {
+                        arena.destroy(init.unwrap()).unwrap();
+                    }
+                }));
+                assert!(result.is_err(), "count={count} fail={fail} mode={mode}");
+                let expected: Vec<_> = (1..=count as u8).rev().collect();
+                log.expect(&expected);
+                assert_eq!(arena.live_count(), 0);
+                assert_eq!(arena.reserved_count(), 1);
+                assert_eq!(arena.free(s), Err(PlacementError::WrongPhase));
+                assert_eq!(arena.reserve(), Err(PlacementError::Exhausted));
+                assert_eq!(arena.initialize::<()>(s, |_| panic!("quarantined slot")), Err(InitError::Placement(PlacementError::WrongPhase)));
+                drop(arena);
+                log.expect(&expected);
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 42);
+}
