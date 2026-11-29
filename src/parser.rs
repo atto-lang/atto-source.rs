@@ -2228,25 +2228,6 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                // Recognize only direct write callbacks in method return position.
-                // Read expressions retain their existing expression parser.
-                if self.state_method && self.state_binder.is_none() {
-                    let prefix = if self.word_at(0).is_some_and(is_state_intrinsic)
-                        && *self.peek_at(1) == Tok::LParen { Some(0) }
-                    else if self.word_at(0) == Some("self") && *self.peek_at(1) == Tok::Dot
-                        && self.word_at(2).is_some_and(is_state_intrinsic) && *self.peek_at(3) == Tok::LParen { Some(2) }
-                    else { None };
-                    if let Some(p) = prefix {
-                        if matches!(self.word_at(p), Some("state_w" | "handle_state_w"))
-                            || (self.word_at(p) == Some("handle_state")
-                                && self.word_at(p + 2) == Some("critical")
-                                && (*self.peek_at(p + 3) != Tok::Minus
-                                    || self.word_at(p + 4) == Some("write"))) {
-                            if p == 2 { self.advance(); self.advance(); }
-                            return self.parse_state_critical_stmt(true);
-                        }
-                    }
-                }
                 if self.is_word("match") {
                     // Return-position match is a value. Generators cannot
                     // return values, including an exhaustive match.
@@ -2264,6 +2245,15 @@ impl Parser {
                         "generators may terminate with 'return;' but cannot return a value"));
                 }
                 self.terminator()?;
+                // Parse the entire expression before deciding whether to
+                // retain the direct-return write IR shape. A suffix operator
+                // must consume the detached scalar only after lease release.
+                if self.state_method && self.state_binder.is_none() {
+                    if let Some(Expr { kind: ExprKind::StateWriteValue(mut body, result), pos: write_pos }) = value.clone() {
+                        body.push(Stmt::Return(Some(*result), write_pos));
+                        return Ok(Stmt::StateWrite { body, pos: write_pos });
+                    }
+                }
                 Ok(Stmt::Return(value, pos))
             }
             Some("throw") => {
@@ -2580,7 +2570,7 @@ impl Parser {
         };
         if read_only && write {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                "write callback result is only admitted in direct method return position"));
+                "read callback cannot acquire exclusive write authority"));
         }
         Ok(write)
     }
@@ -2589,6 +2579,13 @@ impl Parser {
     /// narrower than arbitrary closures: mutation only, pure scalar RHS, no
     /// early return, IO, allocations, calls, loops or nested state access.
     fn parse_state_critical_stmt(&mut self, return_result: bool) -> R<Stmt> {
+        let pos = self.pos();
+        let body = self.parse_state_write_body(return_result)?;
+        self.terminator()?;
+        Ok(Stmt::StateWrite { body, pos })
+    }
+
+    fn parse_state_write_body(&mut self, return_result: bool) -> R<Vec<Stmt>> {
         let pos = self.pos();
         if self.state_binder.is_some() {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
@@ -2622,7 +2619,7 @@ impl Parser {
                 Stmt::Return(Some(value), _) if return_result && i + 1 == body.len()
                     && Self::pure_state_value(value) => {}
                 _ => return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                    "critical block permits pure state assignments and, only in return position, a terminal scalar result")),
+                    "critical block permits pure state assignments and, in value position, a terminal scalar result")),
             }
         }
         if return_result && !matches!(body.last(), Some(Stmt::Return(Some(_), _))) {
@@ -2630,8 +2627,20 @@ impl Parser {
                 "returned critical-write requires a terminal callback result"));
         }
         self.expect(Tok::RParen, "')' after critical scope")?;
-        self.terminator()?;
-        Ok(Stmt::StateWrite { body, pos })
+        Ok(body)
+    }
+
+    fn parse_state_access_expr(&mut self) -> R<ExprKind> {
+        let write = matches!(self.word_at(0), Some("state_w" | "handle_state_w"))
+            || (self.word_at(0) == Some("handle_state")
+                && self.word_at(2) == Some("critical")
+                && (*self.peek_at(3) != Tok::Minus || self.word_at(4) == Some("write")));
+        if !write { return self.parse_state_critical_read(); }
+        let mut body = self.parse_state_write_body(true)?;
+        let Some(Stmt::Return(Some(result), _)) = body.pop() else {
+            unreachable!("write body checked for terminal scalar result");
+        };
+        Ok(ExprKind::StateWriteValue(body, Box::new(result)))
     }
 
     fn pure_state_value(e: &Expr) -> bool {
@@ -4062,7 +4071,7 @@ impl Parser {
                     && self.word_at(2).is_some_and(is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                     self.advance();
                     self.advance();
-                    self.parse_state_critical_read()?
+                    self.parse_state_access_expr()?
                 }
                 "self" => {
                     if self.state_method {
@@ -4072,7 +4081,7 @@ impl Parser {
                     self.advance();
                     ExprKind::SelfRef
                 }
-                name if self.state_method && is_state_intrinsic(name) => self.parse_state_critical_read()?,
+                name if self.state_method && is_state_intrinsic(name) => self.parse_state_access_expr()?,
                 "new" => {
                     self.advance();
                     let (class, _) = self.ident("a class name after 'new'")?;
