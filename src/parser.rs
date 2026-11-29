@@ -2955,6 +2955,32 @@ impl Parser {
         Ok(())
     }
 
+    /// Shared by `return value;` and the spec statement-leading `^ value;`
+    /// (atto-spec #151): identical semantics, cleanup and restrictions.
+    fn parse_return_tail(&mut self, pos: Pos) -> R<Stmt> {
+        if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
+            return self.parse_scalar_state_loop(pos, None, false, &mut None);
+        }
+        if self.is_word("match") {
+            // Return-position match is a value. Generators cannot
+            // return values, including an exhaustive match.
+            if self.in_generator {
+                return Err(Diagnostic::new(pos, "E_RETURN",
+                    "generator cannot return a match value"));
+            }
+            return self.parse_return_match(pos);
+        }
+        let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
+            || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
+        let value = if at_end { None } else { Some(self.parse_expr()?) };
+        if self.in_generator && value.is_some() {
+            return Err(Diagnostic::new(pos, "E_RETURN",
+                "generators may terminate with 'return;' but cannot return a value"));
+        }
+        self.terminator()?;
+        Ok(Stmt::Return(value, pos))
+    }
+
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
         // The lexer retains single-character carets and questions for XOR
@@ -2970,6 +2996,12 @@ impl Parser {
             self.advance();
             if explicit { self.advance(); }
             return self.parse_conditional_return(pos, explicit);
+        }
+        // atto-spec #151: a statement-leading single `^` is `return`.
+        // `^^` is integer XOR and never starts a statement; `^?` is handled above.
+        if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
+            self.advance();
+            return self.parse_return_tail(pos);
         }
         if *self.peek() == Tok::At {
             return Err(unsupported(pos, "annotations"));
@@ -3050,27 +3082,7 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
-                    return self.parse_scalar_state_loop(pos, None, false, &mut None);
-                }
-                if self.is_word("match") {
-                    // Return-position match is a value. Generators cannot
-                    // return values, including an exhaustive match.
-                    if self.in_generator {
-                        return Err(Diagnostic::new(pos, "E_RETURN",
-                            "generator cannot return a match value"));
-                    }
-                    return self.parse_return_match(pos);
-                }
-                let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
-                    || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
-                let value = if at_end { None } else { Some(self.parse_expr()?) };
-                if self.in_generator && value.is_some() {
-                    return Err(Diagnostic::new(pos, "E_RETURN",
-                        "generators may terminate with 'return;' but cannot return a value"));
-                }
-                self.terminator()?;
-                Ok(Stmt::Return(value, pos))
+                self.parse_return_tail(pos)
             }
             Some("throw") => {
                 self.advance();
