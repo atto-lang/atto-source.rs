@@ -135,6 +135,39 @@ try {
     assert.equal(guest.exports.main(),expected,id);
     assert.equal(guest.exports.panic_code.value,0,id);
   }
+  // Shared checked multiply boundary matrix. The checked callable body has
+  // parameters, so overflow is a runtime event, not an explicit constexpr.
+  const mulMin = -(1n << 63n), mulMax = -mulMin - 1n;
+  const mulPairs = [
+    [0n,mulMin], [mulMin,0n], [-1n,mulMin], [mulMin,-1n],
+    [mulMin,1n], [1n,mulMin], [mulMax,-1n], [mulMax,2n],
+    [3037000499n,3037000499n], [3037000500n,3037000500n],
+    [-3037000500n,3037000500n], [-3037000499n,3037000499n],
+    [4294967296n,4294967296n], [-4294967296n,4294967296n],
+    [7n,-6n], [-7n,-6n],
+  ];
+  const mulSourceInt = n => n === mulMin ? '(-9223372036854775807 - 1)' : String(n);
+  for (const [id,[a,b]] of mulPairs.entries()) {
+    const source = join(work,'quotient-mul-boundary-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int)->int = |x,y| : int -> x*y; return f('+mulSourceInt(a)+','+mulSourceInt(b)+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),String(id));
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],String(id));
+    const guest = new WebAssembly.Instance(module,{}).exports;
+    const expected = a*b;
+    if (expected < mulMin || expected > mulMax) {
+      assert.throws(() => guest.main(), WebAssembly.RuntimeError, String(id));
+      assert.equal(guest.panic_code.value,1,String(id));
+    } else {
+      assert.equal(guest.main(),expected,String(id));
+      assert.equal(guest.panic_code.value,0,String(id));
+    }
+  }
   // Recover the unique nullary coverage from #890 on the current parser.
   for (const [id, head] of [
     ['prefix','-> 42'],
