@@ -586,7 +586,7 @@ struct FnCx<'a> {
     /// Opt-in AttoIndex fact export (`index_export`); `None` normally.
     ix: Option<crate::index_export::FnIx>,
     /// Opt-in coverage instrumentation: this body's AttoIndex function key.
-    cov_fn: Option<String>,
+    cov_fn: Option<(u32, String)>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -2513,7 +2513,7 @@ fn body_check(
         cx.trace = Some(trace);
     }
     let indexed = crate::index_export::enabled();
-    if indexed {
+    if indexed || crate::coverage_export::enabled() {
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
             let role = if l.mail.is_some() { "mail" } else if l.name == "self" { "self" } else { "param" };
@@ -2529,7 +2529,7 @@ fn body_check(
         let arity = if mail.is_some() { 1 } else {
             named.iter().filter(|(n, _, _)| !n.starts_with('\0') && !n.starts_with('$') && *n != "self").count()
         };
-        cx.cov_fn = Some(format!("{qname}/{arity}"));
+        cx.cov_fn = Some((index, format!("{qname}/{arity}")));
     }
     let entry_hit = cx.cov_hit("function", "", pos);
     cx.scopes.push(Vec::new());
@@ -3087,9 +3087,12 @@ impl<'a> FnCx<'a> {
         let mut next_use = BTreeMap::new();
         for (i, stmt) in body.iter().enumerate() {
             if self.cov_fn.is_some() {
-                if let Some(p) = crate::index_export::stmt_pos(stmt) {
+                if let Some(p) = crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0) {
                     let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
-                    if let Some(h) = self.cov_hit(kind, "", p) { checked.push(h); }
+                    // ix_stmt appends the same explicit site before checking
+                    // nested statements. Keep its ordinal, not a position guess.
+                    let detail = self.ix.as_ref().map(|ix| format!("site/{}", ix.sites.len())).unwrap_or_default();
+                    if let Some(h) = self.cov_hit(kind, &detail, p) { checked.push(h); }
                 }
             }
             checked.push(self.stmt(stmt)?);
@@ -6739,8 +6742,8 @@ impl FnCx<'_> {
     /// Saturating coverage counter increment for a new (or re-checked) site;
     /// `None` unless `--coverage` is active for this body.
     fn cov_hit(&self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
-        let f = self.cov_fn.as_deref()?;
-        let g = crate::coverage_export::site(f, kind, detail, pos)?;
+        let (index, f) = self.cov_fn.as_ref()?;
+        let g = crate::coverage_export::site(*index, f, kind, detail, pos)?;
         let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
         let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
         let one = TE { e: TExpr::I64(1), ty: Type::Int };

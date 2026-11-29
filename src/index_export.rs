@@ -375,6 +375,12 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
     format!("{function_key}/site/{ordinal}")
 }
 
+/// Exact checked-body identity; overload suffixes are build-local, not a
+/// stable identity across edits. Shared with coverage planning.
+pub(crate) fn checked_function_key(base: &str, index: u32, overloaded: bool) -> String {
+    if overloaded { format!("{base}~{index}") } else { base.to_string() }
+}
+
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
@@ -385,9 +391,8 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     for r in records { *counts.entry((r.qname.as_str(),r.arity)).or_default() += 1; }
     let fkey = |r: &FnRecord| {
         let base=format!("{}/{}",r.qname,r.arity);
-        if counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1 {
-            format!("{base}~{}",r.index)
-        } else { base }
+        checked_function_key(&base, r.index,
+            counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1)
     };
     let by_index: std::collections::BTreeMap<u32, String> =
         records.iter().map(|r| (r.index, fkey(r))).collect();

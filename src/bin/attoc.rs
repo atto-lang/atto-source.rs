@@ -258,7 +258,7 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
-    let mut index_facts: Option<String> = None;
+    let mut index_records = None;
     if let Some(out) = &index_path {
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
@@ -282,7 +282,7 @@ fn main() -> ExitCode {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
-        index_facts = Some(facts);
+        index_records = Some(records);
     }
     if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
         let (unit, sites) = atto_compiler::coverage_export::finish();
@@ -295,7 +295,7 @@ fn main() -> ExitCode {
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
         };
-        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
+        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-v1";
         // In standalone mode retain the explicitly namespaced source-file digest.
         // In PR mode retain the caller-declared Git tree; the single-unit static
         // manifest still binds the exact compiled source bytes. No attestation.
@@ -303,7 +303,11 @@ fn main() -> ExitCode {
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = if index_facts.is_some() {
+        let manifest = if let Some(records) = index_records.as_ref() {
+            if !atto_compiler::coverage_export::validate_index_links(&sites, records) {
+                eprintln!("coverage keys disagree with same-compilation index facts");
+                return ExitCode::from(2);
+            }
             match atto_compiler::coverage_export::single_unit_manifest_sha256(
                 &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {
                 Some(digest) => Some(digest),

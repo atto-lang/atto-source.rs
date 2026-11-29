@@ -23,16 +23,16 @@
 //! | `error`    | `throw` / `raise` executed; `catch` body entered; `recover` entered |
 //! | `cleanup`  | `defer` / `finally` body entered                            |
 //!
-//! Semantic IDs: `<unit>::<qname>/<arity>@<line>:<col>#<kind>[.<n>]`, using
-//! the AttoIndex function key, so AttoIndex can join runtime evidence to static
-//! facts without a separate mapping.
+//! Semantic IDs: `<unit>::<qname>/<arity>@<line>:<col>#<kind>[.<n>]`, with
+//! exact compiler-issued function and statement keys for linked sites. Other
+//! semantic outcomes retain distinct synthetic keys and are not guessed.
 //!
 //! Not yet instrumented (reported as `gaps` in the map, never as covered):
 //! implicit `?` propagation edges, short-circuit conditions (MC/DC), match
 //! arms, loop-not-entered outcomes, closures and task bodies.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Pos;
 
@@ -40,6 +40,7 @@ pub const MAX: i64 = u32::MAX as i64;
 
 #[derive(Clone, Debug)]
 pub struct Site {
+    function_index: u32,
     pub func: String,
     pub kind: &'static str,
     pub detail: String,
@@ -51,8 +52,8 @@ struct State {
     unit: String,
     base: u32,
     sites: Vec<Site>,
-    emitted: Option<Vec<usize>>,
-    by_key: BTreeMap<(String, &'static str, String, u32, u32), u32>,
+    emitted: Option<Vec<Site>>,
+    by_key: BTreeMap<(u32, String, &'static str, String, u32, u32), u32>,
 }
 
 thread_local! {
@@ -78,9 +79,24 @@ pub(crate) fn set_base(base: u32) {
 /// Number of counter globals to append after the actor-state globals.
 pub(crate) fn count() -> u32 { STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.sites.len() as u32)) }
 
+fn static_key(s: &Site) -> Option<String> {
+    if s.kind == "function" && s.detail.is_empty() {
+        return Some(s.func.clone());
+    }
+    if matches!(s.kind, "region" | "error") {
+        if let Some(ordinal) = s.detail.strip_prefix("site/").and_then(|n| n.parse::<usize>().ok()) {
+            return Some(crate::index_export::site_key(&s.func, ordinal));
+        }
+    }
+    None
+}
 fn semantic_id(unit: &str, s: &Site) -> String {
+    if let Some(key) = static_key(s) { return format!("{unit}::{key}"); }
     let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
     format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail)
+}
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
 }
 
 /// Map temporary checker ordinals to canonical physical global ordinals.
@@ -94,13 +110,28 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
             (st.base as usize).checked_add(st.sites.len()) != Some(global_count) {
             return None;
         }
-        let ids: Vec<_> = st.sites.iter().map(|s| semantic_id(&st.unit, s)).collect();
+        let mut bodies = BTreeMap::<String, BTreeSet<u32>>::new();
+        for site in &st.sites {
+            bodies.entry(site.func.clone()).or_default().insert(site.function_index);
+        }
+        let mut resolved = st.sites.clone();
+        for site in &mut resolved {
+            site.func = crate::index_export::checked_function_key(
+                &site.func, site.function_index, bodies[&site.func].len() > 1);
+        }
+        let ids: Vec<_> = resolved.iter().map(|s| semantic_id(&st.unit, s)).collect();
+        if !valid_id(&st.unit) || resolved.iter().zip(&ids).any(|(s, id)|
+            !valid_id(id) || !valid_id(&s.func) || s.pos.line == 0 || s.pos.col == 0 ||
+            !matches!(s.kind, "function" | "region" | "branch" | "condition" | "error" |
+                "cleanup" | "ownership" | "cancellation" | "actor" | "resource")) {
+            return None;
+        }
         let mut order: Vec<_> = (0..ids.len()).collect();
         order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
         if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
         let mut rank = vec![0; order.len()];
         for (i, &old) in order.iter().enumerate() { rank[old] = i as u32; }
-        st.emitted = Some(order);
+        st.emitted = Some(order.into_iter().map(|i| resolved[i].clone()).collect());
         Some((st.base, rank))
     })
 }
@@ -112,14 +143,14 @@ pub(crate) fn is_counter(g: u32) -> bool {
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
-pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
+pub(crate) fn site(function_index: u32, func: &str, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
-        let key = (func.to_string(), kind, detail.to_string(), pos.line, pos.col);
+        let key = (function_index, func.to_string(), kind, detail.to_string(), pos.line, pos.col);
         if let Some(o) = st.by_key.get(&key) { return Some(st.base + o); }
         let o = st.sites.len() as u32;
-        st.sites.push(Site { func: func.to_string(), kind, detail: detail.to_string(), pos });
+        st.sites.push(Site { function_index, func: func.to_string(), kind, detail: detail.to_string(), pos });
         st.by_key.insert(key, o);
         Some(st.base + o)
     })
@@ -128,7 +159,7 @@ pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Op
 pub fn finish() -> (String, Vec<Site>) {
     STATE.with(|s| {
         let Some(st) = s.borrow_mut().take() else { return Default::default(); };
-        let sites = st.emitted.unwrap_or_default().into_iter().map(|i| st.sites[i].clone()).collect();
+        let sites = st.emitted.unwrap_or_default();
         (st.unit, sites)
     })
 }
@@ -168,10 +199,31 @@ pub fn map_json(unit: &str, sites: &[Site], ctx: &MapContext<'_>) -> String {
         if i > 0 { out.push(','); }
         let id = semantic_id(unit, s);
         out.push_str(&format!("{{\"semantic_id\":{},\"kind\":{},\"symbol\":{},\"file\":{},\"line\":{},\"column\":{}}}",
-            esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line.max(1), s.pos.col.max(1)));
+            esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line, s.pos.col));
     }
     out.push_str("]}\n");
     out
+}
+
+/// Validate compiler-issued function and statement keys against actual index
+/// records from the same invocation. Synthetic branch/cleanup keys remain
+/// explicitly unlinked; matching source coordinates alone never establishes a link.
+pub fn validate_index_links(sites: &[Site], records: &[crate::index_export::FnRecord]) -> bool {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for r in records { *counts.entry(format!("{}/{}", r.qname, r.arity)).or_default() += 1; }
+    let mut expected = BTreeMap::new();
+    for r in records {
+        let base = format!("{}/{}", r.qname, r.arity);
+        let key = crate::index_export::checked_function_key(&base, r.index, counts[&base] > 1);
+        if expected.insert(key.clone(), r.pos).is_some() { return false; }
+        for (ordinal, (pos, _)) in r.ix.sites.iter().enumerate() {
+            if expected.insert(crate::index_export::site_key(&key, ordinal), *pos).is_some() { return false; }
+        }
+    }
+    sites.iter().all(|site| match static_key(site) {
+        Some(key) => expected.get(&key) == Some(&site.pos),
+        None => true,
+    })
 }
 
 /// AttoIndex facts-v1 single-unit manifest, not a digest of the JSONL file.
@@ -200,22 +252,52 @@ mod tests {
         begin("src/test.atto");
         set_base(2);
         let pos = |line| Pos { line, col: 1 };
-        assert_eq!(site("f/0", "region", "", pos(2)), Some(2));
-        assert_eq!(site("f/0", "branch", "", pos(10)), Some(3));
-        assert_eq!(site("f/0", "function", "", pos(1)), Some(4));
+        assert_eq!(site(0, "f/0", "region", "", pos(2)), Some(2));
+        assert_eq!(site(0, "f/0", "branch", "", pos(10)), Some(3));
+        assert_eq!(site(0, "f/0", "function", "", pos(1)), Some(4));
         assert!(emission_plan(4).is_none());
         assert_eq!(emission_plan(5), Some((2, vec![2, 1, 0])));
         let (unit, sites) = finish();
         let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
-        assert_eq!(ids, vec!["src/test.atto::f/0@1:1#function", "src/test.atto::f/0@10:1#branch", "src/test.atto::f/0@2:1#region"]);
+        assert_eq!(ids, vec!["src/test.atto::f/0", "src/test.atto::f/0@10:1#branch", "src/test.atto::f/0@2:1#region"]);
     }
     #[test]
     fn no_emission_no_map() {
         begin("src/test.atto");
         set_base(0);
-        site("f/0", "function", "", Pos { line: 1, col: 1 });
+        site(0, "f/0", "function", "", Pos { line: 1, col: 1 });
         assert!(finish().1.is_empty());
         assert!(emission_plan(0).is_none());
+    }
+    #[test]
+    fn distinct_overloads_and_same_position_statements_never_alias() {
+        begin("src/test.atto");
+        set_base(3);
+        let pos = Pos { line: 7, col: 3 };
+        assert_eq!(site(1, "f/1", "function", "", pos), Some(3));
+        assert_eq!(site(2, "f/1", "function", "", pos), Some(4));
+        assert_eq!(site(1, "f/1", "region", "site/0", pos), Some(5));
+        assert_eq!(site(1, "f/1", "region", "site/1", pos), Some(6));
+        assert_eq!(site(1, "f/1", "region", "site/1", pos), Some(6));
+        assert!(emission_plan(7).is_some());
+        let (unit, sites) = finish();
+        let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
+        assert_eq!(ids, ["src/test.atto::f/1~1", "src/test.atto::f/1~1/site/0",
+            "src/test.atto::f/1~1/site/1", "src/test.atto::f/1~2"]);
+    }
+    #[test]
+    fn bad_metadata_and_conflicting_statement_positions_fail() {
+        begin("src/test.atto");
+        set_base(0);
+        site(0, "f/0", "region", "site/0", Pos { line: 1, col: 1 });
+        site(0, "f/0", "region", "site/0", Pos { line: 2, col: 1 });
+        assert!(emission_plan(2).is_none());
+        finish();
+        begin("src/test.atto");
+        set_base(0);
+        site(0, "f/0", "function", "", Pos { line: 0, col: 1 });
+        assert!(emission_plan(1).is_none());
+        finish();
     }
     #[test]
     fn manifest_matches_independent_vectors() {
