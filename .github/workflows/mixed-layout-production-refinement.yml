@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/collection_layout_plan.rs'
+      - 'src/collection_layout_storage.rs'
+      - 'src/collection_layout_guest.rs'
       - '.github/workflows/mixed-layout-production-refinement.yml'
 permissions:
   contents: read
@@ -24,4 +26,7 @@ jobs:
           git log -1 --format='%H %T'
           cargo test --locked --lib collection_layout_plan::tests -- --nocapture | tee "$RUNNER_TEMP/planner.log"
           grep -F 'MIXED_LAYOUT_PRODUCTION cases=37152 cells=888624' "$RUNNER_TEMP/planner.log"
+          cargo test --locked --lib collection_layout_storage::tests
+          cargo test --locked --lib collection_layout_guest::tests
+          cargo test --locked --doc collection_layout_plan::Plan
           git diff --exit-code
