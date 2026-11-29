@@ -25,6 +25,19 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s=="--index-facts") {
+        use std::io::Write;
+        if raw.len()!=3 || !raw[1].ends_with(".atto") { return usage(); }
+        let input=match std::fs::File::open(&raw[1]) {Ok(f)=>f,Err(e)=>{eprintln!("index source: {e}");return ExitCode::from(2);}};
+        let mut bytes=Vec::new();
+        if input.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>atto_compiler::SOURCE_CAP {return ExitCode::from(2);}
+        let source=match String::from_utf8(bytes){Ok(s)=>s,Err(_)=>return ExitCode::from(2)};
+        match atto_compiler::index_facts::emit(&source,&raw[2]) {
+            Ok(facts)=>{if writeln!(std::io::stdout().lock(),"{facts}").is_err(){return ExitCode::from(1);} return ExitCode::SUCCESS;}
+            Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
+        }
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
