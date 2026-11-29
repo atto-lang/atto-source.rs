@@ -70,3 +70,44 @@ fn index_flag_preserves_exact_guest_artifacts_and_rejects_invalid_source() {
     let facts = std::fs::read_to_string(root.join("bad.jsonl")).unwrap();
     assert!(facts.contains("\"outcome\":\"rejected\""));
 }
+
+
+    // Portable corpus independently authored for the LLVM declaration pilot.
+    // The Java producer uses identical UTF-8 inputs and declaration expectations.
+#[test]
+fn portable_scalar_declaration_projection() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    check_portable_projection(root, "fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n", "src/scalar_order.atto", "ecfc11313a22e6c23a2534de8a3eab295681968482455dd0f2f8b147b880030b", &[
+        &["\"kind\":\"function\"", "\"id\":\"choose/3\"", "\"qname\":\"choose\"", "\"arity\":3", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/3#enabled@0\"", "\"fn\":\"choose/3\"", "\"name\":\"enabled\"", "\"type\":\"bool\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/3#first@0\"", "\"fn\":\"choose/3\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/3#second@0\"", "\"fn\":\"choose/3\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":2", "\"mutable\":false", "\"role\":\"param\""],
+    ]);
+    check_portable_projection(root, "fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n", "src/scalar_chain.atto", "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6", &[
+        &["\"kind\":\"function\"", "\"id\":\"increment/1\"", "\"qname\":\"increment\"", "\"arity\":1", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"function\"", "\"id\":\"twice/1\"", "\"qname\":\"twice\"", "\"arity\":1", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"binding\"", "\"id\":\"increment/1#input@0\"", "\"fn\":\"increment/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
+        &["\"kind\":\"binding\"", "\"id\":\"twice/1#input@0\"", "\"fn\":\"twice/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
+    ]);
+}
+
+fn check_portable_projection(root: &Path, source: &str, unit: &str, digest: &str, expected: &[&[&str]]) {
+    std::fs::write(root.join("portable.atto"), source).unwrap();
+    let result = run(root, &["--check", "portable.atto", "--index", "portable.jsonl", "--index-unit", unit]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let output = std::fs::read_to_string(root.join("portable.jsonl")).unwrap();
+    let header = output.lines().next().unwrap();
+    assert!(header.contains(&format!("\"source_sha256\":\"{digest}\"")), "{header}");
+    assert!(header.contains(&format!("\"unit\":\"{unit}\"")), "{header}");
+    assert!(header.contains("\"outcome\":\"accepted\""), "{header}");
+    let declarations: Vec<_> = output.lines().filter(|line|
+        line.contains("\"kind\":\"function\"") ||
+        (line.contains("\"kind\":\"binding\"") && line.contains("\"role\":\"param\""))).collect();
+    assert_eq!(declarations.len(), expected.len(), "{output}");
+    for fields in expected {
+        assert_eq!(declarations.iter().filter(|line| fields.iter().all(|f| line.contains(*f))).count(), 1, "{output}");
+    }
+}
