@@ -866,29 +866,29 @@ fn authenticated_external_enum_matches_nominal_variants_exhaustively() {
 
 #[test]
 fn registry_session_reuses_only_successful_lock_pinned_isolated_checks() {
-    use atto_compiler::{registry_namespace::{RegistryCheckSession,compile_registry_guest},library::{TargetOs,with_target_os}};
+    use atto_compiler::{registry_namespace::{RegistryCheckSession,compile_registry_guest},library::TargetOs};
     let p=verify(MANIFEST,&INPUTS).unwrap();
     let root="import pkg '@org/project/package'; pub fnc main(): int { return package.http.get(41); }";
     let edited=root.replace("get(41)","get(42)");
     let mut session=RegistryCheckSession::default();
-    let first=with_target_os(TargetOs::Posix,||session.build(root,&[&p],false)).unwrap();
+    let first=session.build_for_target(root,&[&p],false,TargetOs::Posix).unwrap();
     assert_eq!((first.checked_namespaces,first.reused_namespaces),(3,0));
-    let warm=with_target_os(TargetOs::Posix,||session.build(&edited,&[&p],false)).unwrap();
+    let warm=session.build_for_target(&edited,&[&p],false,TargetOs::Posix).unwrap();
     assert_eq!((warm.checked_namespaces,warm.reused_namespaces),(0,3));
-    assert_eq!(warm.bytes,with_target_os(TargetOs::Posix,||compile_registry_guest(&edited,&[&p])).unwrap());
+    assert_eq!(warm.bytes,compile_registry_guest(&edited,&[&p]).unwrap());
     let bad=edited.replace("http.get","http.secret");
-    assert_eq!(with_target_os(TargetOs::Posix,||session.build(&bad,&[&p],false)).unwrap_err().code,"E_PRIVATE");
-    let restored=with_target_os(TargetOs::Posix,||session.build(root,&[&p],false)).unwrap();
+    assert_eq!(session.build_for_target(&bad,&[&p],false,TargetOs::Posix).unwrap_err().code,"E_PRIVATE");
+    let restored=session.build_for_target(root,&[&p],false,TargetOs::Posix).unwrap();
     assert_eq!((restored.checked_namespaces,restored.reused_namespaces),(0,3));
     assert_eq!(restored.bytes,first.bytes);
     let mut inputs=INPUTS; inputs[0].source="use namespace http; pub fnc get(int x): int { return x+2; }";
     let q=verify(MANIFEST,&inputs).unwrap();
-    let repinned=with_target_os(TargetOs::Posix,||session.build(root,&[&q],false)).unwrap();
+    let repinned=session.build_for_target(root,&[&q],false,TargetOs::Posix).unwrap();
     assert_eq!((repinned.checked_namespaces,repinned.reused_namespaces),(3,0));
-    assert_eq!(repinned.bytes,with_target_os(TargetOs::Posix,||compile_registry_guest(root,&[&q])).unwrap());
-    let target=with_target_os(TargetOs::Windows,||session.build(root,&[&q],false)).unwrap();
+    assert_eq!(repinned.bytes,compile_registry_guest(root,&[&q]).unwrap());
+    let target=session.build_for_target(root,&[&q],false,TargetOs::Windows).unwrap();
     assert_eq!((target.checked_namespaces,target.reused_namespaces),(3,0));
-    let cold=with_target_os(TargetOs::Windows,||session.build(root,&[&q],true)).unwrap();
+    let cold=session.build_for_target(root,&[&q],true,TargetOs::Windows).unwrap();
     assert_eq!((cold.checked_namespaces,cold.reused_namespaces),(3,0));
     assert_eq!(target.bytes,cold.bytes);
     if let Ok(dir)=std::env::var("ATTO_REGISTRY_GUEST_DIR"){

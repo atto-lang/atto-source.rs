@@ -421,7 +421,9 @@ struct RegistryCheckPass<'a> {
 }
 impl RegistryCheckSession {
     pub fn build(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool) -> R<RegistryCheckBuild> {
-        let target=crate::library::target_os();
+        self.build_for_target(source,packages,cold,crate::library::target_os())
+    }
+    pub fn build_for_target(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool, target: crate::library::TargetOs) -> R<RegistryCheckBuild> {
         let evidence=crate::borrow_export::enabled();
         let mut pass=RegistryCheckPass {
             prior: if !cold && !evidence && self.target==Some(target) {Some(&self.prior)} else {None},
