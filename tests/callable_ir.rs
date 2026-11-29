@@ -183,3 +183,25 @@ fn immutable_scalar_capture_is_lifted_not_heap_allocated() {
     assert!(!ir.heap && !ir.strings);
     assert!(ir.imports.is_empty());
 }
+
+#[test]
+fn immutable_capture_source_provenance_preserves_private_scalar_abi() {
+    for (body, arity) in [
+        ("const offset = 10; val f = |x| -> x+offset; return f(32);", 2),
+        ("val offset = 2*5; val f = |x| -> x+offset; return f(32);", 2),
+        ("const a = 10; val b = a+2; val f = |x| -> b+x; return f(30);", 2),
+        ("const a = 20; const b = 3; val f = |x| -> b-a+x; return f(34);", 3),
+        ("const offset = 10; val f = |x| -> offset+x+offset; return f(22);", 2),
+        ("const x = 99; val f = |x| -> x+1; return f(41);", 1),
+    ] {
+        let source = format!("pub fnc main(): int {{ {body} }}");
+        let ast = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+        let ir = check::check(&ast).unwrap_or_else(|d| panic!("{source}: {d}"));
+        assert_eq!(ir.funcs.len(), 2, "{source}");
+        assert_eq!(ir.funcs[1].name, "$lambda_0", "{source}");
+        assert_eq!(ir.funcs[1].params, vec![Type::Int; arity], "{source}");
+        assert_eq!(ir.funcs[1].ret, Type::Int, "{source}");
+        assert!(!ir.heap && !ir.strings, "{source}");
+        assert!(ir.imports.is_empty() && ir.tasks.is_empty(), "{source}");
+    }
+}
