@@ -150,3 +150,8 @@ fn switch_guest() {
 fn modem_guest() {
     run_exact_guest("modem", MODEM, MODEM_MAIN, 44);
 }
+
+#[test]
+fn shared_vrtl_admission_guest() {
+    run_exact_guest("vrtl_admission", include_str!("virtual-hardware/vrtl_admission.atto"), "return vrtl_fixture();", 42);
+}
