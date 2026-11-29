@@ -708,3 +708,42 @@ fn canonical_bang_exception_pipeline_keeps_typed_unwind_boundary() {
         assert!(compile(src).is_err(), "unsupported exception form emitted Wasm: {src}");
     }
 }
+
+#[test]
+fn cleanup_factory_orientations_share_checked_registration_lowering() {
+    for registration in [
+        "defer seed() |> (|int x| -> || -> { stdio.println(x); });",
+        "defer seed() |> |int x| -> || -> { stdio.println(x); };",
+        "seed() |> defer |int x| -> || -> { stdio.println(x); };",
+    ] {
+        pass(&format!("fnc seed(): int {{ return 5; }} pub fnc main(): int {{ {registration} return 42; }}"));
+    }
+    for registration in [
+        "recover 42 |> (|int x| -> |err, context| -> { return x; });",
+        "recover 42 |> |int x| -> |err, context| -> { return x; };",
+        "42 |> recover |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };",
+    ] {
+        pass(&format!("pub fnc main(): int {{ {registration} raise Error(\"original\"); }}"));
+    }
+}
+
+#[test]
+fn input_first_cleanup_is_terminal_and_keeps_checker_gates() {
+    reject("E_TYPE", r#"pub fnc main(): int {
+        "bad" |> defer |int x| -> || -> {}; return 0;
+    }"#);
+    reject("E_DUPLICATE", r#"pub fnc main(): int {
+        5 |> recover |int x| -> |x, context| -> { return 1; }; return 0;
+    }"#);
+    for s in [
+        r#"pub fnc main(): int { 5 |> defer |int x| -> |int y| -> {}; return 0; }"#,
+        r#"pub fnc main(): int { 5 |> recover |int x| -> || -> {}; return 0; }"#,
+        r#"pub fnc main(): int { 5 |> defer |int x| -> || -> {} |> foo; return 0; }"#,
+        r#"pub fnc main(): int { const v = 5 |> defer |int x| -> || -> {}; return 0; }"#,
+        r#"pub fnc main(): int { return 5 |> recover |int x| -> |err, context| -> { return x; }; }"#,
+        r#"pub fnc main(): int { defer 5 |> |int x| -> || -> {}); return 0; }"#,
+        r#"pub fnc main(): int { 5 |> defer |int x| -> || -> { stdio.println(missing); }; return 0; }"#,
+    ] {
+        assert!(compile(s).is_err(), "invalid registration emitted guest Wasm: {s}");
+    }
+}
