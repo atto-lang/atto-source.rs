@@ -81,3 +81,20 @@ fn unsupported_index_modes_never_publish_a_sidecar(){
         assert!(!root.join("facts.jsonl").exists());
     }
 }
+
+#[test]
+fn canonical_unit_identity_admission(){
+    let temp=Temp::new();let root=&temp.0;
+    std::fs::write(root.join("main.atto"),"fnc main(): int { return 42; }").unwrap();
+    for bad in ["", "/main.atto", "./main.atto", "a/../main.atto", "a//main.atto", "a\\main.atto", "a:b.atto", "a\u{85}.atto"] {
+        let out=run(root,&["--check","main.atto","--index","facts.jsonl","--index-unit",bad]);
+        assert_eq!(out.status.code(),Some(2),"{bad:?}");
+        assert!(!root.join("facts.jsonl").exists());
+    }
+    let absolute=root.join("main.atto");
+    assert_eq!(run(root,&["--check",absolute.to_str().unwrap(),"--index","facts.jsonl"]).status.code(),Some(2));
+    assert!(!root.join("facts.jsonl").exists());
+    let out=run(root,&["--check","main.atto","--index","facts.jsonl","--index-unit","src/日本.atto"]);
+    assert!(out.status.success(),"{:?}",out.stderr);
+    assert!(std::fs::read_to_string(root.join("facts.jsonl")).unwrap().contains("src/日本.atto"));
+}
