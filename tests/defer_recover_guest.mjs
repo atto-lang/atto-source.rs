@@ -12,6 +12,47 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
+  ...[
+    ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
+    ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
+    ['input-first', 'seed() |> defer |int x| -> || -> { stdio.println(x); };', '42 |> recover |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
+  ].map(([name, defer, recover]) => ({
+    name: 'orientation equivalence: ' + name,
+    src: `fnc seed(): int { stdio.println("seed"); return 5; }
+      pub fnc main(): int {
+        ${recover}
+        ${defer}
+        defer { stdio.println("last"); };
+        stdio.println("body");
+        raise Error("original");
+      }`,
+    stdout: 'seed\nbody\nlast\n5\noriginal\n', value: 42n,
+  })),
+  {
+    name: 'input-first capture fails before registration',
+    src: `fnc seed(): int { raise Error("capture"); }
+      pub fnc main(): int {
+        42 |> recover |int x| -> |err, context| -> {
+          stdio.println(err.message); return x;
+        };
+        defer { stdio.println("prior"); };
+        seed() |> defer |int x| -> || -> { stdio.println("UNEXPECTED"); };
+        return 99;
+      }`,
+    stdout: 'prior\ncapture\n', value: 42n,
+  },
+  {
+    name: 'input-first recover is not invoked on normal exit',
+    src: `pub fnc main(): int {
+      42 |> recover |int x| -> |err, context| -> {
+        stdio.println("UNEXPECTED"); return x;
+      };
+      5 |> defer |int x| -> || -> { stdio.println(x); };
+      return 7;
+    }`,
+    stdout: '5\n', value: 7n,
+  },
+
   {
     name: 'chained cleanup pipeline stages evaluate left to right once and defer only the callback',
     src: `fnc seed(): int { stdio.println("seed"); return 5; }
