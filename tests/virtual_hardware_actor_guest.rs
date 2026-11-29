@@ -12,9 +12,19 @@ const MODEM: &str = include_str!("virtual-hardware/modem_actor.atto");
 
 fn run_actor(name: &str, actor_type: &str, actor_src: &str,
              mail: &[i64], expected_lines: &[&str]) {
-    let sends = mail.iter().map(|value| format!("  device.send({value});"))
-        .collect::<Vec<_>>().join("\n");
-    let guest = format!("{actor_src}\npub fnc main(): int {{\n  val device = spawn {actor_type}();\n{sends}\n  return 0;\n}}\n");
+    run_actors(name, actor_type, actor_src, &[mail], expected_lines);
+}
+
+fn run_actors(name: &str, actor_type: &str, actor_src: &str,
+              groups: &[&[i64]], expected_lines: &[&str]) {
+    let mut sends = String::new();
+    for (i, mail) in groups.iter().enumerate() {
+        sends.push_str(&format!("  val device{i} = spawn {actor_type}();\n"));
+        for value in *mail {
+            sends.push_str(&format!("  device{i}.send({value});\n"));
+        }
+    }
+    let guest = format!("{actor_src}\npub fnc main(): int {{\n{sends}\n  return 0;\n}}\n");
     let wasm = atto_compiler::compile(&guest)
         .unwrap_or_else(|err| panic!("{name}: failed to compile real actor source: {err}"));
     assert!(wasm.starts_with(b"\0asm\x01\0\0\0"), "actor Wasm magic");
@@ -121,4 +131,27 @@ fn modem_actor_rejects_old_epoch_ack_and_legacy_commands() {
         &[1,2,3,4,8,1048600,2097176,9,1048601,2097177,
           2097177,2097192,5,2097193,-2,-3],
         &["1","2","3","4","-1","-1","64","-1","-1","0","-1","64","1","-1","3","6"]);
+}
+
+const DEVICE_RUNTIME: &str = include_str!("virtual-hardware/device_runtime.atto");
+
+#[test]
+fn atto_runtime_lifecycle_and_fifo() {
+    run_actor("atto-runtime", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &[-5, 9, -1, -1, -3, 0, i64::MAX, 8, -4, -3, 7, -3, -3, -3, -9, 6, -2, -5, -1, -3, 8, -4],
+        &["0","-10","-1","-10","-12","1","2","-11","2","0","2","9223372036854775807","7","-12","-13","1","-2","2","-10","-10","-10","-10"]);
+}
+#[test]
+fn atto_runtime_fresh_actor_and_retire_before_start() {
+    run_actor("atto-runtime-fresh", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &[-5,-1,-4,-3,42,-3], &["0","-1","0","-12","1","42"]);
+    run_actor("atto-runtime-retire", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &[-2,-5,-1,-2,-2,-5], &["-10","0","-1","-2","-10","2"]);
+}
+
+#[test]
+fn atto_runtime_two_instances_have_independent_queues() {
+    run_actors("atto-runtime-two", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &[&[-1, 17, -4, -3, -2], &[-5, -1, -4, 29, -3, -4]],
+        &["-1","1","1","17","-2","0","-1","0","1","29","0"]);
 }
