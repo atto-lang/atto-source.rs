@@ -23,12 +23,13 @@ fn quote(s:&str)->String {
     out.push('"');out
 }
 fn ids(values:&[u32])->String { format!("[{}]",values.iter().map(u32::to_string).collect::<Vec<_>>().join(",")) }
-fn edge(target:usize)->String {format!(r#"{{"target":"b{target}","args":[]}}"#)}
-struct Block { ops:Vec<String>, term:Option<String> }
+fn edge_args(target:usize,args:&[u32])->String {format!(r#"{{"target":"b{target}","args":{}}}"#,ids(args))}
+fn edge(target:usize)->String {edge_args(target,&[])}
+struct Block { params:Vec<String>, ops:Vec<String>, term:Option<String> }
 struct Builder<'a> { p:&'a TProgram, f:&'a TFunc, blocks:Vec<Block>, next:u32, fuel:&'a mut usize }
 impl Builder<'_> {
     fn tick(&mut self)->R<()> { if *self.fuel==0 {return Err(denied("CFG work budget"));} *self.fuel-=1; Ok(()) }
-    fn block(&mut self)->R<usize> { if self.blocks.len()>=128{return Err(denied("block budget"));} let i=self.blocks.len();self.blocks.push(Block{ops:vec![],term:None});Ok(i) }
+    fn block(&mut self)->R<usize> { if self.blocks.len()>=128{return Err(denied("block budget"));} let i=self.blocks.len();self.blocks.push(Block{params:vec![],ops:vec![],term:None});Ok(i) }
     fn op(&mut self,b:usize,t:Type,op:&str,extra:String)->R<u32> {
         self.tick()?;if self.next>=65536{return Err(denied("definition budget"));}
         let id=self.next;self.next+=1;
@@ -83,9 +84,38 @@ impl Builder<'_> {
             _=>Err(denied("unsupported typed expression")),
         }
     }
-    // Initial profile: assignments and expressions, terminal returns or
-    // terminal if/else trees. No guessed phi nodes or omitted loop edges.
-    fn body(&mut self,b:usize,body:&[TStmt],mut env:HashMap<u32,u32>,depth:usize)->R<()> {
+    fn slot_type(&self,slot:u32)->R<Type>{
+        self.f.params.iter().chain(&self.f.locals).nth(slot as usize).copied().ok_or_else(||denied("invalid local slot"))
+    }
+    fn parameter(&mut self,b:usize,t:Type)->R<u32>{
+        self.tick()?;if self.next>=65536{return Err(denied("definition budget"));}
+        let id=self.next;self.next+=1;
+        self.blocks[b].params.push(format!(r#"{{"id":{id},"type":"{}"}}"#,ty(t)?));Ok(id)
+    }
+    fn jump(&mut self,b:usize,target:usize,args:&[u32]){
+        self.blocks[b].term=Some(format!(r#"{{"op":"jump","edge":{}}}"#,edge_args(target,args)));
+    }
+    // Loop bodies admit only normal-fallthrough scalar statements. Explicit
+    // control transfers, nested loops and exceptional effects fail closed.
+    fn loop_steps(&mut self,b:usize,body:&[TStmt],env:&mut HashMap<u32,u32>,depth:usize)->R<()>{
+        if depth>=128{return Err(denied("loop body depth"));}
+        for stmt in body{
+            self.tick()?;
+            match stmt{
+                TStmt::Set(slot,value)=>{
+                    if self.slot_type(*slot)?!=value.ty{return Err(denied("assignment type"));}
+                    let id=self.expr(b,value,env,0)?;env.insert(*slot,id);
+                },
+                TStmt::Expr(value)=>{self.expr(b,value,env,0)?;},
+                TStmt::Block(inner)=>self.loop_steps(b,inner,env,depth+1)?,
+                _=>return Err(denied("unsupported loop body control transfer")),
+            }
+        }Ok(())
+    }
+    // Carry all definitely initialized incoming slots in numeric slot order.
+    // Loop-only locals never escape a zero-trip loop. Backedge arguments
+    // are read simultaneously by the independent SSA evaluator.
+    fn body(&mut self,mut b:usize,body:&[TStmt],mut env:HashMap<u32,u32>,depth:usize)->R<()> {
         if depth>=128{return Err(denied("statement depth"));}
         for (i,stmt) in body.iter().enumerate(){
             self.tick()?;let last=i+1==body.len();
@@ -95,6 +125,21 @@ impl Builder<'_> {
                     let id=self.expr(b,value,&env,0)?;env.insert(*slot,id);
                 },
                 TStmt::Expr(value)=>{self.expr(b,value,&env,0)?;},
+                TStmt::Loop{cond:Some(cond),body:steps,update} if !last=>{
+                    if cond.ty!=Type::Bool{return Err(denied("loop condition type"));}
+                    let mut slots=env.keys().copied().collect::<Vec<_>>();slots.sort_unstable();
+                    let header=self.block()?;let work=self.block()?;let done=self.block()?;
+                    let incoming=slots.iter().map(|slot|env[slot]).collect::<Vec<_>>();
+                    self.jump(b,header,&incoming);
+                    let mut carried=HashMap::new();
+                    for slot in &slots{let t=self.slot_type(*slot)?;let id=self.parameter(header,t)?;carried.insert(*slot,id);}
+                    let id=self.expr(header,cond,&carried,0)?;
+                    self.blocks[header].term=Some(format!(r#"{{"op":"branch","condition":{id},"yes":{},"no":{}}}"#,edge(work),edge(done)));
+                    let mut after=carried.clone();self.loop_steps(work,steps,&mut after,0)?;self.loop_steps(work,update,&mut after,0)?;
+                    let back=slots.iter().map(|slot|after[slot]).collect::<Vec<_>>();
+                    self.jump(work,header,&back);
+                    b=done;env=carried;
+                },
                 TStmt::Return(Some(value)) if last&&value.ty==self.f.ret=>{
                     let id=self.expr(b,value,&env,0)?;self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));return Ok(());
                 },
@@ -128,7 +173,7 @@ pub(crate) fn emit(p:&TProgram,source:&str,unit:&str)->R<String>{
         for (i,t) in f.params.iter().enumerate(){let id=b.op(entry,*t,"Argument",format!(r#","integer":"{i}""#))?;env.insert(i as u32,id);}
         b.body(entry,&f.body,env,0)?;
         let params=f.params.iter().map(|t|ty(*t).map(quote)).collect::<R<Vec<_>>>()?.join(",");
-        let blocks=b.blocks.into_iter().enumerate().map(|(i,block)|Ok(format!(r#"{{"id":"b{i}","params":[],"ops":[{}],"term":{}}}"#,block.ops.join(","),block.term.ok_or_else(||denied("unterminated block"))?))).collect::<R<Vec<_>>>()?.join(",");
+        let blocks=b.blocks.into_iter().enumerate().map(|(i,block)|Ok(format!(r#"{{"id":"b{i}","params":[{}],"ops":[{}],"term":{}}}"#,block.params.join(","),block.ops.join(","),block.term.ok_or_else(||denied("unterminated block"))?))).collect::<R<Vec<_>>>()?.join(",");
         functions.push(format!(r#"{{"name":{},"ret":"{}","entry":"b0","params":[{params}],"blocks":[{blocks}]}}"#,quote(&f.name),ty(f.ret)?));
     }
     let out=format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":[{}]}}"#,quote(unit),crate::sha256::hex_digest(source.as_bytes()),functions.join(","));

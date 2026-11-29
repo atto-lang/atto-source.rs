@@ -33,7 +33,21 @@ fn valid_index_unit(path: &str) -> bool {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
+        if raw.len()!=2{return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::compile_with_allocation_census(&source){
+            Ok((guest,c))=>{
+                let sites=c.allocations.iter().map(|a|format!(r#"{{"function":{},"site":{},"bytes":{}}}"#,a.function,a.site,a.bytes)).collect::<Vec<_>>().join(",");
+                println!(r#"{{"schema":"atto-typed-allocation-census-v1","source_sha256":"{}","guest_sha256":"{}","scope":"straight-line-normal-completion","heap_enabled":{},"allocated_bytes":{},"occurrences":[{}]}}"#,atto_compiler::sha256::hex_digest(source.as_bytes()),atto_compiler::sha256::hex_digest(&guest),c.heap_enabled,c.bytes,sites);
+                ExitCode::SUCCESS
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+
     if raw.first().is_some_and(|s| s == "--index-cfg-v1") {
         if raw.len() != 3 { return usage(); }
         let mut bytes = Vec::new();
