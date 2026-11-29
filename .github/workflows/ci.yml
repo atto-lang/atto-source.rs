@@ -48,6 +48,12 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build native attoc host
         run: cargo build --locked --release --bin attoc
+      - name: Execute constructor aliases through real Wasm and ESM guests
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/constructor-alias-parity.mjs
+          node tests/constructor-alias-parity.mjs
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc
