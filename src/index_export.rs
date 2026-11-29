@@ -1,0 +1,508 @@
+//! Opt-in AttoIndex fact exporter (`atto-index-facts-v1`).
+//!
+//! While the ordinary checker runs, every checked body records the facts the
+//! compiler itself resolved: bindings (lexical slots, so shadowing is exact),
+//! reads and writes of those bindings, resolved call targets (after overload
+//! selection), value-lineage edges (copy / move / borrow / derive / argument
+//! passing / returned-from), the branch guards that dominate each statement,
+//! and statement sites. Nothing here is reconstructed from text.
+//!
+//! The consumer is `atto-lang/atto-index.rs`, which ingests one unit at a time
+//! into an incremental SQLite store (`docs/FACTS_V1.md` there is normative).
+//!
+//! Fail closed on coverage: constructs this exporter does not yet model are
+//! listed in the function's `gaps`, so a query can say "partial" instead of
+//! implying that an absent edge does not exist.
+//!
+//! Positions are the compiler's start positions (1-based line, Unicode-scalar
+//! column). The AST has no end positions yet, so spans are start-only.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use crate::ast::{Expr, ExprKind, LambdaBody, OwnershipOp, Stmt};
+use crate::diag::{Diagnostic, Pos};
+
+pub const SCHEMA: &str = "atto-index-facts-v1";
+
+#[derive(Clone, Debug)]
+pub struct Binding {
+    pub slot: u32,
+    pub name: String,
+    pub ty: String,
+    pub mutable: bool,
+    /// `param`, `self`, `local` or `mail`
+    pub role: &'static str,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ref {
+    pub slot: u32,
+    pub write: bool,
+    pub pos: Pos,
+    pub guard: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Callee {
+    /// Resolved function index in the checked program (overloads resolved).
+    Func(u32),
+    /// A qualified name the exporter resolves against recorded functions
+    /// (for example `Class.constructor` for `new Class(..)`).
+    Named(String),
+    /// A compiler builtin or host import (`stdio.println`, `And`, ..).
+    Builtin(String),
+    /// `spawn Actor()`.
+    Spawn(String),
+    /// `ref.send(v)` to an actor of the named type, when the type is known.
+    Send(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub callee: Callee,
+    pub pos: Pos,
+    pub guard: Option<u32>,
+    /// Bindings read by each argument expression.
+    pub args: Vec<Vec<u32>>,
+    /// Whether each argument is exactly a binding (`f(x)`) rather than a
+    /// computed value (`f(x + 1)`).
+    pub direct: Vec<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Slot(u32),
+    /// This function's return value.
+    Ret,
+    /// Return value of another callee.
+    CalleeRet(Callee),
+    /// Parameter `i` of a callee.
+    Param(Callee, u32),
+    /// A class/actor state field, `Owner.field`.
+    Field(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Flow {
+    pub dst: Node,
+    pub src: Node,
+    pub rel: &'static str,
+    pub pos: Pos,
+    pub guard: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Guard {
+    pub parent: Option<u32>,
+    pub pos: Pos,
+    /// `if`, `elif`, `else`, `while`, `for`, `for-in`, `match`
+    pub form: &'static str,
+    /// Arm index inside one if/elif/else chain.
+    pub arm: u32,
+    /// Bindings read by the condition (for `else`, by all prior conditions).
+    pub reads: Vec<u32>,
+    /// Earlier sibling conditions that must have been false to reach this arm.
+    pub negates: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FnIx {
+    pub bindings: Vec<Binding>,
+    pub refs: Vec<Ref>,
+    pub calls: Vec<Call>,
+    pub flows: Vec<Flow>,
+    pub guards: Vec<Guard>,
+    pub sites: Vec<(Pos, Option<u32>)>,
+    /// (`Owner.field`, write, pos, guard)
+    pub field_refs: Vec<(String, bool, Pos, Option<u32>)>,
+    pub gaps: BTreeSet<String>,
+    stack: Vec<u32>,
+    seen_calls: BTreeSet<(u32, u32, Callee)>,
+    seen_refs: BTreeSet<(u32, u32, u32, bool)>,
+}
+
+impl FnIx {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn guard(&self) -> Option<u32> { self.stack.last().copied() }
+
+    pub fn bind(&mut self, slot: u32, name: &str, ty: String, mutable: bool, role: &'static str, pos: Pos) {
+        if name.starts_with('\0') || name.starts_with('$') { return; }
+        self.bindings.retain(|b| b.slot != slot);
+        self.bindings.push(Binding { slot, name: name.to_string(), ty, mutable, role, pos });
+    }
+
+    pub fn known(&self, slot: u32) -> bool { self.bindings.iter().any(|b| b.slot == slot) }
+
+    pub fn reference(&mut self, slot: u32, write: bool, pos: Pos) {
+        if !self.known(slot) { return; }
+        if self.seen_refs.insert((slot, pos.line, pos.col, write)) {
+            let guard = self.guard();
+            self.refs.push(Ref { slot, write, pos, guard });
+        }
+    }
+
+    pub fn call(&mut self, callee: Callee, pos: Pos, args: Vec<Vec<u32>>, direct: Vec<bool>) {
+        if !self.seen_calls.insert((pos.line, pos.col, callee.clone())) { return; }
+        let guard = self.guard();
+        for (i, (reads, d)) in args.iter().zip(&direct).enumerate() {
+            for s in reads {
+                self.flows.push(Flow {
+                    dst: Node::Param(callee.clone(), i as u32),
+                    src: Node::Slot(*s),
+                    rel: match (&callee, *d) {
+                        (Callee::Send(_), _) => "SENT_AS",
+                        (_, true) => "PASSED_AS",
+                        (_, false) => "PASSED_DERIVED",
+                    },
+                    pos,
+                    guard,
+                });
+            }
+        }
+        self.calls.push(Call { callee, pos, guard, args, direct });
+    }
+
+    pub fn flow(&mut self, dst: Node, src: Node, rel: &'static str, pos: Pos) {
+        let guard = self.guard();
+        self.flows.push(Flow { dst, src, rel, pos, guard });
+    }
+
+    pub fn push_guard(&mut self, form: &'static str, pos: Pos, arm: u32, reads: Vec<u32>, negates: Vec<u32>) -> u32 {
+        let id = self.guards.len() as u32;
+        let parent = self.guard();
+        self.guards.push(Guard { parent, pos, form, arm, reads, negates });
+        self.stack.push(id);
+        id
+    }
+
+    pub fn pop_guard(&mut self) { self.stack.pop(); }
+
+    pub fn site(&mut self, pos: Pos) {
+        if pos.line == 0 { return; }
+        let g = self.guard();
+        self.sites.push((pos, g));
+    }
+
+    pub fn gap(&mut self, what: &str) { self.gaps.insert(what.to_string()); }
+
+    pub fn field_ref(&mut self, field: String, write: bool, pos: Pos) {
+        let g = self.guard();
+        if !self.field_refs.iter().any(|(f, w, p, _)| *f == field && *w == write && *p == pos) {
+            self.field_refs.push((field, write, pos, g));
+        }
+    }
+}
+
+/// One checked body.
+#[derive(Clone, Debug)]
+pub struct FnRecord {
+    pub index: u32,
+    pub qname: String,
+    pub arity: u32,
+    /// `top`, `class:Name`, `actor:Name`
+    pub owner: String,
+    pub pos: Pos,
+    pub ret: String,
+    pub suspends: bool,
+    pub rejected: Option<(String, String, Pos)>,
+    pub ix: FnIx,
+}
+
+thread_local! {
+    static SINK: RefCell<Option<Vec<FnRecord>>> = const { RefCell::new(None) };
+}
+
+pub fn begin() { SINK.with(|s| *s.borrow_mut() = Some(Vec::new())); }
+
+pub fn enabled() -> bool { SINK.with(|s| s.borrow().is_some()) }
+
+pub fn finish() -> Vec<FnRecord> {
+    let mut all = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    // A body can be checked more than once (lowering retries); keep the last.
+    let mut seen = BTreeSet::new();
+    all.reverse();
+    all.retain(|r| seen.insert((r.index, r.qname.clone())));
+    all.reverse();
+    all.sort_by_key(|r| r.index);
+    all
+}
+
+pub(crate) fn record(mut r: FnRecord, outcome: Option<&Diagnostic>) {
+    if let Some(d) = outcome {
+        r.rejected = Some((d.code.to_string(), d.message.clone(), d.pos));
+    }
+    SINK.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() { v.push(r); }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Syntactic name collection. Names are resolved by the caller through the
+// checker's live lexical scope, so the result is the compiler's resolution.
+// ---------------------------------------------------------------------------
+
+/// Names read by `e` (not descending into closure bodies; those are gaps).
+pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'static str>) {
+    match &e.kind {
+        ExprKind::Var(n) => out.push((n.clone(), e.pos)),
+        ExprKind::Member(base, f) if matches!(base.kind, ExprKind::SelfRef) =>
+            out.push((format!("self.{f}"), e.pos)),
+        ExprKind::StateRead(f) => out.push((format!("self.{f}"), e.pos)),
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) => {}
+        ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a)
+        | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
+        | ExprKind::Await(a) => expr_names(a, out, gaps),
+        ExprKind::Binary(_, a, b) => { expr_names(a, out, gaps); expr_names(b, out, gaps); }
+        ExprKind::Ternary(a, b, c) => {
+            expr_names(a, out, gaps); expr_names(b, out, gaps); expr_names(c, out, gaps);
+        }
+        ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args)
+        | ExprKind::SpawnTask { args, .. } => for a in args { expr_names(a, out, gaps) },
+        ExprKind::MethodCall(base, _, args) => {
+            expr_names(base, out, gaps);
+            for a in args { expr_names(a, out, gaps) }
+        }
+        ExprKind::Lambda { body, .. } => {
+            if let LambdaBody::Expression(inner) = body { expr_names(inner, out, gaps); }
+            gaps.push("closure captures are approximated by the names they mention");
+        }
+        ExprKind::Task { .. } | ExprKind::SuspLambda { .. } =>
+            gaps.push("task / suspending-lambda bodies are not indexed"),
+    }
+}
+
+/// How a binding initialized from `init` relates to the bindings it reads.
+pub fn init_relation(init: &Expr, copy_scalar: bool) -> &'static str {
+    match &init.kind {
+        ExprKind::Var(_) => if copy_scalar { "COPIED_FROM" } else { "MOVED_FROM" },
+        ExprKind::Ownership(op, _, inner) if matches!(inner.kind, ExprKind::Var(_)) => match op {
+            OwnershipOp::Take => "MOVED_FROM",
+            OwnershipOp::Copy | OwnershipOp::DeepCopy => "COPIED_FROM",
+            OwnershipOp::Borrow => "BORROWED_FROM",
+            _ => "DERIVED_FROM",
+        },
+        _ => "DERIVED_FROM",
+    }
+}
+
+pub fn stmt_pos(s: &Stmt) -> Option<Pos> {
+    Some(match s {
+        Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. }
+        | Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)
+        | Stmt::UsingTelemetry { pos, .. } | Stmt::Try { pos, .. } | Stmt::Defer { pos, .. }
+        | Stmt::Recover { pos, .. } | Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos)
+        | Stmt::Return(_, pos) | Stmt::If { pos, .. } | Stmt::While { pos, .. }
+        | Stmt::Loop { pos, .. } | Stmt::For { pos, .. } | Stmt::ForIn { pos, .. }
+        | Stmt::Break(pos) | Stmt::Continue(pos) | Stmt::Match { pos, .. } => *pos,
+        Stmt::Expr(e) => e.pos,
+        Stmt::Block(_) => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// atto-index-facts-v1 JSONL output
+// ---------------------------------------------------------------------------
+
+pub struct FactsContext<'a> {
+    pub unit: &'a str,
+    pub source: &'a str,
+    pub source_sha256: &'a str,
+    pub compiler: &'a str,
+    pub compiler_version: &'a str,
+    pub compiler_git_sha: Option<&'a str>,
+    /// Module-level outcome (`None` = accepted).
+    pub rejected: Option<&'a Diagnostic>,
+}
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn opt_guard(fid: &str, g: Option<u32>) -> String {
+    match g { Some(g) => esc(&format!("{fid}/g{g}")), None => "null".into() }
+}
+
+/// Stable per-function binding key: `name@n`, the n-th binding of that name in
+/// declaration order. Independent of slot numbering and of whitespace.
+fn binding_keys(ix: &FnIx) -> Vec<(u32, String)> {
+    let mut sorted: Vec<&Binding> = ix.bindings.iter().collect();
+    sorted.sort_by_key(|b| (b.pos.line, b.pos.col, b.slot));
+    let mut counts: std::collections::BTreeMap<&str, u32> = Default::default();
+    sorted.iter().map(|b| {
+        let n = counts.entry(b.name.as_str()).or_insert(0);
+        let key = format!("{}@{}", b.name, n);
+        *n += 1;
+        (b.slot, key)
+    }).collect()
+}
+
+fn condition_text(source: &str, pos: Pos) -> String {
+    let Some(line) = source.lines().nth(pos.line.saturating_sub(1) as usize) else { return String::new() };
+    // Binary conditions are positioned at their operator, so take the
+    // whole statement line and strip the control keyword and block opener.
+    let mut t = line.trim().trim_start_matches('}').trim().to_string();
+    for prefix in ["} ", "else if ", "elif ", "if ", "while ", "for ", "match "] {
+        if let Some(s) = t.strip_prefix(prefix) { t = s.trim_start().to_string(); }
+    }
+    for suffix in ["{", "then", "do", "over"] {
+        if let Some(s) = t.strip_suffix(suffix) { t = s.trim_end().to_string(); }
+    }
+    t.chars().take(200).collect()
+}
+
+/// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
+pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
+    let mut out = String::new();
+    let fkey = |r: &FnRecord| format!("{}/{}", r.qname, r.arity);
+    let by_index: std::collections::BTreeMap<u32, String> =
+        records.iter().map(|r| (r.index, fkey(r))).collect();
+    let by_name: std::collections::BTreeMap<&str, String> =
+        records.iter().map(|r| (r.qname.as_str(), fkey(r))).collect();
+    let callee_key = |c: &Callee| -> (String, &'static str) {
+        match c {
+            Callee::Func(i) => match by_index.get(i) {
+                Some(k) => (k.clone(), "EXACT"),
+                None => (format!("#fn{i}"), "UNKNOWN"),
+            },
+            Callee::Named(n) => match by_name.get(n.as_str()) {
+                Some(k) => (k.clone(), "EXACT"),
+                None => (n.clone(), "UNKNOWN"),
+            },
+            Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
+            Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
+            Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
+                Some(k) => (k.clone(), "EXACT"),
+                None => (format!("actor:{a}.receive"), "UNKNOWN"),
+            },
+            Callee::Send(None) => ("actor:?".into(), "MAY"),
+        }
+    };
+    let module_diag = match ctx.rejected {
+        Some(d) => format!(r#"{{"code":{},"message":{},"line":{},"col":{}}}"#,
+            esc(d.code), esc(&d.message), d.pos.line, d.pos.col),
+        None => "null".into(),
+    };
+    out.push_str(&format!(
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}}}"#,
+        esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
+        ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
+        esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
+        ctx.source.lines().count()));
+    out.push('\n');
+    for r in records {
+        let fid = fkey(r);
+        let keys = binding_keys(&r.ix);
+        let bkey = |slot: u32| keys.iter().find(|(s, _)| *s == slot)
+            .map(|(_, k)| format!("{fid}#{k}"));
+        let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
+        if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
+        let rejected = match &r.rejected {
+            Some((c, m, p)) => format!(r#"{{"code":{},"message":{},"line":{},"col":{}}}"#, esc(c), esc(m), p.line, p.col),
+            None => "null".into(),
+        };
+        out.push_str(&format!(
+            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}}}"#,
+            esc(&fid), esc(&r.qname), r.arity, esc(&r.owner), esc(&r.ret), r.suspends,
+            r.pos.line, r.pos.col, end_line,
+            esc(if gaps.is_empty() { "full" } else { "partial" }),
+            gaps.iter().map(|g| esc(g)).collect::<Vec<_>>().join(","), rejected));
+        out.push('\n');
+        let mut params: Vec<u32> = r.ix.bindings.iter().filter(|b| b.role == "param" || b.role == "mail")
+            .map(|b| b.slot).collect();
+        params.sort_unstable();
+        for b in &r.ix.bindings {
+            let Some(id) = bkey(b.slot) else { continue };
+            let pi = params.iter().position(|s| *s == b.slot)
+                .map(|i| i.to_string()).unwrap_or_else(|| "null".into());
+            out.push_str(&format!(
+                r#"{{"kind":"binding","id":{},"fn":{},"name":{},"type":{},"mutable":{},"role":{},"param_index":{},"line":{},"col":{}}}"#,
+                esc(&id), esc(&fid), esc(&b.name), esc(&b.ty), b.mutable, esc(b.role), pi, b.pos.line, b.pos.col));
+            out.push('\n');
+        }
+        for (i, g) in r.ix.guards.iter().enumerate() {
+            let reads: Vec<String> = g.reads.iter().filter_map(|s| bkey(*s)).map(|k| esc(&k)).collect();
+            let neg: Vec<String> = g.negates.iter().map(|n| esc(&format!("{fid}/g{n}"))).collect();
+            let text = if g.form == "else" { "else".to_string() } else { condition_text(ctx.source, g.pos) };
+            out.push_str(&format!(
+                r#"{{"kind":"guard","id":{},"fn":{},"parent":{},"form":{},"arm":{},"line":{},"col":{},"text":{},"reads":[{}],"negates":[{}]}}"#,
+                esc(&format!("{fid}/g{i}")), esc(&fid), opt_guard(&fid, g.parent), esc(g.form), g.arm,
+                g.pos.line, g.pos.col, esc(&text), reads.join(","), neg.join(",")));
+            out.push('\n');
+        }
+        for rf in &r.ix.refs {
+            let Some(id) = bkey(rf.slot) else { continue };
+            out.push_str(&format!(
+                r#"{{"kind":"ref","binding":{},"fn":{},"access":{},"line":{},"col":{},"guard":{}}}"#,
+                esc(&id), esc(&fid), esc(if rf.write { "write" } else { "read" }),
+                rf.pos.line, rf.pos.col, opt_guard(&fid, rf.guard)));
+            out.push('\n');
+        }
+        for c in &r.ix.calls {
+            let (callee, certainty) = callee_key(&c.callee);
+            let args: Vec<String> = c.args.iter().zip(&c.direct).map(|(reads, d)| {
+                let ks: Vec<String> = reads.iter().filter_map(|s| bkey(*s)).map(|k| esc(&k)).collect();
+                format!(r#"{{"reads":[{}],"direct":{}}}"#, ks.join(","), d)
+            }).collect();
+            let kind = match c.callee {
+                Callee::Spawn(_) => "spawn",
+                Callee::Send(_) => "send",
+                Callee::Builtin(_) => "builtin",
+                _ => "call",
+            };
+            out.push_str(&format!(
+                r#"{{"kind":"call","fn":{},"callee":{},"call_kind":{},"certainty":{},"line":{},"col":{},"guard":{},"args":[{}]}}"#,
+                esc(&fid), esc(&callee), esc(kind), esc(certainty), c.pos.line, c.pos.col,
+                opt_guard(&fid, c.guard), args.join(",")));
+            out.push('\n');
+        }
+        let node = |n: &Node| -> Option<String> {
+            Some(match n {
+                Node::Slot(s) => bkey(*s)?,
+                Node::Ret => format!("{fid}#return"),
+                Node::CalleeRet(c) => format!("{}#return", callee_key(c).0),
+                Node::Param(c, i) => format!("{}#param{}", callee_key(c).0, i),
+                Node::Field(f) => format!("field:{f}"),
+            })
+        };
+        for f in &r.ix.flows {
+            let (Some(d), Some(s)) = (node(&f.dst), node(&f.src)) else { continue };
+            out.push_str(&format!(
+                r#"{{"kind":"flow","fn":{},"dst":{},"src":{},"rel":{},"line":{},"col":{},"guard":{}}}"#,
+                esc(&fid), esc(&d), esc(&s), esc(f.rel), f.pos.line, f.pos.col, opt_guard(&fid, f.guard)));
+            out.push('\n');
+        }
+        for (f, w, p, g) in &r.ix.field_refs {
+            out.push_str(&format!(
+                r#"{{"kind":"field_ref","field":{},"fn":{},"access":{},"line":{},"col":{},"guard":{}}}"#,
+                esc(&format!("field:{f}")), esc(&fid), esc(if *w { "write" } else { "read" }),
+                p.line, p.col, opt_guard(&fid, *g)));
+            out.push('\n');
+        }
+        for (p, g) in &r.ix.sites {
+            out.push_str(&format!(
+                r#"{{"kind":"site","fn":{},"line":{},"col":{},"guard":{}}}"#,
+                esc(&fid), p.line, p.col, opt_guard(&fid, *g)));
+            out.push('\n');
+        }
+    }
+    out
+}

@@ -6,6 +6,9 @@
 //! Borrow conformance (single source only), extra flags:
 //!   --borrow-report OUT.jsonl --compiler-git-sha <40 hex> [--case ID]
 //!   writes atto-borrow-backend-report-v1 lines for atto-borrow-conform cross-check.
+//! AttoIndex facts (single source / --check), extra flags:
+//!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
+//!   writes atto-index-facts-v1 lines (also when the program is rejected).
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
+    let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
         if a == "--owned-unwind-v1" {
@@ -64,6 +68,8 @@ fn main() -> ExitCode {
             "--borrow-report" => &mut report_path,
             "--compiler-git-sha" => &mut compiler_sha,
             "--case" => &mut case,
+            "--index" => &mut index_path,
+            "--index-unit" => &mut index_unit,
             _ => { args.push(a); continue; }
         };
         match it.next() {
@@ -80,6 +86,15 @@ fn main() -> ExitCode {
         eprintln!("strict verification cannot be combined with borrow reports");
         return ExitCode::from(2);
     }
+    if index_path.is_some() {
+        if report_path.is_some() || owned_unwind || javascript {
+            eprintln!("--index cannot be combined with borrow reports, --emit=js or --owned-unwind-v1");
+            return ExitCode::from(2);
+        }
+        atto_compiler::index_export::begin();
+    } else if index_unit.is_some() {
+        return usage();
+    }
     if report_path.is_some() {
         let sha_ok = compiler_sha.as_deref().is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         if !sha_ok {
@@ -87,7 +102,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         atto_compiler::borrow_export::begin();
-    } else if compiler_sha.is_some() || case.is_some() {
+    } else if (compiler_sha.is_some() && index_path.is_none()) || case.is_some() {
         return usage();
     }
     let mut report_source: Option<Vec<u8>> = None;
@@ -131,7 +146,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            if report_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
+            if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
             if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
             } else if javascript {
@@ -189,6 +204,29 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
+    if let Some(out) = &index_path {
+        let Some(source) = &report_source else {
+            eprintln!("--index supports single-source compiles only");
+            return ExitCode::from(2);
+        };
+        let records = atto_compiler::index_export::finish();
+        let digest = atto_compiler::sha256::hex_digest(source);
+        let text = String::from_utf8_lossy(source);
+        let unit = index_unit.clone().unwrap_or_else(|| label.clone());
+        let ctx = atto_compiler::index_export::FactsContext {
+            unit: &unit,
+            source: &text,
+            source_sha256: &digest,
+            compiler: "atto-source.rs",
+            compiler_version: env!("CARGO_PKG_VERSION"),
+            compiler_git_sha: compiler_sha.as_deref(),
+            rejected: compiled.as_ref().err(),
+        };
+        if std::fs::write(out, atto_compiler::index_export::facts_lines(&records, &ctx)).is_err() {
+            eprintln!("{out}: cannot write index facts");
+            return ExitCode::from(2);
+        }
+    }
     if let Some(out) = &report_path {
         let Some(source) = &report_source else {
             eprintln!("--borrow-report supports single-source compiles only");
