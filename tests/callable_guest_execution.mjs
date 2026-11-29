@@ -321,6 +321,10 @@ try {
   for (const [id, body, expected] of [
     ['const-source','const offset = 10; val f = |x| -> x+offset; return f(32);',42n],
     ['computed-source','val offset = 2*5; val f = |x| -> x+offset; return f(32);',42n],
+    ['computed-argument','const offset = 10; val f = |x| -> x+offset; return f(4*8);',42n],
+    ['computed-both','val offset = 2*5; val f = |x| -> x+offset; return f(4*8);',42n],
+    ['two-computed-arguments','const offset = 3; val f = |x,y| -> x-y+offset; return f(3*7,1+3);',20n],
+    ['computed-negative','const offset = 10; val f = |x| -> offset-x; return f(-(10+9));',29n],
     ['chained-source','const a = 10; val b = a+2; val f = |x| -> b+x; return f(30);',42n],
     ['ordered','const a = 20; const b = 3; val f = |x| -> b-a+x; return f(34);',17n],
     ['repeated-capture','const offset = 10; val f = |x| -> offset+x+offset; return f(22);',42n],
@@ -341,6 +345,25 @@ try {
     const module = new WebAssembly.Module(bytes);
     assert.deepEqual(WebAssembly.Module.imports(module),[],id);
     assert.ok(WebAssembly.Module.exports(module).every(e=>e.kind!=='memory'&&e.kind!=='table'),id);
+    // Reject even unexported linear memory/table sections. Wasm.validate
+    // already checks structural validity; this is a restrictive profile gate.
+    const allowedSections = new Set([0,1,3,6,7,10]);
+    let cursor=8;
+    while(cursor<bytes.length) {
+      const section=bytes[cursor++];
+      assert.ok(allowedSections.has(section),id+': forbidden section '+section);
+      let length=0,done=false;
+      for(let shift=0;shift<=28;shift+=7) {
+        assert.ok(cursor<bytes.length,id+': truncated section length');
+        const v=bytes[cursor++];
+        assert.ok(shift!==28||v<=15,id+': section size overflow');
+        length+=(v&127)*2**shift;
+        if(!(v&128)){done=true;break;}
+      }
+      assert.ok(done&&length<=bytes.length-cursor,id+': section outside module');
+      cursor+=length;
+    }
+
     const guest = new WebAssembly.Instance(module,{});
     assert.equal(guest.exports.main(),expected,id);
     assert.equal(guest.exports.panic_code.value,0,id);
@@ -389,9 +412,8 @@ try {
   }
   for (const [id, body, diagnostic] of [
     ['const-capture','val offset = 2; const f = |x| -> x+offset; return f(40);','E_CAPTURE'],
-    // Immutable capture lowering is not yet admitted by this closed
-    // compiler profile. Preserve the explicit capture rejection until
-    // the scalar-lifting implementation is qualified (LLVM #1207).
+    // Const callable bindings remain closed; capturing val bindings use
+    // definition-site scalar snapshots under the separate narrow profile.
     ['immutable-capture','const offset = 10; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
     ['capture-repeat','const offset = 10; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
     ['capture-two','const a = 20; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
