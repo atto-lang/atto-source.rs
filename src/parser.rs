@@ -232,6 +232,11 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
+// Contextual sealed intrinsic names, not new global keywords.
+fn is_state_intrinsic(name: &str) -> bool {
+    matches!(name, "handle_state" | "handle_state_ro" | "handle_state_w" | "state_ro" | "state_w")
+}
+
 #[derive(Clone)]
 pub struct Parser {
     toks: Vec<Token>,
@@ -791,9 +796,9 @@ impl Parser {
             let method_public = self.eat_word("pub");
             self.eat_word("fnc");
             self.eat_word("method");
-            if self.is_word("handle_state") {
+            if self.word_at(0).is_some_and(is_state_intrinsic) {
                 return Err(Diagnostic::new(self.pos(), "E_STATE",
-                    "handle_state is compiler-owned and cannot be overridden"));
+                    "state access intrinsics are compiler-owned and cannot be overridden"));
             }
             if *self.peek_at(1) != Tok::LParen {
                 return Err(Diagnostic::new(self.pos(), "E_STATE",
@@ -803,9 +808,9 @@ impl Parser {
             let result = self.parse_method(method_public, false);
             self.state_method = false;
             let method = result?;
-            if method.params.iter().any(|p| p.name == "s") {
+            if method.params.iter().any(|p| p.name == "s" || is_state_intrinsic(&p.name)) {
                 return Err(Diagnostic::new(method.pos, "E_STATE_BORROW",
-                    "parameter s would shadow the critical lease binder"));
+                    "parameter would shadow a state intrinsic or the legacy lease binder s"));
             }
             if methods.iter().any(|m: &Method| m.name == method.name) {
                 return Err(Diagnostic::new(method.pos, "E_DUPLICATE", "duplicate state method"));
@@ -2163,14 +2168,14 @@ impl Parser {
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
             Some("self") if self.state_method && *self.peek_at(1) == Tok::Dot
-                && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
+                && self.word_at(2).is_some_and(is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                 // Only the exact direct intrinsic spelling is equivalent to
                 // the bare call; do not expose ordinary self member access.
                 self.advance();
                 self.advance();
                 self.parse_state_critical_stmt(false)
             }
-            Some("handle_state") if self.state_method && *self.peek_at(1) == Tok::LParen =>
+            Some(name) if self.state_method && is_state_intrinsic(name) && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(false),
             Some("val" | "const" | "let") => {
                 let s = self.parse_binding()?;
@@ -2184,6 +2189,10 @@ impl Parser {
             {
                 let ty = self.parse_type()?;
                 let (name, _) = self.ident("a variable name")?;
+                if self.state_method && (name == "s" || is_state_intrinsic(&name)) {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                        "local would shadow a state intrinsic or the legacy lease binder s"));
+                }
                 self.advance();
                 let init = self.parse_expr()?;
                 self.terminator()?;
@@ -2219,23 +2228,6 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                // Recognize only direct write callbacks in method return position.
-                // Read expressions retain their existing expression parser.
-                if self.state_method && self.state_binder.is_none() {
-                    let prefix = if self.word_at(0) == Some("handle_state")
-                        && *self.peek_at(1) == Tok::LParen { Some(0) }
-                    else if self.word_at(0) == Some("self") && *self.peek_at(1) == Tok::Dot
-                        && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen { Some(2) }
-                    else { None };
-                    if let Some(p) = prefix {
-                        if self.word_at(p + 2) == Some("critical")
-                            && (*self.peek_at(p + 3) != Tok::Minus
-                                || self.word_at(p + 4) == Some("write")) {
-                            if p == 2 { self.advance(); self.advance(); }
-                            return self.parse_state_critical_stmt(true);
-                        }
-                    }
-                }
                 if self.is_word("match") {
                     // Return-position match is a value. Generators cannot
                     // return values, including an exhaustive match.
@@ -2253,6 +2245,15 @@ impl Parser {
                         "generators may terminate with 'return;' but cannot return a value"));
                 }
                 self.terminator()?;
+                // Parse the entire expression before deciding whether to
+                // retain the direct-return write IR shape. A suffix operator
+                // must consume the detached scalar only after lease release.
+                if self.state_method && self.state_binder.is_none() {
+                    if let Some(Expr { kind: ExprKind::StateWriteValue(mut body, result), pos: write_pos }) = value.clone() {
+                        body.push(Stmt::Return(Some(*result), write_pos));
+                        return Ok(Stmt::StateWrite { body, pos: write_pos });
+                    }
+                }
                 Ok(Stmt::Return(value, pos))
             }
             Some("throw") => {
@@ -2551,18 +2552,46 @@ impl Parser {
             "expected a contiguous critical-read or critical-write state mode"))
     }
 
+    /// Parse the intrinsic spelling once, then use the existing authority path.
+    /// Aliases carry their mode and never accept a second mode keyword.
+    fn parse_state_intrinsic_mode(&mut self, read_only: bool) -> R<bool> {
+        let pos = self.pos();
+        let name = self.word_at(0).unwrap_or("").to_owned();
+        if !is_state_intrinsic(&name) {
+            return Err(self.expected("a state access intrinsic"));
+        }
+        self.advance();
+        self.expect(Tok::LParen, "'('")?;
+        let write = match name.as_str() {
+            "handle_state" => self.parse_state_critical_mode(read_only)?,
+            "state_ro" | "handle_state_ro" => false,
+            "state_w" | "handle_state_w" => true,
+            _ => unreachable!("validated state intrinsic"),
+        };
+        if read_only && write {
+            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                "read callback cannot acquire exclusive write authority"));
+        }
+        Ok(write)
+    }
+
     /// A lexical, non-suspending state loan. Syntactic admission is deliberately
     /// narrower than arbitrary closures: mutation only, pure scalar RHS, no
     /// early return, IO, allocations, calls, loops or nested state access.
     fn parse_state_critical_stmt(&mut self, return_result: bool) -> R<Stmt> {
         let pos = self.pos();
+        let body = self.parse_state_write_body(return_result)?;
+        self.terminator()?;
+        Ok(Stmt::StateWrite { body, pos })
+    }
+
+    fn parse_state_write_body(&mut self, return_result: bool) -> R<Vec<Stmt>> {
+        let pos = self.pos();
         if self.state_binder.is_some() {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                 "nested critical scopes cannot mint a second state loan"));
         }
-        self.expect_word("handle_state")?;
-        self.expect(Tok::LParen, "'('")?;
-        let write = self.parse_state_critical_mode(false)?;
+        let write = self.parse_state_intrinsic_mode(false)?;
         // A read-only block cannot become StateWrite: that AST always
         // requests an exclusive write ticket from the trusted Worker host.
         // Reads are accepted only as nonescaping by-value s.field projections.
@@ -2572,7 +2601,7 @@ impl Parser {
         }
         self.expect(Tok::Pipe, "'|' before lease binder")?;
         let (binder, binder_pos) = self.ident("state lease binder")?;
-        if matches!(binder.as_str(), "_" | "self" | "handle_state" | "true" | "false" | "null") {
+        if is_state_intrinsic(&binder) || matches!(binder.as_str(), "_" | "self" | "true" | "false" | "null") {
             return Err(Diagnostic::new(binder_pos, "E_STATE_BORROW",
                 "state lease requires a named, non-intrinsic binder"));
         }
@@ -2590,7 +2619,7 @@ impl Parser {
                 Stmt::Return(Some(value), _) if return_result && i + 1 == body.len()
                     && Self::pure_state_value(value) => {}
                 _ => return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                    "critical block permits pure state assignments and, only in return position, a terminal scalar result")),
+                    "critical block permits pure state assignments and, in value position, a terminal scalar result")),
             }
         }
         if return_result && !matches!(body.last(), Some(Stmt::Return(Some(_), _))) {
@@ -2598,8 +2627,20 @@ impl Parser {
                 "returned critical-write requires a terminal callback result"));
         }
         self.expect(Tok::RParen, "')' after critical scope")?;
-        self.terminator()?;
-        Ok(Stmt::StateWrite { body, pos })
+        Ok(body)
+    }
+
+    fn parse_state_access_expr(&mut self) -> R<ExprKind> {
+        let write = matches!(self.word_at(0), Some("state_w" | "handle_state_w"))
+            || (self.word_at(0) == Some("handle_state")
+                && self.word_at(2) == Some("critical")
+                && (*self.peek_at(3) != Tok::Minus || self.word_at(4) == Some("write")));
+        if !write { return self.parse_state_critical_read(); }
+        let mut body = self.parse_state_write_body(true)?;
+        let Some(Stmt::Return(Some(result), _)) = body.pop() else {
+            unreachable!("write body checked for terminal scalar result");
+        };
+        Ok(ExprKind::StateWriteValue(body, Box::new(result)))
     }
 
     fn pure_state_value(e: &Expr) -> bool {
@@ -2619,15 +2660,13 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_STATE_BORROW",
                 "critical-read cannot nest inside an active critical state write"));
         }
-        self.expect_word("handle_state")?;
-        self.expect(Tok::LParen, "'('")?;
-        if self.parse_state_critical_mode(true)? {
+        if self.parse_state_intrinsic_mode(true)? {
             return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                 "critical-read must be immutable"));
         }
         self.expect(Tok::Pipe, "'|' before lease binder")?;
         let (binder, binder_pos) = self.ident("state lease binder")?;
-        if matches!(binder.as_str(), "_" | "self" | "handle_state" | "true" | "false" | "null") {
+        if is_state_intrinsic(&binder) || matches!(binder.as_str(), "_" | "self" | "true" | "false" | "null") {
             return Err(Diagnostic::new(binder_pos, "E_STATE_BORROW",
                 "state lease requires a named, non-intrinsic binder"));
         }
@@ -2640,11 +2679,29 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_STATE_BORROW",
                 "critical-read block requires a single returned scalar projection"));
         }
-        let (projector, pos) = self.ident("state binder field projection")?;
-        if projector != binder { return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-            "critical-read requires a field of its own lease binder")); }
-        self.expect(Tok::Dot, "'.' in state projection")?;
-        let (field, _) = self.ident("state field")?;
+        // Only the tuple lowerer's reserved, compiler-generated scalar
+        // constructor can be used here. Capture its projections, not a call
+        // or allocation in the lease. The source gate reserves this prefix.
+        let projection = if self.eat_word("new") {
+            let (class, class_pos) = self.ident("generated scalar tuple type")?;
+            if !class.starts_with("__atto_tuple_private_") {
+                return Err(Diagnostic::new(class_pos, "E_STATE_BORROW",
+                    "critical-read cannot construct arbitrary objects under a lease"));
+            }
+            self.expect(Tok::LParen, "'(' after tuple type")?;
+            let mut fields = Vec::new();
+            loop {
+                if fields.len() >= 16 {
+                    return Err(Diagnostic::new(class_pos, "E_SOURCE_LIMIT", "state snapshot tuple exceeds 16 fields"));
+                }
+                fields.push(self.parse_state_projection_field(&binder)?);
+                if !self.eat(&Tok::Comma) { break; }
+            }
+            self.expect(Tok::RParen, "')' after tuple fields")?;
+            StateProjection::Tuple { class, fields }
+        } else {
+            StateProjection::Scalar(self.parse_state_projection_field(&binder)?)
+        };
         if block {
             self.eat(&Tok::Semi);
             if !self.eat(&Tok::RBrace) {
@@ -2653,7 +2710,16 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen, "')' after critical-read")?;
-        Ok(ExprKind::StateRead(field))
+        Ok(ExprKind::StateRead(projection))
+    }
+
+    fn parse_state_projection_field(&mut self, binder: &str) -> R<String> {
+        let (projector, pos) = self.ident("state binder field projection")?;
+        if projector != binder { return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+            "critical-read requires a field of its own lease binder")); }
+        self.expect(Tok::Dot, "'.' in state projection")?;
+        let (field, _) = self.ident("state field")?;
+        Ok(field)
     }
 
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
@@ -2699,9 +2765,9 @@ impl Parser {
             let (name, _) = self.ident("a variable name")?;
             (name, None)
         };
-        if self.state_method && name == "s" {
+        if self.state_method && (name == "s" || is_state_intrinsic(&name)) {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                "a local named s would shadow the critical lease binder"));
+                "local would shadow a state intrinsic or the legacy lease binder s"));
         }
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
@@ -4002,10 +4068,10 @@ impl Parser {
                 }
                 "null" => return Err(Diagnostic::new(pos, "E_NULL", "AttoLang has no null value; use Option<T>")),
                 "self" if self.state_method && *self.peek_at(1) == Tok::Dot
-                    && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
+                    && self.word_at(2).is_some_and(is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                     self.advance();
                     self.advance();
-                    self.parse_state_critical_read()?
+                    self.parse_state_access_expr()?
                 }
                 "self" => {
                     if self.state_method {
@@ -4015,7 +4081,7 @@ impl Parser {
                     self.advance();
                     ExprKind::SelfRef
                 }
-                "handle_state" if self.state_method => self.parse_state_critical_read()?,
+                name if self.state_method && is_state_intrinsic(name) => self.parse_state_access_expr()?,
                 "new" => {
                     self.advance();
                     let (class, _) = self.ident("a class name after 'new'")?;

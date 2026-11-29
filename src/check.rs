@@ -21,6 +21,32 @@ pub mod lambda_types;
 mod direct_lambda;
 pub mod callable_ir;
 
+// Revalidate the restricted callback shape independently of parser admission.
+// A public AST or a future lowering pass must not forge an early method
+// return, call, allocation, suspension, or another lease inside this region.
+fn state_scalar_shape(value: &Expr, depth: usize) -> bool {
+    if depth > 128 { return false; }
+    match &value.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) => true,
+        ExprKind::Member(base, _) => matches!(base.kind, ExprKind::SelfRef),
+        ExprKind::Unary(_, v) => state_scalar_shape(v, depth+1),
+        ExprKind::Binary(_, a, b) =>
+            state_scalar_shape(a, depth+1) && state_scalar_shape(b, depth+1),
+        _ => false,
+    }
+}
+fn validate_state_write_shape(body: &[Stmt], terminal: Option<&Expr>, pos: Pos) -> R<()> {
+    if body.iter().all(|stmt| matches!(stmt,
+        Stmt::FieldAssign { target, value, .. }
+        if matches!(target.kind, ExprKind::SelfRef) && state_scalar_shape(value, 0)))
+        && terminal.is_none_or(|v| state_scalar_shape(v, 0)) {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(pos, "E_STATE_BORROW",
+            "protected write IR requires only scalar self-field assignments and an optional detached scalar result"))
+    }
+}
+
 pub const MAX_LOCALS: usize = 1024;
 /// Fixed-size i64 continuation slots; all guest generator frames use one size.
 pub const GENERATOR_MAX_LIVE_I64_LOCALS: usize = 16;
@@ -192,6 +218,11 @@ pub enum TExpr {
         obj: Box<TE>,
         offset: u32,
     },
+    /// Copy scalar fields in source order under ONE read ticket, release,
+    /// then materialize the compiler-generated tuple outside the lease.
+    StateSnapshot { ctor: u32, fields: Vec<(Type, u32)> },
+    /// A bounded synchronous exclusive region yielding an owned scalar.
+    StateWriteValue { body: Vec<TStmt>, result: Box<TE> },
     /// read an actor-state global
     GlobalGet(u32),
     /// bump-allocate a zeroed object of `n` bytes; panics when the heap is full
@@ -369,6 +400,45 @@ pub struct TProgram {
     /// A guest-global active-catch counter exists because some `recover`
     /// must defer to an outer caller's catch or trap (two-phase dispatch).
     pub catch_depth: bool,
+}
+
+/// Defense-in-depth for the bounded scalar lease region, independent of
+/// source parsing. This is not a general verifier for arbitrary typed IR.
+pub(crate) fn state_receiver(obj: &TE) -> bool {
+    matches!(obj.e, TExpr::Local(0)) && matches!(obj.ty, Type::Class(_))
+}
+pub(crate) fn state_offset(offset: u32) -> bool {
+    offset % FIELD_BYTES == 0 && offset < 128 * FIELD_BYTES
+}
+fn state_ir_scalar(v: &TE, depth: usize) -> bool {
+    if depth > 256 || !matches!(v.ty, Type::Int | Type::Bool | Type::Float) { return false; }
+    let sub = |e: &TE| state_ir_scalar(e, depth+1);
+    match &v.e {
+        TExpr::I64(_) => v.ty == Type::Int,
+        TExpr::Bool(_) => v.ty == Type::Bool,
+        TExpr::F64(_) => v.ty == Type::Float,
+        TExpr::Local(slot) => *slot != 0,
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => sub(a),
+        TExpr::Bin(_, a, b) => sub(a) && sub(b),
+        TExpr::Ternary(c, a, b) => sub(c) && sub(a) && sub(b),
+        TExpr::StateFieldRead { obj, offset } =>
+            matches!(v.ty, Type::Int | Type::Bool) && state_receiver(obj) && state_offset(*offset),
+        _ => false,
+    }
+}
+pub(crate) fn state_ir_region(body: &[TStmt], result: Option<&TE>, allow_tail_store: bool) -> bool {
+    let detached = |v: &TE| matches!(v.ty, Type::Int | Type::Bool) && state_ir_scalar(v, 0);
+    body.iter().enumerate().all(|(i, s)| match s {
+        TStmt::StateFieldWrite { obj, offset, ty, value } =>
+            state_receiver(obj) && state_offset(*offset) && *ty == value.ty && detached(value),
+        TStmt::Set(slot, value) =>
+            allow_tail_store && i+1 == body.len() && *slot != 0 && detached(value),
+        _ => false,
+    }) && result.is_none_or(detached)
+}
+fn require_state_ir(body: &[TStmt], result: Option<&TE>, allow_tail_store: bool, pos: Pos) -> R<()> {
+    if state_ir_region(body, result, allow_tail_store) { Ok(()) }
+    else { Err(Diagnostic::new(pos, "E_STATE_BORROW", "invalid typed scalar state region")) }
 }
 
 /// Size in bytes of every field slot in a class instance.
@@ -1590,6 +1660,10 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         TExpr::AdtNew { payload, .. } =>
             payload.as_ref().map_or(EscapeEffects::default(),
                 |v| expr_escape_effects(v, effects)),
+        TExpr::StateWriteValue { body, result } =>
+            stmts_escape_effects(body, effects).union(expr_escape_effects(result, effects)),
+        TExpr::StateSnapshot { ctor, .. } => effects.get(*ctor as usize).copied()
+            .unwrap_or(EscapeEffects { throws: true, raises: true }),
         TExpr::Call(target, args) => {
             let callee = effects.get(*target as usize).copied().unwrap_or(
                 // Unknown typed call targets must fail closed, not be assumed pure.
@@ -1873,6 +1947,8 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
                     ctor_init_stmts(stmts, &mut nested, fields, true).map(|_| ()),
             }
         }
+        ExprKind::StateWriteValue(..) => Err(Diagnostic::new(e.pos, "E_STATE_BORROW",
+            "write callback cannot initialize a constructor field")),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
         ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
         ExprKind::StateRead(_) | ExprKind::Spawn(_) => Ok(()),
@@ -2101,6 +2177,8 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
                 constructor_self_stmts(std::slice::from_ref(stmt.as_ref()), true),
             LambdaBody::Block(stmts) => constructor_self_stmts(stmts, true),
         },
+        ExprKind::StateWriteValue(..) => Err(Diagnostic::new(e.pos, "E_STATE_BORROW",
+            "write callback is unavailable during construction")),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
         | ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::StateRead(_)
         | ExprKind::Spawn(_) => Ok(()),
@@ -2336,7 +2414,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         // propagation. Keep these explicit when evolving the language.
         TExpr::Print { .. } | TExpr::PrintStr { .. } |
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
-        TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
+        TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::StateSnapshot { .. } | TExpr::StateWriteValue { .. } | TExpr::GlobalGet(_) |
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
@@ -2402,6 +2480,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         return true;
     }
     match &e.e {
+        TExpr::StateWriteValue { body, result } => any_in_stmts(body, f) || any_in(result, f),
         TExpr::Trap { value, .. } => any_in(value, f),
         TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
@@ -2818,7 +2897,7 @@ impl<'a> FnCx<'a> {
                 let allowed = matches!(self.owner,
                     Owner::Class { c, ctor: false, is_static: false }
                     if self.g.classes[c as usize].state_container);
-                if !allowed || self.state_write_scope {
+                if !allowed || self.state_read_scope || self.state_write_scope {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
                         "critical-write requires a non-nested protected state container method"));
                 }
@@ -2827,6 +2906,7 @@ impl<'a> FnCx<'a> {
                 // Snapshot into an anonymous typed local, emit the ordinary
                 // balanced write region, and return only after state_leave.
                 if let Some(Stmt::Return(Some(result), result_pos)) = body.last() {
+                    validate_state_write_shape(&body[..body.len()-1], Some(result), *pos)?;
                     if self.cleanup_depth > 0 && self.recover_cursor.is_none() {
                         return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
                             "cleanup cannot replace the pending outcome"));
@@ -2850,15 +2930,19 @@ impl<'a> FnCx<'a> {
                     let (mut statements, value) = checked?;
                     let slot = self.temp(expected, *result_pos)?;
                     statements.push(TStmt::Set(slot, value));
+                    require_state_ir(&statements, None, true, *pos)?;
                     TStmt::Block(vec![
                         TStmt::StateCriticalWrite(statements),
                         TStmt::Return(Some(TE { e: TExpr::Local(slot), ty: expected })),
                     ])
                 } else {
+                    validate_state_write_shape(body, None, *pos)?;
                     self.state_write_scope = true;
                     let checked = self.scoped(body);
                     self.state_write_scope = false;
-                    TStmt::StateCriticalWrite(checked?)
+                    let statements = checked?;
+                    require_state_ir(&statements, None, false, *pos)?;
+                    TStmt::StateCriticalWrite(statements)
                 }
             }
             Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
@@ -3988,7 +4072,7 @@ impl<'a> FnCx<'a> {
                 ExprKind::Ternary(..) => Some("conditional expression (needs canonical joins)"),
                 ExprKind::MethodCall(..) => Some("method call (receiver effect summary not exported)"),
                 ExprKind::Lambda { .. } => Some("closure capture"),
-                ExprKind::Spawn(_) | ExprKind::SelfRef | ExprKind::StateRead(_) =>
+                ExprKind::Spawn(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::StateWriteValue(..) =>
                     Some("actor, self or protected state access"),
                 _ => Some("expression form outside straight-line-v1"),
             };
@@ -4400,7 +4484,31 @@ impl<'a> FnCx<'a> {
             ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
-            ExprKind::StateRead(field) => {
+            ExprKind::StateWriteValue(body, result) => {
+                let allowed = matches!(self.owner,
+                    Owner::Class { c, ctor: false, is_static: false }
+                    if self.g.classes[c as usize].state_container);
+                if !allowed || self.state_read_scope || self.state_write_scope {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                        "write callback requires a non-nested protected instance method"));
+                }
+                validate_state_write_shape(body, Some(result), pos)?;
+                self.state_write_scope = true;
+                let checked = (|| -> R<(Vec<TStmt>, TE)> {
+                    let statements = self.scoped(body)?;
+                    let value = self.expr(result)?;
+                    if !matches!(value.ty, Type::Int | Type::Bool) {
+                        return Err(type_err(result.pos, "write callback result must be owned int/bool"));
+                    }
+                    Ok((statements, value))
+                })();
+                self.state_write_scope = false;
+                let (body, value) = checked?;
+                require_state_ir(&body, Some(&value), false, pos)?;
+                let ty = value.ty;
+                TE { e: TExpr::StateWriteValue { body, result: Box::new(value) }, ty }
+            }
+            ExprKind::StateRead(projection) => {
                 let c = match self.owner {
                     Owner::Class { c, ctor: false, is_static: false }
                         if self.g.classes[c as usize].state_container => c,
@@ -4412,10 +4520,37 @@ impl<'a> FnCx<'a> {
                         "protected state read cannot nest with another active lease"));
                 }
                 self.state_read_scope = true;
-                let checked = self.field_get(TE {
-                    e: TExpr::Local(0),
-                    ty: Type::Class(c),
-                }, field, pos);
+                let checked = (|| -> R<TE> {
+                    let receiver = || TE { e: TExpr::Local(0), ty: Type::Class(c) };
+                    match projection {
+                        StateProjection::Scalar(field) => self.field_get(receiver(), field, pos),
+                        StateProjection::Tuple { class, fields } => {
+                            if !class.starts_with("__atto_tuple_private_") || fields.is_empty()
+                                || fields.len() > 16 {
+                                return Err(Diagnostic::new(pos, "E_STATE_BORROW", "invalid scalar snapshot shape"));
+                            }
+                            let ci = self.g.class(class).ok_or_else(|| type_err(pos, "unknown generated snapshot tuple type"))?;
+                            let info = &self.g.classes[ci as usize];
+                            let ctor = info.new_idx;
+                            let params = info.ctor_params.clone();
+                            if params.len() != fields.len() {
+                                return Err(Diagnostic::new(pos, "E_ARITY", "state snapshot arity does not match tuple shape"));
+                            }
+                            let mut slots = Vec::with_capacity(fields.len());
+                            for (field, expected) in fields.iter().zip(params) {
+                                let value = self.field_get(receiver(), field, pos)?;
+                                if !matches!(value.ty, Type::Int | Type::Bool) || value.ty != expected {
+                                    return Err(type_err(pos, "snapshot requires matching owned int/bool projections"));
+                                }
+                                let TExpr::StateFieldRead { offset, .. } = value.e else {
+                                    return Err(Diagnostic::new(pos, "E_STATE_BORROW", "snapshot field is not protected state"));
+                                };
+                                slots.push((value.ty, offset));
+                            }
+                            Ok(TE { e: TExpr::StateSnapshot { ctor, fields: slots }, ty: Type::Class(ci) })
+                        }
+                    }
+                })();
                 self.state_read_scope = false;
                 checked?
             }
