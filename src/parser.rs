@@ -3821,7 +3821,11 @@ impl Parser {
                 let literal_start = matches!(self.peek_at(offset), Tok::Int(_));
                 let literal_group = literal_start && matches!(self.peek_at(offset + 1), Tok::Colon | Tok::Comma);
                 if !literal_group {
-                    let pred = self.parse_expr()?;
+                    let previous_colon = self.ascription_colon;
+                    self.ascription_colon = false;
+                    let parsed = self.parse_expr();
+                    self.ascription_colon = previous_colon;
+                    let pred = parsed?;
                     let simple = |e: &Expr| matches!(&e.kind, ExprKind::Int(Some(_)) | ExprKind::Var(_))
                         || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, inner)
                             if matches!(&inner.kind, ExprKind::Int(_)));
