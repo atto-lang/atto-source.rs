@@ -46,15 +46,15 @@ try{
   assert.equal(checksum,42000000n);
   assert.equal(guest.exports.panic_code.value,0);
   console.log('WASM_SWITCH_MEMORYLESS_PASS calls=1000000 dispatches=3000000 checksum='+checksum+' sections='+ids.join(','));
-  for(const bad of [
-    '@noalloc\nfnc f(int x):int { do switch x over case 1: return x + 1; default: return 42; end; } pub fnc main():int { return f(1); }',
-    '@noalloc\nfnc f(int x):int { do switch x over case 1: return f(x); default: return 42; end; } pub fnc main():int { return f(1); }',
-    '@noalloc\npub fnc main():int { do switch 1 over case 1: return 42; default: return 1 / 0; end; }'
+  for(const [bad,diagnostic] of [
+    ['@noalloc\nfnc f(int x):int { do switch x over case 1: return x + 1; default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
+    ['@noalloc\nfnc f(int x):int { do switch x over case 1: return f(x); default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
+    ['@noalloc\npub fnc main():int { do switch 1 over case 1: return 42; default: return 1 / 0; end; }',/E_UNSUPPORTED: checked integer division/]
   ]){
     await writeFile(input,bad);
     const out=join(dir,'rejected.wasm');
     r=spawnSync(compiler,[input,'-o',out],{encoding:'utf8',timeout:30000});
-    assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/E_NOALLOC|E_CONST|E_DIV/);
+    assert.equal(r.status,1,r.stderr);assert.match(r.stderr,diagnostic);
     await assert.rejects(stat(out),{code:'ENOENT'});
   }
   console.log('WASM_SWITCH_NOALLOC_NEGATIVES=3');
