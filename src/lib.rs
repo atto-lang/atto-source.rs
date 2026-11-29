@@ -35,6 +35,7 @@ pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
 mod index_scalar_cfg;
+pub mod allocation_census;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -157,6 +158,19 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
     let receipt = index_scalar_cfg::emit(&program, source, unit)?;
     Ok((bytes, receipt))
+}
+
+
+/// Diagnostic census from the same checked program used for ordinary Wasm.
+/// Only a closed acyclic straight-line normal-completion profile is admitted.
+pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_census::Census),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","specialized emission unavailable"))?;
+    let census=allocation_census::from_checked(&p)?;
+    Ok((bytes,census))
 }
 
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
