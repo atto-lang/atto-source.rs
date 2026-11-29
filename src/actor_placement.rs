@@ -37,7 +37,28 @@ impl<T: Copy, const F: usize> Slot<T,F> {
 
 /// An exclusive construction loan; there is no way to obtain a read handle
 /// from this builder. On failure or unwind, clear only initialized fields.
-pub struct Destination<'a,T: Copy,const F: usize> { slot: &'a mut Slot<T,F> }
+/// The construction loan is deliberately non-Send, matching ArenaContext.
+///
+/// ```compile_fail
+/// use atto_compiler::actor_placement::PlacementArena;
+/// let mut arena = PlacementArena::<i64,1,1>::new(1,1,1).unwrap();
+/// let key = arena.reserve().unwrap();
+/// arena.initialize(key, |dst| std::thread::scope(|scope| {
+///     scope.spawn(move || dst.write(0,42)).join().unwrap()
+/// })).unwrap();
+/// ```
+///
+/// ```
+/// use atto_compiler::actor_placement::PlacementArena;
+/// let mut arena = PlacementArena::<i64,1,1>::new(1,1,1).unwrap();
+/// let key = arena.reserve().unwrap();
+/// let object = arena.initialize(key, |dst| dst.write(0,42)).unwrap();
+/// assert_eq!(arena.read(object,0), Ok(&42));
+/// ```
+pub struct Destination<'a,T: Copy,const F: usize> {
+    slot: &'a mut Slot<T,F>,
+    local_only: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 impl<T: Copy,const F: usize> Destination<'_,T,F> {
     pub fn write(&mut self, field: usize, value:T) -> Result<(),PlacementError> {
         if field != self.slot.initialized || field >= F { return Err(PlacementError::FieldOrder); }
@@ -97,7 +118,7 @@ impl<T: Copy,const F: usize,const N: usize> PlacementArena<T,F,N> {
         if slot.phase!=Phase::Reserved {return Err(InitError::Placement(PlacementError::WrongPhase));}
         let generation=slot.object_gen.checked_add(1).ok_or(InitError::Placement(PlacementError::GenerationExhausted))?;
         slot.phase=Phase::Initializing;
-        let dst=&mut Destination{slot};
+        let dst=&mut Destination{slot,local_only:std::marker::PhantomData};
         init(dst).map_err(InitError::Constructor)?;
         if dst.slot.initialized!=F {return Err(InitError::Placement(PlacementError::Incomplete));}
         dst.slot.object_gen=generation;
