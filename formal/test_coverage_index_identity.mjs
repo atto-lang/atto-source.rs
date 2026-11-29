@@ -20,6 +20,15 @@ function guest(bytes){
   return {ret,counters:counters.map((_,i)=>{const g=x["__atto_cov_"+i];assert.ok(g instanceof WebAssembly.Global);return Number(g.value);})};
 }
 try{
+  // Identical source bytes and expected site traversal are also tested by Java.
+  const nestedPath=resolve("formal/fixtures/index-nested.atto"), nestedFacts=join(root,"nested.jsonl");
+  assert.equal(sha(read(nestedPath)),"f9d145a590d15f56d4eb2fa150c3958b097a414b0453c99388b4671db4204d62");
+  compile([nestedPath,"--check","--index",nestedFacts,"--index-unit","src/nested.atto"]);
+  const nestedRows=read(nestedFacts).toString().trim().split("\n").map(JSON.parse);
+  assert.equal(nestedRows[0].outcome,"accepted");
+  assert.equal(nestedRows[0].source_sha256,"f9d145a590d15f56d4eb2fa150c3958b097a414b0453c99388b4671db4204d62");
+  assert.deepEqual(nestedRows.filter(r=>r.kind==="site").map(r=>[r.id,r.guard]),[["clamp/3/site/0",null],["clamp/3/site/1","clamp/3/g0"],["clamp/3/site/2","clamp/3/g1"],["clamp/3/site/3","clamp/3/g2"],["clamp/3/site/4","clamp/3/g1"],["clamp/3/site/5","clamp/3/g3"],["clamp/3/site/6","clamp/3/g3"],["main/0/site/0",null],["main/0/site/1",null]]);
+  console.log("PASS shared nested statement ordinal and guard inventory (9)");
   for(const [path,expected] of [["tests/fixtures/pass/04-binding-forms.atto","52"],["tests/fixtures/pass/14-for-c-style.atto","10"]]){
     const unit="src/fixture.atto", plain=join(root,"plain.wasm"), indexed=join(root,"index.wasm"), covered=join(root,"covered.wasm"), covOnly=join(root,"cover-only.wasm"), facts=join(root,"facts.jsonl"), map=join(root,"map.json"), mapOnly=join(root,"map-only.json");
     compile([path,"-o",plain]);
