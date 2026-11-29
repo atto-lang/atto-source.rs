@@ -1,0 +1,86 @@
+use atto_compiler::actor_placement::{InitError,PlacementArena,PlacementError};
+use std::cell::Cell;
+
+#[derive(Debug)]
+struct Log { count: Cell<usize>, items: Cell<[u8;32]> }
+impl Log {
+    fn new()->Self { Self{count:Cell::new(0),items:Cell::new([0;32])} }
+    fn push(&self,id:u8){let i=self.count.get();let mut a=self.items.get();a[i]=id;self.items.set(a);self.count.set(i+1);}
+    fn expect(&self,expected:&[u8]){assert_eq!(&self.items.get()[..self.count.get()],expected);}
+}
+#[derive(Debug)]
+struct Owned<'a>{id:u8,log:&'a Log,panic:bool}
+impl Drop for Owned<'_>{fn drop(&mut self){self.log.push(self.id);if self.panic{panic!("injected drop failure");}}}
+fn field(log:&Log,id:u8)->Owned<'_>{Owned{id,log,panic:false}}
+
+#[test]
+fn reverse_cleanup_for_every_partial_boundary(){
+    for count in 0..=3{
+        let log=Log::new();
+        let mut arena=PlacementArena::<Owned<'_>,3,1>::new(1,2,3).unwrap();
+        let s=arena.reserve().unwrap();
+        assert_eq!(arena.initialize(s,|d|{
+            for i in 0..count {d.write(i,field(&log,(i+1) as u8)).unwrap();}
+            Err("constructor")
+        }),Err(InitError::Constructor("constructor")));
+        let expected:Vec<_>=(1..=count as u8).rev().collect();
+        log.expect(&expected);
+        assert_eq!(arena.live_count(),0);
+        assert_eq!(arena.reserved_count(),1);
+        arena.free(s).unwrap();drop(arena);log.expect(&expected);
+    }
+}
+#[test]
+fn denied_write_returns_ownership_and_reconstruction_drops_once(){
+    let log=Log::new();
+    let mut arena=PlacementArena::<Owned<'_>,2,1>::new(1,2,3).unwrap();
+    let s=arena.reserve().unwrap();
+    let first=arena.initialize(s,|d|{
+        let (error,returned)=d.write_owned(1,field(&log,9)).unwrap_err();
+        assert_eq!(error,PlacementError::FieldOrder);log.expect(&[]);
+        drop(returned);log.expect(&[9]);
+        d.write(0,field(&log,1))?;d.write(1,field(&log,2))
+    }).unwrap();
+    assert_eq!(arena.read(first,0).unwrap().id,1);
+    arena.destroy(first).unwrap();log.expect(&[9,2,1]);
+    let second=arena.initialize(s,|d|{d.write(0,field(&log,3))?;d.write(1,field(&log,4))}).unwrap();
+    assert!(arena.read(first,0).is_err());assert_eq!(arena.read(second,1).unwrap().id,4);
+    drop(arena);log.expect(&[9,2,1,4,3]);
+}
+#[test]
+fn panicking_destructor_quarantines_slot_and_drains_remainder(){
+    let log=Log::new();
+    let mut arena=PlacementArena::<Owned<'_>,3,2>::new(1,2,3).unwrap();
+    let s=arena.reserve().unwrap();
+    let first=arena.initialize(s,|d|{
+        d.write(0,field(&log,1))?;
+        d.write(1,Owned{id:2,log:&log,panic:true})?;
+        d.write(2,field(&log,3))
+    }).unwrap();
+    let sibling=arena.reserve().unwrap();
+    let peer=arena.initialize(sibling,|d|{d.write(0,field(&log,4))?;d.write(1,field(&log,5))?;d.write(2,field(&log,6))}).unwrap();
+    let failed=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||arena.destroy(first)));
+    assert!(failed.is_err());log.expect(&[3,2,1]);
+    assert!(arena.read(first,0).is_err());
+    assert_eq!(arena.free(s),Err(PlacementError::WrongPhase));
+    assert_eq!(arena.initialize::<()>(s,|_|panic!("poisoned")),Err(InitError::Placement(PlacementError::WrongPhase)));
+    assert_eq!(arena.reserve(),Err(PlacementError::Exhausted));
+    assert_eq!(arena.read(peer,1).unwrap().id,5);
+    drop(arena);log.expect(&[3,2,1,6,5,4]);
+}
+#[test]
+fn constructor_unwind_cleans_in_reverse(){
+    let log=Log::new();
+    let mut arena=PlacementArena::<Owned<'_>,3,1>::new(1,2,3).unwrap();
+    let s=arena.reserve().unwrap();
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let _=arena.initialize::<()>(s,|d|{
+            d.write(0,field(&log,1)).unwrap();
+            d.write(1,field(&log,2)).unwrap();
+            panic!("constructor panic");
+        });
+    }));
+    assert!(result.is_err());log.expect(&[2,1]);
+    assert_eq!(arena.live_count(),0);
+    arena.free(s).unwrap();drop(arena);log.expect(&[2,1]);
+}
