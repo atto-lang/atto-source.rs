@@ -319,6 +319,7 @@ struct LocalValue {
     owner: usize,
     fields: Vec<String>,
     writable: bool,
+    rebindable: bool,
 }
 struct MainLower<'a> {
     decls: &'a [StructWithTarget],
@@ -410,9 +411,9 @@ impl MainLower<'_> {
         Ok(Expr { kind, pos })
     }
 
-    fn construct(&mut self, owner: usize, name: &str, args: &[Expr], pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
+    fn construct(&mut self, owner: usize, name: &str, args: &[Expr], pos: Pos,
+                 writable: bool, rebindable: bool, out: &mut Vec<Stmt>) -> R<()> {
         let decl = &self.decls[owner];
-        let writable = self.writable_bindings.contains(&pos);
         // Select by original nominal identities before expanding any scalar slots.
         let original = &self.source_decls[owner];
         let mut actual = Vec::new();
@@ -491,7 +492,7 @@ impl MainLower<'_> {
                 out.push(field_binding(local.clone(), *ty, variable(scratch, pos), pos, writable));
                 fields.push(local);
             }
-            self.values.insert(name.to_owned(), LocalValue { owner, fields, writable });
+            self.values.insert(name.to_owned(), LocalValue { owner, fields, writable, rebindable });
             return Ok(());
         }
         for stmt in &ctor.body {
@@ -510,7 +511,7 @@ impl MainLower<'_> {
         }
         let fields = decl.fields.iter().map(|(n, _)| initialized.get(n).cloned()
             .ok_or_else(|| denied(pos, "constructor leaves uninitialized field"))).collect::<R<Vec<_>>>()?;
-        self.values.insert(name.to_owned(), LocalValue { owner, fields, writable });
+        self.values.insert(name.to_owned(), LocalValue { owner, fields, writable, rebindable });
         Ok(())
     }
 
@@ -533,8 +534,8 @@ impl MainLower<'_> {
 
     // Flat scalar values are copied into distinct immutable locals, never
     // aliased or passed through the identity-bearing class copy machinery.
-    fn copy_value(&mut self, name: &str, source: &str, pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
-        let writable = self.writable_bindings.contains(&pos);
+    fn copy_value(&mut self, name: &str, source: &str, pos: Pos,
+                  writable: bool, rebindable: bool, out: &mut Vec<Stmt>) -> R<()> {
         let value = self.values.get(source).ok_or_else(|| denied(pos, "copy requires a local scalar struct"))?;
         let owner = value.owner;
         let decl = &self.decls[owner];
@@ -550,7 +551,7 @@ impl MainLower<'_> {
             out.push(field_binding(local.clone(), *ty, variable(old, pos), pos, writable));
             fields.push(local);
         }
-        self.values.insert(name.to_owned(), LocalValue { owner, fields, writable });
+        self.values.insert(name.to_owned(), LocalValue { owner, fields, writable, rebindable });
         Ok(())
     }
 
@@ -595,6 +596,38 @@ impl MainLower<'_> {
         Ok(())
     }
 
+    // Main is straight-line: replacement creates a fresh scalar generation.
+    // Keep the old mapping visible during every RHS read and constructor
+    // initializer. Only the completed constructor/copy publishes its mapping.
+    // No handler, escaping reference, or control-flow join is admitted here.
+    fn replace_value(&mut self, name: &str, rhs: &Expr, pos: Pos, out: &mut Vec<Stmt>) -> R<()> {
+        let target = self.values.get(name).ok_or_else(||
+            denied(pos, "replacement requires a local attached struct"))?;
+        let (owner, writable, rebindable) = (target.owner, target.writable, target.rebindable);
+        if !rebindable {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE", "cannot replace a fixed attached value binding"));
+        }
+        if let ExprKind::Call(callee, args) = &rhs.kind {
+            let actual = self.decls.iter().position(|d| &d.name == callee);
+            if actual != Some(owner) {
+                return Err(Diagnostic::new(pos, "E_TYPE", "replacement requires the same nominal constructor owner"));
+            }
+            return self.construct(owner, name, args, pos, writable, rebindable, out);
+        }
+        let source = match &rhs.kind {
+            ExprKind::Var(source) => Some(source),
+            ExprKind::Ownership(OwnershipOp::Copy, false, inner) => match &inner.kind {
+                ExprKind::Var(source) => Some(source),
+                _ => None,
+            },
+            _ => None,
+        }.ok_or_else(|| denied(pos, "replacement requires a constructor or scalar value copy"))?;
+        if self.values.get(source).map(|v| v.owner) != Some(owner) {
+            return Err(Diagnostic::new(pos, "E_TYPE", "replacement requires the same nominal copy owner"));
+        }
+        self.copy_value(name, source, pos, writable, rebindable, out)
+    }
+
     fn body(&mut self, body: &[Stmt]) -> R<Vec<Stmt>> {
         let mut out = Vec::new();
         for stmt in body {
@@ -606,7 +639,8 @@ impl MainLower<'_> {
                     if let ExprKind::Call(owner, args) = &init.kind {
                         if let Some(owner) = self.decls.iter().position(|decl| &decl.name == owner) {
                             self.validate_value_binding(owner, *ty, *kind, *pos)?;
-                            self.construct(owner, name, args, *pos, &mut out)?;
+                            self.construct(owner, name, args, *pos,
+                                self.writable_bindings.contains(pos), *kind == BindKind::Let, &mut out)?;
                             continue;
                         }
                     }
@@ -620,7 +654,8 @@ impl MainLower<'_> {
                     };
                     if let Some(source) = copy_source {
                         self.validate_value_binding(self.values[source].owner, *ty, *kind, *pos)?;
-                        self.copy_value(name, source, *pos, &mut out)?;
+                        self.copy_value(name, source, *pos,
+                            self.writable_bindings.contains(pos), *kind == BindKind::Let, &mut out)?;
                         continue;
                     }
                     if ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool)) {
@@ -637,6 +672,8 @@ impl MainLower<'_> {
                     out.push(Stmt::Bind { kind: *kind, name: name.clone(), ty: *ty, init, pos: *pos });
                     self.scalars.insert(name.clone(), inferred);
                 }
+                Stmt::Assign { name, value, pos } =>
+                    self.replace_value(name, value, *pos, &mut out)?,
                 Stmt::Expr(Expr { kind: ExprKind::Call(name, args), pos })
                     if name == "stdio.println" && args.len() == 1 && !self.names.contains("stdio") => {
                     out.push(Stmt::Expr(Expr { kind: ExprKind::Call(name.clone(), vec![self.expr(&args[0])?]),
@@ -645,7 +682,7 @@ impl MainLower<'_> {
                 Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, name, args), pos }) =>
                     self.mutate(base, name, args, *pos, &mut out)?,
                 Stmt::Return(Some(e), pos) => out.push(Stmt::Return(Some(self.expr(e)?), *pos)),
-                _ => return Err(denied(self.decls[0].pos, "only immutable scalar/struct local construction, scalar println and return are admitted")),
+                _ => return Err(denied(self.decls[0].pos, "only scalar/struct local construction, checked replacement, mutable method, scalar println and return are admitted")),
             }
         }
         if self.values.is_empty() {
