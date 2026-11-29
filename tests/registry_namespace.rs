@@ -885,7 +885,7 @@ fn registry_session_reuses_only_successful_lock_pinned_isolated_checks() {
     let q=verify(MANIFEST,&inputs).unwrap();
     let repinned=with_target_os(TargetOs::Posix,||session.build(root,&[&q],false)).unwrap();
     assert_eq!((repinned.checked_namespaces,repinned.reused_namespaces),(3,0));
-    assert_eq!(repinned.bytes,warm.bytes);
+    assert_eq!(repinned.bytes,with_target_os(TargetOs::Posix,||compile_registry_guest(root,&[&q])).unwrap());
     let target=with_target_os(TargetOs::Windows,||session.build(root,&[&q],false)).unwrap();
     assert_eq!((target.checked_namespaces,target.reused_namespaces),(3,0));
     let cold=with_target_os(TargetOs::Windows,||session.build(root,&[&q],true)).unwrap();
