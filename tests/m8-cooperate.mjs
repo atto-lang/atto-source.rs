@@ -220,3 +220,50 @@ cancelled.m8_close(fresh);
 console.log('M8_SINGLE_JS_THREAD_INTERLEAVED_GUESTS=PASS');
 console.log('M8_MULTI_INSTANCE_CLOSE_ISOLATION=PASS');
 console.log('M8_DIFFERENTIAL_SCOPE=RESTRICTED_GUEST_FRAMES_NOT_GENERAL_SCHEDULER');
+
+// Compare the existing single-thread interleaving with real Node worker
+// threads executing the exact same compiler-emitted module.
+const {Worker} = await import('node:worker_threads');
+async function runParallelM8(budget) {
+  const workers = [];
+  const tasks = [];
+  try {
+    for (const [id, n] of inputs.entries()) {
+      const worker = new Worker(new URL('./m8-parallel-worker.mjs', import.meta.url),
+        {workerData: {module: wasm, n, budget, id}});
+      workers.push(worker);
+      tasks.push(new Promise((resolve, reject) => {
+        let receipt;
+        let count = 0;
+        const timer = setTimeout(() => reject(new Error('M8 worker timeout')), 15000);
+        worker.on('message', value => { count++; receipt = value; });
+        worker.once('error', error => { clearTimeout(timer); reject(error); });
+        worker.once('exit', code => {
+          clearTimeout(timer);
+          if (code !== 0 || count !== 1 || !receipt) {
+            reject(new Error('M8 worker must exit successfully with one receipt'));
+          } else resolve(receipt);
+        });
+      }));
+    }
+    const receipts = await Promise.all(tasks);
+    assert.equal(new Set(receipts.map(r => r.threadId)).size, inputs.length);
+    for (const [id, receipt] of receipts.entries()) {
+      assert.equal(receipt.id, id);
+      assert.ok(receipt.threadId > 0);
+      assert.equal(receipt.index, inputs[id]);
+      assert.equal(receipt.closed, true);
+      assert.ok(receipt.turns >= 1 && receipt.turns <= 1024);
+    }
+    return receipts.map(r => r.result);
+  } finally {
+    await Promise.allSettled(workers.map(w => w.terminate()));
+  }
+}
+for (const budget of [1, 4, 16, 65536]) {
+  const single = runM8Domains(inputs, budget, true);
+  const parallel = await runParallelM8(budget);
+  assert.deepEqual(parallel, expectedDomains);
+  assert.deepEqual(parallel, single.results);
+}
+console.log('M8_NODE_WORKER_VS_SINGLE_THREAD_GUEST_DIFFERENTIAL=PASS');
