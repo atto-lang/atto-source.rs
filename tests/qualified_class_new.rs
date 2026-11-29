@@ -1,0 +1,53 @@
+//! Bounded qualified constructor path: no claims about val mut or generic classes.
+use atto_compiler::compile;
+const DECL: &str = r#"define enum Capability as
+    Stripped
+    Dynamic
+end
+define enum OtherCapability as
+    Stripped
+    Dynamic
+end
+define class Controller as
+    pub final Capability capability;
+    pub let int count = 40;
+    constructor(Capability initial) { self.capability = initial; }
+end
+"#;
+fn source(body: &str) -> String {
+    format!("{DECL}\npub fnc main(): int {{ {body} }}")
+}
+#[test]
+fn qualified_and_prefix_constructor_compile() {
+    for init in ["Controller.new(Capability.Dynamic)", "new Controller(Capability.Dynamic)"] {
+        let bytes = compile(&source(&format!("let c = {init}; c.count = 42; return c.count;"))).unwrap();
+        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    }
+}
+#[test]
+fn qualified_constructor_checks_arity_and_nominal_enum_identity() {
+    for (body, want) in [
+        ("val c = Controller.new(); return 0;", "E_ARITY"),
+        ("val c = Controller.new(OtherCapability.Dynamic); return 0;", "E_TYPE"),
+    ] {
+        assert_eq!(compile(&source(body)).unwrap_err().code, want);
+    }
+}
+#[test]
+fn qualified_new_never_dispatches_on_values_or_unsupported_owners() {
+    for body in [
+        "val c = new Controller(Capability.Dynamic); val d = c.new(Capability.Dynamic); return 0;",
+        "val Controller = 1; val c = Controller.new(Capability.Dynamic); return 0;",
+        "val c = Capability.new(Capability.Dynamic); return 0;",
+        "val c = Missing.new(Capability.Dynamic); return 0;",
+    ] {
+        assert_eq!(compile(&source(body)).unwrap_err().code, "E_UNSUPPORTED", "{body}");
+    }
+    let no_ctor = "define class C as end pub fnc main(): int { val c = C.new(); return 0; }";
+    assert_eq!(compile(no_ctor).unwrap_err().code, "E_UNSUPPORTED");
+}
+#[test]
+fn qualified_new_does_not_bypass_live_loans() {
+    let body = "let c = Controller.new(Capability.Dynamic); val r = borrow! c; c.count = 42; return r.count;";
+    assert_eq!(compile(&source(body)).unwrap_err().code, "E_BORROW");
+}

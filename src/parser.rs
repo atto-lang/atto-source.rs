@@ -5701,6 +5701,12 @@ impl Parser {
                     }
                     self.advance();
                     let member = match self.peek().clone() {
+                        // Qualified construction is contextual: preserve the
+                        // normal method-call AST and resolve the nominal owner
+                        // in the typed checker, never by capitalization.
+                        Tok::Ident(m) if m == "new"
+                            && matches!(&e.kind, ExprKind::Var(_))
+                            && *self.peek_at(1) == Tok::LParen => m,
                         Tok::Ident(m) if !is_reserved(&m) => m,
                         // The collection factory spelling is contextual, not a
                         // global relaxation of the reserved 'of' keyword.

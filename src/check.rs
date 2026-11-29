@@ -3176,7 +3176,21 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
+                // The qualified syntax may establish a fresh root only when
+                // the typed result is the exact private generated constructor
+                // call for the resolved nominal owner. A user method/factory
+                // returning a class does not acquire this provenance.
+                let fresh_qualified = match (&init.kind, &v.e, v.ty) {
+                    (ExprKind::MethodCall(base, name, _), TExpr::Call(index, _), Type::Class(ci))
+                        if name == "new" => {
+                        let class = &self.g.classes[ci as usize];
+                        matches!(&base.kind, ExprKind::Var(owner) if owner == &class.name)
+                            && *index == class.new_idx
+                    }
+                    _ => false,
+                };
+                if fresh_copy || fresh_qualified ||
+                    (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
                 if let Some(tr) = self.trace.as_mut() {
@@ -5756,6 +5770,29 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // Bounded class-qualified construction. The reserved contextual
+        // member cannot dispatch on a value, actor, enum or shadowed type.
+        // Reuse the normal constructor checker (arity, nominal types, effects
+        // and isolation); no separate allocation or static-function ABI.
+        if name == "new" {
+            if let ExprKind::Var(n) = &base.kind {
+                if self.lookup(n).is_none() {
+                    if let Some(ci) = self.g.class(n) {
+                        let class = &self.g.classes[ci as usize];
+                        let supported_scalar = |ty: Type| matches!(ty,
+                            Type::Int | Type::Bool | Type::Float | Type::Enum(_));
+                        if !class.state_container && class.ctor_idx.is_some()
+                            && class.fields.iter().all(|f| supported_scalar(f.ty))
+                            && class.ctor_params.iter().all(|t| supported_scalar(*t))
+                            && !class.methods.iter().any(|m| m.name == "new") {
+                            return self.new_object(n, args, pos);
+                        }
+                    }
+                }
+            }
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "qualified .new requires an unshadowed ordinary class with an explicit scalar constructor"));
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
             if self.lookup(n).is_none() {
