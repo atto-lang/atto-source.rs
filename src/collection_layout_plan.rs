@@ -269,6 +269,100 @@ mod tests {
         println!("MIXED_LAYOUT_PRODUCTION cases={cases} cells={cells}");
     }
 
+
+    #[test]
+    fn production_layout_full_width_boundary_refinement() {
+        // Independent widened division/remainder reference. Never allocate
+        // backing storage: only compare the planner's scalar descriptors.
+        fn round(x: u128, a: u128) -> u128 {
+            x / a * a + if x % a == 0 { 0 } else { a }
+        }
+        let sizes = [1u64, 3, 8, 4095, 4096, 4097, u32::MAX as u64 - 1,
+            u32::MAX as u64, u32::MAX as u64 + 1, u64::MAX - 4095, u64::MAX];
+        let lengths = [0u64, 1, 2, 3, 7, 8, 9, (u32::MAX as u64)/8,
+            (u32::MAX as u64)/8+1, u32::MAX as u64 - 1, u32::MAX as u64,
+            u32::MAX as u64 + 1, u64::MAX];
+        let layouts = [Storage::Aos, Storage::Soa, Storage::Aosoa(1),
+            Storage::Aosoa(3), Storage::Aosoa(8), Storage::Aosoa(1024)];
+        let mut cases = 0;
+        let mut accepted = 0;
+        let mut denied = 0;
+        for size in sizes {
+            for align in [1u64, 2, 8, 4096] {
+                for len in lengths {
+                    for layout in layouts {
+                        let fields = vec![ScalarField { size, align }, ScalarField { size: 3, align: 2 }];
+                        let (width, count) = match layout {
+                            Storage::Aos => (1u128, 1u128),
+                            Storage::Soa => (1, len as u128),
+                            Storage::Aosoa(w) => (w as u128, w as u128),
+                        };
+                        let mut cursor = 0u128;
+                        let mut offsets = [0u128; 2];
+                        let mut strides = [0u128; 2];
+                        let mut valid = true;
+                        let mut max_align = 1u128;
+                        for (j, field) in fields.iter().enumerate() {
+                            let a = field.align as u128;
+                            max_align = max_align.max(a);
+                            let stride = round(field.size as u128, a);
+                            cursor = round(cursor, a);
+                            offsets[j] = cursor;
+                            strides[j] = stride;
+                            let product = stride.checked_mul(count);
+                            let next = product.and_then(|x| cursor.checked_add(x));
+                            if stride > u64::MAX as u128 || cursor > u64::MAX as u128 ||
+                                next.is_none_or(|x| x > u64::MAX as u128) {
+                                valid = false;
+                                break;
+                            }
+                            cursor = next.unwrap();
+                        }
+                        let row = if matches!(layout, Storage::Soa) { 0 } else { round(cursor, max_align) };
+                        let blocks = match layout {
+                            Storage::Aos => len as u128,
+                            Storage::Soa => 0,
+                            Storage::Aosoa(_) => (len as u128).div_ceil(width),
+                        };
+                        let extent = if matches!(layout, Storage::Soa) { Some(cursor) } else { row.checked_mul(blocks) };
+                        valid &= row <= u64::MAX as u128 &&
+                            extent.is_some_and(|v| v <= u32::MAX as u128);
+                        let actual = Plan::new(layout, fields, len);
+                        if !valid {
+                            assert_eq!(actual, Err(PlanError::SizeOverflow), "{layout:?} size={size} align={align} len={len}");
+                            denied += 1;
+                        } else {
+                            let plan = actual.unwrap();
+                            assert_eq!(plan.total_bytes as u128, extent.unwrap());
+                            assert_eq!(plan.row_or_block_stride as u128, row);
+                            if len > 0 {
+                                for i in [0, len / 2, len - 1] {
+                                    for j in 0..2 {
+                                        let (block, lane) = match layout {
+                                            Storage::Aos => (i as u128, 0),
+                                            Storage::Soa => (0, i as u128),
+                                            Storage::Aosoa(_) => (i as u128 / width, i as u128 % width),
+                                        };
+                                        let expected = row * block + offsets[j] + strides[j] * lane;
+                                        assert_eq!(plan.offset(i,j).map(u128::from), Some(expected));
+                                    }
+                                }
+                            }
+                            assert_eq!(plan.offset(len,0), None);
+                            assert_eq!(plan.offset(0,2), None);
+                            accepted += 1;
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 3432);
+        assert_eq!(cases, accepted + denied);
+        assert_eq!((accepted, denied), (1128, 2304));
+        println!("MIXED_LAYOUT_WIDTH cases={cases} accepted={accepted} denied={denied}");
+    }
+
     #[test]
     fn protects_column_alignment_even_for_nonmultiple_sizes() {
         let plan = Plan::new(Storage::Soa,
