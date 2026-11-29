@@ -86,6 +86,40 @@ try {
       console.log('PASS result annotation guest',arity,head);
     }
   }
+  // Recover the unique nullary coverage from #890 on the current parser.
+  for (const [id, head] of [
+    ['prefix','-> 42'],
+    ['prefix-block','-> { return 42; }'],
+    ['rust','|| { return 42; }'],
+    ['rust-trivia','|| /* comment */ { return 42; }'],
+    ['kotlin','{ -> return 42; }'],
+    ['explicit','|| -> 42'],
+  ]) {
+    const source = join(work, 'nullary-recovery-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f(); }');
+    const built = run(source,out);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const module = new WebAssembly.Module(await readFile(out));
+    assert.deepEqual(WebAssembly.Module.imports(module), [], id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),42n,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  for (const [id, head, args] of [
+    ['wrong-arity','-> 42','1'],
+    ['spaced-pipes','| | { return 42; }',''],
+    ['no-arrow-expression','|| 42',''],
+    ['no-arrow-parameter','|x| { return x; }','42'],
+  ]) {
+    const source = join(work, 'nullary-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.match(built.stderr,/E_[A-Z_]+/);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
   // A grouped operand must retain its infix continuation rather than be
   // reclassified as a parenthesized result annotation.
   for (const [id, body, arg] of [
@@ -111,8 +145,8 @@ try {
   for (const [id, head] of [
     ['bad-grouped-type','-> (1 + 2) 42'],
     ['missing-angle-close','-> <int 42'],
-    ['wrong-angle-result','-> <int> true'],
-    ['wrong-grouped-result','-> (int) true'],
+    ['wrong-angle-result','-> <bool> 42'],
+    ['wrong-grouped-result','-> (bool) 42'],
     ['missing-angle-body','-> <int>'],
   ]) {
     const source = join(work, 'lambda-annotation-reject-'+id+'.atto');
