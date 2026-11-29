@@ -1,0 +1,27 @@
+name: Mixed layout production refinement
+on:
+  pull_request:
+    paths:
+      - 'src/collection_layout_plan.rs'
+      - '.github/workflows/mixed-layout-production-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  planner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and production planner
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          cargo test --locked --lib collection_layout_plan::tests -- --nocapture | tee "$RUNNER_TEMP/planner.log"
+          grep -F 'MIXED_LAYOUT_PRODUCTION cases=37152 cells=888624' "$RUNNER_TEMP/planner.log"
+          git diff --exit-code
