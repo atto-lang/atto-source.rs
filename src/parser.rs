@@ -1811,7 +1811,7 @@ impl Parser {
             let mut links = 0;
             // Only the final inline stage produces a registration callback.
             // Preceding scalar named stages use ordinary forward-call lowering.
-            while !(*self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Pipe) {
+            while *self.peek() != Tok::Pipe && !(*self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Pipe) {
                 let pos = self.pos();
                 if args.len() != 1 {
                     return Err(unsupported(pos, "multi-argument intermediate cleanup pipeline stages"));
@@ -1874,11 +1874,11 @@ impl Parser {
             (params, body, args)
         } else {
             let args = self.parse_cleanup_pipeline_args()?;
-            self.expect(Tok::LParen, "'(' before the deferred cleanup factory")?;
+            let grouped = self.eat(&Tok::LParen);
             let params = self.parse_cleanup_factory_params()?;
             self.expect(Tok::Arrow, "'->' after the defer factory parameters")?;
             let body = self.parse_nullary_cleanup_body()?;
-            self.expect(Tok::RParen, "')' after the defer factory")?;
+            if grouped { self.expect(Tok::RParen, "')' after the defer factory")?; }
             (params, body, args)
         };
         self.terminator()?;
@@ -1929,11 +1929,11 @@ impl Parser {
             (Vec::new(), err, cursor, body, Vec::new())
         } else {
             let args = self.parse_cleanup_pipeline_args()?;
-            self.expect(Tok::LParen, "'(' before the recovery factory")?;
+            let grouped = self.eat(&Tok::LParen);
             let params = self.parse_cleanup_factory_params()?;
             self.expect(Tok::Arrow, "'->' after the recovery factory parameters")?;
             let (err, cursor, body) = self.parse_recovery_handler(&params)?;
-            self.expect(Tok::RParen, "')' to close the recovery factory")?;
+            if grouped { self.expect(Tok::RParen, "')' to close the recovery factory")?; }
             (params, err, cursor, body, args)
         };
         self.terminator()?;
@@ -2282,6 +2282,11 @@ impl Parser {
         Ok(Stmt::Block(body))
     }
 
+    fn at_cleanup_registration_stage(&self) -> bool {
+        *self.peek() == Tok::PipeGt && matches!(self.word_at(1), Some("defer" | "recover"))
+            && *self.peek_at(2) == Tok::Pipe
+    }
+
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
         if *self.peek() == Tok::At {
@@ -2543,7 +2548,28 @@ impl Parser {
                         });
                     }
                 }
-                let e = self.parse_expr()?;
+                let e = self.parse_expr_with_cleanup_boundary(true)?;
+                if self.at_cleanup_registration_stage() {
+                    self.advance(); // |>
+                    let defer = self.eat_word("defer");
+                    if !defer { self.expect_word("recover")?; }
+                    let params = self.parse_cleanup_factory_params()?;
+                    self.expect(Tok::Arrow, "'->' after the cleanup factory parameters")?;
+                    let args = vec![e];
+                    let stmt = if defer {
+                        let body = self.parse_nullary_cleanup_body()?;
+                        Stmt::Defer { params, body, args, pos }
+                    } else {
+                        let (err, cursor, body) = self.parse_recovery_handler(&params)?;
+                        Stmt::Recover { params, err, cursor, body, args, pos }
+                    };
+                    // Registration is terminal, not a value or a stage result.
+                    if matches!(self.peek(), Tok::PipeGt | Tok::PipeLt | Tok::Assign) {
+                        return Err(self.expected("end of cleanup registration"));
+                    }
+                    self.terminator()?;
+                    return Ok(stmt);
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -3302,11 +3328,17 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
+        self.parse_expr_with_cleanup_boundary(false)
+    }
+
+    // Only the outer expression-statement parser may stop before an
+    // input-first registration. Nested expressions retain normal grammar.
+    fn parse_expr_with_cleanup_boundary(&mut self, cleanup: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
         let r = (|| -> R<Expr> {
-            let mut expr = self.parse_ternary()?;
+            let mut expr = self.parse_ternary_with_cleanup_boundary(cleanup)?;
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
@@ -3334,6 +3366,10 @@ impl Parser {
     }
 
     fn parse_ternary(&mut self) -> R<Expr> {
+        self.parse_ternary_with_cleanup_boundary(false)
+    }
+
+    fn parse_ternary_with_cleanup_boundary(&mut self, cleanup: bool) -> R<Expr> {
         let mut c = self.parse_logical_or()?;
         // Functional pipeline: value |> f |> g(extra) lowers to g(f(value), extra).
         // Only ordinary named functions are admitted: no computed callees,
@@ -3341,6 +3377,7 @@ impl Parser {
         // order and leaves arity/type checking to the existing call checker.
         let mut links = 0;
         while *self.peek() == Tok::PipeGt {
+            if cleanup && self.at_cleanup_registration_stage() { break; }
             let pos = self.pos();
             self.advance();
             if self.eat_word("await") {
