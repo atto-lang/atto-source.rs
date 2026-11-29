@@ -168,6 +168,41 @@ try {
       assert.equal(guest.panic_code.value,0,String(id));
     }
   }
+  // Dynamic callable parameters: check arithmetic result and overflow channel.
+  // Literal source expressions inside the callable are deliberately avoided
+  // for the overflowing operation, so constant-fold rejection is not a pass.
+  for (const [id, body, args, expected] of [
+    ['add-ok','x + y','40,2',42n],
+    ['sub-order','x - y','20,3',17n],
+    ['sub-reverse','x - y','3,20',-17n],
+    ['mul-ok','x * y','7,6',42n],
+    ['add-overflow','x + y','9223372036854775807,1',null],
+    ['sub-underflow','x - y','(-9223372036854775807-1),1',null],
+    ['mul-overflow','x * y','9223372036854775807,2',null],
+    ['mul-min-zero','x * y','(-9223372036854775807-1),0',0n],
+  ]) {
+    const source = join(work,'callable-dynamic-checked-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int)->int = |x,y| -> '+body+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null,id+': compiler terminated by signal');
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.panic_code.value,0,id);
+    if (expected === null) {
+      assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError,id);
+      assert.equal(guest.exports.panic_code.value,1,id+': overflow panic identity');
+    } else {
+      assert.equal(guest.exports.main(),expected,id);
+      assert.equal(guest.exports.panic_code.value,0,id);
+    }
+    console.log('PASS dynamic checked callable guest',id);
+  }
   // Recover the unique nullary coverage from #890 on the current parser.
   for (const [id, head] of [
     ['prefix','-> 42'],
