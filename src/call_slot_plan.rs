@@ -106,6 +106,43 @@ pub fn plan(items: &[Item<'_>], formals: &[&str], defaults: &[bool])
     Ok(out)
 }
 
+/// One source operand evaluation, including operands contributing zero ABI
+/// slots (e.g. an effectful expression returning an empty Record or Tuple).
+/// The range indexes projections in CallPlan::slots, not runtime storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evaluation {
+    pub operand: usize,
+    pub slots: std::ops::Range<usize>,
+}
+
+/// Compiler-side plan only. A lowering must evaluate the receiver first,
+/// stage each operand once in source order, check ownership/projections, and
+/// transfer the staged values into ABI slots only after admission. Default
+/// argument evaluation and unwind are governed by their own typed contracts.
+/// These Vecs are compiler metadata, not allocations emitted into guests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallPlan {
+    pub evaluations: Vec<Evaluation>,
+    pub slots: Vec<Slot>,
+}
+
+pub fn plan_evaluations(items: &[Item<'_>], formals: &[&str], defaults: &[bool])
+    -> Result<CallPlan, (usize, Error)>
+{
+    let slots = plan(items, formals, defaults)?;
+    let mut evaluations = Vec::with_capacity(items.len());
+    let mut cursor = 0;
+    for operand in 0..items.len() {
+        let start = cursor;
+        while cursor < slots.len() && slots[cursor].operand == operand {
+            cursor += 1;
+        }
+        evaluations.push(Evaluation { operand, slots: start..cursor });
+    }
+    debug_assert_eq!(cursor, slots.len());
+    Ok(CallPlan { evaluations, slots })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +302,19 @@ mod tests {
                         let expected = assignment_oracle(&items, formals, &defaults);
                         assert_eq!(plan(&items, formals, &defaults).ok(), expected,
                             "items={items:?}, formals={formals:?}, defaults={defaults:?}");
+                        let scheduled = plan_evaluations(&items, formals, &defaults).ok();
+                        assert_eq!(scheduled.as_ref().map(|p| &p.slots), expected.as_ref());
+                        if let Some(p) = scheduled {
+                            assert_eq!(p.evaluations.len(), items.len());
+                            let mut cursor = 0;
+                            for (operand, evaluation) in p.evaluations.iter().enumerate() {
+                                assert_eq!(evaluation.operand, operand);
+                                let count = p.slots.iter().filter(|slot| slot.operand == operand).count();
+                                assert_eq!(evaluation.slots, cursor..cursor + count);
+                                cursor += count;
+                            }
+                            assert_eq!(cursor, p.slots.len());
+                        }
                         checked += 1;
                     }
                 }
@@ -331,6 +381,28 @@ mod tests {
         assert_eq!(plan(&[Item::Pair("missing")], &["a"], &[false]), Err((0, Error::UnknownName)));
         assert_eq!(plan(&[Item::Pair("a"), Item::Positional], &["a", "b"], &[false; 2]), Err((1, Error::PositionalAfterNamed)));
         assert_eq!(plan(&[Item::Pair("$x")], &["$x"], &[false]), Err((0, Error::UnknownName)));
+    }
+
+    #[test]
+    fn empty_spreads_have_evaluations_but_no_abi_slots() {
+        let p = plan_evaluations(&[
+            Item::Tuple(0), Item::Pair("b"), Item::Record(&[]),
+            Item::Named("a"), Item::Tuple(0)
+        ], &["a", "b"], &[false; 2]).unwrap();
+        assert_eq!(p.evaluations, vec![
+            Evaluation { operand: 0, slots: 0..0 },
+            Evaluation { operand: 1, slots: 0..1 },
+            Evaluation { operand: 2, slots: 1..1 },
+            Evaluation { operand: 3, slots: 1..2 },
+            Evaluation { operand: 4, slots: 2..2 },
+        ]);
+        assert_eq!(p.slots[0].parameter, 1);
+        assert_eq!(p.slots[1].parameter, 0);
+        assert_eq!(p.slots[0].projection, Projection::PairValue);
+        assert_eq!(p.slots[1].projection, Projection::Whole);
+        let empty = plan_evaluations(&[Item::Record(&[]), Item::Tuple(0)], &[], &[]).unwrap();
+        assert_eq!(empty.evaluations.len(), 2);
+        assert!(empty.slots.is_empty());
     }
 
 }
