@@ -286,6 +286,37 @@ mod tests {
             "src/test.atto::f/1~1/site/1", "src/test.atto::f/1~2"]);
     }
     #[test]
+    fn linked_keys_must_match_actual_index_records_and_positions() {
+        use crate::index_export::{FnIx, FnRecord};
+        let p = Pos { line: 7, col: 3 };
+        let record = |index| {
+            let mut ix = FnIx::new();
+            ix.site(p);
+            ix.site(p);
+            FnRecord { index, qname: "f".into(), arity: 1, owner: "top".into(),
+                pos: p, ret: "int".into(), suspends: false, rejected: None, ix }
+        };
+        let records = vec![record(1), record(2)];
+        begin("src/test.atto");
+        set_base(0);
+        site(1, "f/1", "function", "", p);
+        site(2, "f/1", "function", "", p);
+        site(1, "f/1", "region", "site/0", p);
+        site(1, "f/1", "region", "site/1", p);
+        site(1, "f/1", "cleanup", "defer", p);
+        assert!(emission_plan(5).is_some());
+        let (_, sites) = finish();
+        assert!(validate_index_links(&sites, &records));
+        assert!(!validate_index_links(&sites, &records[..1]));
+        let mut wrong = sites.clone();
+        wrong[0].pos.line += 1;
+        assert!(!validate_index_links(&wrong, &records));
+        let mut wrong = sites.clone();
+        let linked = wrong.iter_mut().find(|s| s.kind == "region").unwrap();
+        linked.detail = "site/99".into();
+        assert!(!validate_index_links(&wrong, &records));
+    }
+    #[test]
     fn bad_metadata_and_conflicting_statement_positions_fail() {
         begin("src/test.atto");
         set_base(0);
