@@ -117,3 +117,31 @@ fn check_portable_projection(root: &Path, source: &str, unit: &str, digest: &str
         assert_eq!(declarations.iter().filter(|line| fields.iter().all(|f| line.contains(*f))).count(), 1, "{output}");
     }
 }
+
+#[test]
+fn rejected_compilation_publishes_only_diagnostic_header_even_after_checked_helper() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    for source in [
+        "fnc main(): int { const invalid: int = true; return invalid; }",
+        "fnc helper(int x): int { return x + 1; } fnc main(): int { const invalid: int = true; return helper(invalid); }",
+        "fnc main(): int { return missing; }",
+    ] {
+        std::fs::write(root.join("invalid.atto"), source).unwrap();
+        for args in [
+            vec!["--check", "invalid.atto", "--index", "reject.jsonl", "--index-unit", "src/invalid.atto"],
+            vec!["invalid.atto", "-o", "invalid.wasm", "--index", "reject.jsonl", "--index-unit", "src/invalid.atto"],
+        ] {
+            // A fresh failed compilation must replace a previous accepted receipt.
+            std::fs::write(root.join("reject.jsonl"), "stale accepted evidence").unwrap();
+            let result = run(root, &args);
+            assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(!root.join("invalid.wasm").exists());
+            let output = std::fs::read_to_string(root.join("reject.jsonl")).unwrap();
+            assert_eq!(output.lines().count(), 1, "{output}");
+            assert!(output.contains("\"outcome\":\"rejected\""), "{output}");
+            assert!(output.contains("\"unit\":\"src/invalid.atto\""), "{output}");
+            assert!(!output.contains("\"diagnostic\":null"), "{output}");
+        }
+    }
+}
