@@ -48,6 +48,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build native attoc host
         run: cargo build --locked --release --bin attoc
+      - name: Execute typed lambda Wasm guests and reject invalid annotations
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/typed_lambda_guest.mjs
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc
