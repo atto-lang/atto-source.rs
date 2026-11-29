@@ -188,6 +188,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let unit = index_unit.clone().or_else(|| cov_source_path.clone()).unwrap_or_default();
+        // A combined index/map must use an admissible logical identity before
+        // any sidecar is written. Absolute source filenames are not unit keys.
+        if index_path.is_some() && !valid_pr_unit(&unit) {
+            eprintln!("combined coverage and index require a canonical relative --index-unit");
+            return ExitCode::from(2);
+        }
         atto_compiler::coverage_export::begin(&unit);
     }
     let check_only = matches!(&input, Input::Check(_));
