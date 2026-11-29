@@ -4793,6 +4793,14 @@ impl<'a> FnCx<'a> {
                     }
                     if *op == UnOp::Plus {
                         v
+                    } else if let TExpr::I64(n) = &v.e {
+                        // A representable literal negation has no checked-runtime
+                        // effect. Preserve the checked operation on overflow.
+                        if let Some(n) = n.checked_neg() {
+                            TE { e: TExpr::I64(n), ty: Type::Int }
+                        } else {
+                            TE { e: TExpr::Neg(Box::new(v)), ty: Type::Int }
+                        }
                     } else {
                         TE {
                             e: TExpr::Neg(Box::new(v)),
