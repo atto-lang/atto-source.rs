@@ -258,7 +258,7 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
-    let mut index_facts: Option<String> = None;
+    let mut index_records = None;
     if let Some(out) = &index_path {
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
@@ -282,7 +282,7 @@ fn main() -> ExitCode {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
-        index_facts = Some(facts);
+        index_records = Some(records);
     }
     if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
         let (unit, sites) = atto_compiler::coverage_export::finish();
@@ -303,7 +303,11 @@ fn main() -> ExitCode {
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = if index_facts.is_some() {
+        let manifest = if let Some(records) = &index_records {
+            if let Err(reason) = atto_compiler::coverage_export::verify_index_sites(&unit, &sites, records) {
+                eprintln!("coverage/index identity mismatch: {reason}");
+                return ExitCode::from(2);
+            }
             match atto_compiler::coverage_export::single_unit_manifest_sha256(
                 &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {
                 Some(digest) => Some(digest),

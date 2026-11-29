@@ -172,6 +172,49 @@ pub fn finish() -> (String, Vec<Site>) {
     })
 }
 
+/// Check linked coverage claims against the separately collected static facts.
+/// This proves metadata consistency of the declared subset, not completeness
+/// of the typed obligation inventory or retention of probes in the executable.
+pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_export::FnRecord]) -> Result<(), &'static str> {
+    use std::collections::BTreeSet;
+    let valid_id = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
+    if !valid_id(unit) || sites.is_empty() { return Err("invalid unit or empty coverage inventory"); }
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut bodies = BTreeMap::new();
+    for r in records {
+        if r.rejected.is_some() || bodies.insert(r.index, r).is_some() {
+            return Err("rejected or ambiguous static body");
+        }
+        *counts.entry(format!("{}/{}", r.qname, r.arity)).or_default() += 1;
+    }
+    let mut entries = BTreeSet::new();
+    let mut referenced = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for s in sites {
+        let r = bodies.get(&s.function_index).ok_or("coverage body absent from static inventory")?;
+        let base = format!("{}/{}", r.qname, r.arity);
+        let expected = crate::index_export::resolved_body_key(&base, r.index, counts[&base] > 1);
+        if s.func != expected || !valid_id(&s.func) {
+            return Err("coverage body identity differs from static inventory");
+        }
+        referenced.insert(s.function_index);
+        if s.kind == "function" {
+            if s.statement.is_some() || s.pos != r.pos || !entries.insert(s.function_index) {
+                return Err("invalid or duplicate function entry");
+            }
+        } else if let Some(ordinal) = s.statement {
+            if !matches!(s.kind, "region" | "error") ||
+                r.ix.sites.get(ordinal).map(|(p, _)| *p) != Some(s.pos) {
+                return Err("coverage statement differs from static inventory");
+            }
+        }
+        let id = semantic_id(unit, s);
+        if !valid_id(&id) || !ids.insert(id) { return Err("invalid or duplicate semantic identity"); }
+    }
+    if !referenced.is_subset(&entries) { return Err("instrumented body has no function entry"); }
+    Ok(())
+}
+
 fn esc(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
@@ -286,6 +329,45 @@ mod tests {
         site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
         assert!(finish().1.is_empty());
         assert!(emission_plan(0).is_none());
+    }
+    #[test]
+    fn paired_index_records_reject_misattribution() {
+        use crate::index_export::{FnIx, FnRecord};
+        let entry = Pos { line: 1, col: 1 };
+        let stmt = Pos { line: 2, col: 3 };
+        let record = |index| {
+            let mut ix = FnIx::new();
+            ix.site(stmt);
+            FnRecord { index, qname: "f".into(), arity: 1, owner: "top".into(), pos: entry,
+                ret: "int".into(), suspends: false, rejected: None, ix }
+        };
+        let records = vec![record(0), record(1)];
+        begin("src/x.atto");
+        set_base(0);
+        for index in [0, 1] {
+            site(index, "f/1", 0, None, "function", "", entry);
+            site(index, "f/1", 1, Some(0), "region", "", stmt);
+        }
+        assert!(emission_plan(4).is_some());
+        let (unit, sites) = finish();
+        assert!(verify_index_sites(&unit, &sites, &records).is_ok());
+        assert!(verify_index_sites(&unit, &sites, &records[..1]).is_err());
+        assert!(verify_index_sites(&unit, &sites[1..], &records).is_err());
+        let mut wrong = sites.clone();
+        wrong[1].statement = Some(1);
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].pos = entry;
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].kind = "cleanup";
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong.push(sites[1].clone());
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        let mut duplicate = records.clone();
+        duplicate.push(records[0].clone());
+        assert!(verify_index_sites(&unit, &sites, &duplicate).is_err());
     }
     #[test]
     fn manifest_matches_independent_vectors() {
