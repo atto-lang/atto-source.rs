@@ -145,6 +145,13 @@ impl FnIx {
     }
 
     pub fn call(&mut self, callee: Callee, pos: Pos, args: Vec<Vec<u32>>, direct: Vec<bool>) {
+        if args.len() != direct.len() {
+            self.gap("call argument metadata length mismatch");
+            return; // never publish a zip-truncated argument inventory
+        }
+        if args.iter().zip(&direct).any(|(reads, d)| *d && reads.len() != 1) {
+            self.gap("direct argument without one resolved lexical read");
+        }
         if !self.seen_calls.insert((pos.line, pos.col, callee.clone())) { return; }
         let guard = self.guard();
         for (i, (reads, d)) in args.iter().zip(&direct).enumerate() {
@@ -434,6 +441,12 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
+        if r.ix.calls.iter().any(|c| c.args.iter().flatten().any(|s| bkey(*s).is_none())) {
+            gaps.push("call argument references a missing emitted binding".into());
+        }
+        if r.ix.calls.iter().any(|c| callee_key(&c.callee).1 != "EXACT") {
+            gaps.push("unresolved or ambiguous call target".into());
+        }
         let rejected = match &r.rejected {
             Some((c, m, p)) => format!(r#"{{"code":{},"message":{},"line":{},"col":{}}}"#, esc(c), esc(m), p.line, p.col),
             None => "null".into(),
