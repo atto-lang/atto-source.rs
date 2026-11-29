@@ -316,6 +316,60 @@ try {
     assert.match(built.stderr,/E_[A-Z_]+/,id+': missing compiler diagnostic');
     await assert.rejects(stat(out),{code:'ENOENT'},id+': rejected source emitted an artifact');
   }
+  // Inferred direct signatures use closed expression types, not values.
+  for (const [id, body, expected] of [
+    ['single','val f = |x| -> x; return f(40+2);',42n],
+    ['ordered','val f = |x,y| -> x-y; return f(3*7,1+3);',17n],
+    ['reverse','val f = |x,y| -> y-x; return f(1+3,3*7);',17n],
+    ['nested','val f = |x,y| -> x-y; return f((3+2)*13,2*17);',31n],
+    ['minzero','val f = |x,y| -> x*y; return f(-9223372036854775807-1,0);',0n],
+    ['signed','val f = |x| -> -x; return f(-(10+9));',19n],
+    ['closed-const','const f = |x| -> x+1; return f(40+1);',42n],
+  ]) {
+    const source = join(work,'inferred-computed-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+body+' }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // An argument trap must occur even if the callee does not read it.
+  {
+    const source = join(work,'inferred-argument-overflow.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f = |x| -> 42; return f(9223372036854775807+1); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes));
+    const guest = new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
+    assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError);
+    assert.equal(guest.exports.panic_code.value,1);
+  }
+  for (const [id,body] of [
+    ['ambient','val x = 10; val f = |n| -> n; return f(x);'],
+    ['noninteger','val f = |n| -> n; return f(true+1);'],
+    ['depth','val f = |n| -> n; return f('+ '-('.repeat(33)+'1'+')'.repeat(33)+');'],
+  ]) {
+    const source = join(work,'inferred-computed-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+body+' }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.match(built.stderr,/E_INFER|E_NESTING/);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
   // Immutable source values may be captured by a val callable. Const
   // callable declarations still require a closed, capture-free body.
   for (const [id, body, expected] of [

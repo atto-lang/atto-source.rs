@@ -48,22 +48,27 @@ fn literal_type(e: &Expr) -> Option<Type> {
 // ownership admission. This walk cannot execute or fold an initializer.
 fn capture_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
                        budget: &mut usize, depth: usize) -> Option<Type> {
+    scalar_source_type(e, initialized, budget, depth, false)
+}
+fn scalar_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
+                      budget: &mut usize, depth: usize, allow_str: bool) -> Option<Type> {
     if depth >= 32 || *budget == 0 { return None; }
     *budget -= 1;
     match &e.kind {
         ExprKind::Int(_) => Some(Type::Int),
         ExprKind::Bool(_) => Some(Type::Bool),
         ExprKind::Float(_) => Some(Type::Float),
+        ExprKind::Str(_) if allow_str => Some(Type::Str),
         ExprKind::Var(name) => initialized.get(name).copied(),
         ExprKind::Ascribe(inner, ty, _) =>
-            capture_source_type(inner, initialized, budget, depth + 1)
+            scalar_source_type(inner, initialized, budget, depth + 1, allow_str)
                 .filter(|actual| actual == ty),
         ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) =>
-            capture_source_type(inner, initialized, budget, depth + 1)
+            scalar_source_type(inner, initialized, budget, depth + 1, allow_str)
                 .filter(|ty| matches!(ty, Type::Int | Type::Float)),
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
-            let lhs = capture_source_type(left, initialized, budget, depth + 1)?;
-            let rhs = capture_source_type(right, initialized, budget, depth + 1)?;
+            let lhs = scalar_source_type(left, initialized, budget, depth + 1, allow_str)?;
+            let rhs = scalar_source_type(right, initialized, budget, depth + 1, allow_str)?;
             if lhs == Type::Int && rhs == Type::Int { Some(Type::Int) } else { None }
         }
         _ => None,
@@ -547,19 +552,14 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                         d.params.len(), args.len())));
                 }
                 if d.inferred.is_none() {
-                    // For a capturing val, infer from bounded closed scalar
-                    // arithmetic without evaluating it. Preserve the existing
-                    // literal-only inference contract for capture-free calls;
-                    // normal checking/lowering owns overflow and effects.
+                    // Infer closed scalar arguments without evaluating or
+                    // rewriting them. Share one budget across every argument,
+                    // including annotated literals. The ordinary checker owns
+                    // overflow, range, and actual call-site type validation.
                     let mut budget = 128;
                     let empty = BTreeMap::new();
                     let types = args.iter().map(|arg| {
-                        literal_type(arg).or_else(|| {
-                            if d.captures.is_empty() { None } else {
-                                capture_source_type(arg, &empty, &mut budget, 0)
-                                    .filter(|ty| *ty == Type::Int)
-                            }
-                        })
+                        scalar_source_type(arg, &empty, &mut budget, 0, true)
                     }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
                             "first direct call must have scalar literals or admitted closed integer arguments"))?;
