@@ -9,6 +9,8 @@
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
 //!   writes atto-index-facts-v1 lines (also when the program is rejected).
+//!   --check SOURCE --index NEW_FILE --index-dependency-evidence emits one
+//!   exact-fact/direct-call evidence bundle for the supported closed scalar profile.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut dependency_evidence = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -49,6 +52,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             coverage = true;
+            continue;
+        }
+        if a == "--index-dependency-evidence" {
+            if dependency_evidence { return usage(); }
+            dependency_evidence = true;
             continue;
         }
         if a == "--owned-unwind-v1" {
@@ -150,6 +158,10 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if dependency_evidence && (index_path.is_none() || !matches!(&input, Input::Check(_))) {
+        eprintln!("--index-dependency-evidence requires --check SOURCE --index NEW_FILE");
+        return ExitCode::from(2);
+    }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -267,7 +279,22 @@ fn main() -> ExitCode {
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
         };
-        if std::fs::write(out, atto_compiler::index_export::facts_lines(&records, &ctx)).is_err() {
+        if dependency_evidence {
+            use std::io::Write;
+            let bundle=match atto_compiler::index_export::dependency_evidence(&records,&ctx) {
+                Ok(bundle)=>bundle,
+                Err(reason)=>{
+                    eprintln!("E_INDEX_DEPENDENCY_EVIDENCE: {reason}");
+                    return ExitCode::from(1);
+                }
+            };
+            let write=std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .and_then(|mut file|file.write_all(bundle.as_bytes()));
+            if write.is_err() {
+                eprintln!("{out}: cannot create dependency evidence bundle");
+                return ExitCode::from(2);
+            }
+        } else if std::fs::write(out, atto_compiler::index_export::facts_lines(&records, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
