@@ -1905,7 +1905,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             Ok(())
         }
         ExprKind::Unary(_, v) | ExprKind::Trap(v) | ExprKind::Propagate(v)
-        | ExprKind::Ownership(_, _, v) => ctor_init_expr(v, flow, fields),
+        | ExprKind::Ownership(_, _, v) | ExprKind::NamedArg(_, v) => ctor_init_expr(v, flow, fields),
         ExprKind::Binary(_, a, b) => {
             ctor_init_expr(a, flow, fields)?;
             ctor_init_expr(b, flow, fields)
@@ -2134,8 +2134,8 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             Ok(())
         }
         ExprKind::Unary(_, inner) | ExprKind::Trap(inner)
-        | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner) =>
-            constructor_self_expr(inner, captured),
+        | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner)
+        | ExprKind::NamedArg(_, inner) => constructor_self_expr(inner, captured),
         ExprKind::Binary(_, left, right) => {
             constructor_self_expr(left, captured)?;
             constructor_self_expr(right, captured)

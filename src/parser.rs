@@ -1891,7 +1891,7 @@ impl Parser {
             LambdaBody::Block(statements) => statements,
         };
         Ok(Func { name, pos, is_generator: false, is_pure: true,
-            params: signature, ret, body })
+            declared_effects: None, params: signature, ret, body })
     }
 
     fn lambda_scalar_type(name: &str, pos: Pos) -> R<Type> {
