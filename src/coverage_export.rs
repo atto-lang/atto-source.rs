@@ -88,6 +88,13 @@ fn static_key(s: &Site) -> Option<String> {
             return Some(crate::index_export::site_key(&s.func, ordinal));
         }
     }
+    // Branch arms whose guard exists in the index: `<fn>/g<n>`. The implicit
+    // empty else has no static guard and keeps its positional id.
+    if s.kind == "branch" {
+        if let Some(n) = s.detail.strip_prefix("guard/").and_then(|n| n.parse::<usize>().ok()) {
+            return Some(format!("{}/g{n}", s.func));
+        }
+    }
     None
 }
 fn semantic_id(unit: &str, s: &Site) -> String {
@@ -218,6 +225,9 @@ pub fn validate_index_links(sites: &[Site], records: &[crate::index_export::FnRe
         if expected.insert(key.clone(), r.pos).is_some() { return false; }
         for (ordinal, (pos, _)) in r.ix.sites.iter().enumerate() {
             if expected.insert(crate::index_export::site_key(&key, ordinal), *pos).is_some() { return false; }
+        }
+        for (i, g) in r.ix.guards.iter().enumerate() {
+            if expected.insert(format!("{key}/g{i}"), g.pos).is_some() { return false; }
         }
     }
     sites.iter().all(|site| match static_key(site) {

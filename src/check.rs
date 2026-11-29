@@ -587,6 +587,10 @@ struct FnCx<'a> {
     ix: Option<crate::index_export::FnIx>,
     /// Opt-in coverage instrumentation: this body's AttoIndex function key.
     cov_fn: Option<(u32, String)>,
+    /// Guard ordinal shared by AttoIndex guard keys (`<fn>/g<n>`) and coverage
+    /// branch-arm probes; counted with or without indexing.
+    guard_seq: u32,
+    last_guard: Option<u32>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -2812,6 +2816,8 @@ impl<'a> FnCx<'a> {
             trace: None,
             ix: None,
             cov_fn: None,
+            guard_seq: 0,
+            last_guard: None,
             suspending: false,
             consuming_future: false,
         }
@@ -3130,7 +3136,11 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
-        if self.ix.is_none() { return self.stmt_checked(s); }
+        if self.ix.is_none() {
+            // ix_stmt counts the match-subject guard; keep guard ordinals identical.
+            if matches!(s, Stmt::Match { .. }) { self.guard_seq += 1; }
+            return self.stmt_checked(s);
+        }
         self.ix_stmt(s)
     }
 
@@ -3455,7 +3465,7 @@ impl<'a> FnCx<'a> {
                     let at_cond = self.moved.clone();
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let mut body = self.scoped(b)?;
-                    if let Some(h) = self.cov_hit("branch", &format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
+                    if let Some(h) = self.cov_hit("branch", &self.last_guard.map_or(format!("arm{arm_i}"), |g| format!("guard/{g}")), c_src.pos) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -3469,7 +3479,7 @@ impl<'a> FnCx<'a> {
                     Some(b) => {
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
                         let mut body = self.scoped(b)?;
-                        if let Some(h) = self.cov_hit("branch", "else", *if_pos) { body.insert(0, h); }
+                        if let Some(h) = self.cov_hit("branch", &self.last_guard.map_or("else".to_string(), |g| format!("guard/{g}")), *if_pos) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
@@ -6671,6 +6681,7 @@ impl FnCx<'_> {
         };
         // A match is indexed as one guard on its subject (arms are a gap).
         let match_guard = if let Stmt::Match { subject, pos, .. } = s {
+            self.guard_seq += 1;
             let (reads, _) = self.ix_slots(subject);
             self.ix.as_mut().map(|ix| {
                 ix.gap("match arms are guarded by the subject only");
@@ -6727,6 +6738,8 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Enter a guarded region (no-op unless indexing).
     fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        self.last_guard = Some(self.guard_seq);
+        self.guard_seq += 1;
         self.ix.as_ref()?;
         let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
         let pos = cond.map(|c| c.pos).unwrap_or(pos);

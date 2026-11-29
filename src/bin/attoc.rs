@@ -52,6 +52,7 @@ fn main() -> ExitCode {
     let mut coverage = false;
     let mut coverage_map: Option<String> = None;
     let mut coverage_git_tree: Option<String> = None;
+    let mut static_manifest: Option<String> = None;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -64,6 +65,18 @@ fn main() -> ExitCode {
         if a == "--coverage-map" {
             if coverage_map.is_some() { return usage(); }
             match it.next() { Some(v) => coverage_map = Some(v), None => return usage() }
+            continue;
+        }
+        if a == "--static-manifest-sha256" {
+            // AttoIndex workspace manifest (atto_index_coverage_manifest) for
+            // multi-unit workspaces; the single-unit default only matches an
+            // index that contains exactly this unit.
+            if static_manifest.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+                    static_manifest = Some(v),
+                _ => { eprintln!("--static-manifest-sha256 needs 64 lowercase hex digits"); return ExitCode::from(2); }
+            }
             continue;
         }
         if a == "--coverage-git-tree" {
@@ -196,6 +209,10 @@ fn main() -> ExitCode {
         }
         atto_compiler::coverage_export::begin(&unit);
     }
+    if static_manifest.is_some() && !coverage {
+        eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
+        return ExitCode::from(2);
+    }
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -309,7 +326,16 @@ fn main() -> ExitCode {
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = if let Some(records) = index_records.as_ref() {
+        let manifest = if let Some(m) = static_manifest.clone() {
+            // Same-compilation key validation still applies when facts exist.
+            if let Some(records) = index_records.as_ref() {
+                if !atto_compiler::coverage_export::validate_index_links(&sites, records) {
+                    eprintln!("coverage keys disagree with same-compilation index facts");
+                    return ExitCode::from(2);
+                }
+            }
+            Some(m)
+        } else if let Some(records) = index_records.as_ref() {
             if !atto_compiler::coverage_export::validate_index_links(&sites, records) {
                 eprintln!("coverage keys disagree with same-compilation index facts");
                 return ExitCode::from(2);
