@@ -96,6 +96,9 @@ const RESERVED: &[&str] = &[
     "untrusted",
     "spawn",
     "pipe",
+    "rpipe",
+    "receives",
+    "emits",
     "stop",
     "rt",
     "await",
@@ -266,6 +269,38 @@ impl Parser {
             Tok::Ident(s) => Some(s.as_str()),
             _ => None,
         }
+    }
+    // The bang is a contextual spelling of an existing pipeline operator,
+    // never a new general-purpose postfix operator or identifier rewrite.
+    // Lexer tokens carry positions, so "pipe!"/"rpipe!" must be contiguous
+    // and the bang must end at a token boundary (reject pipe!suffix).
+    fn consume_pipeline_operator(&mut self, word: &str) -> bool {
+        if !self.is_word(word) {
+            return false;
+        }
+        let keyword = self.toks[self.i].pos;
+        let next = self.toks.get(self.i + 1);
+        let has_bang = next.is_some_and(|next| {
+            next.tok == Tok::Bang
+                && next.pos.line == keyword.line
+                && next.pos.col == keyword.col + word.len() as u32
+        });
+        if has_bang {
+            // No implicit alias for pipe!name or pipe!!name.
+            if let Some(after) = self.toks.get(self.i + 2) {
+                if after.pos.line == keyword.line
+                    && after.pos.col == keyword.col + word.len() as u32 + 1
+                    && matches!(after.tok, Tok::Ident(_) | Tok::Bang)
+                {
+                    return false;
+                }
+            }
+        }
+        self.advance();
+        if has_bang {
+            self.advance();
+        }
+        true
     }
     fn eat(&mut self, t: &Tok) -> bool {
         if self.peek() == t {
@@ -524,6 +559,25 @@ impl Parser {
     fn parse_actor(&mut self, defined: bool) -> R<ActorDecl> {
         let (name, pos) = self.ident("an actor name")?;
         self.decl_head("actor")?;
+        // Header clauses derive typed pipe endpoint roles. Canonical order:
+        // receives Input, then emits Output. No declaration means no
+        // *explicit* capability, even if the body happens to emit.
+        let declared_receives = if self.eat_word("receives") {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let declared_emits = if self.eat_word("emits") {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        if self.is_word("receives") || self.is_word("emits") {
+            return Err(Diagnostic::new(
+                self.pos(), "E_PIPE_CONTRACT",
+                "actor pipe header clauses must be unique and ordered: receives T emits U",
+            ));
+        }
         let close = if defined {
             self.expect_word("as")?;
             "end"
@@ -536,6 +590,8 @@ impl Parser {
         Ok(ActorDecl {
             name,
             pos,
+            declared_receives,
+            declared_emits,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -1748,43 +1804,70 @@ impl Parser {
         }
         self.height -= links;
 
-        // Actor composition and functional pipeline expressions are distinct.
-        // Only explicit spawn stages are admitted for actor-pipeline typing.
-        if matches!(&c.kind, ExprKind::Spawn(_))
-            && (*self.peek() == Tok::Pipe || self.is_word("pipe"))
-        {
-            let ExprKind::Spawn(first) = &c.kind else { unreachable!() };
-            let mut actors = vec![first.clone()];
-            while *self.peek() == Tok::Pipe || self.is_word("pipe") {
-                let operator = self.pos();
-                self.advance();
-                let stage = self.parse_postfix()?;
-                let ExprKind::Spawn(actor) = stage.kind else {
-                    return Err(Diagnostic::new(
-                        operator,
-                        "E_TYPE",
-                        "actor pipeline stages must be explicit spawn Actor() expressions",
-                    ));
-                };
-                if actors.len() >= 16 {
-                    return Err(Diagnostic::new(
-                        operator,
-                        "E_SOURCE_LIMIT",
-                        "actor pipeline exceeds the browser tenant's 16-actor budget",
-                    ));
-                }
-                actors.push(actor);
-            }
-            c = Expr {
-                kind: ExprKind::ActorPipeline(actors),
-                pos: c.pos,
+        // `pipe` always wires left->right, `rpipe` always right->left.
+        // Preserve source-order stages in the reversed AST so future
+        // constructor effects are evaluated in lexical order. The checker
+        // validates edges in *dataflow* order and still fails closed without
+        // the owned transport/scheduler ABI.
+        let first_is_actor = matches!(&c.kind, ExprKind::Spawn(_));
+        let reversed = self.is_word("rpipe");
+        if self.is_word("pipe") || reversed
+            || (first_is_actor && *self.peek() == Tok::Pipe) {
+            let first_pos = c.pos;
+            let first = match &c.kind {
+                ExprKind::Spawn(actor) => PipeStage::Actor(actor.clone()),
+                ExprKind::Var(_) | ExprKind::Call(_, _) | ExprKind::Member(_, _)
+                | ExprKind::MethodCall(_, _, _) | ExprKind::PipeEndpoint(_, _, _)
+                | ExprKind::PipeCapture(_, _, _, _) => PipeStage::Endpoint(c.clone()),
+                _ => return Err(Diagnostic::new(first_pos, "E_TYPE",
+                    "pipeline stage must be an actor, generator, channel, readable stream or bounded Stream<T> capture")),
             };
-        } else if self.is_word("pipe") {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_TYPE",
-                "actor pipe requires spawn Actor() stages; functional composition uses the pipe-greater operator",
-            ));
+            let mut stages = vec![first];
+            let mut all_actors = first_is_actor;
+            while (reversed && self.is_word("rpipe"))
+                || (!reversed && self.is_word("pipe"))
+                || (!reversed && all_actors && *self.peek() == Tok::Pipe) {
+                let operator = self.pos();
+                let legacy_actor_bar = *self.peek() == Tok::Pipe;
+                if legacy_actor_bar {
+                    self.advance();
+                } else if !self.consume_pipeline_operator(if reversed { "rpipe" } else { "pipe" }) {
+                    return Err(Diagnostic::new(operator, "E_SYNTAX",
+                        "pipeline bang suffix must end at a token boundary"));
+                }
+                let stage = self.parse_postfix()?;
+                let next = match &stage.kind {
+                    ExprKind::Spawn(actor) => PipeStage::Actor(actor.clone()),
+                    ExprKind::Var(_) | ExprKind::Call(_, _) | ExprKind::Member(_, _)
+                    | ExprKind::MethodCall(_, _, _) | ExprKind::PipeEndpoint(_, _, _)
+                    | ExprKind::PipeCapture(_, _, _, _) if !legacy_actor_bar => {
+                        all_actors = false;
+                        PipeStage::Endpoint(stage.clone())
+                    }
+                    _ => return Err(Diagnostic::new(operator, "E_TYPE",
+                        "pipe stage must be an actor or typed endpoint; '|' is actor-to-actor only")),
+                };
+                if stages.len() >= 16 {
+                    return Err(Diagnostic::new(operator, "E_SOURCE_LIMIT",
+                        "pipeline exceeds the browser tenant's 16-stage budget"));
+                }
+                stages.push(next);
+            }
+            if self.is_word(if reversed { "pipe" } else { "rpipe" }) {
+                return Err(Diagnostic::new(self.pos(), "E_PIPE_DIRECTION",
+                    "mixing 'pipe' and 'rpipe' requires an explicit separate graph"));
+            }
+            let kind = if reversed {
+                ExprKind::DirectedPipeline(stages, PipeDirection::RightToLeft)
+            } else if all_actors {
+                ExprKind::ActorPipeline(stages.into_iter().map(|s| match s {
+                    PipeStage::Actor(name) => name,
+                    PipeStage::Endpoint(_) => unreachable!("all_actors"),
+                }).collect())
+            } else {
+                ExprKind::MixedPipeline(stages)
+            };
+            c = Expr { kind, pos: first_pos };
         }
         match self.peek() {
             Tok::Pipe => {
@@ -2048,7 +2131,9 @@ impl Parser {
                     }
                     self.advance();
                     let member = match self.peek().clone() {
-                        Tok::Ident(m) if !is_reserved(&m) => m,
+                        Tok::Ident(m) if !is_reserved(&m)
+                            || (m == "pipe"
+                                && matches!(&e.kind, ExprKind::Var(n) if n == "io")) => m,
                         _ => return Err(self.expected("a member name after '.'")),
                     };
                     self.advance();
@@ -2088,6 +2173,82 @@ impl Parser {
         Ok(e)
     }
 
+    // Finite buffering must be explicitly bounded by a compile-time literal.
+    // Zero is a rendezvous channel; capacities larger than this browser
+    // tenant's budget cannot be represented as an implicit allocation.
+    fn parse_pipe_capacity(&mut self) -> R<u32> {
+        let at = self.pos();
+        let args = self.parse_args()?;
+        if args.len() != 1 {
+            return Err(Diagnostic::new(
+                at, "E_PIPE_CONTRACT",
+                "bounded pipe adapter requires exactly one capacity argument",
+            ));
+        }
+        match args[0].kind {
+            ExprKind::Int(Some(n)) if n <= 4096 => Ok(n as u32),
+            ExprKind::Int(Some(_)) => Err(Diagnostic::new(
+                at, "E_SOURCE_LIMIT", "pipe adapter capacity exceeds 4096 messages",
+            )),
+            _ => Err(Diagnostic::new(
+                at, "E_PIPE_CONTRACT",
+                "pipe adapter capacity must be a nonnegative integer literal",
+            )),
+        }
+    }
+
+    fn parse_pipe_item_type(&mut self) -> R<Type> {
+        let at = self.pos();
+        self.expect(Tok::Lt, "'<' before pipe adapter item type")?;
+        let item = self.parse_type()?;
+        self.expect(Tok::Gt, "'>' after pipe adapter item type")?;
+        if !matches!(item, Type::Int | Type::Bool) {
+            return Err(Diagnostic::new(
+                at, "E_UNSUPPORTED_TYPE",
+                "browser pipe adapters currently check only int and bool elements",
+            ));
+        }
+        Ok(item)
+    }
+
+    /// Parse only the explicit parenthesized stream capture stage. The
+    /// Stream<T> type is not a general browser-guest allocation type yet.
+    /// This syntax must ultimately appear as the terminal sink of one
+    /// checked pipe/rpipe graph; standalone use fails closed in the checker.
+    fn parse_inline_pipe_stream_capture(&mut self) -> R<ExprKind> {
+        let at = self.pos();
+        self.expect(Tok::LParen, "'(' before a stream capture")?;
+        let mutable = if self.eat_word("let") { true }
+            else if self.eat_word("val") { false }
+            else if self.eat_word("const") {
+                return Err(Diagnostic::new(at, "E_CONST_EFFECT",
+                    "a runtime Stream<T> capture cannot initialize const"));
+            } else {
+                return Err(Diagnostic::new(at, "E_PIPE_CONTRACT",
+                    "inline stream capture requires let or val"));
+            };
+        let (name, _) = self.ident("an inline Stream<T> capture name")?;
+        self.expect(Tok::Colon, "':' before the captured Stream<T> type")?;
+        self.expect_word("Stream")?;
+        let declared = self.parse_pipe_item_type()?;
+        self.expect(Tok::Assign, "'=' before Stream.buffered<T>(capacity)")?;
+        self.expect_word("Stream")?;
+        self.expect(Tok::Dot, "'.buffered' in the stream capture")?;
+        let (constructor, _) = self.ident("the Stream.buffered constructor")?;
+        if constructor != "buffered" {
+            return Err(Diagnostic::new(at, "E_PIPE_CONTRACT",
+                "inline capture requires Stream.buffered<T>(capacity)"));
+        }
+        let constructed = self.parse_pipe_item_type()?;
+        if declared != constructed {
+            return Err(Diagnostic::new(at, "E_TYPE",
+                "inline captured Stream<T> type must equal Stream.buffered<T> item type"));
+        }
+        let capacity = self.parse_pipe_capacity()?;
+        self.expect(Tok::RParen, "')' after the stream capture")?;
+        Ok(ExprKind::PipeCapture(name, declared, capacity, mutable))
+    }
+
     fn parse_primary(&mut self) -> R<Expr> {
         let pos = self.pos();
         let t = self.peek().clone();
@@ -2105,13 +2266,19 @@ impl Parser {
                 ExprKind::Float(bits)
             }
             Tok::LParen => {
-                self.advance();
-                let inner = if self.cond > 0 { self.parse_cond()? } else { self.parse_expr()? };
-                if *self.peek() == Tok::Comma {
-                    return Err(unsupported(self.pos(), "tuples"));
+                // In a continuous graph, this is a *declaration* of one
+                // bounded port, not an expression that writes all values.
+                if matches!(self.word_at(1), Some("val" | "let" | "const")) {
+                    self.parse_inline_pipe_stream_capture()?
+                } else {
+                    self.advance();
+                    let inner = if self.cond > 0 { self.parse_cond()? } else { self.parse_expr()? };
+                    if *self.peek() == Tok::Comma {
+                        return Err(unsupported(self.pos(), "tuples"));
+                    }
+                    self.expect(Tok::RParen, "')'")?;
+                    return Ok(Expr { kind: inner.kind, pos });
                 }
-                self.expect(Tok::RParen, "')'")?;
-                return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
                 "true" => {
@@ -2138,6 +2305,56 @@ impl Parser {
                     }
                     let args = self.parse_args()?;
                     ExprKind::New(class, args)
+                }
+                "Channel" if *self.peek_at(1) == Tok::Lt => {
+                    self.advance();
+                    let item = self.parse_pipe_item_type()?;
+                    self.expect(Tok::Dot, "'.bounded' after Channel<T>")?;
+                    let (method, _) = self.ident("a channel constructor")?;
+                    if method != "bounded" {
+                        return Err(Diagnostic::new(
+                            pos, "E_PIPE_CONTRACT",
+                            "Channel<T> pipe endpoint must use bounded(capacity)",
+                        ));
+                    }
+                    let cap = self.parse_pipe_capacity()?;
+                    ExprKind::PipeEndpoint(PipeEndpointKind::ChannelBounded, item, cap)
+                }
+                "Stream" if *self.peek_at(1) == Tok::Dot => {
+                    self.advance();
+                    self.expect(Tok::Dot, "'.' after Stream")?;
+                    let (method, _) = self.ident("a stream pipe adapter")?;
+                    if !matches!(method.as_str(), "buffered" | "port") {
+                        return Err(Diagnostic::new(
+                            pos, "E_PIPE_CONTRACT",
+                            "Stream pipe endpoint must use buffered<T>(capacity) or port<T>(capacity).sink()",
+                        ));
+                    }
+                    let item = self.parse_pipe_item_type()?;
+                    let cap = self.parse_pipe_capacity()?;
+                    let kind = if method == "buffered" {
+                        PipeEndpointKind::StreamBuffered
+                    } else {
+                        self.expect(Tok::Dot, "'.sink()' or '.stream()' for Stream.port<T>")?;
+                        let (name, _) = self.ident("the directional stream port selector")?;
+                        let selected = match name.as_str() {
+                            "sink" => PipeEndpointKind::StreamSink,
+                            "stream" => PipeEndpointKind::StreamReadable,
+                            _ => return Err(Diagnostic::new(
+                                pos, "E_PIPE_CONTRACT",
+                                "Stream.port<T> must select .sink() or .stream()",
+                            )),
+                        };
+                        let args = self.parse_args()?;
+                        if !args.is_empty() {
+                            return Err(Diagnostic::new(
+                                pos, "E_PIPE_CONTRACT",
+                                "Stream.port<T>.sink()/stream() takes no arguments",
+                            ));
+                        }
+                        selected
+                    };
+                    ExprKind::PipeEndpoint(kind, item, cap)
                 }
                 "spawn" => {
                     self.advance();
