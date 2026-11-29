@@ -295,7 +295,7 @@ fn main() -> ExitCode {
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
         };
-        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
+        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1";
         // In standalone mode retain the explicitly namespaced source-file digest.
         // In PR mode retain the caller-declared Git tree; the single-unit static
         // manifest still binds the exact compiled source bytes. No attestation.

@@ -57,6 +57,7 @@ struct State {
     emitted: Option<Vec<usize>>,
     by_key: BTreeMap<(u32, String, usize), u32>,
     invalid: bool,
+    body_event_counts: BTreeMap<(u32, String), usize>,
 }
 
 thread_local! {
@@ -76,12 +77,32 @@ pub(crate) fn set_base(base: u32) {
         st.sites.clear();
         st.by_key.clear();
         st.invalid = false;
+        st.body_event_counts.clear();
         st.emitted = None;
     });
 }
 
 /// Number of counter globals to append after the actor-state globals.
 pub(crate) fn count() -> u32 { STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.sites.len() as u32)) }
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+}
+
+/// The final successful visit of a checked body must have the same event
+/// inventory length as an earlier visit. A shorter retry may otherwise retain
+/// orphaned counters; a longer retry may silently change the map.
+pub(crate) fn finish_body(index: u32, func: &str, event_count: usize) {
+    STATE.with(|s| {
+        let mut b = s.borrow_mut();
+        if let Some(st) = b.as_mut() {
+            let key = (index, func.to_string());
+            if let Some(old) = st.body_event_counts.insert(key, event_count) {
+                if old != event_count { st.invalid = true; }
+            }
+        }
+    });
+}
 
 fn semantic_id(unit: &str, s: &Site) -> String {
     if s.kind == "function" { return format!("{unit}::{}", s.func); }
@@ -100,7 +121,7 @@ fn canonical_functions(sites: &[Site]) -> BTreeMap<(u32, String), String> {
         }
     }
     for ((index, base), name) in names.iter_mut() {
-        *name = crate::index_export::resolved_body_key(base, *index, counts[base] > 1);
+        *name = crate::index_export::checked_function_key(base, *index, counts[base] > 1);
     }
     names
 }
@@ -122,6 +143,7 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
             resolved.func = names[&(s.function_index, s.func.clone())].clone();
             semantic_id(&st.unit, &resolved)
         }).collect();
+        if !valid_id(&st.unit) || ids.iter().any(|id| !valid_id(id)) || st.sites.iter().any(|s| !valid_id(&s.func) || s.pos.line == 0 || s.pos.col == 0) { return None; }
         let mut order: Vec<_> = (0..ids.len()).collect();
         order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
         if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
@@ -177,7 +199,6 @@ pub fn finish() -> (String, Vec<Site>) {
 /// of the typed obligation inventory or retention of probes in the executable.
 pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_export::FnRecord]) -> Result<(), &'static str> {
     use std::collections::BTreeSet;
-    let valid_id = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
     if !valid_id(unit) || sites.is_empty() { return Err("invalid unit or empty coverage inventory"); }
     let mut counts = BTreeMap::<String, usize>::new();
     let mut bodies = BTreeMap::new();
@@ -193,7 +214,7 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
     for s in sites {
         let r = bodies.get(&s.function_index).ok_or("coverage body absent from static inventory")?;
         let base = format!("{}/{}", r.qname, r.arity);
-        let expected = crate::index_export::resolved_body_key(&base, r.index, counts[&base] > 1);
+        let expected = crate::index_export::checked_function_key(&base, r.index, counts[&base] > 1);
         if s.func != expected || !valid_id(&s.func) {
             return Err("coverage body identity differs from static inventory");
         }
@@ -319,6 +340,48 @@ mod tests {
         let p = Pos { line: 1, col: 1 };
         site(0, "f/0", 0, None, "function", "", p);
         site(0, "f/0", 0, Some(0), "region", "", p);
+        assert!(emission_plan(1).is_none());
+        assert!(finish().1.is_empty());
+    }
+    #[test]
+    fn changed_recheck_length_fails_closed() {
+        for count in [1, 3] {
+            begin("src/x.atto");
+            set_base(0);
+            let p = Pos { line: 1, col: 1 };
+            site(0, "f/0", 0, None, "function", "", p);
+            site(0, "f/0", 1, Some(0), "region", "", p);
+            finish_body(0, "f/0", 2);
+            finish_body(0, "f/0", count);
+            assert!(emission_plan(2).is_none());
+            assert!(finish().1.is_empty());
+        }
+    }
+    #[test]
+    fn equal_recheck_length_retains_counter_order() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        for _ in 0..2 {
+            assert_eq!(site(0, "f/0", 0, None, "function", "", p), Some(0));
+            assert_eq!(site(0, "f/0", 1, Some(0), "region", "", p), Some(1));
+            finish_body(0, "f/0", 2);
+        }
+        assert_eq!(emission_plan(2), Some((0, vec![0, 1])));
+        assert_eq!(finish().1.len(), 2);
+    }
+    #[test]
+    fn invalid_standalone_identity_does_not_emit_map() {
+        for unit in ["", "bad\nunit"] {
+            begin(unit);
+            set_base(0);
+            site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
+            assert!(emission_plan(1).is_none());
+            assert!(finish().1.is_empty());
+        }
+        begin("src/x.atto");
+        set_base(0);
+        site(0, "f/0", 0, None, "function", "", Pos { line: 0, col: 0 });
         assert!(emission_plan(1).is_none());
         assert!(finish().1.is_empty());
     }

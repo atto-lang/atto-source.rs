@@ -2578,6 +2578,9 @@ fn body_check(
         }, checked.as_ref().err());
     }
     let tbody = checked?;
+    if let Some((index, body)) = cx.cov_fn.as_ref() {
+        crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
+    }
     Ok((tbody, cx.locals))
 }
 
@@ -3091,9 +3094,9 @@ impl<'a> FnCx<'a> {
         let mut next_use = BTreeMap::new();
         for (i, stmt) in body.iter().enumerate() {
             if self.cov_fn.is_some() {
-                if let Some(p) = crate::index_export::stmt_pos(stmt) {
+                if let Some(p) = crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0) {
                     let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
-                    let ordinal = (p.line != 0).then_some(self.cov_next_statement);
+                    let ordinal = Some(self.cov_next_statement);
                     if let Some(h) = self.cov_hit_at(kind, "", p, ordinal) { checked.push(h); }
                 }
             }
