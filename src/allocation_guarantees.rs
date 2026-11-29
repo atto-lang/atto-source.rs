@@ -29,6 +29,22 @@ fn expr(e: &TE, proven: &[bool]) -> bool {
         _ => false,
     }
 }
+// Checked scalar CFG only. Local scalar stores and branches emit Wasm
+// local.set / if / block, not guest storage allocation or aggregate copies.
+// Unreachable emits a Wasm trap, never an allocation or host unwind.
+// Loops, arbitrary expressions as statements, and all unknown effects remain denied.
+fn block(body: &[TStmt], proven: &[bool], slots: usize) -> bool {
+    body.iter().all(|s| match s {
+        TStmt::Set(slot, value) => (*slot as usize) < slots && expr(value, proven),
+        TStmt::Return(Some(value)) => expr(value, proven),
+        TStmt::If(arms, fallback) => arms.iter().all(|(condition, body)|
+            condition.ty == Type::Bool && expr(condition, proven) && block(body, proven, slots))
+            && fallback.as_ref().is_none_or(|body| block(body, proven, slots)),
+        TStmt::Block(body) => block(body, proven, slots),
+        TStmt::Unreachable => true,
+        _ => false,
+    })
+}
 pub(crate) fn compile(tokens: Vec<Token>) -> Result<Vec<u8>, Diagnostic> {
     let mut plain = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -76,14 +92,15 @@ pub(crate) fn compile(tokens: Vec<Token>) -> Result<Vec<u8>, Diagnostic> {
     // Deny every helper, host import, object, string, continuation or unwind ABI.
     if typed.heap || typed.strings || typed.guest_eh || typed.raise_tag || typed.catch_depth ||
        !typed.imports.is_empty() || !typed.data.is_empty() || !typed.globals.is_empty() ||
-       !typed.actors.is_empty() || !typed.generators.is_empty() { return Err(deny()); }
+       !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty() || typed.task_main { return Err(deny()); }
     let mut proven = vec![false; typed.funcs.len()];
     // Monotone bounded fixed point: cycles and unknown targets never become proven.
     for _ in 0..typed.funcs.len() {
         let mut changed = false;
         for (idx, func) in typed.funcs.iter().enumerate() {
             if !proven[idx] && scalar(func.ret) && func.params.iter().copied().all(scalar) &&
-               func.locals.is_empty() && matches!(func.body.as_slice(), [TStmt::Return(Some(e))] if expr(e, &proven)) {
+               func.locals.iter().copied().all(scalar) &&
+               block(&func.body, &proven, func.params.len() + func.locals.len()) {
                 proven[idx] = true;
                 changed = true;
             }
