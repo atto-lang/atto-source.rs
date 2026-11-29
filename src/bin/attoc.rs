@@ -262,13 +262,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let hex = |b: &[u8]| atto_compiler::sha256::hex_digest(b);
-        let compiler_bytes = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
+        let compiler_bytes = match std::env::current_exe().and_then(std::fs::read) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
+        };
         let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
         let source_tree = format!("sha256:{}", hex(source));
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = index_facts.as_ref().map(|f| hex(f.as_bytes()));
+        let manifest = if index_facts.is_some() {
+            match atto_compiler::coverage_export::single_unit_manifest_sha256(
+                &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {
+                Some(digest) => Some(digest),
+                None => { eprintln!("invalid single-unit index manifest identity"); return ExitCode::from(2); }
+            }
+        } else { None };
         let ctx = atto_compiler::coverage_export::MapContext {
             source_tree: &source_tree, artifact_sha256: &artifact, compiler_sha256: &compiler_digest,
             config_sha256: &config_digest, static_manifest_sha256: manifest.as_deref(),

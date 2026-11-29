@@ -154,6 +154,7 @@ struct Layout {
     str_base: u32,
     /// global index of actor-state global 0
     state_base: u32,
+    coverage_rank: Option<(u32, Vec<u32>)>,
     /// Per-instance free-list for 32-byte generator continuation frames.
     gen_free_global: Option<u32>,
     /// Function index within source funcs+runtime helpers: first appended
@@ -169,6 +170,12 @@ struct Layout {
     task_first_func: u32,
 }
 impl Layout {
+    fn global_index(&self, g: u32) -> u32 {
+        let mapped = self.coverage_rank.as_ref().and_then(|(base, ranks)| {
+            g.checked_sub(*base).and_then(|i| ranks.get(i as usize)).map(|rank| *base + *rank)
+        }).unwrap_or(g);
+        self.state_base + mapped
+    }
     fn import(&self, i: Import) -> u32 {
         self.imports.iter().position(|x| *x == i).expect("import registered by checker") as u32
     }
@@ -576,7 +583,7 @@ impl Emit<'_> {
             TStmt::GlobalSet(g, v) => {
                 self.expr(v);
                 self.op(0x24);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TStmt::Expr(v) => {
                 self.expr(v);
@@ -1060,7 +1067,7 @@ impl Emit<'_> {
             }
             TExpr::GlobalGet(g) => {
                 self.op(0x23);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TExpr::CollectionAlloc(n) | TExpr::Alloc(n) => {
                 self.i32c(*n as i32);
@@ -1587,6 +1594,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         refinement_check: quantity_division.then_some(base_helpers + 1),
         str_base,
         state_base: 1 + u32::from(p.heap),
+        coverage_rank: crate::coverage_export::emission_plan(p.globals.len()),
         gen_free_global: (!p.generators.is_empty()).then_some(
             1 + u32::from(p.heap) + p.globals.len() as u32
         ),
@@ -1935,8 +1943,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
 
     let mut exp = Vec::new();
     // Coverage counters (coverage_export): exported only in --coverage builds.
-    let cov = crate::coverage_export::export_range()
-        .filter(|(base, n)| (base + n) as usize <= p.globals.len());
+    let cov = layout.coverage_rank.as_ref().map(|(base, ranks)| (*base, ranks.len() as u32));
     uleb(&mut exp, if p.task_main { 6 } else { 2 } + u64::from(has_memory) + if has_actors { 2 } else { 0 }
         + cov.map_or(0, |(_, n)| n as u64));
     if let Some((base, n)) = cov {

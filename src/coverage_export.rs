@@ -51,6 +51,7 @@ struct State {
     unit: String,
     base: u32,
     sites: Vec<Site>,
+    emitted: Option<Vec<usize>>,
     by_key: BTreeMap<(String, &'static str, String, u32, u32), u32>,
 }
 
@@ -66,15 +67,42 @@ pub fn enabled() -> bool { STATE.with(|s| s.borrow().is_some()) }
 
 /// Called once per check, after actor-state globals are allocated.
 pub(crate) fn set_base(base: u32) {
-    STATE.with(|s| if let Some(st) = s.borrow_mut().as_mut() { st.base = base; });
+    STATE.with(|s| if let Some(st) = s.borrow_mut().as_mut() {
+        st.base = base;
+        st.sites.clear();
+        st.by_key.clear();
+        st.emitted = None;
+    });
 }
 
 /// Number of counter globals to append after the actor-state globals.
 pub(crate) fn count() -> u32 { STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.sites.len() as u32)) }
 
-/// (first global index into `TProgram::globals`, count) for the exporter.
-pub(crate) fn export_range() -> Option<(u32, u32)> {
-    STATE.with(|s| s.borrow().as_ref().filter(|st| !st.sites.is_empty()).map(|st| (st.base, st.sites.len() as u32)))
+fn semantic_id(unit: &str, s: &Site) -> String {
+    let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
+    format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail)
+}
+
+/// Map temporary checker ordinals to canonical physical global ordinals.
+/// All coverage globals are identical zero-initialized i64 cells.
+pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
+    STATE.with(|s| {
+        let mut b = s.borrow_mut();
+        let st = b.as_mut()?;
+        st.emitted = None;
+        if st.sites.is_empty() || st.sites.len() > 1_000_000 ||
+            (st.base as usize).checked_add(st.sites.len()) != Some(global_count) {
+            return None;
+        }
+        let ids: Vec<_> = st.sites.iter().map(|s| semantic_id(&st.unit, s)).collect();
+        let mut order: Vec<_> = (0..ids.len()).collect();
+        order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
+        if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
+        let mut rank = vec![0; order.len()];
+        for (i, &old) in order.iter().enumerate() { rank[old] = i as u32; }
+        st.emitted = Some(order);
+        Some((st.base, rank))
+    })
 }
 
 /// True for a coverage counter global (never observable program state).
@@ -98,7 +126,11 @@ pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Op
 }
 
 pub fn finish() -> (String, Vec<Site>) {
-    STATE.with(|s| s.borrow_mut().take().map(|st| (st.unit, st.sites)).unwrap_or_default())
+    STATE.with(|s| {
+        let Some(st) = s.borrow_mut().take() else { return Default::default(); };
+        let sites = st.emitted.unwrap_or_default().into_iter().map(|i| st.sites[i].clone()).collect();
+        (st.unit, sites)
+    })
 }
 
 fn esc(s: &str) -> String {
@@ -134,11 +166,64 @@ pub fn map_json(unit: &str, sites: &[Site], ctx: &MapContext<'_>) -> String {
     out.push_str(&format!("\"backend\":\"atto-source.rs\",\"target\":{}}},\"sites\":[", esc(ctx.target)));
     for (i, s) in sites.iter().enumerate() {
         if i > 0 { out.push(','); }
-        let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
-        let id = format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail);
+        let id = semantic_id(unit, s);
         out.push_str(&format!("{{\"semantic_id\":{},\"kind\":{},\"symbol\":{},\"file\":{},\"line\":{},\"column\":{}}}",
             esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line.max(1), s.pos.col.max(1)));
     }
     out.push_str("]}\n");
     out
+}
+
+/// AttoIndex facts-v1 single-unit manifest, not a digest of the JSONL file.
+/// Matches the collector's compact JSON unit fingerprint and manifest shape.
+/// The caller must use the same logical path and facts header values.
+pub fn single_unit_manifest_sha256(unit: &str, source: &str, version: &str, git: Option<&str>) -> Option<String> {
+    if unit.is_empty() || unit.chars().any(char::is_control) ||
+        source.len() != 64 || !source.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) ||
+        version.chars().any(char::is_control) ||
+        git.is_some_and(|g| g.len() != 40 || !g.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return None;
+    }
+    let fields = format!("[{},\"atto-source.rs\",{},{},\"atto-index-facts-v1\",\"accepted\"]",
+        esc(source), esc(version), git.map(esc).unwrap_or_else(|| "null".into()));
+    let fingerprint = crate::sha256::hex_digest(fields.as_bytes());
+    let manifest = format!("{{\"config\":\"atto-index-facts-v1\",\"units\":[[{},{}]]}}",
+        esc(unit), esc(&fingerprint));
+    Some(crate::sha256::hex_digest(manifest.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_rank_and_map_order_agree() {
+        begin("src/test.atto");
+        set_base(2);
+        let pos = |line| Pos { line, col: 1 };
+        assert_eq!(site("f/0", "region", "", pos(2)), Some(2));
+        assert_eq!(site("f/0", "branch", "", pos(10)), Some(3));
+        assert_eq!(site("f/0", "function", "", pos(1)), Some(4));
+        assert!(emission_plan(4).is_none());
+        assert_eq!(emission_plan(5), Some((2, vec![2, 1, 0])));
+        let (unit, sites) = finish();
+        let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
+        assert_eq!(ids, vec!["src/test.atto::f/0@1:1#function", "src/test.atto::f/0@10:1#branch", "src/test.atto::f/0@2:1#region"]);
+    }
+    #[test]
+    fn no_emission_no_map() {
+        begin("src/test.atto");
+        set_base(0);
+        site("f/0", "function", "", Pos { line: 1, col: 1 });
+        assert!(finish().1.is_empty());
+        assert!(emission_plan(0).is_none());
+    }
+    #[test]
+    fn manifest_matches_independent_vectors() {
+        let source = "b".repeat(64);
+        assert_eq!(single_unit_manifest_sha256("src/é.atto", &source, "0.2.0", None).unwrap(),
+            "f755e9037cddcd21096365c3abdf6acf2beaffd4bca3c7e4d0054ecad744c5ac");
+        assert_eq!(single_unit_manifest_sha256("src/é.atto", &source, "0.2.0", Some(&"a".repeat(40))).unwrap(),
+            "5679aa7d6db7d3e2a274880738214b9eed3f2de1847f73c5b746f40284a78e3f");
+        assert!(single_unit_manifest_sha256("src/\n.atto", &source, "0.2.0", None).is_none());
+    }
 }
