@@ -77,3 +77,31 @@ fn new_aliases_keep_semantic_rejections() {
         assert_eq!(compile(&source(&body)).unwrap_err().code, "E_BORROW");
     }
 }
+
+#[test]
+fn authored_make_retains_legacy_dispatch_and_visibility() {
+    let public = r#"
+        define class Factory as
+            pub let int value = 0;
+            constructor(int value) { self.value = value; }
+            pub static fnc make(int x): int { return x + 2; }
+        end
+        pub fnc main(): int { return Factory.make(40); }
+    "#;
+    let bytes = compile(public).unwrap();
+    assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    let private = public.replace("pub static fnc make", "static fnc make");
+    assert_eq!(compile(&private).unwrap_err().code, "E_PRIVATE");
+    let wrong_arity = public.replace("Factory.make(40)", "Factory.make()");
+    assert_eq!(compile(&wrong_arity).unwrap_err().code, "E_ARITY");
+    let alias = public.replace("return Factory.make(40);", "val f = Factory.new(42); return f.value;");
+    assert_eq!(compile(&alias).unwrap_err().code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn direct_alias_retains_local_shadow_and_constructor_free_rejection() {
+    let shadow = "val Controller = 1; val c = Controller(Capability.Dynamic); return 0;";
+    assert_eq!(compile(&source(shadow)).unwrap_err().code, "E_UNSUPPORTED");
+    let no_ctor = "define class P as mut int n = 0; end pub fnc main(): int { val p = P(); return 0; }";
+    assert_eq!(compile(no_ctor).unwrap_err().code, "E_NEW_REQUIRED");
+}
