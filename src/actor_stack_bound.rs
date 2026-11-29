@@ -101,6 +101,11 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
     calls
 }
 
+// Reuse the exhaustive typed call inventory for scalar resource certificates.
+pub(crate) fn function_direct_calls(body: &[TStmt]) -> Vec<usize> {
+    direct_calls(body.iter().map(Work::Stmt).collect())
+}
+
 fn reject(code: &'static str, detail: impl Into<String>) -> Diagnostic {
     // Typed IR currently has no call-site span; future MIR must retain one.
     Diagnostic::new(Pos { line: 1, col: 1 }, code, detail)
