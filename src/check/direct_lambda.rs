@@ -547,19 +547,23 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                         d.params.len(), args.len())));
                 }
                 if d.inferred.is_none() {
-                    // For a capturing val, infer from bounded closed scalar
-                    // arithmetic without evaluating it. Preserve the existing
-                    // literal-only inference contract for capture-free calls;
-                    // normal checking/lowering owns overflow and effects.
+                    // Infer closed scalar arguments without evaluating or
+                    // rewriting them. Share one budget across every argument,
+                    // including annotated literals. The ordinary checker owns
+                    // overflow, range, and actual call-site type validation.
                     let mut budget = 128;
                     let empty = BTreeMap::new();
                     let types = args.iter().map(|arg| {
-                        literal_type(arg).or_else(|| {
-                            if d.captures.is_empty() { None } else {
-                                capture_source_type(arg, &empty, &mut budget, 0)
-                                    .filter(|ty| *ty == Type::Int)
-                            }
-                        })
+                        capture_source_type(arg, &empty, &mut budget, 0)
+                            .or_else(|| match &arg.kind {
+                                // Keep the existing direct string-literal ABI;
+                                // do not broaden capture provenance to strings.
+                                ExprKind::Str(_) if budget > 0 => {
+                                    budget -= 1;
+                                    Some(Type::Str)
+                                }
+                                _ => None,
+                            })
                     }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
                             "first direct call must have scalar literals or admitted closed integer arguments"))?;
