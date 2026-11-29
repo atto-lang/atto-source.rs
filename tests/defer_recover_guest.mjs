@@ -13,6 +13,22 @@ const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc'
 
 const cases = [
   {
+    name: 'pipeline early exit only drops committed registration slots',
+    src: `fnc stage(bool early): int {
+  defer || -> { stdio.println("first"); };
+  if early then return 20; fi
+  defer 22 |> (|int captured| -> || -> { stdio.println(captured); });
+  return 22;
+}
+pub fnc main(): int {
+  const a = true |> stage;
+  stdio.println("between");
+  const b = false |> stage;
+  return a + b;
+}`,
+    stdout: "first\nbetween\n22\nfirst\n", value: 42n,
+  },
+  {
     name: 'stage and caller recovery retain separate captures after cleanup and raise bypasses catch',
     src: `fnc stage(int input): int {
   recover input |> (|int captured| -> |err, cursor| -> {
