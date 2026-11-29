@@ -379,8 +379,20 @@ pub struct TActor {
     pub receive: Option<u32>,
 }
 
+/// Checker-owned nominal state layout, retained independently of mutable typed nodes.
+#[derive(Clone, Debug)]
+struct StateMethodLayout {
+    receiver: Type,
+    fields: Vec<(u32, Type, bool)>,
+    params: Vec<Type>,
+    locals: Vec<Type>,
+    tail_slots: BTreeSet<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
+    state_methods: BTreeMap<usize, StateMethodLayout>,
+    state_tuple_ctors: BTreeMap<u32, (u32, Vec<Type>)>,
     pub funcs: Vec<TFunc>,
     pub generators: Vec<TGenerator>,
     pub main: u32,
@@ -402,6 +414,43 @@ pub struct TProgram {
     pub catch_depth: bool,
 }
 
+impl TProgram {
+    pub(crate) fn state_method_receiver(&self, function: usize) -> Option<Type> {
+        let layout = self.state_methods.get(&function)?;
+        let f = self.funcs.get(function)?;
+        (f.params.first() == Some(&layout.receiver) && f.params == layout.params
+            && f.locals == layout.locals).then_some(layout.receiver)
+    }
+
+    pub(crate) fn state_local_slot(&self, function: usize, slot: u32, ty: Type, tail_store: bool) -> bool {
+        if slot == 0 || self.state_method_receiver(function).is_none()
+            || !matches!(ty, Type::Int | Type::Bool | Type::Float) {
+            return false;
+        }
+        let Some(layout) = self.state_methods.get(&function) else { return false; };
+        if tail_store && (!matches!(ty, Type::Int | Type::Bool) || !layout.tail_slots.contains(&slot)) {
+            return false;
+        }
+        let slot_index = slot as usize;
+        layout.params.iter().chain(layout.locals.iter()).nth(slot_index) == Some(&ty)
+    }
+
+    pub(crate) fn state_field_slot(&self, function: usize, offset: u32, ty: Type, write: bool) -> bool {
+        self.state_method_receiver(function).is_some()
+            && self.state_methods.get(&function).is_some_and(|layout|
+                layout.fields.iter().any(|(slot, field_ty, writable)|
+                    *slot == offset && *field_ty == ty && (!write || *writable)))
+    }
+
+    pub(crate) fn state_snapshot_ctor(&self, result: Type, ctor: u32, fields: &[(Type, u32)]) -> bool {
+        let Type::Class(class) = result else { return false; };
+        let Some((expected_ctor, params)) = self.state_tuple_ctors.get(&class) else { return false; };
+        *expected_ctor == ctor && params.len() == fields.len()
+            && params.iter().zip(fields).all(|(param, (ty, _))| param == ty)
+            && self.funcs.get(ctor as usize).is_some_and(|f| f.ret == result && &f.params == params)
+    }
+}
+
 /// Defense-in-depth for the bounded scalar lease region, independent of
 /// source parsing. This is not a general verifier for arbitrary typed IR.
 pub(crate) fn state_receiver(obj: &TE) -> bool {
@@ -418,9 +467,32 @@ fn state_ir_scalar(v: &TE, depth: usize) -> bool {
         TExpr::Bool(_) => v.ty == Type::Bool,
         TExpr::F64(_) => v.ty == Type::Float,
         TExpr::Local(slot) => *slot != 0,
-        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => sub(a),
-        TExpr::Bin(_, a, b) => sub(a) && sub(b),
-        TExpr::Ternary(c, a, b) => sub(c) && sub(a) && sub(b),
+        TExpr::Neg(a) => v.ty == Type::Int && a.ty == Type::Int && sub(a),
+        TExpr::Not(a) => v.ty == Type::Bool && a.ty == Type::Bool && sub(a),
+        TExpr::FNeg(a) => v.ty == Type::Float && a.ty == Type::Float && sub(a),
+        TExpr::IntToFloat(a) => v.ty == Type::Float && a.ty == Type::Int && sub(a),
+        TExpr::Bin(op, a, b) => {
+            // Recheck the actual opcode signature, not merely whether every
+            // child advertises some scalar type. A forged Bool/i64 operand
+            // can otherwise generate invalid Wasm or bypass checked helpers.
+            let numeric = matches!(a.ty, Type::Int | Type::Float);
+            let signature = a.ty == b.ty && match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => numeric && v.ty == a.ty,
+                BinOp::Div => a.ty == Type::Float && v.ty == Type::Float,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
+                BinOp::Shl | BinOp::LShr | BinOp::AShr =>
+                    a.ty == Type::Int && v.ty == Type::Int,
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
+                    numeric && v.ty == Type::Bool,
+                BinOp::Eq | BinOp::Ne =>
+                    matches!(a.ty, Type::Int | Type::Bool | Type::Float) && v.ty == Type::Bool,
+                BinOp::And | BinOp::Or => a.ty == Type::Bool && v.ty == Type::Bool,
+            };
+            signature && sub(a) && sub(b)
+        }
+        TExpr::Ternary(c, a, b) =>
+            c.ty == Type::Bool && a.ty == v.ty && b.ty == v.ty
+                && sub(c) && sub(a) && sub(b),
         TExpr::StateFieldRead { obj, offset } =>
             matches!(v.ty, Type::Int | Type::Bool) && state_receiver(obj) && state_offset(*offset),
         _ => false,
@@ -1589,7 +1661,40 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
     let catch_depth = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Recover { .. })));
+    let mut state_methods = BTreeMap::new();
+    let mut state_tuple_ctors = BTreeMap::new();
+    for (ci, class) in g.classes.iter().enumerate() {
+        if class.state_container {
+            let fields: Vec<_> = class.fields.iter()
+                .filter(|f| f.mode == FieldMode::ActorState && matches!(f.ty, Type::Int | Type::Bool))
+                .map(|f| (f.slot, f.ty, f.binding.rebindable())).collect();
+            for method in class.methods.iter().filter(|m| !m.is_static) {
+                let function = &funcs[method.idx as usize];
+                // Capture only the checker-generated result slots of legacy
+                // return-position write regions, not arbitrary scalar locals.
+                let tail_slots = std::cell::RefCell::new(BTreeSet::new());
+                stmt_exists(&function.body, &|stmt| {
+                    if let TStmt::StateCriticalWrite(body) = stmt {
+                        if let Some(TStmt::Set(slot, _)) = body.last() {
+                            tail_slots.borrow_mut().insert(*slot);
+                        }
+                    }
+                    false // visit every statement, including nested blocks
+                });
+                state_methods.insert(method.idx as usize, StateMethodLayout {
+                    receiver: Type::Class(ci as u32), fields: fields.clone(),
+                    params: function.params.clone(), locals: function.locals.clone(),
+                    tail_slots: tail_slots.into_inner(),
+                });
+            }
+        }
+        if class.name.starts_with("__atto_tuple_private_") {
+            state_tuple_ctors.insert(ci as u32, (class.new_idx, class.ctor_params.clone()));
+        }
+    }
     Ok(TProgram {
+        state_methods,
+        state_tuple_ctors,
         funcs,
         main,
         imports,
