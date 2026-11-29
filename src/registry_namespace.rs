@@ -105,6 +105,8 @@ pub struct FrozenRegistry {
     declaration_sources: BTreeMap<String,String>,
     literals: BTreeMap<String,Vec<crate::lexer::Tok>>,
     mixed_functions: BTreeMap<String,Vec<crate::lexer::Token>>,
+    // Derived only from verified manifest and complete namespace inventory.
+    isolated_check_keys: BTreeMap<String,[u8;32]>,
 }
 impl FrozenRegistry {
     pub fn verify(expected_name: &str, manifest: &str, lock: &str, expected_lock: &str,
@@ -124,6 +126,8 @@ impl FrozenRegistry {
         let mut enum_metadata = BTreeMap::new();
         let mut literals = BTreeMap::new();
         let mut mixed_functions = BTreeMap::new();
+        let mut isolated_check_keys = BTreeMap::new();
+        let manifest_digest=crate::sha256::sha256(manifest.as_bytes());
         // Nested namespace parents must be declared independently. For now
         // overlapping source directories are forbidden, even if pinned.
         for (ns, dir) in &parsed.namespaces {
@@ -143,6 +147,20 @@ impl FrozenRegistry {
             if matching.len()>16 || matching.iter().any(|(path,_)|path[dir.len()..].contains('/')){
                 return Err(err("E_UNSUPPORTED","namespace requires at most 16 direct pinned files"));
             }
+            // Frame each logical path, and hash the exact authenticated bytes.
+            // The entire manifest remains a conservative package/layout fence.
+            // All files participate, including non-first files and literals.
+            let mut identity=b"atto.registry.isolated-namespace.v1\0".to_vec();
+            identity.extend_from_slice(&manifest_digest);
+            identity.extend_from_slice(&(ns.len() as u32).to_be_bytes());
+            identity.extend_from_slice(ns.as_bytes());
+            identity.extend_from_slice(&(matching.len() as u32).to_be_bytes());
+            for (&path,&bytes) in matching.iter().copied(){
+                identity.extend_from_slice(&(path.len() as u32).to_be_bytes());
+                identity.extend_from_slice(path.as_bytes());
+                identity.extend_from_slice(&crate::sha256::sha256(bytes.as_bytes()));
+            }
+            isolated_check_keys.insert(ns.clone(),crate::sha256::sha256(&identity));
             let header=lexer::lex(&format!("use namespace {ns};"))?;
             let end=header.len()-1;
             let mut files=Vec::new();
@@ -292,7 +310,7 @@ impl FrozenRegistry {
                 .ok_or_else(|| err("E_MANIFEST", "subpath targets undeclared namespace directory"))?;
             subpaths.insert(sub,target.clone());
         }
-        Ok(Self { name: name.clone(), id, namespaces, subpaths, view, sources: verified_sources, class_metadata, enum_metadata, declaration_sources, literals, mixed_functions })
+        Ok(Self { name: name.clone(), id, namespaces, subpaths, view, sources: verified_sources, class_metadata, enum_metadata, declaration_sources, literals, mixed_functions, isolated_check_keys })
     }
 
     pub fn view(&self) -> &ExportView { &self.view }
@@ -404,7 +422,7 @@ pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
 /// The complete joined program is still checked on every successful build.
 #[derive(Default)]
 pub struct RegistryCheckSession {
-    prior: BTreeSet<(PackageId,String)>,
+    prior: BTreeSet<[u8;32]>,
     target: Option<crate::library::TargetOs>,
 }
 #[derive(Debug)]
@@ -414,8 +432,8 @@ pub struct RegistryCheckBuild {
     pub reused_namespaces: usize,
 }
 struct RegistryCheckPass<'a> {
-    prior: Option<&'a BTreeSet<(PackageId,String)>>,
-    next: BTreeSet<(PackageId,String)>,
+    prior: Option<&'a BTreeSet<[u8;32]>>,
+    next: BTreeSet<[u8;32]>,
     checked: usize,
     reused: usize,
 }
@@ -1049,10 +1067,10 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     }
                 }
             }
-            // Lock identity includes the verified manifest and complete source
-            // inventory. Namespace admission, closed-call restrictions and
-            // linked-program checking are never bypassed by this memo.
-            let key=(p.id.clone(),ns.clone());
+            // All raw files in this closed unit have been reauthenticated
+            // against the current lock. Only the isolated check is reused.
+            // Resolver origin and visibility still use the current PackageId.
+            let key=*p.isolated_check_keys.get(ns).ok_or_else(||err("E_INTERNAL","missing verified namespace check identity"))?;
             let hit=memo.as_ref().is_some_and(|pass|pass.prior.is_some_and(|prior|prior.contains(&key)));
             if !hit {
                 let mut isolated=funcs[..funcs.len()-1].to_vec();
