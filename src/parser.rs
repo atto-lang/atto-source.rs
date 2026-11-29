@@ -2125,7 +2125,24 @@ impl Parser {
             ));
         }
         self.advance();
+        // The explicit marker selects the product kind even for zero slots;
+        // do not let the legacy contextual bare () conversion reclassify it.
+        let explicit_product = *self.peek() == Tok::Dot;
         let init = self.parse_expr()?;
+        if explicit_product {
+            if let Some(Type::Named(id)) = ty {
+                let spelling = self.type_names[id as usize].0.as_str();
+                let wrong_kind = match &init.kind {
+                    ExprKind::Tuple(_) => spelling == "@builtin/Record",
+                    ExprKind::Record(_) => spelling == "@builtin/Tuple" || spelling.starts_with("@builtin/Tuple<"),
+                    _ => false,
+                };
+                if wrong_kind {
+                    return Err(Diagnostic::new(init.pos, "E_TYPE",
+                        "explicit product literal cannot change kind to match its binding annotation"));
+                }
+            }
+        }
         Ok(Stmt::Bind { kind, referent_mutable, name, ty, init, pos })
     }
 
@@ -2888,7 +2905,12 @@ impl Parser {
                     return Err(unsupported(self.pos(),
                         "named callable arguments require checked parameter resolution (f(foo=1)); use f((foo=1)) to pass a Record"));
                 }
-                if *self.peek() == Tok::Dot {
+                // Explicit product literals are single ordinary arguments.
+                // parse_dot_product validates contiguous punctuation. Bare dot
+                // expansion (including ...r) is still fail-closed.
+                if *self.peek() == Tok::Dot
+                    && !matches!(self.peek_at(1), Tok::LParen | Tok::LBrace)
+                {
                     return Err(unsupported(self.pos(),
                         "explicit Record-to-named-argument expansion needs checked callable parameter and ownership resolution"));
                 }

@@ -457,6 +457,8 @@ fn dot_primary_requires_contiguous_delimiter_and_preserves_kind() {
     rejected("pub fnc main():int {let r=.{x=1,x=2};return 0;}", "E_DUPLICATE");
     rejected("pub fnc main():int {let r: Record=.();return 0;}", "E_TYPE");
     rejected("pub fnc main():int {let r: Tuple=.{};return 0;}", "E_TYPE");
+    rejected("pub fnc main():int {let Record r=.(42);return 0;}", "E_TYPE");
+    rejected("pub fnc main():int {let t: Tuple<int>=.{x:42};return 0;}", "E_TYPE");
     for expr in ["r.(42)", "r.{}"] {
         let src = format!("pub fnc main():int {{let r=.{{x=1}};let t={expr};return 0;}}");
         assert!(compile(&src).is_err(), "{src}");
@@ -477,4 +479,10 @@ fn recursive_dot_record_tuple_ast_is_distinct_from_call_arguments() {
     assert!(matches!(&p.funcs[1].body[0], Stmt::Return(Some(e),_)
         if matches!(&e.kind, ExprKind::Call(_,args)
             if args.len()==1 && matches!(&args[0].kind, ExprKind::Tuple(items) if items.len()==1))));
+    let p = parse("fnc f(int a):int{return a;} pub fnc main():int{return f(.{x:42});}");
+    assert!(matches!(&p.funcs[1].body[0], Stmt::Return(Some(e),_)
+        if matches!(&e.kind, ExprKind::Call(_,args)
+            if args.len()==1 && matches!(&args[0].kind, ExprKind::Record(items) if items.len()==1))));
+    rejected("fnc f(int a):int{return a;} pub fnc main():int{return f(. (42));}", "E_LITERAL_KIND");
+    rejected("fnc f(int a):int{return a;} pub fnc main():int{let r=.{x:42};return f(...r);}", "E_UNSUPPORTED");
 }
