@@ -3809,11 +3809,32 @@ impl Parser {
             self.grow(1)?;
             let at = self.pos();
             if fallback { return Err(Diagnostic::new(at, "E_MATCH", "default must be the final switch arm")); }
+            let mut guard = None;
             let pattern = if self.eat_word("default") {
                 fallback = true;
                 Pattern::Wild
             } else {
                 self.expect_word("case")?;
+                // A bare comparison is a predicate, never a bool value
+                // label. Retain the checker-owned guard and source order.
+                let offset = usize::from(*self.peek() == Tok::Minus);
+                let literal_start = matches!(self.peek_at(offset), Tok::Int(_));
+                let literal_group = literal_start && matches!(self.peek_at(offset + 1), Tok::Colon | Tok::Comma);
+                if !literal_group {
+                    let pred = self.parse_expr()?;
+                    let simple = |e: &Expr| matches!(&e.kind, ExprKind::Int(Some(_)) | ExprKind::Var(_))
+                        || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, inner)
+                            if matches!(&inner.kind, ExprKind::Int(_)));
+                    if !matches!(&pred.kind, ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, lhs, rhs)
+                        if simple(lhs) && simple(rhs)) {
+                        return Err(unsupported(at, "switch predicate requires a comparison of scalar names or integer literals"));
+                    }
+                    if *self.peek() != Tok::Colon {
+                        return Err(self.expected("':' after switch predicate (no mixed case lists)"));
+                    }
+                    guard = Some(pred);
+                    Pattern::Wild
+                } else {
                 let mut labels = Vec::new();
                 loop {
                     if labels.len() >= 64 || seen.len() >= 256 {
@@ -3835,6 +3856,7 @@ impl Parser {
                     if !self.eat(&Tok::Comma) { break; }
                 }
                 Pattern::InInts(labels)
+                }
             };
             self.expect(Tok::Colon, "':' after scalar switch label")?;
             self.enter()?;
@@ -3859,7 +3881,7 @@ impl Parser {
             self.erlang_body = previous;
             self.keyword_if_arm = previous_keyword_arm;
             self.leave();
-            arms.push(MatchArm { pattern, guard: None, body: body?, pos: at });
+            arms.push(MatchArm { pattern, guard, body: body?, pos: at });
         }
         if braced { self.expect(Tok::RBrace, "'}' to close switch")?; }
         else { self.expect_word("end")?; }
