@@ -1878,6 +1878,24 @@ impl Parser {
         Self::return_first_header_tokens(&self.toks[self.i..])
     }
 
+    /// A receiverless mtd marker precedes an existing return-first header.
+    /// Keep adjacent mtd<T> as a type spelling, and mtd(...) as a receiver.
+    pub(crate) fn receiverless_mtd_header_tokens(tokens: &[Token]) -> bool {
+        let Some(marker) = tokens.first() else { return false; };
+        let Some(next) = tokens.get(1) else { return false; };
+        if !matches!(&marker.tok, Tok::Ident(word) if word == "mtd") {
+            return false;
+        }
+        if next.tok == Tok::Lt {
+            if next.pos.line == marker.pos.line && next.pos.col == marker.pos.col + 3 {
+                return false;
+            }
+        } else if Self::return_first_header_tokens(tokens) {
+            return false;
+        }
+        Self::return_first_header_tokens(&tokens[1..])
+    }
+
     pub(crate) fn return_first_header_tokens(tokens: &[Token]) -> bool {
         let at = |n: usize| tokens.get(n).map(|t| &t.tok);
         // The wrapped result is unambiguous only at a declaration boundary.
@@ -2243,8 +2261,11 @@ impl Parser {
             }
         }
         let has_keyword = self.eat_word("fnc") || self.eat_word("routine");
-        // The only permitted keyword-free top-level callable is the
-        // unambiguous, return-first T <- name(args) declaration.
+        if !has_keyword && Self::receiverless_mtd_header_tokens(&self.toks[self.i..]) {
+            self.advance();
+        }
+        // Keyword-free and receiverless mtd forms both require a
+        // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
                 if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {

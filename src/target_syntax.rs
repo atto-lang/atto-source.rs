@@ -787,7 +787,8 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
             saw_declaration = true;
             let declaration_start = c.i;
             let public = c.take_word("pub");
-            if c.take_word("mtd") {
+            let receiverless_mtd = Parser::receiverless_mtd_header_tokens(&c.toks[c.i..]);
+            if !receiverless_mtd && c.take_word("mtd") {
                 let (method, start, end, method_start) = c.receiver(pos, public)?;
                 if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
                     && m.name == method.name && m.arity == method.arity) {
@@ -806,7 +807,8 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                         "at most one authored constructor per nominal owner in v1"));
                 }
                 out.constructors.push(site);
-            } else if c.take_word("fnc") || c.take_word("routine") {
+            } else if c.take_word("fnc") || c.take_word("routine")
+                || (receiverless_mtd && c.take_word("mtd")) {
                 let (name, start, end) = c.function()?;
                 function_names.push(name);
                 out.function_sites.push(FunctionSite {
