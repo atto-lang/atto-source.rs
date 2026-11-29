@@ -220,6 +220,31 @@ try {
     assert.equal(guest.exports.main(),11n);
     assert.equal(guest.exports.panic_code.value,0);
   }
+  // Shared computed scalar argument witnesses; no host result substitution.
+  for (const [id, body, args, expected] of [
+    ['single','x','40+2',42n],
+    ['ordered','x-y','3*7,1+3',17n],
+    ['reverse','y-x','1+3,3*7',17n],
+    ['nested','x-y','(3+2)*13,2*17',31n],
+    ['minzero','x*y','-9223372036854775807-1,0',0n],
+    ['signed','-x','-(10+9)',19n],
+  ]) {
+    const unary = id === 'single' || id === 'signed';
+    const source = join(work,'computed-callable-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc('+ (unary?'int':'int,int') +')->int = |'+(unary?'x':'x,y')+'| -> '+body+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
   // Recover the unique nullary coverage from #890 on the current parser.
   for (const [id, head] of [
     ['prefix','-> 42'],
