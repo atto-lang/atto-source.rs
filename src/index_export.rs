@@ -144,10 +144,17 @@ impl FnIx {
         }
     }
 
-    pub fn call(&mut self, callee: Callee, pos: Pos, args: Vec<Vec<u32>>, direct: Vec<bool>) {
+    pub fn call(&mut self, callee: Callee, pos: Pos, mut args: Vec<Vec<u32>>, direct: Vec<bool>) {
         if args.len() != direct.len() {
             self.gap("call argument metadata length mismatch");
             return; // never publish a zip-truncated argument inventory
+        }
+        // Argument reads describe lexical dependencies, not evaluation counts.
+        // Preserve first occurrence order, matching Java and LLVM. Emit the
+        // same normalized inventory in both call and PASSED_* facts.
+        for reads in &mut args {
+            let mut seen = BTreeSet::new();
+            reads.retain(|slot| seen.insert(*slot));
         }
         if args.iter().zip(&direct).any(|(reads, d)| *d && reads.len() != 1) {
             self.gap("direct argument without one resolved lexical read");
