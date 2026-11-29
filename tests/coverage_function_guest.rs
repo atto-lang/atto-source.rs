@@ -35,3 +35,26 @@ fn synchronous_functions_execute_with_static_counters_and_no_normal_probe_export
     assert_eq!(cov,wasm::emit_function_coverage(&typed).unwrap());
     run(&normal,42,false);run(&cov,42,true);
 }
+
+#[test]
+fn public_driver_emits_only_requested_function_coverage() {
+    let root = std::env::temp_dir().join(format!("atto-coverage-driver-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source = root.join("main.atto");
+    std::fs::write(&source,"fnc helper() -> int { return 42; } fnc main() -> int { return helper(); }").unwrap();
+    let compile = |mode: Option<&str>| {
+        let mut cmd=Command::new(env!("CARGO_BIN_EXE_attoc"));
+        if let Some(mode)=mode { cmd.arg(mode); }
+        cmd.arg(&source).output().unwrap()
+    };
+    let normal=compile(None);assert!(normal.status.success());
+    let instrumented=compile(Some("--coverage=functions"));
+    assert!(instrumented.status.success(),"{}",String::from_utf8_lossy(&instrumented.stderr));
+    run(&normal.stdout,42,false);run(&instrumented.stdout,42,true);
+    let rejected=compile(Some("--coverage=full"));
+    assert!(!rejected.status.success());assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_COVERAGE_UNSUPPORTED"));
+    std::fs::write(&source,"fnc main() -> int { return missing_name; }").unwrap();
+    let invalid=compile(Some("--coverage=functions"));assert!(!invalid.status.success());assert!(invalid.stdout.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
