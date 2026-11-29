@@ -145,6 +145,13 @@ impl FnIx {
     }
 
     pub fn call(&mut self, callee: Callee, pos: Pos, args: Vec<Vec<u32>>, direct: Vec<bool>) {
+        if args.len() != direct.len() {
+            self.gap("call argument metadata length mismatch");
+            return; // never publish a zip-truncated argument inventory
+        }
+        if args.iter().zip(&direct).any(|(reads, d)| *d && reads.len() != 1) {
+            self.gap("direct argument without one resolved lexical read");
+        }
         if !self.seen_calls.insert((pos.line, pos.col, callee.clone())) { return; }
         let guard = self.guard();
         for (i, (reads, d)) in args.iter().zip(&direct).enumerate() {
@@ -434,6 +441,12 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
+        if r.ix.calls.iter().any(|c| c.args.iter().flatten().any(|s| bkey(*s).is_none())) {
+            gaps.push("call argument references a missing emitted binding".into());
+        }
+        if r.ix.calls.iter().any(|c| callee_key(&c.callee).1 != "EXACT") {
+            gaps.push("unresolved or ambiguous call target".into());
+        }
         let rejected = match &r.rejected {
             Some((c, m, p)) => format!(r#"{{"code":{},"message":{},"line":{},"col":{}}}"#, esc(c), esc(m), p.line, p.col),
             None => "null".into(),
@@ -551,6 +564,29 @@ mod site_identity_tests {
         assert!(out.contains(r#""callee":"foo/1~1","call_kind":"call","certainty":"EXACT""#));
         assert!(out.contains(r#""callee":"foo","call_kind":"call","certainty":"UNKNOWN""#));
     }
+    #[test]
+    fn inconsistent_call_argument_metadata_is_partial_and_never_truncated() {
+        let pos=Pos { line:1, col:1 };
+        let mut ix=FnIx::new();
+        ix.call(Callee::Func(1),pos,vec![vec![],vec![]],vec![false]);
+        assert!(ix.calls.is_empty());
+        assert!(ix.flows.is_empty());
+        assert!(ix.gaps.contains("call argument metadata length mismatch"));
+        ix.call(Callee::Func(1),pos,vec![vec![]],vec![true]);
+        assert_eq!(ix.calls.len(),1);
+        assert!(ix.gaps.contains("direct argument without one resolved lexical read"));
+        let record=FnRecord {
+            index:0,qname:"main".into(),arity:0,owner:"top".into(),pos,ret:"int".into(),
+            suspends:false,rejected:None,ix
+        };
+        let out=facts_lines(&[record],&FactsContext{
+            unit:"main.atto",source:"",source_sha256:"test",compiler:"test",
+            compiler_version:"test",compiler_git_sha:None,rejected:None
+        });
+        assert!(out.contains(r#""coverage":"partial""#));
+        assert!(out.contains("unresolved or ambiguous call target"));
+    }
+
     #[test]
     fn site_ids_are_distinct_and_do_not_use_source_positions() {
         assert_eq!(site_key("process/1", 0), "process/1/site/0");

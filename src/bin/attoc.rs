@@ -8,7 +8,7 @@
 //!   writes atto-borrow-backend-report-v1 lines for atto-borrow-conform cross-check.
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
-//!   writes atto-index-facts-v1 lines (also when the program is rejected).
+//!   writes atto-index-facts-v1 lines (diagnostic header only on rejection).
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -267,7 +267,11 @@ fn main() -> ExitCode {
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
         };
-        if std::fs::write(out, atto_compiler::index_export::facts_lines(&records, &ctx)).is_err() {
+        // A rejected compilation has no publishable checked unit. Preserve
+        // the diagnostic header, but keep provisional function prefixes out
+        // of the cross-backend CLI evidence stream.
+        let published = if compiled.is_ok() { records.as_slice() } else { &[] };
+        if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }

@@ -92,6 +92,12 @@ fn portable_scalar_declaration_projection() {
         &["\"kind\":\"binding\"", "\"id\":\"increment/1#input@0\"", "\"fn\":\"increment/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
         &["\"kind\":\"binding\"", "\"id\":\"twice/1#input@0\"", "\"fn\":\"twice/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
     ]);
+    check_portable_projection(root, "fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n", "src/int_order.atto", "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f", &[
+        &["\"kind\":\"function\"", "\"id\":\"choose/2\"", "\"qname\":\"choose\"", "\"arity\":2", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/2#first@0\"", "\"fn\":\"choose/2\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/2#second@0\"", "\"fn\":\"choose/2\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""],
+    ]);
 }
 
 fn check_portable_projection(root: &Path, source: &str, unit: &str, digest: &str, expected: &[&[&str]]) {
@@ -109,6 +115,34 @@ fn check_portable_projection(root: &Path, source: &str, unit: &str, digest: &str
     assert_eq!(declarations.len(), expected.len(), "{output}");
     for fields in expected {
         assert_eq!(declarations.iter().filter(|line| fields.iter().all(|f| line.contains(*f))).count(), 1, "{output}");
+    }
+}
+
+#[test]
+fn rejected_compilation_publishes_only_diagnostic_header_even_after_checked_helper() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    for source in [
+        "fnc main(): int { const invalid: int = true; return invalid; }",
+        "fnc helper(int x): int { return x + 1; } fnc main(): int { const invalid: int = true; return helper(invalid); }",
+        "fnc main(): int { return missing; }",
+    ] {
+        std::fs::write(root.join("invalid.atto"), source).unwrap();
+        for args in [
+            vec!["--check", "invalid.atto", "--index", "reject.jsonl", "--index-unit", "src/invalid.atto"],
+            vec!["invalid.atto", "-o", "invalid.wasm", "--index", "reject.jsonl", "--index-unit", "src/invalid.atto"],
+        ] {
+            // A fresh failed compilation must replace a previous accepted receipt.
+            std::fs::write(root.join("reject.jsonl"), "stale accepted evidence").unwrap();
+            let result = run(root, &args);
+            assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(!root.join("invalid.wasm").exists());
+            let output = std::fs::read_to_string(root.join("reject.jsonl")).unwrap();
+            assert_eq!(output.lines().count(), 1, "{output}");
+            assert!(output.contains("\"outcome\":\"rejected\""), "{output}");
+            assert!(output.contains("\"unit\":\"src/invalid.atto\""), "{output}");
+            assert!(!output.contains("\"diagnostic\":null"), "{output}");
+        }
     }
 }
 
@@ -139,4 +173,23 @@ fn canonical_unit_identity_admission(){
     let out=run(root,&["--check","main.atto","--index","facts.jsonl","--index-unit","src/日本.atto"]);
     assert!(out.status.success(),"{:?}",out.stderr);
     assert!(std::fs::read_to_string(root.join("facts.jsonl")).unwrap().contains("src/日本.atto"));
+}
+
+#[test]
+fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    std::fs::write(root.join("math.atto"), "pub fnc square(int x): int { return x * x; }").unwrap();
+    std::fs::write(root.join("main.atto"), "import square from \"./math.atto\"; pub fnc main(): int { return square(7); }").unwrap();
+    let ordinary = run(root, &["main.atto", "-o", "linked.wasm"]);
+    assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
+    assert!(std::fs::read(root.join("linked.wasm")).unwrap().starts_with(b"\0asm"));
+    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl"],
+                 vec!["main.atto", "--index", "facts.jsonl", "-o", "indexed.wasm"]] {
+        let result = run(root, &args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("E_INDEX_DEPENDENCY_UNVERIFIED"));
+        assert!(!root.join("facts.jsonl").exists());
+        assert!(!root.join("indexed.wasm").exists());
+    }
 }
