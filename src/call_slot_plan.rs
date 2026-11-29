@@ -6,6 +6,9 @@
 pub enum Item<'a> {
     Positional,
     Named(&'a str),
+    /// Explicit spread of an authenticated Pair whose decoded key is
+    /// statically proven. Dynamic keys must be classified Unsupported.
+    Pair(&'a str),
     Record(&'a [&'a str]),
     /// Explicit spread of a proven fixed Tuple only; preserve each complete element.
     /// An ordinary Tuple-valued call argument is Positional or Named, never this variant.
@@ -22,9 +25,17 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub operand: usize,
-    /// None for ordinary arguments; otherwise index in proven aggregate.
-    pub projection: Option<usize>,
+    /// The operand is evaluated once; this selects only the admitted value.
+    pub projection: Projection,
     pub parameter: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Whole,
+    PairValue,
+    RecordField(usize),
+    TupleElement(usize),
 }
 
 const MAX_SLOTS: usize = 1024;
@@ -53,7 +64,7 @@ pub fn plan(items: &[Item<'_>], formals: &[&str], defaults: &[bool])
     }
     for (operand, item) in items.iter().enumerate() {
         let count = match item {
-            Item::Positional | Item::Named(_) => 1,
+            Item::Positional | Item::Named(_) | Item::Pair(_) => 1,
             Item::Record(fields) => fields.len(),
             Item::Tuple(n) => *n,
             Item::Unsupported => return Err((operand, Error::Unsupported)),
@@ -63,7 +74,7 @@ pub fn plan(items: &[Item<'_>], formals: &[&str], defaults: &[bool])
         }
         for i in 0..count {
             let label = match item {
-                Item::Named(s) => Some(*s),
+                Item::Named(s) | Item::Pair(s) => Some(*s),
                 Item::Record(fields) => Some(fields[i]),
                 _ => None,
             };
@@ -80,8 +91,11 @@ pub fn plan(items: &[Item<'_>], formals: &[&str], defaults: &[bool])
             if occupied[parameter] { return Err((operand, Error::Duplicate)); }
             occupied[parameter] = true;
             let projection = match item {
-                Item::Positional | Item::Named(_) => None,
-                _ => Some(i),
+                Item::Positional | Item::Named(_) => Projection::Whole,
+                Item::Pair(_) => Projection::PairValue,
+                Item::Record(_) => Projection::RecordField(i),
+                Item::Tuple(_) => Projection::TupleElement(i),
+                Item::Unsupported => unreachable!("unsupported item was rejected before planning"),
             };
             out.push(Slot { operand, projection, parameter });
         }
@@ -99,9 +113,9 @@ mod tests {
     fn record_remaps_by_name_without_reordering_operands() {
         let p = plan(&[Item::Record(&["active", "name", "age"])], &["name","age","active"], &[false;3]).unwrap();
         assert_eq!(p, vec![
-            Slot { operand:0,projection:Some(0),parameter:2 },
-            Slot { operand:0,projection:Some(1),parameter:0 },
-            Slot { operand:0,projection:Some(2),parameter:1 },
+            Slot { operand:0,projection:Projection::RecordField(0),parameter:2 },
+            Slot { operand:0,projection:Projection::RecordField(1),parameter:0 },
+            Slot { operand:0,projection:Projection::RecordField(2),parameter:1 },
         ]);
     }
     #[test]
@@ -109,12 +123,12 @@ mod tests {
         let p = plan(&[Item::Tuple(0),Item::Positional,Item::Record(&["b"]),Item::Named("c")],
             &["a","b","c","d"], &[false,false,false,true]).unwrap();
         assert_eq!(p.iter().map(|x|(x.operand,x.parameter)).collect::<Vec<_>>(),vec![(1,0),(2,1),(3,2)]);
-        assert_eq!(p[1].projection,Some(0));
+        assert_eq!(p[1].projection,Projection::RecordField(0));
     }
     #[test]
     fn every_tuple_is_positional_even_with_reversed_formal_names() {
         let p = plan(&[Item::Tuple(2)], &["a","b"], &[false;2]).unwrap();
-        assert_eq!(p, vec![Slot { operand:0,projection:Some(0),parameter:0 }, Slot { operand:0,projection:Some(1),parameter:1 }]);
+        assert_eq!(p, vec![Slot { operand:0,projection:Projection::TupleElement(0),parameter:0 }, Slot { operand:0,projection:Projection::TupleElement(1),parameter:1 }]);
     }
     #[test]
     fn reject_duplicate_unknown_missing_order_and_unsupported() {
@@ -136,14 +150,14 @@ mod tests {
             for n in 0..=names.len() {
                 let p = plan(&[Item::Tuple(n)], &names[..n], &vec![false; n]).unwrap();
                 for (i, slot) in p.iter().enumerate() {
-                    assert_eq!(*slot, Slot { operand: 0, projection: Some(i), parameter: i });
+                    assert_eq!(*slot, Slot { operand: 0, projection: Projection::TupleElement(i), parameter: i });
                 }
             }
             for fields in [["a", "b", "c"], ["a", "c", "b"], ["b", "a", "c"],
                            ["b", "c", "a"], ["c", "a", "b"], ["c", "b", "a"]] {
                 let p = plan(&[Item::Record(&fields)], &names, &[false; 3]).unwrap();
                 for (i, slot) in p.iter().enumerate() {
-                    assert_eq!(slot.projection, Some(i));
+                    assert_eq!(slot.projection, Projection::RecordField(i));
                     assert_eq!(names[slot.parameter], fields[i]);
                 }
             }
@@ -175,11 +189,12 @@ mod tests {
         let mut projections = Vec::new();
         for (operand, item) in items.iter().enumerate() {
             match item {
-                Item::Positional => projections.push((operand, None, None)),
-                Item::Named(label) => projections.push((operand, None, Some(*label))),
-                Item::Tuple(n) => projections.extend((0..*n).map(|i| (operand, Some(i), None))),
+                Item::Positional => projections.push((operand, Projection::Whole, None)),
+                Item::Named(label) => projections.push((operand, Projection::Whole, Some(*label))),
+                Item::Pair(label) => projections.push((operand, Projection::PairValue, Some(*label))),
+                Item::Tuple(n) => projections.extend((0..*n).map(|i| (operand, Projection::TupleElement(i), None))),
                 Item::Record(fields) => projections.extend(fields.iter().enumerate()
-                    .map(|(i, label)| (operand, Some(i), Some(*label)))),
+                    .map(|(i, label)| (operand, Projection::RecordField(i), Some(*label)))),
                 Item::Unsupported => return None,
             }
         }
@@ -193,7 +208,7 @@ mod tests {
             return None;
         }
         fn search(
-            projections: &[(usize, Option<usize>, Option<&str>)],
+            projections: &[(usize, Projection, Option<&str>)],
             formals: &[&str], defaults: &[bool], candidate: &mut Vec<Slot>,
             solutions: &mut Vec<Vec<Slot>>,
         ) {
@@ -230,7 +245,7 @@ mod tests {
     fn bounded_assignment_refinement() {
         let alphabet = [
             Item::Positional, Item::Named("a"), Item::Named("b"), Item::Named("z"),
-            Item::Named("_"), Item::Named("$x"), Item::Tuple(0), Item::Tuple(1),
+            Item::Named("_"), Item::Named("$x"), Item::Pair("a"), Item::Pair("b"), Item::Pair("z"), Item::Tuple(0), Item::Tuple(1),
             Item::Tuple(2), Item::Record(&[]), Item::Record(&["a", "b"]),
             Item::Record(&["b", "a"]), Item::Record(&["a", "a"]), Item::Unsupported,
         ];
@@ -255,7 +270,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 67_965);
+        assert_eq!(checked, 120_060);
         println!("bounded assignment refinement: {checked} cases (planner only)");
     }
 
@@ -274,7 +289,7 @@ mod tests {
                         &["a"], &[false]), Err((1, Error::Limit)));
         assert_eq!(plan(&[Item::Named("b"), Item::Record(&[]), Item::Tuple(0)],
                         &["a", "b"], &[true, false]).unwrap(),
-                   vec![Slot { operand: 0, projection: None, parameter: 1 }]);
+                   vec![Slot { operand: 0, projection: Projection::Whole, parameter: 1 }]);
     }
     #[test]
     fn inline_tuple_payload_is_one_whole_call_item_not_spread() {
@@ -288,16 +303,34 @@ mod tests {
             vec![Item::Positional, Item::Named("g")],
         ] {
             assert_eq!(plan(&inputs, names, defaults).unwrap(), vec![
-                Slot { operand: 0, projection: None, parameter: 0 },
-                Slot { operand: 1, projection: None, parameter: 1 },
+                Slot { operand: 0, projection: Projection::Whole, parameter: 0 },
+                Slot { operand: 1, projection: Projection::Whole, parameter: 1 },
             ]);
         }
         assert_eq!(plan(&[Item::Named("g"), Item::Named("v")], names, defaults).unwrap(), vec![
-            Slot { operand: 0, projection: None, parameter: 1 },
-            Slot { operand: 1, projection: None, parameter: 0 },
+            Slot { operand: 0, projection: Projection::Whole, parameter: 1 },
+            Slot { operand: 1, projection: Projection::Whole, parameter: 0 },
         ]);
         assert_eq!(plan(&[Item::Positional, Item::Tuple(3)], names, defaults).unwrap_err().1, Error::Arity);
         assert_eq!(plan(&[Item::Positional, Item::Named("v"), Item::Named("g")], names, defaults).unwrap_err().1, Error::Duplicate);
+    }
+
+    #[test]
+    fn individual_pair_spread_binds_named_payload_and_preserves_other_layers() {
+        assert_eq!(plan(&[Item::Pair("b"), Item::Pair("a")], &["a", "b"], &[false; 2]).unwrap(), vec![
+            Slot { operand: 0, projection: Projection::PairValue, parameter: 1 },
+            Slot { operand: 1, projection: Projection::PairValue, parameter: 0 },
+        ]);
+        assert_eq!(plan(&[Item::Tuple(1), Item::Pair("b")], &["a", "b"], &[false; 2]).unwrap(), vec![
+            Slot { operand: 0, projection: Projection::TupleElement(0), parameter: 0 },
+            Slot { operand: 1, projection: Projection::PairValue, parameter: 1 },
+        ]);
+        assert_eq!(plan(&[Item::Record(&["a"]), Item::Pair("b")], &["a", "b"], &[false; 2]).unwrap()[0].projection,
+                   Projection::RecordField(0));
+        assert_eq!(plan(&[Item::Pair("a"), Item::Named("a")], &["a"], &[false]), Err((1, Error::Duplicate)));
+        assert_eq!(plan(&[Item::Pair("missing")], &["a"], &[false]), Err((0, Error::UnknownName)));
+        assert_eq!(plan(&[Item::Pair("a"), Item::Positional], &["a", "b"], &[false; 2]), Err((1, Error::PositionalAfterNamed)));
+        assert_eq!(plan(&[Item::Pair("$x")], &["$x"], &[false]), Err((0, Error::UnknownName)));
     }
 
 }
