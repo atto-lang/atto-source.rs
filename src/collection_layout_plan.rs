@@ -200,6 +200,76 @@ mod tests {
     }
 
     #[test]
+    fn mixed_layout_matches_sequential_address_oracle() {
+        // Independent byte-by-byte padding oracle, not the planner's
+        // offset/stride formulas. All arithmetic here is small by design.
+        fn pad(cursor: &mut u64, align: u64) {
+            while *cursor % align != 0 { *cursor += 1; }
+        }
+        fn cell(cursor: &mut u64, fields: &[ScalarField], len: u64,
+                row: u64, field: usize, offsets: &mut [Option<u64>]) {
+            let f = fields[field];
+            pad(cursor, f.align);
+            if row < len { offsets[row as usize * fields.len() + field] = Some(*cursor); }
+            *cursor += f.size;
+            pad(cursor, f.align);
+        }
+        let shapes = [(1,1),(3,2),(5,4),(8,8),(9,8),(2,16)];
+        let layouts = [Storage::Aos, Storage::Soa, Storage::Aosoa(1),
+            Storage::Aosoa(2), Storage::Aosoa(3), Storage::Aosoa(4),
+            Storage::Aosoa(7), Storage::Aosoa(8)];
+        let (mut cases, mut cells) = (0u64, 0u64);
+        for k in 1usize..=3 {
+            for schema in 0..6usize.pow(k as u32) {
+                let mut code = schema;
+                let fields: Vec<_> = (0..k).map(|_| {
+                    let (size, align) = shapes[code % 6];
+                    code /= 6;
+                    ScalarField { size, align }
+                }).collect();
+                let max_align = fields.iter().map(|f| f.align).max().unwrap();
+                for len in 0u64..=17 {
+                    for layout in layouts {
+                        let mut cursor = 0;
+                        let mut offsets = vec![None; len as usize * k];
+                        match layout {
+                            Storage::Aos => for i in 0..len {
+                                for j in 0..k { cell(&mut cursor,&fields,len,i,j,&mut offsets); }
+                                pad(&mut cursor,max_align);
+                            },
+                            Storage::Soa => for j in 0..k {
+                                pad(&mut cursor,fields[j].align);
+                                for i in 0..len { cell(&mut cursor,&fields,len,i,j,&mut offsets); }
+                            },
+                            Storage::Aosoa(w) => {
+                                let w = u64::from(w);
+                                for b in 0..len.div_ceil(w) {
+                                    for j in 0..k { for lane in 0..w {
+                                        cell(&mut cursor,&fields,len,b*w+lane,j,&mut offsets);
+                                    }}
+                                    pad(&mut cursor,max_align);
+                                }
+                            }
+                        }
+                        let actual = Plan::new(layout, fields.clone(), len).unwrap();
+                        assert_eq!(actual.total_bytes,cursor);
+                        for i in 0..=len+1 { for j in 0..=k+1 {
+                            let expected = if i<len && j<k { offsets[i as usize*k+j] } else { None };
+                            assert_eq!(actual.offset(i,j),expected,"{layout:?} len={len} schema={schema} cell=({i},{j})");
+                            if expected.is_some() { cells += 1; }
+                        }}
+                        assert_eq!(actual.offset(u64::MAX,0),None);
+                        assert_eq!(actual.offset(0,usize::MAX),None);
+                        cases+=1;
+                    }
+                }
+            }
+        }
+        assert_eq!((cases,cells),(37152,888624));
+        println!("MIXED_LAYOUT_PRODUCTION cases={cases} cells={cells}");
+    }
+
+    #[test]
     fn protects_column_alignment_even_for_nonmultiple_sizes() {
         let plan = Plan::new(Storage::Soa,
             vec![ScalarField { size: 9, align: 8 }, ScalarField { size: 1, align: 1 }], 3).unwrap();
