@@ -78,6 +78,14 @@ fn intrinsic_scalar_arrow_is_byte_identical_to_ordinary_binding() {
          "let a = 21; let a = a; return a+a;"),
         ("let b = true; let bool a <- b; if a && b { return 42; } else { return 0; }",
          "let b = true; let bool a = b; if a && b { return 42; } else { return 0; }"),
+        ("let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
+         "let a=1; let b=42; let i=0; while i<3 { let t = a; a = b; b = t; i=i+1; } return a;"),
+        ("let a=42; let b=1; let i=0; while i<2 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
+         "let a=42; let b=1; let i=0; while i<2 { let t = a; a = b; b = t; i=i+1; } return a;"),
+        ("let a=1; let b=42; let i=0; while i<3 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a+b-1;",
+         "let a=1; let b=42; let i=0; while i<3 { let t = a; a = b; b = t; i=i+1; } return a+b-1;"),
+        ("let a=42; let b=1; let i=0; while i<0 { let t <- a; set a <- b; set b <- t; set i=i+1; } return a;",
+         "let a=42; let b=1; let i=0; while i<0 { let t = a; a = b; b = t; i=i+1; } return a;"),
     ] {
         let bytes = compile(&program(arrow)).expect(arrow);
         let expected = compile(&program(ordinary)).expect(ordinary);
