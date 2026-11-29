@@ -66,4 +66,4 @@ partial editor snapshot. The parser-call counter includes failed attempts.
 This is import scanning, not selective type checking. The existing whole-build
 artifact cache continues to use the complete inventory and bypass reuse when
 borrow-report evidence is requested. A recovered target guest test from #590
-checks the actual cached compiler output for both target OS profiles.
+checks the actual cached scalar output for both target OS profiles and two separate cache misses. The linked-build API does not accept direct standard-library module import syntax; target-specific library behavior is not claimed by this fixture.

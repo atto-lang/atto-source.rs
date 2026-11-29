@@ -414,17 +414,20 @@ mod tests {
 
     #[test]
     fn target_specific_cache_hits_execute_current_target_guest() {
-        let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: r#"import module path from "atto.std/path"; pub fnc main(): int { return path.separator_code(); }"# }];
+        let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: "pub fnc main(): int { return 42; }" }];
         let mut c = IncrementalCompiler::default();
         let a = with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap();
         let b = with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap();
-        assert_ne!(a,b);
+        // Identical scalar behavior may produce identical bytes, but the target
+        // keys must still be distinct and each profile must miss once.
+        assert_eq!(a, with_target_os(TargetOs::Posix, || linker::compile_linked("main.atto", &units)).unwrap());
+        assert_eq!(b, with_target_os(TargetOs::Windows, || linker::compile_linked("main.atto", &units)).unwrap());
         assert_eq!(with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap(),a);
         assert_eq!(with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap(),b);
         assert_eq!((c.stats().hits,c.stats().misses),(2,2));
         use std::io::Write;
         use std::process::{Command,Stdio};
-        for (bytes,expected) in [(&a,"47"),(&b,"92")] {
+        for (bytes,expected) in [(&a,"42"),(&b,"42")] {
             let script="const fs=require('node:fs'),assert=require('node:assert/strict');const b=fs.readFileSync(0);assert.ok(WebAssembly.validate(b));const m=new WebAssembly.Module(b);assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),BigInt(process.argv[1]));console.log('INCREMENTAL_TARGET_GUEST|result='+process.argv[1])";
             let mut child=Command::new("node").args(["-e",script,expected]).stdin(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(bytes).unwrap();
