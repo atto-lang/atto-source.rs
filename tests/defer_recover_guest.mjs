@@ -15,8 +15,9 @@ const cases = [
   ...[
     ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
     ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
+    ['input-first', 'seed() |> defer |int x| -> || -> { stdio.println(x); };', '42 |> recover |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
   ].map(([name, defer, recover]) => ({
-    name: 'prefix spelling equivalence: ' + name,
+    name: 'registration spelling equivalence: ' + name,
     src: `fnc seed(): int { stdio.println("seed"); return 5; }
       pub fnc main(): int {
         ${recover}
@@ -27,6 +28,30 @@ const cases = [
       }`,
     stdout: 'seed\nbody\nlast\n5\noriginal\n', value: 42n,
   })),
+  {
+    name: 'input-first failed capture does not install cleanup',
+    src: `fnc seed(): int { raise Error("capture"); }
+      pub fnc main(): int {
+        42 |> recover |int x| -> |err, context| -> {
+          stdio.println(err.message); return x;
+        };
+        defer { stdio.println("prior"); };
+        seed() |> defer |int x| -> || -> { stdio.println("UNEXPECTED"); };
+        return 99;
+      }`,
+    stdout: 'prior\ncapture\n', value: 42n,
+  },
+  {
+    name: 'input-first recover remains dormant on normal exit',
+    src: `pub fnc main(): int {
+      42 |> recover |int x| -> |err, context| -> {
+        stdio.println("UNEXPECTED"); return x;
+      };
+      5 |> defer |int x| -> || -> { stdio.println(x); };
+      return 7;
+    }`,
+    stdout: '5\n', value: 7n,
+  },
   {
     name: 'prefix capture fails before registration',
     src: `fnc seed(): int { raise Error("capture"); }
