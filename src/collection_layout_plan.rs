@@ -18,15 +18,37 @@ pub struct ScalarField {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Validated, immutable physical layout descriptor. Read-only accessors
+/// preserve the construction invariant without allocating or copying vectors.
+///
+/// ```
+/// use atto_compiler::collection_layout_plan::{Plan, ScalarField, Storage};
+/// let p = Plan::new(Storage::Aos, vec![ScalarField { size: 8, align: 8 }], 2).unwrap();
+/// assert_eq!(p.total_bytes(), 16);
+/// assert_eq!(p.fields().len(), 1);
+/// assert_eq!(p.offset(1, 0), Some(8));
+/// ```
+///
+/// ```compile_fail,E0616
+/// use atto_compiler::collection_layout_plan::{Plan, ScalarField, Storage};
+/// let mut p = Plan::new(Storage::Aos, vec![ScalarField { size: 8, align: 8 }], 2).unwrap();
+/// p.layout = Storage::Aosoa(0);
+/// ```
+///
+/// ```compile_fail,E0594
+/// use atto_compiler::collection_layout_plan::{Plan, ScalarField, Storage};
+/// let p = Plan::new(Storage::Aos, vec![ScalarField { size: 8, align: 8 }], 2).unwrap();
+/// p.field_offsets()[0] = 1;
+/// ```
 pub struct Plan {
-    pub layout: Storage,
-    pub len: u64,
-    pub fields: Vec<ScalarField>,
-    pub field_offsets: Vec<u64>,
-    pub field_strides: Vec<u64>,
+    layout: Storage,
+    len: u64,
+    fields: Vec<ScalarField>,
+    field_offsets: Vec<u64>,
+    field_strides: Vec<u64>,
     /// AoS record stride or AoSoA block stride. Not applicable to SoA.
-    pub row_or_block_stride: u64,
-    pub total_bytes: u64,
+    row_or_block_stride: u64,
+    total_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +68,15 @@ fn aligned(x: u64, align: u64) -> Option<u64> {
 }
 
 impl Plan {
+    pub fn layout(&self) -> Storage { self.layout }
+    pub fn len(&self) -> u64 { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn fields(&self) -> &[ScalarField] { &self.fields }
+    pub fn field_offsets(&self) -> &[u64] { &self.field_offsets }
+    pub fn field_strides(&self) -> &[u64] { &self.field_strides }
+    pub fn row_or_block_stride(&self) -> u64 { self.row_or_block_stride }
+    pub fn total_bytes(&self) -> u64 { self.total_bytes }
+
     pub fn new(layout: Storage, fields: Vec<ScalarField>, len: u64) -> Result<Self, PlanError> {
         if fields.is_empty() || fields.len() > MAX_FIELDS || fields.iter().any(|f|
             f.size == 0 || f.align == 0 || !f.align.is_power_of_two() || f.align > 4096
@@ -107,7 +138,20 @@ impl Plan {
     /// Returns the byte offset of an *eligible scalar field*, never a pointer.
     /// Bounds are checked against logical length, not padded block capacity.
     pub fn offset(&self, index: u64, field: usize) -> Option<u64> {
-        if index >= self.len || field >= self.fields.len() {
+        // Plan descriptors are currently public. Do not trust a caller's
+        // post-construction mutation to preserve the validated invariants.
+        if index >= self.len || self.total_bytes > MAX_BYTES
+            || self.fields.len() > MAX_FIELDS
+            || self.field_offsets.len() != self.fields.len()
+            || self.field_strides.len() != self.fields.len() {
+            return None;
+        }
+        let descriptor = self.fields.get(field)?;
+        if descriptor.size == 0 || !descriptor.align.is_power_of_two()
+            || descriptor.align > 4096 {
+            return None;
+        }
+        if *self.field_strides.get(field)? != aligned(descriptor.size, descriptor.align)? {
             return None;
         }
         let (base, lane) = match self.layout {
@@ -115,13 +159,16 @@ impl Plan {
             Storage::Soa => (0, index),
             Storage::Aosoa(n) => {
                 let lanes = u64::from(n);
-                ((index / lanes).checked_mul(self.row_or_block_stride)?, index % lanes)
+                if lanes == 0 || lanes > super::collection_layout::MAX_AOSOA_LANES {
+                    return None;
+                }
+                (index.checked_div(lanes)?.checked_mul(self.row_or_block_stride)?, index.checked_rem(lanes)?)
             }
         };
         let offset = base.checked_add(*self.field_offsets.get(field)?)?
             .checked_add(lane.checked_mul(*self.field_strides.get(field)?)?)?;
-        let end = offset.checked_add(self.fields[field].size)?;
-        (end <= self.total_bytes).then_some(offset)
+        let end = offset.checked_add(descriptor.size)?;
+        (offset % descriptor.align == 0 && end <= self.total_bytes).then_some(offset)
     }
 }
 
@@ -151,6 +198,42 @@ mod tests {
         assert_eq!(blocks.offset(4, 0), Some(48));
         assert_eq!(blocks.offset(4, 1), Some(80));
         assert_eq!(blocks.offset(5, 0), None); // padded lane is NOT a live element
+    }
+
+
+    #[test]
+    fn offset_rejects_invalid_public_descriptor_without_panicking() {
+        let valid = Plan::new(Storage::Aosoa(4), fields(), 5).unwrap();
+        assert_eq!(valid.offset(4, 1), Some(80));
+        let mut bad = valid.clone();
+        bad.layout = Storage::Aosoa(0);
+        assert_eq!(bad.offset(0, 0), None);
+        bad.layout = Storage::Aosoa(1025);
+        assert_eq!(bad.offset(0, 0), None);
+        let mut bad = valid.clone();
+        bad.total_bytes = MAX_BYTES + 1;
+        assert_eq!(bad.offset(0, 0), None);
+        let mut bad = valid.clone();
+        bad.field_offsets.pop();
+        assert_eq!(bad.offset(0, 0), None);
+        let mut bad = valid.clone();
+        bad.field_strides.pop();
+        assert_eq!(bad.offset(0, 0), None);
+        for (size, align) in [(0, 8), (8, 0), (8, 3), (8, 8192), (u64::MAX, 8)] {
+            let mut bad = valid.clone();
+            bad.fields[0] = ScalarField { size, align };
+            assert_eq!(bad.offset(0, 0), None);
+        }
+        let mut bad = valid.clone();
+        bad.field_strides[0] = 0;
+        assert_eq!(bad.offset(0, 0), None);
+        let mut bad = valid.clone();
+        bad.field_offsets[0] = 1;
+        assert_eq!(bad.offset(0, 0), None);
+        let mut bad = valid.clone();
+        bad.row_or_block_stride = u64::MAX;
+        assert_eq!(bad.offset(4, 1), None);
+        assert_eq!(valid.offset(4, 1), Some(80));
     }
 
     #[test]
