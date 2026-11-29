@@ -87,8 +87,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if index_path.is_some() {
-        if report_path.is_some() || owned_unwind || javascript {
-            eprintln!("--index cannot be combined with borrow reports, --emit=js or --owned-unwind-v1");
+        if report_path.is_some() || owned_unwind || javascript || strict {
+            eprintln!("--index cannot be combined with borrow reports, --emit=js, --verify=strict or --owned-unwind-v1");
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
@@ -136,6 +136,8 @@ fn main() -> ExitCode {
         eprintln!("strict verification currently supports only single-source inputs");
         return ExitCode::from(2);
     }
+    if index_path.is_some() && !matches!(&input, Input::Single(_) | Input::Check(_)) { return usage(); }
+    let mut external_index_dependency = false;
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -164,6 +166,13 @@ fn main() -> ExitCode {
             let result = match relative {
                 Some(name) => match std::env::current_dir().and_then(|p| p.canonicalize()) {
                     Ok(root) => atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
+                        // v1 facts have no dependency manifest. Do not publish an index
+                        // whose freshness is based only on the root source hash.
+                        if index_path.is_some() {
+                            external_index_dependency = true;
+                            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+                                "index v1 requires a closed source unit; linked dependency facts unsupported"));
+                        }
                         // Restrict file imports to canonical paths inside this project root.
                         let resolved = root.join(path).canonicalize()?;
                         if !resolved.starts_with(&root) {
@@ -205,6 +214,10 @@ fn main() -> ExitCode {
         }
     };
     if let Some(out) = &index_path {
+        if external_index_dependency {
+            eprintln!("E_INDEX_DEPENDENCY_UNVERIFIED: linked unit requires dependency manifest; no facts published");
+            return ExitCode::from(2);
+        }
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
             return ExitCode::from(2);
