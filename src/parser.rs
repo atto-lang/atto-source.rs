@@ -5842,6 +5842,40 @@ impl Parser {
         parsed
     }
 
+    // Only an unambiguous next body token selects a grouped annotation.
+    // Do not reinterpret a grouped operand's call, index, member access,
+    // operator, arm delimiter, or implicit newline terminator as a type.
+    fn grouped_lambda_result_before_body(&self) -> bool {
+        if *self.peek() != Tok::LParen { return false; }
+        let mut depth = 0usize;
+        for (i, token) in self.toks.iter().enumerate().skip(self.i) {
+            match &token.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth != 0 { continue; }
+                    let Some(next) = self.toks.get(i + 1) else { return false; };
+                    if token.pos.line != next.pos.line { return false; }
+                    return match &next.tok {
+                        Tok::LBrace | Tok::Int(_) | Tok::Float(_) |
+                        Tok::Str(_) | Tok::Duration(_) => true,
+                        Tok::Ident(name) => {
+                            matches!(name.as_str(), "if" | "match" | "switch" |
+                                "true" | "false" | "task" | "spawn" | "await" | "self" | "new")
+                                || (!is_reserved(name) && !matches!(name.as_str(),
+                                    "on" | "case" | "when" | "over" | "in" | "as" |
+                                    "eq" | "neq" | "and" | "or" | "ashr" |
+                                    "pipe" | "rpipe" | "with" | "do"))
+                        }
+                        _ => false,
+                    };
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         // All shorthand paths enter through parse_lambda's nesting budget.
         if self.eat(&Tok::LBrace) {
@@ -5890,6 +5924,10 @@ impl Parser {
             if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
                 self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && self.grouped_lambda_result_before_body() {
+                self.expect(Tok::LParen, "'(' before grouped lambda result")?;
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::RParen, "')' after grouped lambda result")?;
             } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
