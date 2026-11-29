@@ -378,3 +378,51 @@ fn portable_brace_record_call_keeps_single_positional_slot() {
     assert!(compile("fnc f(int x,int y):int {return x+y;} pub fnc main():int {return f({x=4,y=8});}").is_err());
     rejected("fnc f(int x):int {return x;} pub fnc main():int {return f({x=4,x=8});}", "E_DUPLICATE");
 }
+
+#[test]
+fn explicit_brace_colon_preserves_record_kind_and_field_ast() {
+    let p = binding("const name=42; val a={:}; val b={}; val c={:,name}; val d={:,:name}; val e={name:name}; val f={:,\"first-name\"=name};");
+    let get = |index: usize| match &p.funcs[0].body[index] {
+        Stmt::Bind {init,..} => &init.kind,
+        _ => panic!("expected binding"),
+    };
+    assert!(matches!(get(1), ExprKind::Record(fields) if fields.is_empty()));
+    assert!(matches!(get(2), ExprKind::EmptyBraces));
+    for index in 3..=5 {
+        assert!(matches!(get(index), ExprKind::Record(fields)
+            if fields.len()==1 && fields[0].0=="name" &&
+               matches!(&fields[0].1.kind, ExprKind::Var(n) if n=="name")));
+    }
+    assert!(matches!(get(6), ExprKind::Record(fields)
+        if fields.len()==1 && fields[0].0=="first-name"));
+    let p = parse("fnc f(int x):int {return x;} pub fnc main():int {return f({:,x:42});}");
+    assert!(matches!(&p.funcs[1].body[0], Stmt::Return(Some(e),_)
+        if matches!(&e.kind, ExprKind::Call(_,args)
+            if args.len()==1 && matches!(&args[0].kind, ExprKind::Record(fields) if fields.len()==1))));
+}
+
+#[test]
+fn brace_colon_scalar_capture_uses_existing_guest_lowering() {
+    for expr in ["{:,name,age}", "{:,:name,:age}", "{:,name,:age}",
+                 "{:,name:name,age=age}", "{:,name,age:22}", "{:name,:age}"] {
+        guest(&format!("pub fnc main():int {{const name=\"Alice\";const age=22;val r={expr};return r.age+20;}}"));
+    }
+}
+
+#[test]
+fn brace_colon_rejects_malformed_duplicate_and_map_items() {
+    for (expr,code) in [
+        ("{:,}", "E_LITERAL_KIND"),
+        ("{:,name,:name}", "E_DUPLICATE"),
+        ("{:,\"name\"=1,name:2}", "E_DUPLICATE"),
+        ("{:,\"name\":1}", "E_LITERAL_KIND"),
+        ("{:,name=>1}", "E_LITERAL_KIND"),
+        ("{:,42}", "E_LITERAL_KIND"),
+    ] {
+        rejected(&format!("pub fnc main():int {{const name=42;val r={expr};return 0;}}"),code);
+    }
+    for expr in ["{:name,age}", "{:,missing}", "{:,name.value}", "{:,name\nage}"] {
+        let s=format!("pub fnc main():int {{const name=40;const age=2;val r={expr};return 0;}}");
+        assert!(compile(&s).is_err(),"{s}");
+    }
+}
