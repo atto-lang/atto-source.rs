@@ -394,7 +394,6 @@ fnc main() -> int {
             ("make {x=10, unknown=20, velocity=1}", "E_STRUCT_FIELD"),
             ("make {x=10, y=20}", "E_STRUCT_FIELD"),
             ("make (x=10, y=20, velocity=1+2)", "E_LAYOUT_SYNTAX"),
-            ("make {x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
             ("make Other(x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
             ("new (x=10, y=20, velocity=1)", "E_LAYOUT_SYNTAX"),
             ("new {x=10, y=20, velocity=1}", "E_LAYOUT_SYNTAX"),
@@ -409,6 +408,27 @@ fnc main() -> int {
             .replace("layout=soa", "layout=aosoa(0)")).unwrap_err().code, "E_LAYOUT_SIZE");
         assert_eq!(compiler(&PROGRAM.replace("Particle(", "make (")
             .replace("columns.x[0]", "columns.x[2]")).unwrap_err().code, "E_LAYOUT_BOUNDS");
+    }
+
+    #[test]
+    fn contextual_make_malformed_delimiter_fails_at_both_admission_layers() {
+        let malformed = PROGRAM.replace("Particle(x=10, y=20, velocity=1)",
+            "make {x=10, y=20, velocity=1)");
+        // The whole-source preflight sees the unmatched brace before layout
+        // admission; preserve that diagnostic rather than relaxing rejection.
+        let diagnostic = compiler(&malformed).unwrap_err();
+        assert_eq!(diagnostic.code, "E_EOF");
+        assert!(diagnostic.pos.line > 0 && diagnostic.pos.col > 0);
+        // When tested directly, the local layout parser independently rejects
+        // the wrong closing delimiter before it can produce a typed program.
+        let tokens = crate::lexer::lex(&malformed).unwrap();
+        match try_lower(&tokens) {
+            Err(e) => {
+                assert_eq!(e.code, "E_LAYOUT_SYNTAX");
+                assert!(e.pos.line > 0 && e.pos.col > 0);
+            }
+            Ok(_) => panic!("malformed contextual row reached layout lowering"),
+        }
     }
 
     #[test]
