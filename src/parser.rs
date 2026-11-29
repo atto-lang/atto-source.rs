@@ -3072,11 +3072,6 @@ impl Parser {
         Ok(Stmt::Return(value, pos))
     }
 
-    fn at_cleanup_registration_stage(&self) -> bool {
-        *self.peek() == Tok::PipeGt && matches!(self.word_at(1), Some("defer" | "recover"))
-            && *self.peek_at(2) == Tok::Pipe
-    }
-
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
         // The lexer retains single-character carets and questions for XOR
@@ -3371,28 +3366,7 @@ impl Parser {
                         });
                     }
                 }
-                let e = self.parse_expr_with_cleanup_boundary(true)?;
-                if self.at_cleanup_registration_stage() {
-                    self.advance(); // |>
-                    let defer = self.eat_word("defer");
-                    if !defer { self.expect_word("recover")?; }
-                    let params = self.parse_cleanup_factory_params()?;
-                    self.expect(Tok::Arrow, "'->' after the cleanup factory parameters")?;
-                    let args = vec![e];
-                    let stmt = if defer {
-                        let body = self.parse_nullary_cleanup_body()?;
-                        Stmt::Defer { params, body, args, pos }
-                    } else {
-                        let (err, cursor, body) = self.parse_recovery_handler(&params)?;
-                        Stmt::Recover { params, err, cursor, body, args, pos }
-                    };
-                    // Registration is terminal, not a value or a stage result.
-                    if matches!(self.peek(), Tok::PipeGt | Tok::PipeLt | Tok::Assign) {
-                        return Err(self.expected("end of cleanup registration"));
-                    }
-                    self.terminator()?;
-                    return Ok(stmt);
-                }
+                let e = self.parse_expr()?;
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -4917,17 +4891,11 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
-        self.parse_expr_with_cleanup_boundary(false)
-    }
-
-    // Only the outer expression-statement parser may stop before an
-    // input-first registration. Nested expressions retain normal grammar.
-    fn parse_expr_with_cleanup_boundary(&mut self, cleanup: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
         let r = (|| -> R<Expr> {
-            let mut expr = self.parse_ternary_with_cleanup_boundary(cleanup)?;
+            let mut expr = self.parse_ternary()?;
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
@@ -4955,10 +4923,6 @@ impl Parser {
     }
 
     fn parse_ternary(&mut self) -> R<Expr> {
-        self.parse_ternary_with_cleanup_boundary(false)
-    }
-
-    fn parse_ternary_with_cleanup_boundary(&mut self, cleanup: bool) -> R<Expr> {
         let mut c = self.parse_logical_or()?;
         // Functional pipeline: value |> f |> g(extra) lowers to g(f(value), extra).
         // Only ordinary named functions are admitted: no computed callees,
@@ -4966,9 +4930,14 @@ impl Parser {
         // order and leaves arity/type checking to the existing call checker.
         let mut links = 0;
         while *self.peek() == Tok::PipeGt {
-            if cleanup && self.at_cleanup_registration_stage() { break; }
             let pos = self.pos();
             self.advance();
+            // A pipeline stage has no authority to register cleanup in its
+            // containing function. Only the prefix statement owns that scope.
+            if matches!(self.word_at(0), Some("defer" | "recover")) {
+                return Err(Diagnostic::new(pos, "E_SYNTAX",
+                    "defer/recover registration must start with the keyword before the pipeline"));
+            }
             if self.eat_word("await") {
                 if matches!(self.peek(), Tok::LParen | Tok::Lt) {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
