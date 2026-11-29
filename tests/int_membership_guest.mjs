@@ -94,6 +94,22 @@ fail.push(...[
   "pub fnc main(): int { do switch 7 over case 7: return 42; default: return false; end; }",
   "pub fnc main(): int { do switch 7 over case 9223372036854775808: return 42; default: return 0; end; }"
 ]);
+// Scalar predicate dispatch: overlap order, typed dead branches, no mixed lists.
+pass.push(...[
+  "fnc classify(int v): int { do switch v over case 7, 8: return 0; case v < 5: return 42; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { switch v over { case v >= 5: return 42; case 7, 8: return 0; default: return 0; } } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { do switch v over case 7, 8: return 42; case v >= 5: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { switch v over { case 7, 8: return 0; case v < 5: return 0; default: return 42; } } pub fnc main(): int { return classify(5); }",
+  "fnc classify(int v): int { do switch v over case v < -1: return 42; case 7: return 0; default: return 0; end; } pub fnc main(): int { return classify(-2); }",
+  "fnc classify(int v): int { do switch v over case 7: return 0; case 5 < v: return 42; default: return 0; end; } pub fnc main(): int { return classify(6); }"
+]);
+fail.push(...[
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5, 8: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < true: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }"
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
