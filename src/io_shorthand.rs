@@ -72,6 +72,41 @@ fn path(tokens: &[Token], start: usize, end: usize) -> Option<String> {
     Some(components.join("."))
 }
 
+/// Restricted syntax candidate only: prefix bang followed by a qualified
+/// value path. Computed operands require the real expression parser.
+fn explicit_owned_path(tokens: &[Token], start: usize, end: usize) -> bool {
+    let Some(verb) = tokens.get(start).and_then(word) else { return false; };
+    if !matches!(verb, "copy" | "take" | "share" | "borrow") {
+        return false;
+    }
+    let Some(first) = tokens.get(start + 1) else { return false; };
+    if first.tok != Tok::Bang || start + 1 >= end {
+        return false;
+    }
+    let mut cursor = start + 2;
+    if verb == "copy" && cursor < end && tokens[cursor].tok == Tok::Bang {
+        if first.pos.line != tokens[cursor].pos.line
+            || first.pos.col.checked_add(1) != Some(tokens[cursor].pos.col)
+        {
+            return false;
+        }
+        cursor += 1;
+    }
+    if cursor >= end {
+        return false;
+    }
+    let bang = &tokens[cursor - 1];
+    if bang.pos.line == tokens[cursor].pos.line
+        && bang.pos.col.checked_add(1) == Some(tokens[cursor].pos.col)
+    {
+        return false;
+    }
+    if verb == "borrow" && word(&tokens[cursor]) == Some("mut") {
+        cursor += 1;
+    }
+    path(tokens, cursor, end).is_some()
+}
+
 /// A `when` I/O guard belongs to the immediately enclosing select body.
 /// Merely seeing the word `when` at a statement boundary must never grant
 /// select-only atomicity or alter the parse of ordinary blocks.
@@ -243,6 +278,19 @@ pub fn inspect(tokens: &[Token]) -> Result<Vec<IoShorthand>, Diagnostic> {
         if reversed_read && mode != Mode::Direct {
             return Err(syntax(op_pos,
                 "nonblocking/immediate reversed read is not in v1; use nb/try source >> val binding"));
+        }
+        // Ownership-qualified value-first writes are not read bindings or
+        // continuous pipes. Recognize this restricted path-shaped candidate,
+        // but refuse guest emission until typed endpoint and escrow lowering
+        // are implemented. Never infer ownership from token spelling alone.
+        if operator == Direction::Read
+            && explicit_owned_path(tokens, lhs_start, i)
+            && end_at(tokens, rhs_start, context)
+                .and_then(|end| path(tokens, rhs_start, end))
+                .is_some()
+        {
+            return Err(Diagnostic::new(op_pos, "E_UNSUPPORTED",
+                "value-first ownership-qualified channel write requires typed ownership and endpoint lowering"));
         }
         let lhs_path = if reversed_read { None } else { path(tokens, lhs_start, i) };
         if !reversed_read && lhs_path.is_none() { continue; }
