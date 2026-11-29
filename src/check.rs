@@ -587,6 +587,8 @@ struct FnCx<'a> {
     ix: Option<crate::index_export::FnIx>,
     /// Opt-in coverage instrumentation: this body's AttoIndex function key.
     cov_fn: Option<(u32, String)>,
+    cov_next_statement: usize,
+    cov_next_event: usize,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -2513,7 +2515,7 @@ fn body_check(
         cx.trace = Some(trace);
     }
     let indexed = crate::index_export::enabled();
-    if indexed || crate::coverage_export::enabled() {
+    if indexed {
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
             let role = if l.mail.is_some() { "mail" } else if l.name == "self" { "self" } else { "param" };
@@ -2576,6 +2578,9 @@ fn body_check(
         }, checked.as_ref().err());
     }
     let tbody = checked?;
+    if let Some((index, body)) = cx.cov_fn.as_ref() {
+        crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
+    }
     Ok((tbody, cx.locals))
 }
 
@@ -2812,6 +2817,8 @@ impl<'a> FnCx<'a> {
             trace: None,
             ix: None,
             cov_fn: None,
+            cov_next_statement: 0,
+            cov_next_event: 0,
             suspending: false,
             consuming_future: false,
         }
@@ -3089,10 +3096,8 @@ impl<'a> FnCx<'a> {
             if self.cov_fn.is_some() {
                 if let Some(p) = crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0) {
                     let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
-                    // ix_stmt appends the same explicit site before checking
-                    // nested statements. Keep its ordinal, not a position guess.
-                    let detail = self.ix.as_ref().map(|ix| format!("site/{}", ix.sites.len())).unwrap_or_default();
-                    if let Some(h) = self.cov_hit(kind, &detail, p) { checked.push(h); }
+                    let ordinal = Some(self.cov_next_statement);
+                    if let Some(h) = self.cov_hit_at(kind, "", p, ordinal) { checked.push(h); }
                 }
             }
             checked.push(self.stmt(stmt)?);
@@ -3130,6 +3135,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        // Same visitation boundary as ix_stmt, including for init/update.
+        if self.cov_fn.is_some() && crate::index_export::stmt_pos(s).is_some_and(|p| p.line != 0) {
+            self.cov_next_statement += 1;
+        }
         if self.ix.is_none() { return self.stmt_checked(s); }
         self.ix_stmt(s)
     }
@@ -6741,9 +6750,15 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Saturating coverage counter increment for a new (or re-checked) site;
     /// `None` unless `--coverage` is active for this body.
-    fn cov_hit(&self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
+    fn cov_hit(&mut self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
+        self.cov_hit_at(kind, detail, pos, None)
+    }
+
+    fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>) -> Option<TStmt> {
         let (index, f) = self.cov_fn.as_ref()?;
-        let g = crate::coverage_export::site(*index, f, kind, detail, pos)?;
+        let event = self.cov_next_event;
+        self.cov_next_event += 1;
+        let g = crate::coverage_export::site(*index, f, event, statement, kind, detail, pos)?;
         let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
         let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
         let one = TE { e: TExpr::I64(1), ty: Type::Int };
