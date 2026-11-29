@@ -336,3 +336,29 @@ end"#;
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
 }
+
+#[test]
+fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
+    let mut p = RefreshPlanner::default();
+    let complete = graph3(MATH);
+    let all = set(&["src/main.atto","lib/orders.atto","lib/math.atto"]);
+    assert_eq!(p.update(&complete).unwrap(), all);
+    assert_eq!(p.parsed_units(), 3);
+    assert!(p.update(&complete).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), 3);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), 4);
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    assert_eq!(p.update(&duplicate).unwrap_err().code, "E_DUPLICATE");
+    let attempted = p.parsed_units();
+    assert!(p.update(&edited).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&[]).unwrap(), all);
+    assert!(p.update(&[]).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), attempted+3);
+    assert!(build_key("src/main.atto", &[]).is_err());
+}
