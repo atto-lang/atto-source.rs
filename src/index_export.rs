@@ -565,6 +565,29 @@ mod site_identity_tests {
         assert!(out.contains(r#""callee":"foo","call_kind":"call","certainty":"UNKNOWN""#));
     }
     #[test]
+    fn inconsistent_call_argument_metadata_is_partial_and_never_truncated() {
+        let pos=Pos { line:1, col:1 };
+        let mut ix=FnIx::new();
+        ix.call(Callee::Func(1),pos,vec![vec![],vec![]],vec![false]);
+        assert!(ix.calls.is_empty());
+        assert!(ix.flows.is_empty());
+        assert!(ix.gaps.contains("call argument metadata length mismatch"));
+        ix.call(Callee::Func(1),pos,vec![vec![]],vec![true]);
+        assert_eq!(ix.calls.len(),1);
+        assert!(ix.gaps.contains("direct argument without one resolved lexical read"));
+        let record=FnRecord {
+            index:0,qname:"main".into(),arity:0,owner:"top".into(),pos,ret:"int".into(),
+            suspends:false,rejected:None,ix
+        };
+        let out=facts_lines(&[record],&FactsContext{
+            unit:"main.atto",source:"",source_sha256:"test",compiler:"test",
+            compiler_version:"test",compiler_git_sha:None,rejected:None
+        });
+        assert!(out.contains(r#""coverage":"partial""#));
+        assert!(out.contains("unresolved or ambiguous call target"));
+    }
+
+    #[test]
     fn site_ids_are_distinct_and_do_not_use_source_positions() {
         assert_eq!(site_key("process/1", 0), "process/1/site/0");
         assert_ne!(site_key("process/1", 0), site_key("process/1", 1));
