@@ -12,6 +12,50 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
+  {
+    name: 'function pipeline defer belongs to the invoked stage, never its caller',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      stdio.println("stage body");
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer { stdio.println("caller cleanup"); };
+      const result = 41 |> stage;
+      stdio.println("caller resumes");
+      return result;
+    }`,
+    stdout: 'stage body\nstage cleanup\ncaller resumes\ncaller cleanup\n', value: 42n,
+  },
+  {
+    name: 'normal stage exit retires recovery before subsequent caller raise',
+    src: `fnc stage(int x): int {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      return x;
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      const result = 5 |> stage;
+      stdio.println(result);
+      raise Error("caller error");
+    }`,
+    stdout: 'stage cleanup\n5\ncaller error\n', value: 42n,
+  },
+  {
+    name: 'prefix factory registers in caller only after invoked stage has exited',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer 40 |> stage |> (|int x| -> || -> { stdio.println(x); });
+      stdio.println("caller resumes");
+      return 42;
+    }`,
+    stdout: 'stage cleanup\ncaller resumes\n41\n', value: 42n,
+  },
+
   ...[
     ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
     ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
