@@ -4541,6 +4541,17 @@ impl<'a> FnCx<'a> {
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
+            OwnershipOp::BindingTransfer => {
+                // Phase 1 only: intrinsic by-value scalars have no owning
+                // storage to invalidate. Do not inherit legacy take! rules.
+                // Non-Copy replacement needs checked retirement and cleanup.
+                let value = self.value(inner)?;
+                if !is_binding_transfer_scalar(value.ty) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                        "binding transfer of non-Copy or unproved storage requires lifecycle qualification"));
+                }
+                Ok(value)
+            }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a named owned local"));
@@ -6382,6 +6393,11 @@ fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
         TStmt::Defer { body, .. } | TStmt::Recover { body, .. } => stmt_exists(body, f),
         _ => false,
     })
+}
+
+/// Narrow binding-arrow profile; aggregate/ADT copy witnesses are deferred.
+fn is_binding_transfer_scalar(t: Type) -> bool {
+    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))
 }
 
 /// Identity-free admitted scalars: value copies, never ownership roots.
