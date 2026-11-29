@@ -230,9 +230,13 @@ pub fn validate_index_links(sites: &[Site], records: &[crate::index_export::FnRe
 /// Matches the collector's compact JSON unit fingerprint and manifest shape.
 /// The caller must use the same logical path and facts header values.
 pub fn single_unit_manifest_sha256(unit: &str, source: &str, version: &str, git: Option<&str>) -> Option<String> {
-    if unit.is_empty() || unit.chars().any(char::is_control) ||
+    // Match AttoIndex's canonical, workspace-relative facts-v1 unit grammar.
+    // The standalone coverage map need not bind a static manifest.
+    if unit.is_empty() || unit.contains(':') || unit.contains('\\') ||
+        unit.chars().any(char::is_control) ||
+        unit.split('/').any(|p| p.is_empty() || p == "." || p == "..") ||
         source.len() != 64 || !source.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) ||
-        version.chars().any(char::is_control) ||
+        version.trim().is_empty() || version.chars().any(char::is_control) ||
         git.is_some_and(|g| g.len() != 40 || !g.bytes().all(|b| b.is_ascii_hexdigit())) {
         return None;
     }
@@ -338,5 +342,10 @@ mod tests {
         assert_eq!(single_unit_manifest_sha256("src/é.atto", &source, "0.2.0", Some(&"a".repeat(40))).unwrap(),
             "5679aa7d6db7d3e2a274880738214b9eed3f2de1847f73c5b746f40284a78e3f");
         assert!(single_unit_manifest_sha256("src/\n.atto", &source, "0.2.0", None).is_none());
+        for unit in ["", "/a.atto", "./a.atto", "src/../a.atto", "src//a.atto",
+            "src/a.atto/", "C:/a.atto", "src\\a.atto", "src/a::b.atto"] {
+            assert!(single_unit_manifest_sha256(unit, &source, "0.2.0", None).is_none(), "{unit:?}");
+        }
+        assert!(single_unit_manifest_sha256("src/a.atto", &source, " ", None).is_none());
     }
 }
