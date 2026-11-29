@@ -412,3 +412,45 @@ fn unmarked_record_commitment_never_falls_back_to_tuple_or_map() {
         guest(&format!("pub fnc main():int {{ const v=40; const r=2; val b={expression}; return b.v+b.r; }}"));
     }
 }
+
+#[test]
+fn brace_colon_record_shapes_and_scalar_guest() {
+    let p = binding("const name=\"Alice\"; const age=42; val a={:,name,age}; val b={:,:name,:age}; val c={:,name:name,age=age};");
+    let typed = collection_types::analyze(&p).unwrap();
+    let records = ["a","b","c"].map(|name| typed.iter().find(|b| b.name==name).unwrap());
+    for r in &records {
+        assert_eq!(r.value.ty, records[0].value.ty);
+        assert_eq!(r.value.source_to_record_slot, records[0].value.source_to_record_slot);
+    }
+    for expression in ["{:,age}", "{:,:age}", "{:,age:42}", "{:,age=42}",
+        "{:,\n age,\n}", "{:,\n :age,\n}"] {
+        guest(&format!("pub fnc main():int {{ const age=42; val r={expression}; return r.age; }}"));
+    }
+}
+
+#[test]
+fn brace_colon_record_parser_preserves_kind_and_exact_labels() {
+    let p = binding("val a={:}; val b={}; val c={:,empty:{:},\"first-name\"=42}; sink({:},{:,x=42});");
+    let Stmt::Bind{init,..}=&p.funcs[0].body[0] else {panic!("missing Record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields) if fields.is_empty()));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[1] else {panic!("missing contextual braces")};
+    assert!(matches!(&init.kind,ExprKind::EmptyBraces));
+    let Stmt::Bind{init,..}=&p.funcs[0].body[2] else {panic!("missing nested Record")};
+    assert!(matches!(&init.kind,ExprKind::Record(fields)
+        if fields.len()==2 && fields[0].0=="empty" && fields[1].0=="first-name"
+        && matches!(&fields[0].1.kind,ExprKind::Record(inner) if inner.is_empty())));
+    let Stmt::Expr(call)=&p.funcs[0].body[3] else {panic!("missing call")};
+    assert!(matches!(&call.kind,ExprKind::Call(_,args) if args.len()==2 &&
+        args.iter().all(|arg|matches!(&arg.kind,ExprKind::Record(_)))));
+}
+
+#[test]
+fn brace_colon_record_rejects_malformed_fields_and_map_items() {
+    for expression in ["{:,}", "{:,42}", "{:,age,:age}", "{:age,other}",
+        "{:,age,\"age\"=1}", "{:,\"x\":1}", "{:,age=>1}", "{:,age\nother}"] {
+        let source=format!("pub fnc main():int {{ const age=42; const other=1; val r={expression}; return 0; }}");
+        assert!(Parser::new(lexer::lex(&source).unwrap()).parse_program().is_err(),"{source}");
+    }
+    let source="pub fnc main():int {val r={:,missing};return 0;}";
+    assert!(compile(source).is_err());
+}
