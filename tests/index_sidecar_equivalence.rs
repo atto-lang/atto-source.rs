@@ -92,6 +92,12 @@ fn portable_scalar_declaration_projection() {
         &["\"kind\":\"binding\"", "\"id\":\"increment/1#input@0\"", "\"fn\":\"increment/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
         &["\"kind\":\"binding\"", "\"id\":\"twice/1#input@0\"", "\"fn\":\"twice/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
     ]);
+    check_portable_projection(root, "fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n", "src/int_order.atto", "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f", &[
+        &["\"kind\":\"function\"", "\"id\":\"choose/2\"", "\"qname\":\"choose\"", "\"arity\":2", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/2#first@0\"", "\"fn\":\"choose/2\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""],
+        &["\"kind\":\"binding\"", "\"id\":\"choose/2#second@0\"", "\"fn\":\"choose/2\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""],
+    ]);
 }
 
 fn check_portable_projection(root: &Path, source: &str, unit: &str, digest: &str, expected: &[&[&str]]) {
