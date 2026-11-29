@@ -13,6 +13,29 @@ const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc'
 
 const cases = [
   {
+    name: 'stage and caller recovery retain separate captures after cleanup and raise bypasses catch',
+    src: `fnc stage(int input): int {
+  recover input |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    cursor.next();
+  });
+  defer { stdio.println("stage cleanup"); };
+  raise Error("stage failure");
+}
+pub fnc main(): int {
+  recover 42 |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    return captured;
+  });
+  defer { stdio.println("caller cleanup"); };
+  try { return 7 |> stage; }
+  catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
+}`,
+    stdout: "stage cleanup\ncaller cleanup\n7\nstage failure\n42\nstage failure\n", value: 42n,
+  },
+  {
     name: 'stage pending return is immutable across finally and defer before caller resumes',
     src: `fnc stage(int input): int {
   let int selected = input;
