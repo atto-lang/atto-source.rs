@@ -3177,38 +3177,68 @@ impl Parser {
         if self.eat(&Tok::RBrace) {
             return Ok(ExprKind::EmptyBraces);
         }
+        // Leading colon followed by the matching closer or comma commits
+        // the literal to a structural Record, not a capture item or Map.
+        let marked = *self.peek() == Tok::Colon
+            && matches!(self.peek_at(1), Tok::RBrace | Tok::Comma);
+        if marked {
+            self.advance();
+            if self.eat(&Tok::RBrace) {
+                return Ok(ExprKind::Record(Vec::new()));
+            }
+            self.expect(Tok::Comma, "',' after Record marker")?;
+            if *self.peek() == Tok::RBrace {
+                return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
+                    "empty marked Record uses {:}"));
+            }
+        }
         let mut record = Vec::new();
         let mut map = Vec::new();
         // Bound duplicate detection by O(n log n) rather than repeatedly
         // scanning all prior fields/keys for untrusted guest source.
         let mut seen_record_names = BTreeSet::<String>::new();
         let mut seen_constant_map_keys = BTreeSet::<String>::new();
-        let mut record_mode = None::<bool>;
+        let mut record_mode = if marked { Some(true) } else { None::<bool> };
         loop {
             if record.len() + map.len() >= 1024 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
                     "brace literal exceeds 1024 entries"));
             }
             let identifier_field = matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
-                && *self.peek_at(1) == Tok::Colon;
+                && (*self.peek_at(1) == Tok::Colon
+                    || (marked && *self.peek_at(1) == Tok::Assign));
+            let bare_capture = marked
+                && matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
+                && matches!(self.peek_at(1), Tok::Comma | Tok::RBrace);
+            let quoted_record_key = marked && matches!(self.peek(), Tok::Str(_))
+                && *self.peek_at(1) == Tok::Assign;
             let quoted_map_key = matches!(self.peek(), Tok::Str(_))
                 && *self.peek_at(1) == Tok::Colon;
-            let captured_field = *self.peek() == Tok::Colon;
-            if identifier_field || captured_field {
+            let explicit_capture = *self.peek() == Tok::Colon;
+            let captured_field = explicit_capture || bare_capture;
+            if identifier_field || captured_field || quoted_record_key {
                 if record_mode == Some(false) {
                     return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
                         "cannot mix identifier Record fields with quoted or expression Map entries"));
                 }
                 record_mode = Some(true);
-                if captured_field { self.advance(); }
+                if explicit_capture { self.advance(); }
                 let at = self.pos();
                 let name = match self.peek().clone() {
                     Tok::Ident(name) if !is_reserved(&name) => name,
-                    _ => return Err(self.expected("an identifier after ':'")),
+                    Tok::Str(decoded) if quoted_record_key => decoded,
+                    _ => return Err(self.expected("a Record field identifier")),
                 };
                 self.advance();
                 if !captured_field {
-                    self.expect(Tok::Colon, "':' after record field")?;
+                    if marked {
+                        if !self.eat(&Tok::Colon) && !self.eat(&Tok::Assign) {
+                            return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
+                                "marked Record requires ':' or '=' after field"));
+                        }
+                    } else {
+                        self.expect(Tok::Colon, "':' after record field")?;
+                    }
                 }
                 if !seen_record_names.insert(name.clone()) {
                     return Err(Diagnostic::new(at, "E_DUPLICATE",
@@ -3260,6 +3290,9 @@ impl Parser {
                 continue;
             }
             if self.eat(&Tok::RBrace) { break; }
+            if marked {
+                return Err(self.expected("',' or '}' after marked Record field"));
+            }
             // The lexer tracks newlines via positions rather than tokens.
             // A subsequent entry can start on the following line; same-line
             // entries need commas. At most one entry is parsed per iteration.
