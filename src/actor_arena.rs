@@ -268,6 +268,28 @@ mod tests {
     }
 
     #[test]
+    fn contextual_constructor_never_uses_retired_slot() {
+        let mut arena = FixedActorArena::<u64, 2>::new(10, 1, 1).unwrap();
+        arena.slots[0].generation = u64::MAX - 1;
+        let old = arena.try_insert(17).unwrap();
+        assert_eq!(arena.take(old), Ok(17));
+        let mut ctx = arena.bind_context(10, 1, 1).unwrap();
+        let live = ctx.try_make(|| Ok::<_, ()>(42)).unwrap();
+        assert_eq!(live.slot(), 1);
+        assert_eq!(ctx.try_make::<()>(|| panic!("retired slot cannot admit")),
+            Err(ConstructError::Admission(ArenaError::CapacityExhausted)));
+        assert_eq!(ctx.take(old), Err(ArenaError::StaleGeneration));
+        assert_eq!(ctx.take(live), Ok(42));
+        let next = ctx.try_make(|| Ok::<_, ()>(9)).unwrap();
+        assert_eq!(next.slot(), 1);
+        assert_eq!(next.generation(), live.generation() + 1);
+        assert_eq!(ctx.take(live), Err(ArenaError::StaleGeneration));
+        assert_eq!(ctx.take(next), Ok(9));
+        assert_eq!(arena.len(), 0);
+        assert_eq!(arena.slots[0].generation, u64::MAX);
+    }
+
+    #[test]
     fn zero_capacity_fails_closed() {
         let mut arena = FixedActorArena::<u8, 0>::new(1, 1, 1).unwrap();
         assert_eq!(arena.try_insert(4), Err((ArenaError::CapacityExhausted, 4)));
