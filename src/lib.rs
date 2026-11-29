@@ -55,6 +55,7 @@ mod bounded_set_guest;
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
+mod contextual_ir;
 mod contextual_specialization;
 /// Closed-world, nonescaping Pointer<int> lexical read loan; general pointers remain gated.
 pub mod pointer_local;
