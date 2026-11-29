@@ -17,6 +17,10 @@ end
 pub fnc main(): int {
     let c = Controller.new(Capability.Dynamic);
     val ordinary = new Controller(Capability.Stripped);
+    val made = Controller.make(Capability.Dynamic);
+    val direct = Controller(Capability.Stripped);
+    if made.capability neq Capability.Dynamic then return 0; fi
+    if direct.capability neq Capability.Stripped then return 0; fi
     if c.capability neq Capability.Dynamic then return 0; fi
     if ordinary.capability neq Capability.Stripped then return 0; fi
     c.count = c.count + 2;

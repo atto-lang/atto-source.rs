@@ -51,3 +51,29 @@ fn qualified_new_does_not_bypass_live_loans() {
     let body = "let c = Controller.new(Capability.Dynamic); val r = borrow! c; c.count = 42; return r.count;";
     assert_eq!(compile(&source(body)).unwrap_err().code, "E_BORROW");
 }
+
+#[test]
+fn all_constructor_spellings_share_checked_constructor_path() {
+    for init in [
+        "new Controller(Capability.Dynamic)",
+        "Controller.new(Capability.Dynamic)",
+        "Controller.make(Capability.Dynamic)",
+        "Controller(Capability.Dynamic)",
+    ] {
+        let bytes = compile(&source(&format!("let c = {init}; c.count = 42; return c.count;"))).unwrap();
+        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    }
+}
+#[test]
+fn new_aliases_keep_semantic_rejections() {
+    for init in ["Controller.make()", "Controller()"] {
+        assert_eq!(compile(&source(&format!("val c = {init}; return 0;"))).unwrap_err().code, "E_ARITY");
+    }
+    for init in ["Controller.make(OtherCapability.Dynamic)", "Controller(OtherCapability.Dynamic)"] {
+        assert_eq!(compile(&source(&format!("val c = {init}; return 0;"))).unwrap_err().code, "E_TYPE");
+    }
+    for init in ["Controller.make(Capability.Dynamic)", "Controller(Capability.Dynamic)"] {
+        let body = format!("let c = {init}; val r = borrow! c; c.count = 42; return r.count;");
+        assert_eq!(compile(&source(&body)).unwrap_err().code, "E_BORROW");
+    }
+}
