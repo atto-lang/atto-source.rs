@@ -567,3 +567,21 @@ fn numeric_generic_and_direction_tokens_stay_distinct_from_keyword_pipe() {
     "#;
     assert!(inspect_pipe(&lex(src).unwrap()).unwrap().is_empty());
 }
+
+#[test]
+fn explicit_value_first_ownership_requires_typed_send_lowering() {
+    for src in [
+        "copy! x >> foo;",
+        "copy!! x >> foo;",
+        "take! x >> foo;",
+        "share! x >> foo;",
+        "borrow! x >> foo;",
+        "borrow! mut x >> foo;",
+        "copy! x.field >> output.channel;",
+        "do select { when take! x >> foo -> {} }",
+    ] {
+        let diag = inspect(&lex(src).unwrap()).expect_err(src);
+        assert_eq!(diag.code, "E_UNSUPPORTED", "{src}: {diag}");
+        assert!(diag.message.contains("typed ownership"), "{src}: {diag}");
+    }
+}
