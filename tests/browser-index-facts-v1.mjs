@@ -39,13 +39,24 @@ try{
     assert.equal(rows[0].unit,unit);assert.ok(rows.some(x=>x.kind==='function'));
     assert.equal(e.compile(input(source)[0]),0);
     assert.deepEqual(result(),before,'indexing cannot alter subsequent ordinary guest artifact');
-    for(const args of [input(source,'../bad'),input(source,Buffer.from([255])),input('fnc main():int{return missing;}','unit'),[-1,0],[cap,1],[0,-1]]){
-      assert.equal(e.compile_index_facts_v1(...args),1);
+    // Stage each negative immediately before its own call; precomputing
+    // input() arguments would overwrite the shared transport prematurely.
+    const badCalls=[
+      ()=>input(source,'../bad'),
+      ()=>input(source,Buffer.from([255])),
+      ()=>input('fnc main():int{return missing;}','unit'),
+      ()=>input(Buffer.from([255]),'unit'),
+      ()=>[-1,0],()=>[cap,1],()=>[0,-1]
+    ];
+    for(const stage of badCalls){
+      assert.equal(e.compile_index_facts_v1(...input(source,unit)),0);
+      assert.ok(e.result_length()>0);
+      assert.equal(e.compile_index_facts_v1(...stage()),1);
       assert.equal(e.result_length(),0,'no stale accepted sidecar after failure');
     }
     // A failed index call must not contaminate the next successful call.
     assert.equal(e.compile_index_facts_v1(...input(source,unit)),0);
     assert.deepEqual(result(),actual);
   }
-  console.log('BROWSER_INDEX_FACTS_V1_PASS cases=3 native_byte_equivalence=3 ordinary_guest_artifact_equivalence=3');
+  console.log('BROWSER_INDEX_FACTS_V1_PASS cases=3 native_byte_equivalence=3 ordinary_guest_artifact_equivalence=3 negative_controls=21');
 }finally{rmSync(d,{recursive:true,force:true});}
