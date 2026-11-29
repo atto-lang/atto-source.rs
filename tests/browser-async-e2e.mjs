@@ -124,6 +124,38 @@ try{
   assert.match(await run(typedCase,'main() -> 42'),/^main\(\) -> 42$/);
   assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,'only selected switch case awaits once');
   console.log('PASS integration: typed switch<int> case executes awaited task with one scheduler handoff');
+  const guardedResult='fnc checked(): Result<int,string> { return Ok(41); } pub suspends fnc main(): int { return match<int> checked() over on Err(error) when error != "E3" : int -> 0, on Ok(value) when value > 5 : int -> await task { return value + 1; }, default : int -> 10, end; }';
+  assert.match(await run(guardedResult,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS guarded match: tagged Result payload is initialized before when and selected task captures copied value');
+  const guardedErrorFalse='fnc checked(): Result<int,string> { return Err("E3"); } pub fnc main(): int { return match<int> checked() over on Err(error) when error != "E3" : int -> 0, on Ok(value) when value > 5 : int -> 42, default : int -> 10, end; }';
+  assert.match(await run(guardedErrorFalse,'main() -> 10'),/^main\(\) -> 10$/);
+  console.log('PASS guarded Err: false guard falls through to default');
+  const guardedErrorTrue='fnc checked(): Result<int,string> { return Err("E4"); } pub fnc main(): int { return match<int> checked() over on Err(error) when error != "E3" : int -> 0, on Ok(value) when value > 5 : int -> 42, default : int -> 10, end; }';
+  assert.match(await run(guardedErrorTrue,'main() -> 0'),/^main\(\) -> 0$/);
+  console.log('PASS guarded Err: string payload binding evaluates before guard');
+  const guardedSwitch='fnc checked(): Option<int> { return Some(2); } pub fnc main(): int { return switch<int> checked() over case Some(n) when n < 5 : int -> 42, case Some(n) when n > 5 : int -> 99, case Some() : int -> 13, case None : int -> 0, end; }';
+  assert.match(await run(guardedSwitch,'main() -> 42'),/^main\(\) -> 42$/);
+  console.log('PASS guarded switch: repeated Some variants and unguarded fallback');
+  const guardedNonExhaustive='fnc checked(): Result<int,string> { return Ok(41); } pub fnc main(): int { return match<int> checked() over on Ok(value) when value > 5 : int -> 42, on Err(error) when error == "E3" : int -> 0, end; }';
+  assert.match(await run(guardedNonExhaustive,'E_MATCH'),/E_MATCH/);
+  console.log('PASS guarded match: guarded arms alone are not exhaustive, no guest emitted');
+  const discardedErr='fnc checked(): Result<int,string> { return Ok(41); } pub suspends fnc main(): int { return match<int> checked() over on Err() : int -> 0, on Ok(value) : int -> await task { return value + 1; }, end; }';
+  assert.match(await run(discardedErr,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS browser: Err() discards payload while Ok(value) binds and task captures it');
+  const discardedOk='fnc checked(): Result<int,string> { return Ok(41); } pub fnc main(): int { return switch<int> checked() over case Err(_) : int -> -1, case Ok() : int -> 42, end; }';
+  assert.match(await run(discardedOk,'main() -> 42'),/^main\(\) -> 42$/);
+  console.log('PASS browser: Ok() and Err(_) discard tagged payloads');
+  const badDiscardReference='fnc checked(): Result<int,string> { return Ok(41); } pub fnc main(): int { return match<int> checked() over on Err() : int -> 0, on Ok() : int -> value + 1, end; }';
+  assert.match(await run(badDiscardReference,'E_UNBOUND'),/E_UNBOUND/);
+  console.log('PASS browser: Ok() does not create an implicit value local');
+  const guardedDiscard='fnc checked(): Result<int,string> { return Ok(41); } pub fnc main(): int { return match<int> checked() over on Ok() when false : int -> 7, on Ok(n) when n > 40 : int -> n + 1, on Ok(_) : int -> 0, on Err() : int -> -1, end; }';
+  assert.match(await run(guardedDiscard,'main() -> 42'),/^main\(\) -> 42$/);
+  console.log('PASS browser: guarded Ok() falls through and named Ok(n) guard observes the tagged payload');
+  const guardedErrDiscard='fnc checked(): Result<int,string> { return Ok(41); } pub fnc main(): int { return switch<int> checked() over case Err(message) when message == "wrong" : int -> 1, case Err() : int -> 0, case Ok(_) : int -> 42, end; }';
+  assert.match(await run(guardedErrDiscard,'main() -> 42'),/^main\(\) -> 42$/);
+  console.log('PASS browser: unselected guarded Err does not read the active Ok payload');
   // ADT case payload binding is lexical; the copied int capture ABI
   // transfers the selected arm's value into the scheduled task frame.
   const adtCase='fnc choice(): Result<int,string> { return Ok(41); } pub suspends fnc main(): int { return switch<int> choice() over case Err(error) : int -> -3, case Ok(value) : int -> await task { return 42; }, end; }';
