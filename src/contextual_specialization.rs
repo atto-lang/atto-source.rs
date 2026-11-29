@@ -1,7 +1,7 @@
 //! Initial executable contextual specialization profile.
 //! One source-local nominal class, one public contextual static method, one
 //! to eight Copy scalar contexts (int/bool), and straight-line main. Lower to ordinary
-//! checked static dispatch and immutable locals. No capability capture yet.
+//! checked scalar function dispatch and immutable locals. No capability capture yet.
 use crate::diag::Diagnostic;
 use crate::lexer::{Tok, Token, MAX_TOKENS};
 use std::collections::BTreeMap;
@@ -46,6 +46,7 @@ fn split_context<'a>(t: &'a [Token], anchor: &Token) -> Result<Vec<&'a [Token]>,
             }
             Tok::Comma if stack.is_empty() => {
                 if i == start { return Err(err(x, "empty context argument")); }
+                if parts.len() >= 7 { return Err(err(x, "context arity limit (8)")); }
                 parts.push(&t[start..i]);
                 start = i+1;
             }
@@ -138,19 +139,21 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     }
     // Neither the method body nor ordinary parameters may reference the
     // original owner; recursive or qualified contextual dispatch is not yet supported.
-    if t[params_at..=body_end].iter().any(|x| word(x)==Some(owner) || x.tok==Tok::ColonColon) {
+    if t[params_at..=body_end].iter().any(|x| word(x).is_some_and(|s| s==owner || matches!(s, "self" | "super")) || x.tok==Tok::ColonColon) {
         return Err(bad(params_at,"contextual member body must not rebind or recursively specialize owner"));
     }
     let lowered = format!("{PREFIX}method");
-    let mut out = t[..7].to_vec();
+    // Retaining a class declaration activates the ordinary compiler heap.
+    // This closed profile has no instance or first-class owner value.
+    let mut out = vec![t[6].clone()];
     out.push(ident(&t[7],&lowered));
     out.push(t[params_at].clone());
     out.extend_from_slice(&t[10..ctx_end]);
     if params_end != params_at + 1 { out.push(token(&t[params_at],Tok::Comma)); }
-    out.extend_from_slice(&t[params_at+1..=main_at]);
-    // Specialized static signatures accept evaluated actuals in lexical order.
-    // Their body is identical and still checked by the ordinary compiler.
-    let member_end=out.len()-(main_at-body_end);
+    out.extend_from_slice(&t[params_at+1..=body_end]);
+    // Specialized private signatures accept evaluated actuals in lexical order.
+    let member_end=out.len();
+    out.extend_from_slice(&t[body_end+2..=main_at]);
     let mut variants=BTreeMap::<Vec<usize>,String>::new();
     let mut variant_tokens=Vec::new();
     let mut aliases = BTreeMap::<String,Vec<String>>::new();
@@ -185,6 +188,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             && is(&t,i+4,Tok::ColonColon) && is(&t,i+5,Tok::LParen) {
             let end = pair(&t,i+5,Tok::LParen,Tok::RParen)?;
             if is(&t,end+1,Tok::Semi) {
+                if main_return_seen { return Err(bad(i,"context binding cannot follow terminating return")); }
                 let name = w(&t,i+1).ok_or_else(|| bad(i,"context binding name required"))?;
                 if crate::parser::is_reserved(name) || name==owner || aliases.contains_key(name)
                     || t[main_at+1..i].iter().any(|q| word(q)==Some(name)) {
@@ -266,7 +270,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                     else {
                         if variants.len()>=16{return Err(bad(i,"named invocation specialization budget"));}
                         target=format!("{PREFIX}order_{}",variants.len());
-                        variant_tokens.extend_from_slice(&t[4..7]);
+                        variant_tokens.push(t[6].clone());
                         variant_tokens.extend([ident(x,&target),token(x,Tok::LParen)]);
                         for (k,j) in order.iter().enumerate(){
                             if k>0{variant_tokens.push(token(x,Tok::Comma));}
@@ -296,7 +300,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             let end=pair(&t,dot+2,Tok::LParen,Tok::RParen)?;
             if end>=main_end { return Err(bad(i,"context call crosses main boundary")); }
             plain(&t[dot+3..end],owner,&aliases,x,false)?;
-            out.extend([ident(x,owner),t[dot].clone(),ident(&t[dot+1],&target),t[dot+2].clone()]);
+            out.extend([ident(&t[dot+1],&target),t[dot+2].clone()]);
             out.extend(context);
             if end!=dot+3 { out.push(token(x,Tok::Comma)); }
             out.extend_from_slice(&t[dot+3..=end]);
@@ -357,7 +361,7 @@ mod tests {
         ] {
             let wasm = crate::compile(&source).expect("compile guest");
             let mut child = Command::new("node").args(["-e",
-                "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(0));const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
+                "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(0));if(WebAssembly.Module.imports(m).length || WebAssembly.Module.exports(m).some(e=>e.kind===\"memory\"))throw Error(\"unexpected scalar context memory or imports\");const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node.js required");
             child.stdin.take().unwrap().write_all(&wasm).unwrap();
             let result = child.wait_with_output().unwrap();
@@ -417,6 +421,27 @@ mod tests {
             "const x = Scale::(6); const y = x; return y;",
             "const x = Scale::(6); return x.apply(7); const y = x;",
         ] { assert!(crate::compile(&program(body)).is_err(), "{body}"); }
+    }
+    #[test] fn contextual_lowering_has_no_synthetic_class() {
+        for source in [
+            program("const x = Scale::(6); const y = x; return y.apply(7);"),
+            multi_program("return Scale::(offset=7,factor=5).apply(7);"),
+        ] {
+            let tokens = lower(crate::lexer::lex(&source).unwrap()).unwrap();
+            assert!(!tokens.iter().any(|t| matches!(word(t), Some("Scale" | "class" | "static"))));
+            assert!(tokens.iter().any(|t| word(t) == Some("_atto_context_v1_method")));
+            assert!(crate::compile(&source).is_ok());
+        }
+    }
+    #[test] fn reject_context_after_return_and_receiver_scope_escape() {
+        for source in [
+            program("return 42; const x = Scale::(2);"),
+            program("return Scale::(2).apply(3); const x = Scale::(2);"),
+            program("return Scale::(2).apply(3);").replace("factor * value", "self.factor"),
+            program("return Scale::(2).apply(3);").replace("factor * value", "super.factor"),
+        ] {
+            assert!(lower(crate::lexer::lex(&source).unwrap()).is_err(), "{source}");
+        }
     }
     #[test] fn separate_bindings_compile() {
         assert!(crate::compile(&program("const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);")).is_ok());
