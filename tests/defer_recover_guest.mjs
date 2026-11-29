@@ -13,6 +13,23 @@ const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc'
 
 const cases = [
   {
+    name: 'stage pending return is immutable across finally and defer before caller resumes',
+    src: `fnc stage(int input): int {
+  let int selected = input;
+  defer { stdio.println("stage defer"); };
+  recover |err, cursor| -> { stdio.println("UNEXPECTED recovery"); return 99; };
+  try { return selected; }
+  finally { selected = 99; stdio.println("stage finally"); }
+}
+pub fnc main(): int {
+  defer { stdio.println("caller defer"); };
+  const result = 42 |> stage;
+  stdio.println(result);
+  return result;
+}`,
+    stdout: "stage finally\nstage defer\n42\ncaller defer\n", value: 42n,
+  },
+  {
     name: 'outer caller catch outranks pipeline-stage recovery',
     src: `fnc stage(int x): int throws(Error) {
       recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
