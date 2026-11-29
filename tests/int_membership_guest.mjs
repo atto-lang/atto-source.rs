@@ -7,6 +7,9 @@ import {join} from 'node:path';
 const attoc = process.env.ATTOC || 'target/release/attoc';
 const program = (subject, arms) => 'pub fnc main(): int { return match ' + subject + ' over ' + arms + ' end; }';
 const pass = [
+  'const Pattern[] ps = [on 5, is int]; '+program('7','in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; '+program('5','in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; '+program('5','in ps when false -> 0, on _ -> 42'),
   'type X = int | bool; const Pattern p = is X; '+program('7','on p -> 42'),
   'type X = int; type Y = X | bool; const Pattern[] z = [is Y]; '+program('true','is in z -> 42'),
   'type X = int | bool; '+program('7','is in [X,string] -> 42'),
@@ -33,6 +36,9 @@ const pass = [
   'fnc get(): int { return 2; } ' + program('get()','in [1,2] -> 42, on _ -> 0')
 ];
 const fail = [
+  'const Pattern[] ps = [on 5, is int]; '+program('5','is in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }',
+  'const Pattern[] ps = [on 5, is int]; '+program('true','in ps -> 42, on _ -> 0'),
   'type X = Y; type Y = X; '+program('7','on _ -> 42'),
   'type X = int; type Y = X | Int; '+program('7','on _ -> 42'),
   'type X = int; const Pattern X = on 5; '+program('7','on _ -> 42'),
