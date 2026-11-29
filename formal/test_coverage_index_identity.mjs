@@ -23,7 +23,7 @@ try{
   // Identical source bytes and expected site traversal are also tested by Java.
   const nestedPath=resolve("formal/fixtures/index-nested.atto"), nestedFacts=join(root,"nested.jsonl");
   assert.equal(sha(read(nestedPath)),"f9d145a590d15f56d4eb2fa150c3958b097a414b0453c99388b4671db4204d62");
-  compile([nestedPath,"--check","--index",nestedFacts,"--index-unit","src/nested.atto"]);
+  compile(["--check",nestedPath,"--index",nestedFacts,"--index-unit","src/nested.atto"]);
   const nestedRows=read(nestedFacts).toString().trim().split("\n").map(JSON.parse);
   assert.equal(nestedRows[0].outcome,"accepted");
   assert.equal(nestedRows[0].source_sha256,"f9d145a590d15f56d4eb2fa150c3958b097a414b0453c99388b4671db4204d62");
