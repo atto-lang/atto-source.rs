@@ -15,12 +15,27 @@ fn actual_emission_boundary_and_determinism(){
 #[test]
 fn rejects_unsupported_or_invalid_without_receipt(){
     for src in ["fnc main():int{return true;}","fnc main():int{return missing;}",
-                "fnc main():int{while true { } return 42;}",
+                "fnc main():int{loop { break; } return 42;}",
                 "fnc main():int{stdio.println(42);return 0;}",
                 "import square from \"./math.atto\"; fnc main():int{return square(7);}"]{
         assert!(compile_with_scalar_cfg(src,"src/main.atto").is_err(),"{src}");
     }
     for unit in ["","../main.atto","a//b","a\\b","/main.atto","a:b"]{
         assert!(compile_with_scalar_cfg(CHAIN,unit).is_err(),"{unit}");
+    }
+}
+
+#[test]
+fn loop_receipt_carries_initialized_slots_and_preserves_guest_bytes(){
+    for src in [
+        "fnc main(): int { let int i = 0; while i != 10 { i = i + 1; } return i; }",
+        "fnc main(): int { let int i = 3; let int a = 7; let int b = 9; while i != 0 { const int old = a; a = b; b = old; i = i - 1; } return a; }",
+        "fnc main(): int { let int i = 0; while i != 0 { i = i + 1; } return i; }"
+    ]{
+        let (bytes,receipt)=compile_with_scalar_cfg(src,"src/loop.atto").unwrap();
+        assert_eq!(bytes,compile(src).unwrap());
+        assert_eq!(receipt,compile_with_scalar_cfg(src,"src/loop.atto").unwrap().1);
+        assert!(receipt.contains("\"op\":\"jump\""));
+        assert!(receipt.contains("\"params\":[{\"id\":"));
     }
 }
