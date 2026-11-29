@@ -626,6 +626,9 @@ impl MainLower<'_> {
                     if ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool)) {
                         return Err(denied(*pos, "non-scalar local type"));
                     }
+                    if *kind == BindKind::Val && self.writable_bindings.contains(pos) {
+                        return Err(denied(*pos, "val mut requires an attached value constructor or copy"));
+                    }
                     let init = self.expr(init)?;
                     let inferred = self.scalar_type(&init)?;
                     if ty.is_some_and(|t| t != inferred) {
