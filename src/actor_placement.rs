@@ -1,6 +1,6 @@
 //! Fixed-capacity destination-field construction substrate.
-//! Homogeneous Copy fields only, no unsafe, no backing allocation, no guest ABI.
-//! Physical struct layout and ownership-bearing fields are future work.
+//! Homogeneous owned fields, no unsafe, no backing allocation, no guest ABI.
+//! Physical struct layout and asynchronous teardown are future work. A field's own destructor may allocate or panic; a second panic during unwinding aborts as in Rust.
 use crate::actor_arena::{MAX_ARENA_INLINE_BYTES, MAX_ARENA_SLOTS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,40 +17,64 @@ pub struct StorageKey { actor: u64, incarnation: u64, arena: u64, slot: usize, g
 pub struct ObjectKey { storage: StorageKey, generation: u64 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase { Free, Reserved, Initializing, Live }
+enum Phase { Free, Reserved, Initializing, Live, Poisoned }
 
-struct Slot<T: Copy, const F: usize> {
+struct Slot<T, const F: usize> {
     storage_gen: u64,
     object_gen: u64,
     phase: Phase,
     fields: [Option<T>; F],
     initialized: usize,
 }
-impl<T: Copy, const F: usize> Slot<T,F> {
-    fn clear(&mut self) {
+impl<T, const F: usize> Slot<T,F> {
+    fn drain(&mut self) {
         while self.initialized != 0 {
             self.initialized -= 1;
-            self.fields[self.initialized] = None;
+            // Remove ownership before running arbitrary destructor code.
+            drop(self.fields[self.initialized].take());
         }
     }
+    fn clear(&mut self) {
+        // If a destructor unwinds, finish the remaining reverse-order cleanup.
+        // No slot can be published/reused after the cleanup has panicked.
+        struct Drain<'a,T,const F:usize>(&'a mut Slot<T,F>);
+        impl<T,const F:usize> Drop for Drain<'_,T,F> {
+            fn drop(&mut self) { self.0.drain(); }
+        }
+        let guard=Drain(self);
+        guard.0.drain();
+    }
+    fn rollback(&mut self) {
+        self.phase=Phase::Poisoned;
+        self.clear();
+        self.phase=Phase::Reserved;
+    }
+}
+
+impl<T,const F:usize> Drop for Slot<T,F> {
+    fn drop(&mut self) { self.clear(); }
 }
 
 /// An exclusive construction loan; there is no way to obtain a read handle
 /// from this builder. On failure or unwind, clear only initialized fields.
-pub struct Destination<'a,T: Copy,const F: usize> { slot: &'a mut Slot<T,F> }
-impl<T: Copy,const F: usize> Destination<'_,T,F> {
+pub struct Destination<'a,T,const F: usize> { slot: &'a mut Slot<T,F> }
+impl<T,const F: usize> Destination<'_,T,F> {
     pub fn write(&mut self, field: usize, value:T) -> Result<(),PlacementError> {
         if field != self.slot.initialized || field >= F { return Err(PlacementError::FieldOrder); }
+        self.write_owned(field,value).map_err(|(error,_)|error)
+    }
+    /// Denied writes return ownership to the caller without dropping the value.
+    pub fn write_owned(&mut self, field:usize, value:T)->Result<(),(PlacementError,T)> {
+        if field!=self.slot.initialized || field>=F {return Err((PlacementError::FieldOrder,value));}
         self.slot.fields[field]=Some(value);
         self.slot.initialized+=1;
         Ok(())
     }
 }
-impl<T: Copy,const F: usize> Drop for Destination<'_,T,F> {
+impl<T,const F: usize> Drop for Destination<'_,T,F> {
     fn drop(&mut self) {
         if self.slot.phase == Phase::Initializing {
-            self.slot.clear();
-            self.slot.phase=Phase::Reserved;
+            self.slot.rollback();
         }
     }
 }
@@ -58,10 +82,10 @@ impl<T: Copy,const F: usize> Drop for Destination<'_,T,F> {
 /// Arena is sole mutable authority. Keys identify storage/object lifetimes,
 /// not independently owned capabilities. Supervisor must ensure non-reused
 /// actor/incarnation/arena identities; this does not authenticate callers.
-pub struct PlacementArena<T: Copy,const F: usize,const N: usize> {
+pub struct PlacementArena<T,const F: usize,const N: usize> {
     actor:u64, incarnation:u64, arena:u64, slots:[Slot<T,F>;N],
 }
-impl<T: Copy,const F: usize,const N: usize> PlacementArena<T,F,N> {
+impl<T,const F: usize,const N: usize> PlacementArena<T,F,N> {
     pub fn new(actor:u64, incarnation:u64, arena:u64)->Result<Self,PlacementError> {
         if actor==0 || incarnation==0 || arena==0 {return Err(PlacementError::InvalidIdentity);}
         if F==0 || F>64 || N>MAX_ARENA_SLOTS ||
@@ -69,7 +93,7 @@ impl<T: Copy,const F: usize,const N: usize> PlacementArena<T,F,N> {
             return Err(PlacementError::InvalidCapacity);
         }
         Ok(Self{actor,incarnation,arena,slots:std::array::from_fn(|_|Slot{
-            storage_gen:1,object_gen:0,phase:Phase::Free,fields:[None;F],initialized:0
+            storage_gen:1,object_gen:0,phase:Phase::Free,fields:std::array::from_fn(|_|None),initialized:0
         })})
     }
     pub fn reserve(&mut self)->Result<StorageKey,PlacementError> {
@@ -111,8 +135,7 @@ impl<T: Copy,const F: usize,const N: usize> PlacementArena<T,F,N> {
     pub fn destroy(&mut self,k:ObjectKey)->Result<(),PlacementError>{
         let i=self.live_index(k)?;
         let s=&mut self.slots[i];
-        s.clear();
-        s.phase=Phase::Reserved;
+        s.rollback();
         Ok(())
     }
     pub fn free(&mut self,k:StorageKey)->Result<(),PlacementError>{
