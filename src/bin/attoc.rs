@@ -34,6 +34,22 @@ fn valid_index_unit(path: &str) -> bool {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|s| s == "--index-cfg-v1") {
+        if raw.len() != 3 { return usage(); }
+        let mut bytes = Vec::new();
+        let source = match std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_end(&mut bytes)) {
+            Ok(_) => match String::from_utf8(bytes) { Ok(s)=>s, Err(_)=>return usage() },
+            Err(e)=>{ eprintln!("{e}"); return ExitCode::from(2); }
+        };
+        return match atto_compiler::compile_with_scalar_cfg(&source, &raw[2]) {
+            Ok((_, receipt))=> {
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{receipt}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            },
+            Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
+        };
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
