@@ -149,3 +149,74 @@ assert.throws(()=>cancel.m8_close(cancelHandle),WebAssembly.RuntimeError);
 assert.equal(cancel.m8_fault(cancel.m8_new(0n)),0);
 console.log('M8_WASM_MAX_BUDGET_AND_SUSPENDED_CLOSE=PASS');
 console.log('M8_SCOPE=ONE_FRAME_PER_WASM_INSTANCE_NOT_FULL_ACTOR_MAILBOX_SELECT_OR_HARD_RT');
+
+// Restricted M8 guest differential: multiple separate Wasm frames, all
+// invoked synchronously by the same JS execution thread. This is not an
+// implementation of the general Atto actor scheduler or OS-thread count proof.
+function runM8Domains(inputs, budget, roundRobin) {
+  const domains = inputs.map(n => {
+    const guest = new WebAssembly.Instance(wasm).exports;
+    return {guest, handle: guest.m8_new(n), n, index: 0n, done: false, turns: 0};
+  });
+  const order = [];
+  function turn(d, id) {
+    assert.ok(!d.done);
+    const rc = d.guest.m8_resume(d.handle, budget);
+    assert.ok(rc === 0 || rc === 1);
+    const index = d.guest.m8_index(d.handle);
+    assert.ok(index >= d.index && index - d.index <= BigInt(budget));
+    if (rc === 1) assert.ok(index > d.index, 'yield without progress');
+    d.index = index;
+    d.turns++;
+    assert.ok(d.turns <= 1024, 'bounded fixture exceeded turn budget');
+    order.push(id);
+    if (rc === 0) {
+      assert.equal(index, d.n);
+      assert.equal(d.guest.m8_result(d.handle), d.n * (d.n - 1n) / 2n);
+      d.result = d.guest.m8_result(d.handle);
+      d.guest.m8_close(d.handle);
+      assert.throws(() => d.guest.m8_resume(d.handle, 1), WebAssembly.RuntimeError);
+      d.done = true;
+    }
+  }
+  if (roundRobin) {
+    while (domains.some(d => !d.done)) {
+      domains.forEach((d, id) => { if (!d.done) turn(d, id); });
+    }
+  } else {
+    domains.forEach((d, id) => { while (!d.done) turn(d, id); });
+  }
+  assert.ok(domains.every(d => d.done));
+  return {results: domains.map(d => d.result), order};
+}
+const inputs = [17n, 23n, 0n, 1n, 65n];
+const expectedDomains = [136n, 253n, 0n, 0n, 2080n];
+for (const budget of [1, 4, 16, 65536]) {
+  const serial = runM8Domains(inputs, budget, false);
+  const interleaved = runM8Domains(inputs, budget, true);
+  assert.deepEqual(serial.results, expectedDomains);
+  assert.deepEqual(interleaved.results, expectedDomains);
+  assert.deepEqual(interleaved.order.slice(0, inputs.length), [0, 1, 2, 3, 4]);
+  if (budget === 1) assert.notDeepEqual(serial.order, interleaved.order);
+}
+// Closing one suspended guest must not invalidate another guest's handle.
+const cancelled = new WebAssembly.Instance(wasm).exports;
+const survivor = new WebAssembly.Instance(wasm).exports;
+const xh = cancelled.m8_new(17n);
+const yh = survivor.m8_new(23n);
+assert.equal(cancelled.m8_resume(xh, 1), 1);
+assert.equal(survivor.m8_resume(yh, 1), 1);
+cancelled.m8_close(xh);
+assert.throws(() => cancelled.m8_resume(xh, 1), WebAssembly.RuntimeError);
+assert.equal(survivor.m8_resume(yh, 65536), 0);
+assert.equal(survivor.m8_result(yh), 253n);
+survivor.m8_close(yh);
+const fresh = cancelled.m8_new(3n);
+assert.ok(fresh > xh);
+assert.throws(() => cancelled.m8_resume(xh, 1), WebAssembly.RuntimeError);
+assert.equal(cancelled.m8_resume(fresh, 65536), 0);
+assert.equal(cancelled.m8_result(fresh), 3n);
+cancelled.m8_close(fresh);
+console.log('M8_SINGLE_JS_THREAD_INTERLEAVED_GUESTS=PASS');
+console.log('M8_MULTI_INSTANCE_CLOSE_ISOLATION=PASS');
+console.log('M8_DIFFERENTIAL_SCOPE=RESTRICTED_GUEST_FRAMES_NOT_GENERAL_SCHEDULER');
