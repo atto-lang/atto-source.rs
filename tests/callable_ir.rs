@@ -148,3 +148,38 @@ fn checked_ir_preserves_all_bounded_scalar_signature_shapes() {
     }
     assert_eq!(tested, 1705);
 }
+
+
+#[test]
+fn inferred_const_direct_callable_has_no_environment_in_checked_ir() {
+    for binding in ["val", "const"] {
+        for (head, args, params) in [
+            ("-> 42", "", vec![]),
+            ("|x| -> <int> x+1", "41", vec![Type::Int]),
+            ("|x,y| -> (int) x*10+y", "4,2", vec![Type::Int, Type::Int]),
+        ] {
+            let source = format!("pub fnc main(): int {{ {binding} f = {head}; return f({args}); }}");
+            let ast = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+            let ir = check::check(&ast).unwrap_or_else(|d| panic!("{source}: {d}"));
+            assert_eq!(ir.funcs.len(), 2, "{source}");
+            assert_eq!(ir.funcs[1].name, "$lambda_0", "{source}");
+            assert_eq!(ir.funcs[1].params, params, "{source}");
+            assert_eq!(ir.funcs[1].ret, Type::Int, "{source}");
+            assert!(!ir.heap && !ir.strings, "{source}: unexpected heap or string runtime");
+            assert!(ir.imports.is_empty() && ir.tasks.is_empty(), "{source}");
+            assert!(ir.actors.is_empty() && ir.generators.is_empty(), "{source}");
+        }
+    }
+}
+
+#[test]
+fn immutable_scalar_capture_is_lifted_not_heap_allocated() {
+    let source = "pub fnc main(): int { val offset = 2; val f = |x| -> x+offset; return f(40); }";
+    let ast = Parser::new(lexer::lex(source).unwrap()).parse_program().unwrap();
+    let ir = check::check(&ast).unwrap();
+    assert_eq!(ir.funcs.len(), 2);
+    assert_eq!(ir.funcs[1].params, [Type::Int, Type::Int]);
+    assert_eq!(ir.funcs[1].ret, Type::Int);
+    assert!(!ir.heap && !ir.strings);
+    assert!(ir.imports.is_empty());
+}
