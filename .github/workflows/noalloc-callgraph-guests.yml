@@ -55,4 +55,4 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/mask-proof.expected"
           diff -u "$RUNNER_TEMP/mask-proof.expected" "$RUNNER_TEMP/mask-proof.actual"
           ATTOC="$PWD/target/debug/attoc" node tests/noalloc-mask-membership-guest.mjs | tee "$RUNNER_TEMP/noalloc-mask.log"
-          grep -E '^NOALLOC_MASK_GUEST_PASS positive=[0-9]+ negative=2$' "$RUNNER_TEMP/noalloc-mask.log"
+          grep -Fx 'NOALLOC_MASK_GUEST_PASS positive=143 negative=2' "$RUNNER_TEMP/noalloc-mask.log"
