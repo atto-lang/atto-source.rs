@@ -58,6 +58,6 @@ try {
   await execute(source(groups[0],-130n,1,true),42n);
   await execute(source([...groups[3],groups[3][0]],0n,0),null);
   await execute(source([...groups[3],max+1n],0n,1),null);
-  assert(positive>=100&&negative===2);
+  assert.equal(positive,143); assert.equal(negative,2);
   console.log('NOALLOC_MASK_GUEST_PASS positive='+positive+' negative='+negative);
 }finally{await rm(dir,{recursive:true,force:true});}
