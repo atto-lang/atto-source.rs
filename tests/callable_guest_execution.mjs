@@ -86,6 +86,43 @@ try {
       console.log('PASS result annotation guest',arity,head);
     }
   }
+  // A grouped operand must retain its infix continuation rather than be
+  // reclassified as a parenthesized result annotation.
+  for (const [id, body, arg] of [
+    ['group-add','(x) + 1','41'],
+    ['group-subtract','(x) - 1','43'],
+    ['group-product','(x) * 2','21'],
+    ['group-whole','(x + 1)','41'],
+    ['typed-whole','<int> (x + 1)','41'],
+  ]) {
+    const source = join(work, 'lambda-group-boundary-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f: fnc(int)->int = |x| -> '+body+'; return f('+arg+'); }');
+    const built = run(source,out);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const module = new WebAssembly.Module(await readFile(out));
+    assert.deepEqual(WebAssembly.Module.imports(module), [], id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),42n,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // Reject an invalid result annotation rather than dropping it and
+  // lowering only the body. No artifact may survive rejection.
+  for (const [id, head] of [
+    ['bad-grouped-type','-> (1 + 2) 42'],
+    ['missing-angle-close','-> <int 42'],
+    ['wrong-angle-result','-> <int> true'],
+    ['wrong-grouped-result','-> (int) true'],
+    ['missing-angle-body','-> <int>'],
+  ]) {
+    const source = join(work, 'lambda-annotation-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f(); }');
+    const built = run(source,out);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.match(built.stderr,/E_[A-Z_]+/,id+': missing compiler diagnostic');
+    await assert.rejects(stat(out),{code:'ENOENT'},id+': rejected source emitted an artifact');
+  }
   // Separately compile and execute each current-main intrinsic spelling.
   for (const [index,sig,lambda,args,tuple] of [
     [0,'fnc(int,int)->int','|a,b| : int -> a+b','20,22','(20,22)'],
