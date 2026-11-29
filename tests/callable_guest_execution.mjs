@@ -86,6 +86,31 @@ try {
       console.log('PASS result annotation guest',arity,head);
     }
   }
+  // Shared scalar callable witnesses with LLVM #1198. Vary result values
+  // so a hardcoded successful return cannot satisfy the qualification.
+  for (const [id, body, expected] of [
+    ['zero','42 - 42',0n],
+    ['seventeen','20 - 3',17n],
+    ['twenty-nine','3 + 2 * 13',29n],
+    ['grouped-precedence','(3 + 2) * 13',65n],
+    ['signed-negation','-(-19)',19n],
+    ['nested-subtraction','100 - (70 - 1)',31n],
+    ['maximum-subtraction','9223372036854775807 - 9223372036854775796',11n],
+  ]) {
+    const source = join(work,'shared-closed-scalar-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f = -> '+body+'; return f(); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
   // Recover the unique nullary coverage from #890 on the current parser.
   for (const [id, head] of [
     ['prefix','-> 42'],
