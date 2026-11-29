@@ -110,3 +110,29 @@ fn verified_flat_copies_get_independent_direct_field_authority() {
         assert_eq!(compile(&moved).unwrap_err().code, "E_MOVED");
     }
 }
+
+// Compile and execute distinguishable writes: a compile-only check with
+// identical writes on both roots cannot detect an accidentally shared root.
+#[test]
+fn flat_copy_distinct_writes_execute_in_real_wasm() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let prefix = "define class Boxed as pub let int n = 20; pub let int other = 0; end ";
+    for op in ["copy!", "copy!!"] {
+        for body in [
+            format!("let a = new Boxed(); let b = {op} a; a.n = 2; b.n = 40; return a.n + b.n;"),
+            format!("let a = new Boxed(); let b = {op} a; let c = {op} b; a.n = 2; b.n = 10; c.n = 30; return a.n + b.n + c.n;"),
+        ] {
+            let source = format!("{prefix}pub fnc main(): int {{ {body} }}");
+            let bytes = wasm(&source);
+            let mut child = Command::new("node")
+                .args(["-e", "const fs=require('node:fs');const assert=require('node:assert/strict');(async()=>{const bytes=fs.readFileSync(0);assert.ok(WebAssembly.validate(bytes));const {instance}=await WebAssembly.instantiate(bytes,{atto:{}});assert.equal(instance.exports.main(),42n);if(instance.exports.panic_code)assert.equal(instance.exports.panic_code.value,0);})().catch(e=>{console.error(e);process.exitCode=1;});"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().expect("Node required for real guest execution");
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(result.status.success(), "{source}: {}", String::from_utf8_lossy(&result.stderr));
+            assert!(result.stdout.is_empty() && result.stderr.is_empty());
+        }
+    }
+}
