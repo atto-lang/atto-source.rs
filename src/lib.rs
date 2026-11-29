@@ -151,6 +151,7 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
     let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
     let mut typed = None;
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
@@ -825,20 +826,61 @@ mod abi {
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
-        compile_mode(length, 0)
+        compile_mode(length, 0, 0)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
-        compile_mode(length, 1)
+        compile_mode(length, 1, 0)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
-        compile_mode(length, 2)
+        compile_mode(length, 2, 0)
     }
 
-    fn compile_mode(length: i32, mode: u8) -> i32 {
+    /// Optional additive compiler-host ABI: source bytes followed by logical
+    /// unit bytes in INPUT. The combined length is bounded by input_capacity().
+    /// Status 0 => accepted JSONL; status 1 => diagnostic and empty result.
+    /// No guest ABI change.
+    #[no_mangle]
+    pub extern "C" fn compile_index_facts_v1(length: i32, unit_length: i32) -> i32 {
+        compile_mode(length, 3, unit_length)
+    }
+
+    fn valid_index_unit(unit: &str) -> bool {
+        !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
+            && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+    }
+
+    fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
+        use crate::index_export::{self, FactsContext};
+        let pos = Pos { line: 1, col: 1 };
+        if !valid_index_unit(unit) {
+            return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
+        }
+        // Root-only source identity: builtin library expansion may append
+        // declarations whose spans do not belong to this source unit.
+        if super::library::expand(source)? != source {
+            return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "library-expanded units require dependency manifests"));
+        }
+        // Same checked compiler path as the ordinary browser export, with
+        // the already-validated unchanged expansion and no external loader.
+        index_export::begin();
+        let result = super::compile_inner(source, None);
+        let records = index_export::finish();
+        result?;
+        if records.is_empty() {
+            return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "compiler path has no recorded checked functions"));
+        }
+        let digest = crate::sha256::hex_digest(source.as_bytes());
+        let ctx = FactsContext { unit, source, source_sha256: &digest,
+            compiler: "atto-source.rs", compiler_version: super::COMPILER_VERSION,
+            compiler_git_sha: None, rejected: None };
+        Ok(index_export::facts_lines(&records, &ctx).into_bytes())
+    }
+
+    fn compile_mode(length: i32, mode: u8, unit_length: i32) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.bytes = Vec::new();
@@ -856,7 +898,8 @@ mod abi {
                 st.col = d.pos.col;
                 1
             };
-            if length < 0 || length as usize > SOURCE_CAP {
+            if length < 0 || unit_length < 0 || length as usize > SOURCE_CAP
+                || unit_length as usize > SOURCE_CAP - length as usize {
                 return fail(
                     &mut st,
                     Diagnostic::new(
@@ -879,7 +922,17 @@ mod abi {
                     )
                 }
             };
+            let unit = if mode == 3 {
+                // SAFETY: length + unit_length was bounded above; synchronous host call.
+                let raw = unsafe { std::slice::from_raw_parts(
+                    std::ptr::addr_of!(INPUT).cast::<u8>().add(length as usize), unit_length as usize) };
+                match std::str::from_utf8(raw) {
+                    Ok(value) => value,
+                    Err(_) => return fail(&mut st, Diagnostic::new(Pos {line:1,col:1}, "E_INDEX_UNIT_ID", "logical unit is not UTF-8")),
+                }
+            } else { "" };
             let result = match mode {
+                3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),
                 2 => super::compile_js(source).map(String::into_bytes),
                 _ => super::compile(source),
