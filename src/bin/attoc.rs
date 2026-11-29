@@ -22,7 +22,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -32,10 +32,19 @@ fn main() -> ExitCode {
     let mut strict = false;
     let mut javascript = false;
     let mut owned_unwind = false;
+    let mut coverage = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if let Some(mode) = a.strip_prefix("--coverage=") {
+            if mode != "functions" || coverage {
+                eprintln!("E_COVERAGE_UNSUPPORTED: only --coverage=functions is implemented");
+                return ExitCode::from(2);
+            }
+            coverage = true;
+            continue;
+        }
         if a == "--owned-unwind-v1" {
             if owned_unwind { return usage(); }
             owned_unwind = true;
@@ -77,6 +86,10 @@ fn main() -> ExitCode {
             None => return usage(),
         }
     }
+    if coverage && (owned_unwind || javascript || strict || report_path.is_some()) {
+        eprintln!("coverage cannot be combined with alternate emitters or borrow reports");
+        return ExitCode::from(2);
+    }
     if owned_unwind && (javascript || strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) { return usage(); }
     if javascript && (strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
         eprintln!("JavaScript output is single-source only and cannot be combined with strict or borrow reports");
@@ -107,7 +120,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -130,6 +143,7 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
     if strict && !matches!(&input, Input::Single(_) | Input::Check(_)) {
@@ -149,7 +163,9 @@ fn main() -> ExitCode {
                 }
             };
             if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
-            if owned_unwind {
+            if coverage {
+                (path, atto_compiler::compile_function_coverage(&source))
+            } else if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
             } else if javascript {
                 (path, atto_compiler::compile_js(&source).map(String::into_bytes))
@@ -166,8 +182,7 @@ fn main() -> ExitCode {
             let result = match relative {
                 Some(name) => match std::env::current_dir().and_then(|p| p.canonicalize()) {
                     Ok(root) => atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
-                        // v1 facts have no dependency manifest. Do not publish an index
-                        // whose freshness is based only on the root source hash.
+                        // Do not publish root-only freshness for a linked input.
                         if index_path.is_some() {
                             external_index_dependency = true;
                             return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
