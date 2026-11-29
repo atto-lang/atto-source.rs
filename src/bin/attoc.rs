@@ -9,6 +9,9 @@
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
 //!   writes atto-index-facts-v1 lines (also when the program is rejected).
+//! Coverage instrumentation (single source), extra flags:
+//!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
+//!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,10 +35,21 @@ fn main() -> ExitCode {
     let mut strict = false;
     let mut javascript = false;
     let mut owned_unwind = false;
+    let mut coverage = false;
+    let mut coverage_map: Option<String> = None;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--coverage=full" || a == "--coverage" {
+            if coverage { return usage(); }
+            coverage = true;
+            continue;
+        }
+        if a == "--coverage-map" {
+            match it.next() { Some(v) => coverage_map = Some(v), None => return usage() }
+            continue;
+        }
         if a == "--owned-unwind-v1" {
             if owned_unwind { return usage(); }
             owned_unwind = true;
@@ -92,7 +106,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
-    } else if index_unit.is_some() {
+    } else if index_unit.is_some() && !coverage {
         return usage();
     }
     if report_path.is_some() {
@@ -136,6 +150,17 @@ fn main() -> ExitCode {
         eprintln!("strict verification currently supports only single-source inputs");
         return ExitCode::from(2);
     }
+    let cov_source_path = match &input { Input::Single(p) => Some(p.clone()), _ => None };
+    if coverage || coverage_map.is_some() {
+        if !coverage || coverage_map.is_none() || cov_source_path.is_none() || javascript || strict
+            || owned_unwind || report_path.is_some() {
+            eprintln!("--coverage=full requires --coverage-map MAP.json and a single-source Wasm compile \
+                       (not --check, --package, --emit=js, --verify=strict, --owned-unwind-v1 or borrow reports)");
+            return ExitCode::from(2);
+        }
+        let unit = index_unit.clone().or_else(|| cov_source_path.clone()).unwrap_or_default();
+        atto_compiler::coverage_export::begin(&unit);
+    }
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -146,7 +171,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
+            if report_path.is_some() || index_path.is_some() || coverage { report_source = Some(source.as_bytes().to_vec()); }
             if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
             } else if javascript {
@@ -204,6 +229,7 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
+    let mut index_facts: Option<String> = None;
     if let Some(out) = &index_path {
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
@@ -222,8 +248,34 @@ fn main() -> ExitCode {
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
         };
-        if std::fs::write(out, atto_compiler::index_export::facts_lines(&records, &ctx)).is_err() {
+        let facts = atto_compiler::index_export::facts_lines(&records, &ctx);
+        if std::fs::write(out, &facts).is_err() {
             eprintln!("{out}: cannot write index facts");
+            return ExitCode::from(2);
+        }
+        index_facts = Some(facts);
+    }
+    if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
+        let (unit, sites) = atto_compiler::coverage_export::finish();
+        if sites.is_empty() {
+            eprintln!("{map_path}: program has no coverage sites (nothing to instrument)");
+            return ExitCode::from(2);
+        }
+        let hex = |b: &[u8]| atto_compiler::sha256::hex_digest(b);
+        let compiler_bytes = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
+        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
+        let source_tree = format!("sha256:{}", hex(source));
+        let artifact = hex(bytes);
+        let compiler_digest = hex(&compiler_bytes);
+        let config_digest = hex(config.as_bytes());
+        let manifest = index_facts.as_ref().map(|f| hex(f.as_bytes()));
+        let ctx = atto_compiler::coverage_export::MapContext {
+            source_tree: &source_tree, artifact_sha256: &artifact, compiler_sha256: &compiler_digest,
+            config_sha256: &config_digest, static_manifest_sha256: manifest.as_deref(),
+            target: "wasm32-browser-guest",
+        };
+        if std::fs::write(map_path, atto_compiler::coverage_export::map_json(&unit, &sites, &ctx)).is_err() {
+            eprintln!("{map_path}: cannot write coverage map");
             return ExitCode::from(2);
         }
     }

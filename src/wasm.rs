@@ -1934,7 +1934,18 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, if p.task_main { 6 } else { 2 } + u64::from(has_memory) + if has_actors { 2 } else { 0 });
+    // Coverage counters (coverage_export): exported only in --coverage builds.
+    let cov = crate::coverage_export::export_range()
+        .filter(|(base, n)| (base + n) as usize <= p.globals.len());
+    uleb(&mut exp, if p.task_main { 6 } else { 2 } + u64::from(has_memory) + if has_actors { 2 } else { 0 }
+        + cov.map_or(0, |(_, n)| n as u64));
+    if let Some((base, n)) = cov {
+        for i in 0..n {
+            name(&mut exp, &format!("__atto_cov_{i}"));
+            exp.push(0x03);
+            uleb(&mut exp, 1 + u64::from(p.heap) + (base + i) as u64);
+        }
+    }
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
