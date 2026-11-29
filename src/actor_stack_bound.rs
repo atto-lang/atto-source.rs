@@ -204,6 +204,49 @@ mod tests {
                                  receive: Some(root) }],
         }
     }
+    #[test]
+    fn exhaustive_small_actor_call_graph_matches_root_path_oracle() {
+        fn rank(edges: u16, node: usize, path: u8) -> Option<usize> {
+            let bit = 1u8 << node;
+            if path & bit != 0 {
+                return None;
+            }
+            let mut maximum = 0;
+            for callee in 0..3 {
+                if edges & (1 << (node * 3 + callee)) != 0 {
+                    maximum = maximum.max(rank(edges, callee, path | bit)?);
+                }
+            }
+            Some(maximum + 1)
+        }
+
+        let mut accepted = 0;
+        let mut rejected = 0;
+        for edges in 0u16..512 {
+            let bodies: Vec<Vec<TStmt>> = (0..3)
+                .map(|node| {
+                    (0..3)
+                        .filter(|&callee| edges & (1 << (node * 3 + callee)) != 0)
+                        .map(|callee| call(callee as u32))
+                        .collect()
+                })
+                .collect();
+            for root in 0..3 {
+                let p = program(bodies.clone(), root as u32);
+                let expected = rank(edges, root, 0);
+                let actual = verify(&p);
+                assert_eq!(actual.is_ok(), expected.is_some(), "edges={edges} root={root}");
+                if expected.is_some() {
+                    accepted += 1;
+                } else {
+                    rejected += 1;
+                    assert_eq!(actual.unwrap_err().code, "E_ACTOR_STACK_RECURSION");
+                }
+            }
+        }
+        assert_eq!((accepted, rejected), (255, 1281));
+    }
+
     #[test] fn accepts_finite_calls() {
         let p = program(vec![vec![call(1)], vec![call(2)], vec![]], 0);
         assert!(verify(&p).is_ok());
