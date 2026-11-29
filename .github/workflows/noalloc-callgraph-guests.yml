@@ -4,6 +4,8 @@ on:
     paths:
       - 'tests/noalloc_callgraph_refinement.rs'
       - 'tests/noalloc-scalar-switch-guest.mjs'
+      - 'tests/noalloc-mask-membership-guest.mjs'
+      - 'verification/formal/scalar-switch-absolute-mask.smt2'
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -43,3 +45,14 @@ jobs:
           grep -E '^WASM_SWITCH_MEMORYLESS_PASS calls=1000000 dispatches=3000000 checksum=42000000 sections=[0-9,]+$' "$RUNNER_TEMP/noalloc-switch.log"
           grep -Fx 'WASM_SWITCH_NOALLOC_NEGATIVES=3' "$RUNNER_TEMP/noalloc-switch.log"
           git diff --exit-code HEAD --
+      - name: Checked mask membership actual guests and solver proof
+        run: |
+          set -euo pipefail
+          git hash-object tests/noalloc-mask-membership-guest.mjs verification/formal/scalar-switch-absolute-mask.smt2
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          z3 -smt2 verification/formal/scalar-switch-absolute-mask.smt2 > "$RUNNER_TEMP/mask-proof.actual"
+          cat "$RUNNER_TEMP/mask-proof.actual"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/mask-proof.expected"
+          diff -u "$RUNNER_TEMP/mask-proof.expected" "$RUNNER_TEMP/mask-proof.actual"
+          ATTOC="$PWD/target/debug/attoc" node tests/noalloc-mask-membership-guest.mjs | tee "$RUNNER_TEMP/noalloc-mask.log"
+          grep -E '^NOALLOC_MASK_GUEST_PASS positive=[0-9]+ negative=2$' "$RUNNER_TEMP/noalloc-mask.log"
