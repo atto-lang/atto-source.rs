@@ -3177,13 +3177,28 @@ impl Parser {
         if self.eat(&Tok::RBrace) {
             return Ok(ExprKind::EmptyBraces);
         }
+        // The explicit leading colon is a constructor marker, not a field.
+        // A colon followed by an identifier still denotes an ordinary capture.
+        let marked = *self.peek() == Tok::Colon
+            && matches!(self.peek_at(1), Tok::Comma | Tok::RBrace);
+        if marked {
+            self.advance();
+            if self.eat(&Tok::RBrace) {
+                return Ok(ExprKind::Record(Vec::new()));
+            }
+            self.expect(Tok::Comma, "',' after explicit Record marker")?;
+            if *self.peek() == Tok::RBrace {
+                return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
+                    "empty marked Record uses {:}"));
+            }
+        }
         let mut record = Vec::new();
         let mut map = Vec::new();
         // Bound duplicate detection by O(n log n) rather than repeatedly
         // scanning all prior fields/keys for untrusted guest source.
         let mut seen_record_names = BTreeSet::<String>::new();
         let mut seen_constant_map_keys = BTreeSet::<String>::new();
-        let mut record_mode = None::<bool>;
+        let mut record_mode = if marked { Some(true) } else { None::<bool> };
         loop {
             if record.len() + map.len() >= 1024 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
@@ -3193,18 +3208,28 @@ impl Parser {
                 && matches!(self.peek_at(1), Tok::Colon | Tok::Assign);
             let quoted_map_key = matches!(self.peek(), Tok::Str(_))
                 && *self.peek_at(1) == Tok::Colon;
-            let captured_field = *self.peek() == Tok::Colon;
-            let equals_field = identifier_field && *self.peek_at(1) == Tok::Assign;
-            if identifier_field || captured_field {
+            let bare_capture = marked
+                && matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
+                && matches!(self.peek_at(1), Tok::Comma | Tok::RBrace);
+            let colon_capture = *self.peek() == Tok::Colon;
+            let captured_field = colon_capture || bare_capture;
+            // Explicit brace-domain labels retain their decoded string identity.
+            // This is a static label, not a Map key expression.
+            let quoted_record_field = marked && matches!(self.peek(), Tok::Str(_))
+                && *self.peek_at(1) == Tok::Assign;
+            let equals_field = (identifier_field || quoted_record_field)
+                && *self.peek_at(1) == Tok::Assign;
+            if identifier_field || captured_field || quoted_record_field {
                 if record_mode == Some(false) {
                     return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
                         "cannot mix identifier Record fields with quoted or expression Map entries"));
                 }
                 record_mode = Some(true);
-                if captured_field { self.advance(); }
+                if colon_capture { self.advance(); }
                 let at = self.pos();
                 let name = match self.peek().clone() {
                     Tok::Ident(name) if !is_reserved(&name) => name,
+                    Tok::Str(name) if quoted_record_field => name,
                     _ => return Err(self.expected("an identifier after ':'")),
                 };
                 self.advance();
@@ -3265,10 +3290,10 @@ impl Parser {
             // A subsequent entry can start on the following line; same-line
             // entries need commas. At most one entry is parsed per iteration.
             let previous_line = self.toks[self.i.saturating_sub(1)].pos.line;
-            if !equals_field && *self.peek() != Tok::Eof && self.pos().line > previous_line {
+            if !marked && !equals_field && *self.peek() != Tok::Eof && self.pos().line > previous_line {
                 continue;
             }
-            return Err(self.expected(if equals_field { "',' between equals Record fields, or '}'" } else { "',' or a newline between brace entries, or '}'" }));
+            return Err(self.expected(if marked || equals_field { "',' between Record fields, or '}'" } else { "',' or a newline between brace entries, or '}'" }));
         }
         if record_mode == Some(true) {
             Ok(ExprKind::Record(record))
