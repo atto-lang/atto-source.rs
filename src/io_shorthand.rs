@@ -80,7 +80,11 @@ fn explicit_owned_path(tokens: &[Token], start: usize, end: usize) -> bool {
         return false;
     }
     let Some(first) = tokens.get(start + 1) else { return false; };
-    if first.tok != Tok::Bang || start + 1 >= end {
+    if first.tok != Tok::Bang
+        || start + 1 >= end
+        || tokens[start].pos.line != first.pos.line
+        || tokens[start].pos.col.checked_add(verb.len() as u32) != Some(first.pos.col)
+    {
         return false;
     }
     let mut cursor = start + 2;
