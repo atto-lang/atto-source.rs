@@ -23,9 +23,9 @@
 //! | `error`    | `throw` / `raise` executed; `catch` body entered; `recover` entered |
 //! | `cleanup`  | `defer` / `finally` body entered                            |
 //!
-//! Semantic IDs: `<unit>::<qname>/<arity>@<line>:<col>#<kind>[.<n>]`, using
-//! the AttoIndex function key, so AttoIndex can join runtime evidence to static
-//! facts without a separate mapping.
+//! Semantic IDs: exact qualified function and statement keys for common
+//! obligations; coverage-only events use a disjoint /coverage/ namespace.
+//! Ordinals are exact-build identities, never cross-revision hit identities.
 //!
 //! Not yet instrumented (reported as `gaps` in the map, never as covered):
 //! implicit `?` propagation edges, short-circuit conditions (MC/DC), match
@@ -41,6 +41,9 @@ pub const MAX: i64 = u32::MAX as i64;
 #[derive(Clone, Debug)]
 pub struct Site {
     pub func: String,
+    pub function_index: u32,
+    pub event: usize,
+    pub statement: Option<usize>,
     pub kind: &'static str,
     pub detail: String,
     pub pos: Pos,
@@ -52,7 +55,8 @@ struct State {
     base: u32,
     sites: Vec<Site>,
     emitted: Option<Vec<usize>>,
-    by_key: BTreeMap<(String, &'static str, String, u32, u32), u32>,
+    by_key: BTreeMap<(u32, String, usize), u32>,
+    invalid: bool,
 }
 
 thread_local! {
@@ -71,6 +75,7 @@ pub(crate) fn set_base(base: u32) {
         st.base = base;
         st.sites.clear();
         st.by_key.clear();
+        st.invalid = false;
         st.emitted = None;
     });
 }
@@ -79,8 +84,25 @@ pub(crate) fn set_base(base: u32) {
 pub(crate) fn count() -> u32 { STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.sites.len() as u32)) }
 
 fn semantic_id(unit: &str, s: &Site) -> String {
-    let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
-    format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail)
+    if s.kind == "function" { return format!("{unit}::{}", s.func); }
+    if let Some(ordinal) = s.statement {
+        return format!("{unit}::{}", crate::index_export::site_key(&s.func, ordinal));
+    }
+    format!("{unit}::{}/coverage/{}", s.func, s.event)
+}
+
+fn canonical_functions(sites: &[Site]) -> BTreeMap<(u32, String), String> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut names = BTreeMap::new();
+    for s in sites {
+        if names.insert((s.function_index, s.func.clone()), s.func.clone()).is_none() {
+            *counts.entry(s.func.clone()).or_default() += 1;
+        }
+    }
+    for ((index, base), name) in names.iter_mut() {
+        *name = crate::index_export::resolved_body_key(base, *index, counts[base] > 1);
+    }
+    names
 }
 
 /// Map temporary checker ordinals to canonical physical global ordinals.
@@ -90,11 +112,16 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
         st.emitted = None;
-        if st.sites.is_empty() || st.sites.len() > 1_000_000 ||
+        if st.invalid || st.sites.is_empty() || st.sites.len() > 1_000_000 ||
             (st.base as usize).checked_add(st.sites.len()) != Some(global_count) {
             return None;
         }
-        let ids: Vec<_> = st.sites.iter().map(|s| semantic_id(&st.unit, s)).collect();
+        let names = canonical_functions(&st.sites);
+        let ids: Vec<_> = st.sites.iter().map(|s| {
+            let mut resolved = s.clone();
+            resolved.func = names[&(s.function_index, s.func.clone())].clone();
+            semantic_id(&st.unit, &resolved)
+        }).collect();
         let mut order: Vec<_> = (0..ids.len()).collect();
         order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
         if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
@@ -112,14 +139,21 @@ pub(crate) fn is_counter(g: u32) -> bool {
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
-pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
+pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize>, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
-        let key = (func.to_string(), kind, detail.to_string(), pos.line, pos.col);
-        if let Some(o) = st.by_key.get(&key) { return Some(st.base + o); }
+        let key = (index, func.to_string(), event);
+        if let Some(&o) = st.by_key.get(&key) {
+            let old = &st.sites[o as usize];
+            // Rechecked bodies must not silently alias different obligations.
+            if old.kind != kind || old.detail != detail || old.pos != pos || old.statement != statement {
+                st.invalid = true;
+            }
+            return Some(st.base + o);
+        }
         let o = st.sites.len() as u32;
-        st.sites.push(Site { func: func.to_string(), kind, detail: detail.to_string(), pos });
+        st.sites.push(Site { func: func.to_string(), function_index: index, event, statement, kind, detail: detail.to_string(), pos });
         st.by_key.insert(key, o);
         Some(st.base + o)
     })
@@ -128,7 +162,12 @@ pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Op
 pub fn finish() -> (String, Vec<Site>) {
     STATE.with(|s| {
         let Some(st) = s.borrow_mut().take() else { return Default::default(); };
-        let sites = st.emitted.unwrap_or_default().into_iter().map(|i| st.sites[i].clone()).collect();
+        let names = canonical_functions(&st.sites);
+        let sites = st.emitted.unwrap_or_default().into_iter().map(|i| {
+            let mut site = st.sites[i].clone();
+            site.func = names[&(site.function_index, site.func.clone())].clone();
+            site
+        }).collect();
         (st.unit, sites)
     })
 }
@@ -200,20 +239,51 @@ mod tests {
         begin("src/test.atto");
         set_base(2);
         let pos = |line| Pos { line, col: 1 };
-        assert_eq!(site("f/0", "region", "", pos(2)), Some(2));
-        assert_eq!(site("f/0", "branch", "", pos(10)), Some(3));
-        assert_eq!(site("f/0", "function", "", pos(1)), Some(4));
+        assert_eq!(site(0, "f/0", 1, Some(0), "region", "", pos(2)), Some(2));
+        assert_eq!(site(0, "f/0", 2, None, "branch", "", pos(10)), Some(3));
+        assert_eq!(site(0, "f/0", 0, None, "function", "", pos(1)), Some(4));
         assert!(emission_plan(4).is_none());
         assert_eq!(emission_plan(5), Some((2, vec![2, 1, 0])));
         let (unit, sites) = finish();
         let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
-        assert_eq!(ids, vec!["src/test.atto::f/0@1:1#function", "src/test.atto::f/0@10:1#branch", "src/test.atto::f/0@2:1#region"]);
+        assert_eq!(ids, vec!["src/test.atto::f/0", "src/test.atto::f/0/coverage/2", "src/test.atto::f/0/site/0"]);
+    }
+    #[test]
+    fn same_span_and_overloads_do_not_alias() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        for index in [0, 1] {
+            site(index, "f/1", 0, None, "function", "", p);
+            site(index, "f/1", 1, Some(0), "region", "", p);
+            site(index, "f/1", 2, Some(1), "error", "", p);
+            site(index, "f/1", 3, None, "cleanup", "defer", p);
+        }
+        assert!(emission_plan(8).is_some());
+        let (unit, sites) = finish();
+        let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
+        assert_eq!(ids.len(), 8);
+        for i in [0, 1] {
+            for suffix in ["", "/site/0", "/site/1", "/coverage/3"] {
+                assert!(ids.contains(&format!("src/x.atto::f/1~{i}{suffix}")));
+            }
+        }
+    }
+    #[test]
+    fn inconsistent_recheck_fails_closed() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        site(0, "f/0", 0, None, "function", "", p);
+        site(0, "f/0", 0, Some(0), "region", "", p);
+        assert!(emission_plan(1).is_none());
+        assert!(finish().1.is_empty());
     }
     #[test]
     fn no_emission_no_map() {
         begin("src/test.atto");
         set_base(0);
-        site("f/0", "function", "", Pos { line: 1, col: 1 });
+        site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
         assert!(finish().1.is_empty());
         assert!(emission_plan(0).is_none());
     }
