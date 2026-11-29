@@ -587,6 +587,14 @@ struct FnCx<'a> {
     ix: Option<crate::index_export::FnIx>,
     /// Opt-in coverage instrumentation: this body's AttoIndex function key.
     cov_fn: Option<String>,
+    /// Checked-body statement-site ordinal shared by AttoIndex site keys and
+    /// coverage region probes (`<fn>/site/<n>`, docs/FACTS_V1.md).
+    site_seq: u32,
+    /// Ordinal assigned to the statement currently being checked.
+    cur_site: Option<u32>,
+    /// Guard ordinal shared by AttoIndex guard keys and coverage branch probes.
+    guard_seq: u32,
+    last_guard: Option<u32>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -2531,7 +2539,7 @@ fn body_check(
         };
         cx.cov_fn = Some(format!("{qname}/{arity}"));
     }
-    let entry_hit = cx.cov_hit("function", "", pos);
+    let entry_hit = cx.cov_function_hit(pos);
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
     let checked = checked.map(|mut t| { if let Some(h) = entry_hit { t.insert(0, h); } t });
@@ -2812,6 +2820,10 @@ impl<'a> FnCx<'a> {
             trace: None,
             ix: None,
             cov_fn: None,
+            site_seq: 0,
+            cur_site: None,
+            guard_seq: 0,
+            last_guard: None,
             suspending: false,
             consuming_future: false,
         }
@@ -3089,7 +3101,9 @@ impl<'a> FnCx<'a> {
             if self.cov_fn.is_some() {
                 if let Some(p) = crate::index_export::stmt_pos(stmt) {
                     let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
-                    if let Some(h) = self.cov_hit(kind, "", p) { checked.push(h); }
+                    // stmt() will assign this statement the next site ordinal.
+                    let ord = if p.line > 0 { Some(self.site_seq) } else { None };
+                    if let Some(h) = self.cov_site_hit(kind, p, ord) { checked.push(h); }
                 }
             }
             checked.push(self.stmt(stmt)?);
@@ -3127,7 +3141,17 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
-        if self.ix.is_none() { return self.stmt_checked(s); }
+        // One enumeration for every checked statement with a position, whether
+        // or not indexing/coverage is on, so both exporters agree on ordinals.
+        self.cur_site = match crate::index_export::stmt_pos(s) {
+            Some(p) if p.line > 0 => { let o = self.site_seq; self.site_seq += 1; Some(o) }
+            _ => None,
+        };
+        if self.ix.is_none() {
+            // ix_stmt counts the match-subject guard; keep ordinals identical.
+            if matches!(s, Stmt::Match { .. }) { self.guard_seq += 1; }
+            return self.stmt_checked(s);
+        }
         self.ix_stmt(s)
     }
 
@@ -3452,7 +3476,7 @@ impl<'a> FnCx<'a> {
                     let at_cond = self.moved.clone();
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let mut body = self.scoped(b)?;
-                    if let Some(h) = self.cov_hit("branch", &format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
+                    if let Some(h) = self.cov_keyed("branch", &format!("arm{arm_i}"), c_src.pos, self.last_guard) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -3466,7 +3490,7 @@ impl<'a> FnCx<'a> {
                     Some(b) => {
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
                         let mut body = self.scoped(b)?;
-                        if let Some(h) = self.cov_hit("branch", "else", *if_pos) { body.insert(0, h); }
+                        if let Some(h) = self.cov_keyed("branch", "else", *if_pos, self.last_guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
@@ -6652,7 +6676,8 @@ impl FnCx<'_> {
     fn ix_stmt(&mut self, s: &Stmt) -> R<TStmt> {
         use crate::index_export::{init_relation, stmt_pos, Callee, Node};
         if let Some(p) = stmt_pos(s) {
-            if let Some(ix) = self.ix.as_mut() { ix.site(p); }
+            let ord = self.cur_site;
+            if let Some(ix) = self.ix.as_mut() { ix.site(p, ord); }
         }
         let pre = match s {
             Stmt::Bind { init, .. } => Some(self.ix_sources(init)),
@@ -6669,6 +6694,7 @@ impl FnCx<'_> {
         // A match is indexed as one guard on its subject (arms are a gap).
         let match_guard = if let Stmt::Match { subject, pos, .. } = s {
             let (reads, _) = self.ix_slots(subject);
+            self.guard_seq += 1;
             self.ix.as_mut().map(|ix| {
                 ix.gap("match arms are guarded by the subject only");
                 ix.push_guard("match", *pos, 0, reads, Vec::new())
@@ -6724,6 +6750,9 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Enter a guarded region (no-op unless indexing).
     fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        // Counted with or without indexing so coverage branch keys agree.
+        self.last_guard = Some(self.guard_seq);
+        self.guard_seq += 1;
         self.ix.as_ref()?;
         let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
         let pos = cond.map(|c| c.pos).unwrap_or(pos);
@@ -6747,5 +6776,46 @@ impl FnCx<'_> {
         let below = TE { e: TExpr::Bin(BinOp::Lt, Box::new(get()), Box::new(max)), ty: Type::Bool };
         let inc = TE { e: TExpr::Bin(BinOp::Add, Box::new(get()), Box::new(one)), ty: Type::Int };
         Some(TStmt::GlobalSet(g, TE { e: TExpr::Ternary(Box::new(below), Box::new(inc), Box::new(get())), ty: Type::Int }))
+    }
+}
+
+impl FnCx<'_> {
+    /// Statement-site probe keyed by the shared checked-body site ordinal.
+    fn cov_site_hit(&self, kind: &'static str, pos: Pos, ordinal: Option<u32>) -> Option<TStmt> {
+        let f = self.cov_fn.as_deref()?;
+        let key = ordinal.map(|o| format!("{f}/site/{o}"));
+        let g = crate::coverage_export::site_keyed(f, kind, "", pos, key)?;
+        let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
+        let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
+        let one = TE { e: TExpr::I64(1), ty: Type::Int };
+        let below = TE { e: TExpr::Bin(BinOp::Lt, Box::new(get()), Box::new(max)), ty: Type::Bool };
+        let inc = TE { e: TExpr::Bin(BinOp::Add, Box::new(get()), Box::new(one)), ty: Type::Int };
+        Some(TStmt::GlobalSet(g, TE { e: TExpr::Ternary(Box::new(below), Box::new(inc), Box::new(get())), ty: Type::Int }))
+    }
+}
+
+impl FnCx<'_> {
+    /// Branch-arm probe keyed by the AttoIndex guard (`<fn>/g<n>`).
+    fn cov_keyed(&self, kind: &'static str, detail: &str, pos: Pos, guard: Option<u32>) -> Option<TStmt> {
+        let f = self.cov_fn.as_deref()?;
+        let key = guard.map(|g| format!("{f}/g{g}"));
+        let g = crate::coverage_export::site_keyed(f, kind, detail, pos, key)?;
+        Some(Self::cov_inc(g))
+    }
+
+    /// Function-entry probe keyed by the AttoIndex function key.
+    fn cov_function_hit(&self, pos: Pos) -> Option<TStmt> {
+        let f = self.cov_fn.as_deref()?;
+        let g = crate::coverage_export::site_keyed(f, "function", "", pos, Some(f.to_string()))?;
+        Some(Self::cov_inc(g))
+    }
+
+    fn cov_inc(g: u32) -> TStmt {
+        let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
+        let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
+        let one = TE { e: TExpr::I64(1), ty: Type::Int };
+        let below = TE { e: TExpr::Bin(BinOp::Lt, Box::new(get()), Box::new(max)), ty: Type::Bool };
+        let inc = TE { e: TExpr::Bin(BinOp::Add, Box::new(get()), Box::new(one)), ty: Type::Int };
+        TStmt::GlobalSet(g, TE { e: TExpr::Ternary(Box::new(below), Box::new(inc), Box::new(get())), ty: Type::Int })
     }
 }

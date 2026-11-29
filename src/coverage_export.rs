@@ -44,6 +44,8 @@ pub struct Site {
     pub kind: &'static str,
     pub detail: String,
     pub pos: Pos,
+    /// AttoIndex checked-body site key (`<fn>/site/<n>`) for statement sites.
+    pub key: Option<String>,
 }
 
 #[derive(Default)]
@@ -85,13 +87,18 @@ pub(crate) fn is_counter(g: u32) -> bool {
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
 pub(crate) fn site(func: &str, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
+    site_keyed(func, kind, detail, pos, None)
+}
+
+/// Like `site`, but the semantic id is the AttoIndex site key.
+pub(crate) fn site_keyed(func: &str, kind: &'static str, detail: &str, pos: Pos, site_key: Option<String>) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
         let key = (func.to_string(), kind, detail.to_string(), pos.line, pos.col);
         if let Some(o) = st.by_key.get(&key) { return Some(st.base + o); }
         let o = st.sites.len() as u32;
-        st.sites.push(Site { func: func.to_string(), kind, detail: detail.to_string(), pos });
+        st.sites.push(Site { func: func.to_string(), kind, detail: detail.to_string(), pos, key: site_key });
         st.by_key.insert(key, o);
         Some(st.base + o)
     })
@@ -135,7 +142,12 @@ pub fn map_json(unit: &str, sites: &[Site], ctx: &MapContext<'_>) -> String {
     for (i, s) in sites.iter().enumerate() {
         if i > 0 { out.push(','); }
         let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
-        let id = format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail);
+        // Statement sites use the AttoIndex site key so the two stores join
+        // exactly; other obligations keep the positional semantic id.
+        let id = match &s.key {
+            Some(k) => format!("{unit}::{k}"),
+            None => format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail),
+        };
         out.push_str(&format!("{{\"semantic_id\":{},\"kind\":{},\"symbol\":{},\"file\":{},\"line\":{},\"column\":{}}}",
             esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line.max(1), s.pos.col.max(1)));
     }

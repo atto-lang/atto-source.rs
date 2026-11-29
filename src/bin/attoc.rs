@@ -12,6 +12,7 @@
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
+//!   [--static-manifest-sha256 HEX] binds the map to an AttoIndex workspace manifest.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,6 +38,7 @@ fn main() -> ExitCode {
     let mut owned_unwind = false;
     let mut coverage = false;
     let mut coverage_map: Option<String> = None;
+    let mut static_manifest: Option<String> = None;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -44,6 +46,13 @@ fn main() -> ExitCode {
         if a == "--coverage=full" || a == "--coverage" {
             if coverage { return usage(); }
             coverage = true;
+            continue;
+        }
+        if a == "--static-manifest-sha256" {
+            match it.next() {
+                Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => static_manifest = Some(v),
+                _ => { eprintln!("--static-manifest-sha256 needs 64 lowercase hex digits (atto index coverage manifest)"); return ExitCode::from(2); }
+            }
             continue;
         }
         if a == "--coverage-map" {
@@ -148,6 +157,10 @@ fn main() -> ExitCode {
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
     if strict && !matches!(&input, Input::Single(_) | Input::Check(_)) {
         eprintln!("strict verification currently supports only single-source inputs");
+        return ExitCode::from(2);
+    }
+    if static_manifest.is_some() && !coverage {
+        eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
         return ExitCode::from(2);
     }
     let cov_source_path = match &input { Input::Single(p) => Some(p.clone()), _ => None };
@@ -268,7 +281,9 @@ fn main() -> ExitCode {
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = index_facts.as_ref().map(|f| hex(f.as_bytes()));
+        // Prefer the workspace manifest of the AttoIndex this build belongs to
+        // (atto-index `atto_index_coverage_manifest`); else the single-unit facts digest.
+        let manifest = static_manifest.clone().or_else(|| index_facts.as_ref().map(|f| hex(f.as_bytes())));
         let ctx = atto_compiler::coverage_export::MapContext {
             source_tree: &source_tree, artifact_sha256: &artifact, compiler_sha256: &compiler_digest,
             config_sha256: &config_digest, static_manifest_sha256: manifest.as_deref(),

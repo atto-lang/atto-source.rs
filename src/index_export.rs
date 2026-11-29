@@ -114,7 +114,8 @@ pub struct FnIx {
     pub calls: Vec<Call>,
     pub flows: Vec<Flow>,
     pub guards: Vec<Guard>,
-    pub sites: Vec<(Pos, Option<u32>)>,
+    /// (pos, guard, checked-body site ordinal)
+    pub sites: Vec<(Pos, Option<u32>, Option<u32>)>,
     /// (`Owner.field`, write, pos, guard)
     pub field_refs: Vec<(String, bool, Pos, Option<u32>)>,
     pub gaps: BTreeSet<String>,
@@ -180,10 +181,10 @@ impl FnIx {
 
     pub fn pop_guard(&mut self) { self.stack.pop(); }
 
-    pub fn site(&mut self, pos: Pos) {
+    pub fn site(&mut self, pos: Pos, ordinal: Option<u32>) {
         if pos.line == 0 { return; }
         let g = self.guard();
-        self.sites.push((pos, g));
+        self.sites.push((pos, g, ordinal));
     }
 
     pub fn gap(&mut self, what: &str) { self.gaps.insert(what.to_string()); }
@@ -412,7 +413,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let keys = binding_keys(&r.ix);
         let bkey = |slot: u32| keys.iter().find(|(s, _)| *s == slot)
             .map(|(_, k)| format!("{fid}#{k}"));
-        let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let end_line = r.ix.sites.iter().map(|(p, _, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
         let rejected = match &r.rejected {
@@ -497,10 +498,11 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 p.line, p.col, opt_guard(&fid, *g)));
             out.push('\n');
         }
-        for (p, g) in &r.ix.sites {
+        for (p, g, o) in &r.ix.sites {
+            let id = match o { Some(o) => format!(r#""id":{},"#, esc(&format!("{fid}/site/{o}"))), None => String::new() };
             out.push_str(&format!(
-                r#"{{"kind":"site","fn":{},"line":{},"col":{},"guard":{}}}"#,
-                esc(&fid), p.line, p.col, opt_guard(&fid, *g)));
+                r#"{{"kind":"site",{}"fn":{},"line":{},"col":{},"guard":{}}}"#,
+                id, esc(&fid), p.line, p.col, opt_guard(&fid, *g)));
             out.push('\n');
         }
     }
