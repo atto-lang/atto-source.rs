@@ -572,6 +572,16 @@ mod site_identity_tests {
         assert!(out.contains(r#""callee":"foo","call_kind":"call","certainty":"UNKNOWN""#));
     }
     #[test]
+    fn repeated_argument_reads_preserve_first_occurrence_without_extra_flows() {
+        let pos=Pos { line:1, col:1 };
+        let mut ix=FnIx::new();
+        ix.call(Callee::Func(1),pos,vec![vec![9,2,9,4,2],vec![9]],vec![false,true]);
+        assert_eq!(ix.calls[0].args,vec![vec![9,2,4],vec![9]]);
+        assert_eq!(ix.flows.len(),4);
+        assert!(ix.gaps.is_empty());
+    }
+
+    #[test]
     fn inconsistent_call_argument_metadata_is_partial_and_never_truncated() {
         let pos=Pos { line:1, col:1 };
         let mut ix=FnIx::new();
