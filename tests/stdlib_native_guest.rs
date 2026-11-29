@@ -196,3 +196,49 @@ fn core_checker_rejects_exclusive_loan_while_two_shared_loans_are_live() {
         "val second_reader = borrow! buffer;\n    val writer = borrow! mut buffer;",
         "E_BORROW");
 }
+
+// Four semantic opcode classes: continuation, data, control, invalid.
+// Both booleans are exhausted. Invalid representatives exercise gaps and
+// signed boundaries; the source's equality-only opcode gate rejects the rest.
+#[test]
+fn websocket_fragment_state_partition_executes_real_guest() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    // Table columns: (fin=false,open=false), (false,true), (true,false), (true,true).
+    let rows = [
+        ("0", [-1, 1, -1, 0]),
+        ("1", [1, -1, 0, -1]),
+        ("2", [1, -1, 0, -1]),
+        ("8", [-1, -1, 0, 1]),
+        ("9", [-1, -1, 0, 1]),
+        ("10", [-1, -1, 0, 1]),
+        ("(0 - 1)", [-1; 4]),
+        ("3", [-1; 4]),
+        ("7", [-1; 4]),
+        ("11", [-1; 4]),
+        ("16", [-1; 4]),
+        ("9223372036854775807", [-1; 4]),
+        ("(0 - 9223372036854775807 - 1)", [-1; 4]),
+    ];
+    let mut source = String::from("use namespace stdlib_checks;\nimport module websocket from \"+stdlib/std/websocket.atto\";\npub fnc main(): int {\n");
+    let mut case = 0;
+    for (opcode, expected) in rows {
+        for (i, (fin, open)) in [(false, false), (false, true), (true, false), (true, true)].into_iter().enumerate() {
+            case += 1;
+            let value = if expected[i] == -1 { "(0 - 1)".to_owned() } else { expected[i].to_string() };
+            source.push_str(&format!("if websocket.websocket_next_fragment_state({opcode}, {fin}, {open}) != {value} then return {case}; fi\n"));
+        }
+    }
+    assert_eq!(case, 52);
+    source.push_str("return 0;\n}\n");
+    let bytes = link(&source, WS, QUIC, COMPUTE).expect("compile opcode partition guest");
+    assert_eq!(bytes, link(&source, WS, QUIC, COMPUTE).unwrap());
+    let mut child = Command::new("node")
+        .args(["-e", "const fs=require('node:fs');const assert=require('node:assert/strict');const m=new WebAssembly.Module(fs.readFileSync(0));assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),0n,'fragment-state partition case');assert.equal(i.exports.panic_code.value,0);"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for real guest execution");
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+}
