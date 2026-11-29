@@ -688,32 +688,38 @@ fn cleanup_pipeline_chain_preserves_scalar_call_checks() {
 }
 
 #[test]
-fn prefix_cleanup_factory_spellings_share_checked_registration_lowering() {
+fn cleanup_factory_spellings_share_checked_registration_lowering() {
     for registration in [
         "defer seed() |> (|int x| -> || -> { stdio.println(x); });",
         "defer seed() |> |int x| -> || -> { stdio.println(x); };",
+        "seed() |> defer |int x| -> || -> { stdio.println(x); };",
     ] {
         pass(&format!("fnc seed(): int {{ return 5; }} pub fnc main(): int {{ {registration} return 42; }}"));
     }
     for registration in [
         "recover 42 |> (|int x| -> |err, context| -> { return x; });",
         "recover 42 |> |int x| -> |err, context| -> { return x; };",
+        "42 |> recover |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };",
     ] {
         pass(&format!("pub fnc main(): int {{ {registration} raise Error(\"original\"); }}"));
     }
 }
 
 #[test]
-fn postfix_registration_is_rejected_and_prefix_keeps_checker_gates() {
+fn registration_statement_boundary_and_checker_gates() {
     reject("E_TYPE", r#"pub fnc main(): int {
         defer "bad" |> |int x| -> || -> {}; return 0;
     }"#);
     reject("E_DUPLICATE", r#"pub fnc main(): int {
         recover 5 |> |int x| -> |x, context| -> { return 1; }; return 0;
     }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        "bad" |> defer |int x| -> || -> {}; return 0;
+    }"#);
+    reject("E_DUPLICATE", r#"pub fnc main(): int {
+        5 |> recover |int x| -> |x, context| -> { return 1; }; return 0;
+    }"#);
     for src in [
-        r#"pub fnc main(): int { 5 |> defer |int x| -> || -> {}; return 0; }"#,
-        r#"pub fnc main(): int { 5 |> recover |int x| -> |e,c| -> { return x; }; return 0; }"#,
         r#"pub fnc main(): int { const v = 5 |> defer |int x| -> || -> {}; return 0; }"#,
         r#"pub fnc main(): int { return 5 |> recover |int x| -> |e,c| -> { return x; }; }"#,
         r#"fnc id(int x): int { return x; } pub fnc main(): int { 5 |> id |> defer |int x| -> || -> {}; return 0; }"#,
