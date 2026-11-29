@@ -52,7 +52,7 @@ fn counted_groups_are_fixed_and_bounded() {
         "...(01 of int)", "...(2..4 of int)", "...(n of int)",
         "...(9999999999999999999999 of int)"
     ] { assert!(parse_rejects(text,T::Int), "{text}"); }
-    rejected(&format!("...(129 of int)"),T::Int,"E_PATTERN_BUDGET");
+    rejected("...(129 of int)",T::Int,"E_PATTERN_BUDGET");
 }
 
 fn parse_rejects(text: &str, ty: T) -> bool {
