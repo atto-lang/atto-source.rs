@@ -33,6 +33,7 @@ jobs:
           set -euo pipefail
           rustc --edition=2021 -D warnings --test src/gradual_interval_reference.rs -o "$RUNNER_TEMP/reference-tests"
           "$RUNNER_TEMP/reference-tests"
+          cargo test --locked --lib gradual_scalar_audit::tests
           cargo test --locked --test gradual_scalar_audit
           cargo test --locked --release --test gradual_scalar_audit
       - name: Execute real compiler CLI and checked Wasm guest
