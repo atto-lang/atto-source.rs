@@ -1,0 +1,91 @@
+use atto_compiler::namespace_recheck::{Edition, UnitFacts, UnitId, plan};
+const ABI_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ABI_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+fn id(pkg: &str, path: &str) -> UnitId { UnitId::new(pkg,path).unwrap() }
+fn unit(pkg:&str,path:&str,source:&str,edition:Edition,root:Option<&str>,abi:Option<&str>,imports:Vec<UnitId>)->UnitFacts {
+    UnitFacts::from_resolved(id(pkg,path),source,edition,root,abi,imports).unwrap()
+}
+fn v3(path:&str, source:&str, abi:Option<&str>, imports:Vec<UnitId>)->UnitFacts{
+    unit("shop",path,source,Edition::ProposedV3,Some("shop_app"),abi,imports)
+}
+#[test]
+fn explicit_edition_and_scope_identity() {
+    let body="pub fnc f(): int { return 1; }";
+    let a=v3("src/a.atto",body,Some(ABI_A),vec![]);
+    let b=v3("src/b.atto",body,Some(ABI_A),vec![]);
+    let file=v3("src/a.atto",&format!("use file namespace; {body}"),Some(ABI_A),vec![]);
+    assert_eq!(a.scope(),file.scope());
+    assert_ne!(a.scope(),b.scope());
+    let default=format!("use default namespace; {body}");
+    let root=v3("src/a.atto",&default,Some(ABI_A),vec![]);
+    let named=v3("other/b.atto",&format!("use namespace shop_app; {body}"),Some(ABI_A),vec![]);
+    assert_eq!(root.scope(),named.scope());
+    let old=unit("shop","src/a.atto",&default,Edition::V2,Some("shop_app"),Some(ABI_A),vec![]);
+    assert_ne!(old.scope(),root.scope());
+    assert_eq!(old.scope(),unit("shop","src/a.atto",body,Edition::V2,None,Some(ABI_A),vec![]).scope());
+    assert_eq!(a.scope(),unit("shop","src/a.atto",&default,Edition::ProposedV3,None,Some(ABI_A),vec![]).scope());
+    let folder=format!("use folder namespace; {body}");
+    let f=v3("src/a.atto",&folder,Some(ABI_A),vec![]);
+    assert_eq!(f.scope(),v3("src/b.atto",&folder,Some(ABI_A),vec![]).scope());
+    assert_ne!(f.scope(),v3("other/src/b.atto",&folder,Some(ABI_A),vec![]).scope());
+    assert_ne!(f.scope(),v3("src/b.atto",&format!("use namespace src; {body}"),Some(ABI_A),vec![]).scope());
+    assert_ne!(f.scope(),unit("other","src/a.atto",&folder,Edition::ProposedV3,Some("shop_app"),Some(ABI_A),vec![]).scope());
+    assert_eq!(v3("src/a.atto",&format!("use default namespace(1); {body}"),Some(ABI_A),vec![]).scope(),
+               v3("src/b.atto",&format!("use namespace src; {body}"),Some(ABI_A),vec![]).scope());
+}
+#[test]
+fn shared_scope_membership_and_body_only_edit() {
+    let a=v3("a.atto","use default namespace; fnc f():int{return 1;}",Some(ABI_A),vec![]);
+    let b=v3("other/b.atto","use namespace shop_app; fnc g():int{return 2;}",Some(ABI_A),vec![]);
+    let c=v3("other/c.atto","fnc h():int{return 3;}",Some(ABI_A),vec![]);
+    let before=vec![a.clone(),b.clone(),c.clone()];
+    assert!(plan(&before,&before).unwrap().recheck.is_empty());
+    let edited=v3("a.atto","use default namespace; fnc f():int{return 4;}",Some(ABI_A),vec![]);
+    let p=plan(&before,&[edited.clone(),b.clone(),c.clone()]).unwrap();
+    assert_eq!(p.recheck,[a.id().clone()].into_iter().collect());
+    let changed=v3("a.atto","use default namespace; fnc f():int{return 4;}",Some(ABI_B),vec![]);
+    assert_eq!(plan(&before,&[changed,b.clone(),c.clone()]).unwrap().recheck,
+        [a.id().clone(),b.id().clone()].into_iter().collect());
+    let moved=v3("a.atto","use file namespace; fnc f():int{return 4;}",Some(ABI_A),vec![]);
+    assert_eq!(plan(&before,&[moved,b.clone(),c.clone()]).unwrap().recheck,
+        [a.id().clone(),b.id().clone()].into_iter().collect());
+    let removed=plan(&before,&[b.clone(),c]).unwrap();
+    assert_eq!(removed.removed,[a.id().clone()].into_iter().collect());
+    assert_eq!(removed.recheck,[b.id().clone()].into_iter().collect());
+}
+#[test]
+fn old_new_dependency_closure_and_negative_lookups() {
+    let a=v3("a.atto","fnc f():int{return 1;}",Some(ABI_A),vec![]);
+    let b=v3("b.atto","fnc g():int{return 2;}",Some(ABI_A),vec![a.id().clone()]);
+    let c=v3("c.atto","fnc h():int{return 3;}",Some(ABI_A),vec![b.id().clone()]);
+    let before=vec![a.clone(),b.clone(),c.clone()];
+    let after=vec![b.clone(),c.clone()];
+    let p=plan(&before,&after).unwrap();
+    assert_eq!(p.recheck,[b.id().clone(),c.id().clone()].into_iter().collect());
+    let restored=plan(&after,&before).unwrap();
+    assert_eq!(restored.recheck,before.iter().map(|x|x.id().clone()).collect());
+    let rebound=v3("b.atto","fnc g():int{return 2;}",Some(ABI_A),vec![id("other","a.atto")]);
+    assert_eq!(plan(&before,&[a,rebound,c.clone()]).unwrap().recheck,
+        [b.id().clone(),c.id().clone()].into_iter().collect());
+}
+#[test]
+fn unverified_interface_is_conservative_and_inventory_order_independent() {
+    let a=v3("a.atto","define class C { int x; }",None,vec![]);
+    let b=v3("b.atto","fnc g():int{return 2;}",Some(ABI_A),vec![a.id().clone()]);
+    let edited=v3("a.atto","define class C { bool x; }",None,vec![]);
+    let before=[a.clone(),b.clone()];
+    let p=plan(&before,&[edited.clone(),b.clone()]).unwrap();
+    assert_eq!(p.recheck,[a.id().clone(),b.id().clone()].into_iter().collect());
+    assert_eq!(p,plan(&[b.clone(),a],&[b,edited]).unwrap());
+}
+#[test]
+fn bad_facts_and_duplicate_inventory_rejected() {
+    assert!(UnitId::new("shop","../x.atto").is_err());
+    assert!(UnitId::new("","a.atto").is_err());
+    let a=v3("a.atto","fnc f():int{return 1;}",Some(ABI_A),vec![]);
+    assert!(plan(&[],&[a.clone(),a]).is_err());
+    assert!(UnitFacts::from_resolved(id("shop","a.atto"),"use default namespace; fnc f():int{return 1;}",
+       Edition::ProposedV3,Some("bad-name"),Some(ABI_A),vec![]).is_err());
+    assert!(UnitFacts::from_resolved(id("shop","a.atto"),"fnc f():int{return 1;}",
+       Edition::V2,None,Some("bad"),vec![]).is_err());
+}
