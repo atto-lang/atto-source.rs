@@ -165,4 +165,46 @@ mod tests {
         assert_eq!(analyze(&bad).unwrap_err(),"unvalidated_contradiction");
         assert!(render(&bad).contains(r#""obligations":[]"#));
     }
+
+    #[test]
+    fn profiling_guard_division_is_local_but_product_requires_relational_evidence() {
+        // Synthetic typed CFG adapter fixture, not a compiled Atto guest.
+        // x >= 0, d >= 1 and d <= 65536 dominate only block 5.
+        // The quotient is safe; interval-only propagation cannot prove q*d.
+        let blocks = vec![
+            block(vec![(0,Op::IntArgument),(1,Op::IntArgument),
+                (2,Op::Int(0)),(3,Op::Int(1)),(4,Op::Int(65536)),
+                (5,Op::Compare(Cmp::Ge,0,2))],Term::Branch(5,1,2)),
+            block(vec![(6,Op::Compare(Cmp::Ge,1,3))],Term::Branch(6,3,4)),
+            block(vec![(7,Op::Arithmetic(Arith::Divide,0,1))],Term::Return),
+            block(vec![(8,Op::Compare(Cmp::Le,1,4))],Term::Branch(8,5,6)),
+            block(vec![(9,Op::Arithmetic(Arith::Divide,0,1))],Term::Return),
+            block(vec![(10,Op::Arithmetic(Arith::Divide,0,1)),
+                (11,Op::Arithmetic(Arith::Multiply,10,1))],Term::Return),
+            block(vec![],Term::Return),
+        ];
+        let rows=analyze(&blocks).unwrap();
+        assert_eq!(rows.len(),4);
+        assert_eq!((rows[0].block, rows[0].result),(2,Outcome::Unknown));
+        assert_eq!((rows[1].block, rows[1].result),(4,Outcome::Unknown));
+        assert_eq!((rows[2].block, rows[2].result),(5,Outcome::ModelSafe));
+        assert_eq!((rows[3].block, rows[3].result),(5,Outcome::Unknown));
+        assert_eq!(render(&blocks).matches(r#""disposition":"no_change_requested""#).count(),4);
+    }
+
+    #[test]
+    fn profiling_guard_cannot_authorize_a_different_ssa_divisor() {
+        let blocks=vec![
+            block(vec![(0,Op::IntArgument),(1,Op::IntArgument),(2,Op::Int(0)),
+                (3,Op::Compare(Cmp::Gt,1,2))],Term::Branch(3,1,2)),
+            block(vec![(4,Op::Int(0)),(5,Op::Arithmetic(Arith::Divide,0,4)),
+                (6,Op::Arithmetic(Arith::Divide,0,1))],Term::Return),
+            block(vec![],Term::Return),
+        ];
+        let rows=analyze(&blocks).unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0].result,Outcome::Unknown);
+        assert_eq!(rows[1].result,Outcome::ModelSafe);
+    }
 }
+
