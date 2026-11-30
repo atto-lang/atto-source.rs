@@ -19,6 +19,7 @@ pub struct ScopeKey { edition: Edition, package: String, scope: Scope }
 pub struct UnitFacts {
     id: UnitId, scope: ScopeKey, source_digest: String, interface: Interface,
     imports: BTreeSet<UnitId>,
+    binding_digest: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Interface { Checked(String), ConservativeSource(String) }
@@ -36,7 +37,8 @@ impl UnitId {
     /// The package instance must be supplied by the trusted resolver.
     pub fn new(package: &str, path: &str) -> Result<Self, Diagnostic> {
         if package.is_empty() || package.len()>512 || package.chars().any(char::is_control)
-            || !crate::linker::path_ok(path) {
+            || !crate::linker::path_ok(path)
+            || path.rsplit('/').next().is_none_or(|name| name.len() <= 5) {
             return Err(bad("invalid package instance or logical unit identity"));
         }
         Ok(Self { package: package.into(), path: path.into() })
@@ -50,12 +52,29 @@ impl UnitFacts {
     pub fn from_resolved(id: UnitId, source: &str, edition: Edition,
                          package_root: Option<&str>, checked_interface: Option<&str>,
                          imports: Vec<UnitId>) -> Result<Self, Diagnostic> {
+        Self::from_resolved_with_bindings(id, source, edition, package_root,
+            checked_interface, imports, None)
+    }
+
+    /// A checked binding digest covers canonical selector-to-declaration
+    /// mappings, visibility/negative lookup facts and resolver/profile context,
+    /// not merely the set of provider files. It is supplied by the trusted
+    /// resolver; this planner does not authenticate it or authorize reuse.
+    /// Without a digest, units with provider edges conservatively recheck
+    /// on every plan, including exact source hits.
+    pub fn from_resolved_with_bindings(id: UnitId, source: &str, edition: Edition,
+                         package_root: Option<&str>, checked_interface: Option<&str>,
+                         imports: Vec<UnitId>, binding_digest: Option<&str>) -> Result<Self, Diagnostic> {
         if source.len()>crate::SOURCE_CAP || imports.len()>MAX_IMPORTS {
             return Err(bad("incremental facts exceed bound"));
         }
         if checked_interface.is_some_and(|s| s.len()!=64 ||
             !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
             return Err(bad("invalid checked interface digest"));
+        }
+        if binding_digest.is_some_and(|s| s.len()!=64 ||
+            !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+            return Err(bad("invalid checked binding digest"));
         }
         let tokens = lexer::lex(source)?;
         let path = Some(Path::new(&id.path));
@@ -74,7 +93,7 @@ impl UnitFacts {
             Some(s) => Interface::Checked(s.into()),
             None => Interface::ConservativeSource(source_digest.clone()),
         };
-        Ok(Self { id, scope, source_digest, interface, imports: imports.into_iter().collect() })
+        Ok(Self { id, scope, source_digest, interface, imports: imports.into_iter().collect(), binding_digest: binding_digest.map(str::to_owned) })
     }
     pub fn id(&self) -> &UnitId { &self.id }
     pub fn scope(&self) -> &ScopeKey { &self.scope }
@@ -109,7 +128,9 @@ pub fn plan(previous: &[UnitFacts], current: &[UnitFacts]) -> Result<Plan, Diagn
             None => { result.reparse.insert((*id).clone()); roots.insert((*id).clone()); }
             Some(old) => {
                 if old.source_digest!=u.source_digest { result.reparse.insert((*id).clone()); }
-                if old.scope!=u.scope || old.interface!=u.interface || old.imports!=u.imports {
+                if old.scope!=u.scope || old.interface!=u.interface || old.imports!=u.imports
+                    || old.binding_digest!=u.binding_digest
+                    || (u.binding_digest.is_none() && !u.imports.is_empty()) {
                     roots.insert((*id).clone());
                 }
             }
