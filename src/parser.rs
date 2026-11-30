@@ -3798,7 +3798,11 @@ impl Parser {
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
-                    || (self.is_word("else") && self.word_at(1) == Some("if") && {
+                    // A newline after else starts its own lexical body.
+                    // Only same-line 'else if' is the migration spelling of
+                    // elif; a nested if owns its own fi.
+                    || (self.is_word("else") && self.word_at(1) == Some("if")
+                        && self.pos().line == self.toks[self.i + 1].pos.line && {
                         self.advance();
                         self.advance();
                         true
