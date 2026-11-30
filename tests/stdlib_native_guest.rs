@@ -242,3 +242,78 @@ fn websocket_fragment_state_partition_executes_real_guest() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert!(result.stdout.is_empty() && result.stderr.is_empty());
 }
+
+
+// Isolate QUIC from the other standard-library modules: this gate must
+// execute real source-linked Wasm, not a host implementation of the guest.
+#[test]
+fn quic_constant_divisor_octets_execute_real_guests() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let values: [i64; 16] = [
+        i64::MIN, -1, 0, 1, 63, 64, 255, 256, 16383, 16384,
+        (1_i64 << 30) - 1, 1_i64 << 30, (1_i64 << 53) + 1,
+        (1_i64 << 62) - 1, 1_i64 << 62, i64::MAX,
+    ];
+    let oracle = |value: i64, width: i64, index: i64| -> i64 {
+        let (limit, prefix) = match width {
+            1 => (64, 0_u8),
+            2 => (16384, 64_u8),
+            4 => (1_i64 << 30, 128_u8),
+            8 => (1_i64 << 62, 192_u8),
+            _ => return -1,
+        };
+        if value < 0 || value >= limit || index < 0 || index >= width {
+            return -1;
+        }
+        let bytes = value.to_be_bytes();
+        let byte = bytes[(8 - width + index) as usize];
+        i64::from(byte | if index == 0 { prefix } else { 0 })
+    };
+
+    for width in [0_i64, 1, 2, 3, 4, 8, 9] {
+        let root = "tests/stdlib/quic_constant_divisor_guest.atto";
+        let mut source = String::from(
+            "use namespace stdlib_checks;\nimport module quic from \"+stdlib/std/quic.atto\";\npub fnc main(): int {\n",
+        );
+        let mut case = 0;
+        for value in values {
+            for index in -1..=width {
+                // Invalid widths/values need one representative in-range
+                // index; valid widths exercise every byte and both bad ends.
+                if index > 0 && oracle(value, width, 0) == -1 {
+                    continue;
+                }
+                let expected = oracle(value, width, index);
+                let value = if value == i64::MIN {
+                    "(0 - 9223372036854775807 - 1)".to_owned()
+                } else {
+                    value.to_string()
+                };
+                case += 1;
+                source.push_str(&format!(
+                    "if quic.quic_varint_octet({value}, {width}, {index}) != {expected} then return {case}; fi\n"
+                ));
+            }
+        }
+        source.push_str("return 0;\n}\n");
+        let units = [
+            LinkUnit { path: root, package: "atto-app@1", source: &source },
+            LinkUnit { path: "stdlib/std/quic.atto", package: "atto-std@1", source: QUIC },
+        ];
+        let bytes = compile_linked(root, &units)
+            .unwrap_or_else(|e| panic!("QUIC width {width}: {e}"));
+        assert_eq!(bytes, compile_linked(root, &units).unwrap());
+        let mut child = Command::new("node")
+            .args(["-e", "const fs=require('node:fs');const assert=require('node:assert/strict');const m=new WebAssembly.Module(fs.readFileSync(0));assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),0n,'QUIC octet case');if(i.exports.panic_code)assert.equal(i.exports.panic_code.value,0);"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("Node required for real QUIC guest execution");
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "width {width}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
