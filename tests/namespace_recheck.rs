@@ -89,3 +89,73 @@ fn bad_facts_and_duplicate_inventory_rejected() {
     assert!(UnitFacts::from_resolved(id("shop","a.atto"),"fnc f():int{return 1;}",
        Edition::V2,None,Some("bad"),vec![]).is_err());
 }
+
+fn bound(path:&str, source:&str, abi:&str, imports:Vec<UnitId>, binding:Option<&str>)->UnitFacts {
+    UnitFacts::from_resolved_with_bindings(id("shop",path),source,Edition::V2,None,
+        Some(abi),imports,binding).unwrap()
+}
+#[test]
+fn same_provider_binding_changes_and_unknown_bindings_are_not_hits() {
+    let a=bound("a.atto","fnc f():int{return 1;}",ABI_A,vec![],Some(ABI_A));
+    let b=bound("b.atto","fnc g():int{return 2;}",ABI_A,vec![a.id().clone()],Some(ABI_A));
+    let c=bound("c.atto","fnc h():int{return 3;}",ABI_A,vec![b.id().clone()],Some(ABI_A));
+    let before=vec![a.clone(),b.clone(),c.clone()];
+    assert!(plan(&before,&before).unwrap().recheck.is_empty());
+    for digest in [Some(ABI_B),None] {
+        let changed=bound("b.atto","fnc g():int{return 2;}",ABI_A,vec![a.id().clone()],digest);
+        let after=vec![a.clone(),changed,c.clone()];
+        let p=plan(&before,&after).unwrap();
+        assert!(p.reparse.is_empty());
+        assert_eq!(p.recheck,[b.id().clone(),c.id().clone()].into_iter().collect());
+        if digest.is_none() {
+            assert_eq!(plan(&after,&after).unwrap().recheck,p.recheck);
+        }
+    }
+    assert!(UnitFacts::from_resolved_with_bindings(id("shop","b.atto"),"fnc g():int{return 2;}",
+        Edition::V2,None,Some(ABI_A),vec![],Some("invalid")).is_err());
+}
+
+#[test]
+fn root_namespace_and_file_identity_bounds() {
+    for root in ["", "parent", "self", "super", "pkg", "a..b", "a."] {
+        assert!(UnitFacts::from_resolved(id("shop","a.atto"),"use default namespace;",
+            Edition::ProposedV3,Some(root),Some(ABI_A),vec![]).is_err(),"{root}");
+    }
+    let root=vec!["a";33].join(".");
+    assert!(UnitFacts::from_resolved(id("shop","a.atto"),"use default namespace;",
+        Edition::ProposedV3,Some(&root),Some(ABI_A),vec![]).is_err());
+    for path in [".atto","dir/.atto"] { assert!(UnitId::new("shop",path).is_err()); }
+}
+
+#[test]
+fn exhaustive_three_unit_reverse_closure_against_fixed_point() {
+    let paths=["a.atto","b.atto","c.atto"];
+    let ids=paths.map(|p|id("shop",p));
+    let snapshot=|graph:u16, roots:u8| -> Vec<UnitFacts> {
+        (0..3).map(|i|bound(paths[i],"fnc f():int{return 1;}",
+            if roots&(1<<i)!=0 {ABI_B} else {ABI_A},
+            (0..3).filter(|&j|graph&(1<<(3*i+j))!=0).map(|j|ids[j].clone()).collect(),
+            Some(ABI_A))).collect()
+    };
+    for graph in 0u16..512 {
+        let before=snapshot(graph,0);
+        for roots in 0u8..8 {
+            let after=snapshot(graph,roots);
+            let mut expected=roots;
+            loop {
+                let prior=expected;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        if graph&(1<<(3*i+j))!=0 && prior&(1<<j)!=0 { expected|=1<<i; }
+                    }
+                }
+                if prior==expected {break;}
+            }
+            let actual=plan(&before,&after).unwrap();
+            assert!(actual.reparse.is_empty());
+            assert_eq!(actual.recheck,(0..3).filter(|&i|expected&(1<<i)!=0)
+                .map(|i|ids[i].clone()).collect(),"graph={graph} roots={roots}");
+        }
+    }
+    println!("NAMESPACE_RECHECK_FIXED_POINT|4096 bounded graph/root cases");
+}
