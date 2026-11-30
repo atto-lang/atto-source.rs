@@ -120,6 +120,7 @@ pub mod target_syntax;
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.
 pub mod namespace_recheck;
+pub mod incremental_declaration_id;
 pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
