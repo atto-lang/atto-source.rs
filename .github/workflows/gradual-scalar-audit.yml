@@ -1,0 +1,58 @@
+name: Gradual scalar audit exact head
+on:
+  pull_request:
+    paths:
+      - 'src/gradual_scalar_audit.rs'
+      - 'src/gradual_interval_reference.rs'
+      - 'src/index_scalar_cfg.rs'
+      - 'src/lib.rs'
+      - 'src/bin/attoc.rs'
+      - 'tests/gradual_scalar_audit.rs'
+      - '.github/workflows/gradual-scalar-audit.yml'
+permissions:
+  contents: read
+jobs:
+  checked-cfg-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify exact head and shared reference pin
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/gradual_interval_reference.rs)" = "1aaf238ffbec7f25bfecf0fc3ab4c37f2cdbcb2c"
+          rustc --version
+      - name: Execute shared and real compiler audit tests
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings --test src/gradual_interval_reference.rs -o "$RUNNER_TEMP/reference-tests"
+          "$RUNNER_TEMP/reference-tests"
+          cargo test --locked --test gradual_scalar_audit
+          cargo test --locked --release --test gradual_scalar_audit
+      - name: Execute real compiler CLI and checked Wasm guest
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin attoc
+          printf '%s\n' 'pub fnc guarded(int a,int b): int { if (b > 0) { return a / b; } else { return a / b; } }' 'pub fnc main():int { return guarded(84,2); }' > "$RUNNER_TEMP/guarded.atto"
+          target/debug/attoc --verify-audit-scalar-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto guarded > "$RUNNER_TEMP/report.json"
+          target/debug/attoc "$RUNNER_TEMP/guarded.atto" -o "$RUNNER_TEMP/guarded.wasm"
+          node --input-type=module - "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          const report=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          const guest=fs.readFileSync(process.argv[3]);
+          assert.equal(report.policy,'audit_only');
+          assert.equal(report.evidence,'model_only');
+          assert.equal(report.guest_sha256,createHash('sha256').update(guest).digest('hex'));
+          assert.deepEqual(report.analysis.obligations.map(x=>x.result).sort(),['model_safe','unknown']);
+          const {instance}=await WebAssembly.instantiate(guest,{});
+          const result=instance.exports.main();
+          assert.ok(result===42||result===42n);
+          JS
