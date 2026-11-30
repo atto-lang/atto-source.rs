@@ -1,0 +1,39 @@
+name: Owned placement reverse cleanup proof and tests
+on:
+  pull_request:
+    paths:
+      - 'src/actor_placement.rs'
+      - 'tests/actor_placement*.rs'
+      - 'verification/formal/owned-placement-cleanup.smt2'
+      - '.github/workflows/owned-placement-cleanup.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof-and-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind exact revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+      - name: Run independent SMT cleanup obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/owned-placement-cleanup.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+      - name: Execute implementation tests with unwinding
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --lib actor_placement::tests
+          cargo +1.85.1 test --locked --test actor_placement --test actor_placement_owned
+          cargo +1.85.1 test --locked --doc actor_placement

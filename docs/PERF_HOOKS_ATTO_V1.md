@@ -53,3 +53,7 @@ runner steps, positive/negative compiled guest fixtures, disabled-path
 allocation/clock evidence, overflow/ownership tests and a linked program-
 specific strict AOT artifact (or closed Wasm module). Use the shared
 versioned contract but keep library source independently maintained.
+
+## Reconciliation with current main
+
+Preserves all current compiler modules and adds only the perf registry module declaration. The stale source test expecting modulo now checks the actual guarded quotient/product form; negative guest compilation must execute and exit normally (a timeout or missing compiler is not rejection evidence). The alloc-tier candidate may allocate on enabled recording; it is not the preallocated/no-allocation hot path and must not be used as hard realtime or zero-GC instrumentation evidence. The fixed Rust counter bank is a host reference only. Pure policy guest fixtures extract function bodies; import/link qualification still requires actual module resolution and the full clock/buffer implementation. No guest execution or Rust test pass is asserted by this reconciliation.

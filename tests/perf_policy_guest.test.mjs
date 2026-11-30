@@ -63,11 +63,14 @@ test('Rust compiler AOT emits executable Wasm for original Atto core perf policy
   const negative=declared.replace(
     'return dropped + 1;', 'return process.monotonic_ns();'
   )+'\npub fnc main() -> int {return perf_next_dropped(4);}\n';
-  assert.notEqual(negative,declared);
+  assert.ok(declared.includes('return dropped + 1;'),'negative mutation anchor missing');
+  assert.ok(negative.includes('return process.monotonic_ns();'),'negative clock mutation missing');
   const badInput=join(work,'bad.atto'),badOutput=join(work,'bad.wasm');
   await writeFile(badInput,negative,{flag:'wx',mode:0o400});
   const denied=spawnSync(attoc,[badInput,'-o',badOutput],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
-  assert.notEqual(denied.status,0,'ambient clock must not become a guest import');
+  assert.equal(denied.error,undefined,'negative compiler must execute');
+  assert.equal(denied.signal,null,'negative compiler must exit normally');
+  assert.ok(Number.isInteger(denied.status) && denied.status!==0,'ambient clock must not become a guest import');
   await assert.rejects(stat(badOutput),{code:'ENOENT'},'rejected source emitted artifact');
   console.log('ATTO_PERF_POLICY_SHA256',sha256(src));
  }finally{await rm(work,{recursive:true,force:true});}
