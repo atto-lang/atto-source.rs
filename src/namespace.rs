@@ -341,7 +341,8 @@ pub fn resolve_mode_v3(t: &[Token], logical_source: Option<&Path>,
         && word(t, 2, "namespace") && matches!(t.get(3).map(|x| &x.tok), Some(Tok::Semi)) {
         if let Some(root) = package_root {
             let names: Vec<String> = root.split('.').map(str::to_owned).collect();
-            if names.iter().any(|n| !crate::static_import_graph::valid_component(n)) {
+            if names.len() > MAX_NAMESPACE_DEPTH || names.iter().any(|n| n == "parent" || n == "super" || n == "self" || n == "pkg"
+                || !(n == "types" || crate::static_import_graph::valid_component(n))) {
                 return Err(error(t[0].pos, "E_NAMESPACE_PATH", "invalid canonical package-root namespace"));
             }
             return Ok(NamespaceModeV2::Named(names));
