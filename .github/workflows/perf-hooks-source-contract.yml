@@ -8,6 +8,9 @@ on:
       - 'src/lib.rs'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
+      - 'tests/perf_linked_guest.rs'
+      - 'src/linker.rs'
+      - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
       - 'stdlib/alloc/perf_trace_slots.atto'
@@ -20,6 +23,9 @@ on:
       - 'core/perf_policy.atto'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
+      - 'tests/perf_linked_guest.rs'
+      - 'src/linker.rs'
+      - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
       - 'stdlib/alloc/perf_trace_slots.atto'
@@ -70,3 +76,5 @@ jobs:
         env:
           ATTO_REQUIRE_PERF_GUEST: '1'
         run: node --test tests/perf_policy_guest.test.mjs
+      - name: Compile and execute original registry via typed cross-file linker
+        run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
