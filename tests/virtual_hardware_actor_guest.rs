@@ -155,3 +155,63 @@ fn atto_runtime_two_instances_have_independent_queues() {
         &[&[-1, 17, -4, -3, -2], &[-5, -1, -4, 29, -3, -4]],
         &["-1","1","1","17","-2","0","-1","0","1","29","0"]);
 }
+
+
+#[test]
+fn nested_keyword_else_owns_its_own_fi() {
+    const SOURCE: &str = r#"
+define serial actor NestedBranch as
+    receive(ActorMail<int> mail): void {
+        if mail.value eq 0 then
+            stdio.println(10);
+        elif mail.value eq 1 then
+            if mail.value eq 2 then
+                stdio.println(11);
+            else
+                if mail.value eq 1 then
+                    stdio.println(42);
+                else
+                    stdio.println(12);
+                fi
+            fi
+            stdio.println(43);
+        else
+            stdio.println(44);
+        fi
+        return;
+    }
+end
+"#;
+    run_actor("nested-keyword-else", "NestedBranch", SOURCE,
+        &[0, 1, 2], &["10", "42", "43", "44"]);
+}
+
+#[test]
+fn same_line_else_if_remains_an_elif_alias() {
+    const SOURCE: &str = r#"
+define serial actor FlatBranch as
+    receive(ActorMail<int> mail): void {
+        if mail.value eq 0 then
+            stdio.println(10);
+        else if mail.value eq 1 then
+            stdio.println(42);
+        else
+            stdio.println(44);
+        fi
+        return;
+    }
+end
+"#;
+    run_actor("same-line-else-if", "FlatBranch", SOURCE,
+        &[0, 1, 2], &["10", "42", "44"]);
+}
+
+#[test]
+fn missing_nested_fi_is_rejected() {
+    let source = r#"pub fnc main(): int {
+        if true then return 1;
+        else
+            if true then return 2; else return 3; fi
+    }"#;
+    assert!(atto_compiler::compile(source).is_err());
+}
