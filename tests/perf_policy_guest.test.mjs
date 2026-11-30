@@ -20,13 +20,18 @@ const importObject={atto:Object.fromEntries([...allowedImports].map(x=>[x,trap])
 test('Rust compiler AOT emits executable Wasm for original Atto core perf policy bodies', {
   skip: !required,
   timeout:120000
-},async()=>{
+},async(t)=>{
  const file=fileURLToPath(new URL('../core/perf_policy.atto',import.meta.url));
  const src=await readFile(file,'utf8');
  assert.match(src,/define module core as/);
  assert.match(src,/pub fnc perf_should_sample/);
  const declared=src.replace(/^([\s\S]*?)define module core as\s*/,'').replace(/\s*end\s*$/,'');
  assert.notEqual(declared,src,'module was not extracted');
+ // Extract exact original function bodies. This isolates failures without
+ // rewriting arithmetic, substituting host helpers, or skipping any case.
+ const functions = new Map([...declared.matchAll(/^[ \t]*pub fnc ([a-z_]+)\([^\n]*\{\n[\s\S]*?^[ \t]*\}/gm)]
+   .map(m=>[m[1],m[0]]));
+ assert.equal(functions.size,5,'unexpected canonical function inventory');
  const cases=[
   ['exact-divisor','if perf_should_sample(42, 7) then return 42; fi return 0;',42n],
   ['nonmultiple','if perf_should_sample(43, 7) then return 0; fi return 42;',42n],
@@ -41,8 +46,12 @@ test('Rust compiler AOT emits executable Wasm for original Atto core perf policy
  ];
  const work=await mkdtemp(join(tmpdir(),'atto-perf-policy-'));
  try {
-  for(const [name,body,want] of cases){
-   const guest=declared+'\npub fnc main() -> int {\n'+body+'\n}\n';
+  for(const [name,body,want] of cases) await t.test(name,async()=>{
+   const names=[...body.matchAll(/\b(perf_[a-z_]+)\(/g)].map(m=>m[1]);
+   assert.equal(names.length,1,'case must call exactly one policy function');
+   const original=functions.get(names[0]);
+   assert.ok(original,'missing original policy body');
+   const guest=original+'\npub fnc main() -> int {\n'+body+'\n}\n';
    const input=join(work,name+'.atto'),output=join(work,name+'.wasm');
    await writeFile(input,guest,{flag:'wx',mode:0o400});
    const built=spawnSync(attoc,[input,'-o',output],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
@@ -59,11 +68,31 @@ test('Rust compiler AOT emits executable Wasm for original Atto core perf policy
    assert.equal(instance.exports.main(),want,name+' guest mismatch');
    assert.equal(instance.exports.panic_code.value,0,name+' unexpected panic');
    console.log('ATTO_PERF_WASM_GUEST_EXECUTED',name,sha256(bytes));
-  }
-  const negative=declared.replace(
+  });
+  // Keep the combined-program gate as well; independent scalar cases do not
+  // qualify the full module. A failed subtest leaves the parent test red.
+  await t.test('combined-original-policy',async()=>{
+   const input=join(work,'combined.atto'),output=join(work,'combined.wasm');
+   await writeFile(input,declared+'\npub fnc main() -> int {if perf_should_sample(42, 7) then return 42; fi return 0;}\n',{flag:'wx',mode:0o400});
+   const built=spawnSync(attoc,[input,'-o',output],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+   assert.ifError(built.error);
+   assert.equal(built.status,0,'combined compiler diagnostics '+built.stderr);
+   const module=new WebAssembly.Module(await readFile(output));
+   for(const imp of WebAssembly.Module.imports(module)){
+    assert.equal(imp.module,'atto');
+    assert.ok(allowedImports.has(imp.name),'ambient host capability');
+   }
+   const instance=new WebAssembly.Instance(module,importObject);
+   assert.equal(instance.exports.main(),42n);
+   assert.equal(instance.exports.panic_code.value,0);
+  });
+  await t.test('ambient-clock-negative',async()=>{
+  const original=functions.get('perf_next_dropped');
+  assert.ok(original);
+  const negative=original.replace(
     'return dropped + 1;', 'return process.monotonic_ns();'
   )+'\npub fnc main() -> int {return perf_next_dropped(4);}\n';
-  assert.ok(declared.includes('return dropped + 1;'),'negative mutation anchor missing');
+  assert.ok(original.includes('return dropped + 1;'),'negative mutation anchor missing');
   assert.ok(negative.includes('return process.monotonic_ns();'),'negative clock mutation missing');
   const badInput=join(work,'bad.atto'),badOutput=join(work,'bad.wasm');
   await writeFile(badInput,negative,{flag:'wx',mode:0o400});
@@ -72,6 +101,7 @@ test('Rust compiler AOT emits executable Wasm for original Atto core perf policy
   assert.equal(denied.signal,null,'negative compiler must exit normally');
   assert.ok(Number.isInteger(denied.status) && denied.status!==0,'ambient clock must not become a guest import');
   await assert.rejects(stat(badOutput),{code:'ENOENT'},'rejected source emitted artifact');
+  });
   console.log('ATTO_PERF_POLICY_SHA256',sha256(src));
  }finally{await rm(work,{recursive:true,force:true});}
 });

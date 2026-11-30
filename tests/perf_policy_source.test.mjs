@@ -33,3 +33,19 @@ test('saturating drop count and monotonic-only elapsed math',()=>{
  assert.match(drop,/dropped >= 2147483647/);
  assert.match(drop,/return dropped \+ 1/);
 });
+
+test('guarded quotient and product satisfy signed i64 bounds for all divisor values and boundary numerators',()=>{
+ const max=(1n<<63n)-1n,min=-(1n<<63n);
+ let accepted=0,rejected=0;
+ function check(x,d){
+  if(x<0n||d<1n||d>65536n){rejected++;return;}
+  accepted++;
+  const q=x/d,p=q*d;
+  assert.ok(q>=0n&&p>=0n&&p<=x&&p<=max);
+  assert.equal(p===x,x%d===0n);
+ }
+ for(let d=1n;d<=65536n;d++)for(const x of [0n,1n,d-1n,d,d+1n,max-1n,max])check(x,d);
+ for(const d of [min,-1n,0n,65537n,max])for(const x of [min,-1n,0n,1n,max])check(x,d);
+ for(const d of [1n,2n,65536n])for(const x of [min,-1n])check(x,d);
+ assert.equal(accepted,458752);assert.equal(rejected,31);
+});
