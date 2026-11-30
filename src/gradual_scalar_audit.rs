@@ -52,11 +52,11 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
     if blocks.iter().any(|b| b.ops.iter().any(|(_, op)| matches!(op, Op::Call))) {
         return Err("opaque_call");
     }
-    let mut pending = vec![(0usize, PathFacts::default(), BTreeMap::<u32, (Compare,u32,u32)>::new())];
+    let mut pending = vec![(0usize, PathFacts::default(), BTreeMap::<u32, (Compare,u32,u32)>::new(), BTreeSet::<u32>::new())];
     let mut visited = BTreeSet::new();
     let mut definitions = BTreeSet::new();
     let mut rows = Vec::new();
-    while let Some((index, mut facts, mut comparisons)) = pending.pop() {
+    while let Some((index, mut facts, mut comparisons, mut booleans)) = pending.pop() {
         let block = blocks.get(index).ok_or("invalid_edge")?;
         if !visited.insert(index) { return Err("join_or_cycle"); }
         for &(id, op) in &block.ops {
@@ -65,12 +65,13 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
             match op {
                 Op::IntArgument => facts.parameter(value).map_err(|_| "invalid_parameter")?,
                 Op::Int(n) => facts.constant(value,n).map_err(|_| "invalid_constant")?,
-                Op::Bool => {},
+                Op::Bool => { booleans.insert(id); },
                 Op::Call => return Err("opaque_call"),
                 Op::Compare(c,a,b) => {
                     facts.interval(ValueId(a)).map_err(|_| "invalid_compare_operand")?;
                     facts.interval(ValueId(b)).map_err(|_| "invalid_compare_operand")?;
                     comparisons.insert(id,(c,a,b));
+                    booleans.insert(id);
                 },
                 Op::Arithmetic(op,a,b) => {
                     let result = facts.checked_result(value,op,ValueId(a),ValueId(b))
@@ -91,6 +92,7 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
             Term::Jump => return Err("loop_or_phi_or_missing_terminator"),
             Term::Branch(cond,yes,no) => {
                 if yes == no { return Err("duplicate_edge"); }
+                if !booleans.contains(&cond) { return Err("undefined_boolean_condition"); }
                 for (taken,target) in [(false,no),(true,yes)] {
                     let refined = match comparisons.get(&cond) {
                         Some(&(cmp,a,b)) => facts.branch(ValueId(a),cmp,ValueId(b),taken)
@@ -98,7 +100,7 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
                             .map_err(|_| "unvalidated_contradiction")?,
                         None => facts.clone(),
                     };
-                    pending.push((target,refined,comparisons.clone()));
+                    pending.push((target,refined,comparisons.clone(),booleans.clone()));
                 }
             },
         }
@@ -126,5 +128,41 @@ pub(crate) fn render(blocks: &[Block]) -> String {
             out.push_str("]}");
             out
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn block(ops:Vec<(u32,Op)>,term:Term)->Block {
+        Block { ops, term:Some(term), has_params:false }
+    }
+
+    #[test]
+    fn undefined_branch_condition_and_missing_operand_are_not_evidence() {
+        let bad=vec![block(vec![],Term::Branch(1,1,2)),block(vec![],Term::Return),block(vec![],Term::Return)];
+        assert_eq!(analyze(&bad).unwrap_err(),"undefined_boolean_condition");
+        let bad=vec![block(vec![(0,Op::Arithmetic(Arith::Divide,1,2))],Term::Return)];
+        assert_eq!(analyze(&bad).unwrap_err(),"invalid_arithmetic_operand");
+    }
+
+    #[test]
+    fn reject_join_loop_and_duplicate_ssa_definition() {
+        let bad=vec![block(vec![],Term::Jump)];
+        assert_eq!(analyze(&bad).unwrap_err(),"loop_or_phi_or_missing_terminator");
+        let bad=vec![block(vec![(0,Op::Bool),(0,Op::Int(1))],Term::Return)];
+        assert_eq!(analyze(&bad).unwrap_err(),"duplicate_definition");
+        let bad=vec![block(vec![(0,Op::Bool)],Term::Branch(0,1,2)),
+            block(vec![],Term::Branch(0,2,3)),block(vec![],Term::Return),block(vec![],Term::Return)];
+        assert_eq!(analyze(&bad).unwrap_err(),"join_or_cycle");
+    }
+
+    #[test]
+    fn contradiction_is_not_a_vacuous_proof() {
+        let bad=vec![block(vec![(0,Op::IntArgument),(1,Op::Int(i64::MIN)),
+            (2,Op::Compare(Cmp::Lt,0,1))],Term::Branch(2,1,2)),
+            block(vec![],Term::Return),block(vec![],Term::Return)];
+        assert_eq!(analyze(&bad).unwrap_err(),"unvalidated_contradiction");
+        assert!(render(&bad).contains(r#""obligations":[]"#));
     }
 }
