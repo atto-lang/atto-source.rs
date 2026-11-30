@@ -49,7 +49,9 @@ pub fnc main(): int {
   try { return 7 |> stage; }
   catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
 }`,
-    // Raise bypasses catches: unwind and recover in the stage before delegation\n    // to the caller; caller cleanup must not run before stage recovery.\n    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+    // Raise bypasses catches: unwind and recover in the stage before delegation
+    // to the caller; caller cleanup must not run before stage recovery.
+    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
   },
   {
     name: 'stage pending return is immutable across finally and defer before caller resumes',
