@@ -330,3 +330,22 @@ pub(crate) fn prepare_file_v2(source: &str) -> R<String> {
     if !ended { return Err(error(end, "E_SYNTAX", "unterminated namespace span")); }
     Ok(result)
 }
+
+/// Explicit proposed v3 header interpretation. No manifest discovery here:
+/// the authenticated layout supplies a canonical package-root name, or None
+/// for a singleton source outside a package. Legacy and v2 APIs are unchanged.
+pub fn resolve_mode_v3(t: &[Token], logical_source: Option<&Path>,
+                       package_root: Option<&str>) -> R<NamespaceModeV2> {
+    let mode = resolve_mode_v2(t, logical_source)?;
+    if word(t, 0, "use") && word(t, 1, "default")
+        && word(t, 2, "namespace") && matches!(t.get(3).map(|x| &x.tok), Some(Tok::Semi)) {
+        if let Some(root) = package_root {
+            let names: Vec<String> = root.split('.').map(str::to_owned).collect();
+            if names.iter().any(|n| !crate::static_import_graph::valid_component(n)) {
+                return Err(error(t[0].pos, "E_NAMESPACE_PATH", "invalid canonical package-root namespace"));
+            }
+            return Ok(NamespaceModeV2::Named(names));
+        }
+    }
+    Ok(mode)
+}
