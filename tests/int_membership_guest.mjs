@@ -7,6 +7,9 @@ import {join} from 'node:path';
 const attoc = process.env.ATTOC || 'target/release/attoc';
 const program = (subject, arms) => 'pub fnc main(): int { return match ' + subject + ' over ' + arms + ' end; }';
 const pass = [
+  'const Pattern[] ps = [on 5, is int]; '+program('7','in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; '+program('5','in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; '+program('5','in ps when false -> 0, on _ -> 42'),
   'type X = int | bool; const Pattern p = is X; '+program('7','on p -> 42'),
   'type X = int; type Y = X | bool; const Pattern[] z = [is Y]; '+program('true','is in z -> 42'),
   'type X = int | bool; '+program('7','is in [X,string] -> 42'),
@@ -33,6 +36,9 @@ const pass = [
   'fnc get(): int { return 2; } ' + program('get()','in [1,2] -> 42, on _ -> 0')
 ];
 const fail = [
+  'const Pattern[] ps = [on 5, is int]; '+program('5','is in ps -> 42'),
+  'const Pattern[] ps = [on 5, is int]; pub fnc main(): int { return ps; }',
+  'const Pattern[] ps = [on 5, is int]; '+program('true','in ps -> 42, on _ -> 0'),
   'type X = Y; type Y = X; '+program('7','on _ -> 42'),
   'type X = int; type Y = X | Int; '+program('7','on _ -> 42'),
   'type X = int; const Pattern X = on 5; '+program('7','on _ -> 42'),
@@ -65,6 +71,45 @@ const fail = [
   program('2','in values -> 42, on _ -> 0'),
   program('2','in [1,true] -> 42, on _ -> 0')
 ];
+// Imperative scalar switch: actual guest positives and no-artifact negatives.
+pass.push(...[
+  "pub fnc main(): int { do switch 7 over case 7, 8: return 42; case -1: return 0; default: return 0; end; }",
+  "pub fnc main(): int { switch 8 over { case 7, 8: return 42; case -1: return 0; default: return 0; } }",
+  "pub fnc main(): int { do switch -1 over case 7, 8: return 0; case -1: return 42; default: return 0; end; }",
+  "pub fnc main(): int { switch 5 over { case 7, 8: return 0; case -1: return 0; default: return 42; } }",
+  "pub fnc main(): int { do switch -9223372036854775808 over case -9223372036854775808, 0: return 42; default: return 0; end; }",
+  "pub fnc main(): int { let n = 0; do switch 7 over case 7: n = 42; default: n = 0; end; return n; }",
+  "pub fnc main(): int { switch 7 over { case 7: do switch 8 over case 8: return 42; default: return 0; end; default: return 0; } }",
+  "fnc subject(): int { return 8; } pub fnc main(): int { do switch subject() over case 7, 8: return 42; default: return 0; end; }"
+]);
+fail.push(...[
+  "pub fnc main(): int { switch 7 over case 7: return 42; default: return 0; end; }",
+  "pub fnc main(): int { do switch 7 over case 7, 8: return 42; case 8, 9: return 0; default: return 0; end; }",
+  "pub fnc main(): int { do switch 7 over case 0, -0: return 42; default: return 0; end; }",
+  "pub fnc main(): int { switch 7 over { case 7: return 42; default: return 0; end; } }",
+  "pub fnc main(): int { do switch 7 over case 7: return 42; default: return 0; }",
+  "pub fnc main(): int { do switch 7 over case 7: return 42; end; }",
+  "pub fnc main(): int { do switch 7 over default: return 42; case 7: return 0; end; }",
+  "pub fnc main(): int { do switch 7 over case 7, true: return 42; default: return 0; end; }",
+  "pub fnc main(): int { do switch 7 over case 7: return 42; default: return false; end; }",
+  "pub fnc main(): int { do switch 7 over case 9223372036854775808: return 42; default: return 0; end; }"
+]);
+// Scalar predicate dispatch: overlap order, typed dead branches, no mixed lists.
+pass.push(...[
+  "fnc classify(int v): int { do switch v over case 7, 8: return 0; case v < 5: return 42; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { switch v over { case v >= 5: return 42; case 7, 8: return 0; default: return 0; } } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { do switch v over case 7, 8: return 42; case v >= 5: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { switch v over { case 7, 8: return 0; case v < 5: return 0; default: return 42; } } pub fnc main(): int { return classify(5); }",
+  "fnc classify(int v): int { do switch v over case v < -1: return 42; case 7: return 0; default: return 0; end; } pub fnc main(): int { return classify(-2); }",
+  "fnc classify(int v): int { do switch v over case 7: return 0; case 5 < v: return 42; default: return 0; end; } pub fnc main(): int { return classify(6); }"
+]);
+fail.push(...[
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5, 8: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < true: return 0; default: return 0; end; } pub fnc main(): int { return classify(4); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }",
+  "fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }"
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {

@@ -374,7 +374,8 @@ impl Emit<'_> {
             self.op(0x07); // catch private ordinary-throw tag 0
             uleb(&mut self.code, 0);
             self.landing();
-            self.op(0x1A); // drop the i64 Error message
+            // Save tag payload for the handler's lexical snapshot prologue.
+            self.set(self.uw.expect("try needs unwind slots").2);
             self.depth_restore(saved);
             self.stmts(handler);
             self.close();
@@ -1549,12 +1550,41 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false)
+    emit_inner(p, false, false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true)
+    emit_inner(p, true, false)
+}
+
+/// Experimental function-entry instrumentation for the checked synchronous
+/// scalar Wasm profile. This API works on the same typed IR as ordinary
+/// emission, not on re-written source or JIT patches. No semantic/full
+/// coverage claim; the compiler driver must bind slots to the exact artifact
+/// and compiler facts before importing qualification evidence.
+pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.funcs.is_empty() || p.funcs.len() > 4096 || p.main as usize >= p.funcs.len()
+        || p.heap || p.strings || !p.data.is_empty() || !p.globals.is_empty()
+        || !p.actors.is_empty() || !p.generators.is_empty() || !p.tasks.is_empty()
+        || p.task_main || p.guest_eh || p.raise_tag || p.catch_depth
+        || !p.imports.is_empty() {
+        return Err("function coverage pilot supports checked synchronous scalar modules only");
+    }
+    let bytes = emit_inner(p, false, true);
+    if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
+    Ok(bytes)
+}
+
+/// Stack-neutral saturating i32 hit. MAX is an explicit loss sentinel.
+/// Single Wasm instance executes synchronously; no atomics or GC needed.
+fn coverage_hit(code: &mut Vec<u8>, slot: u32) {
+    code.push(0x23); uleb(code, slot as u64); // global.get
+    code.extend_from_slice(&[0x41, 0x7f, 0x47, 0x04, 0x40]); // const -1; ne; if void
+    code.push(0x23); uleb(code, slot as u64);
+    code.extend_from_slice(&[0x41, 1, 0x6a, 0x24]); // const 1; add; global.set
+    uleb(code, slot as u64);
+    code.push(0x0b);
 }
 
 fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
@@ -1576,7 +1606,11 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) -> Vec<u8> {
+    let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
+    // Pilot admission excludes all other optional globals except panic and
+    // recursion depth; counters precede the latter.
+    let coverage_base = 1u32;
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
@@ -1714,6 +1748,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
             calls: Vec::new(),
             landings: Vec::new(),
         };
+        if function_coverage { coverage_hit(&mut e.code, coverage_base + i as u32); }
         if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
             // Creator is lazy: allocate a 56-byte checked continuation frame
             // and return its generation-fenced handle. No body runs here.
@@ -1753,7 +1788,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 };
+        + if has_tasks { 3 } else { 0 } + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1847,6 +1882,17 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         }
     }
 
+    // Export getters, never writable coverage globals. All original function
+    // indices remain unchanged; the added getters cannot call source code.
+    let coverage_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    for i in 0..coverage_count {
+        func_types.push(types.idx(Sig(vec![], vec![I32])));
+        let mut code=vec![0,0x23]; // no locals; global.get
+        uleb(&mut code,(coverage_base+i) as u64);
+        code.push(0x0b);
+        bodies.push(code);
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -1904,7 +1950,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
         + if has_tasks { 3 } else { 0 }
-        + u64::from(depth_used));
+        + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -1928,13 +1974,16 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
     }
+    for _ in 0..coverage_count {
+        gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
+    }
     if depth_used {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // live recursive call depth
     }
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, if p.task_main { 6 } else { 2 } + u64::from(has_memory) + if has_actors { 2 } else { 0 });
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -1962,6 +2011,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         name(&mut exp, "actor_receive");
         exp.push(0x00);
         uleb(&mut exp, actor_init_idx as u64 + 1);
+    }
+    for i in 0..coverage_count {
+        name(&mut exp,&format!("__atto_cov_fn_{i}"));
+        exp.push(0x00);
+        uleb(&mut exp,(coverage_getter_base+i) as u64);
     }
     section(&mut out, 7, exp);
 
@@ -2018,6 +2072,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
     if has_tasks {
         all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
     }
+    for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {
@@ -2054,6 +2109,13 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
             });
         }
         section(&mut out, 0, modes);
+    }
+    if function_coverage {
+        let mut map=Vec::new();
+        name(&mut map,"atto.coverage.functions.v1");
+        uleb(&mut map,coverage_count as u64);
+        for f in &p.funcs { name(&mut map,&f.name); }
+        section(&mut out,0,map);
     }
     if p.task_main {
         // custom "atto.task.v1": one version byte; opts into the task ABI.
