@@ -10,9 +10,26 @@ define module core as
     if sample_key < 0 || every_n < 1 || every_n > 65536; do
       return false;
     fi
-    // Guarded integer arithmetic: 0 <= q * every_n <= sample_key,
-    // so no signed-i64 multiplication overflow or reserved '%' token.
-    return (sample_key / every_n) * every_n == sample_key;
+    // Portable reference policy: literal division by two only.
+    // Not the optimized hot path; a verified dynamic quotient can replace it.
+    if every_n == 1 || sample_key == 0; do
+      return true;
+    fi
+    if sample_key < every_n; do
+      return false;
+    fi
+    let step = every_n;
+    let remaining = sample_key;
+    while step <= sample_key / 2 do
+      step = step + step;
+    done
+    while step >= every_n do
+      if remaining >= step; do
+        remaining = remaining - step;
+      fi
+      step = step / 2;
+    done
+    return remaining == 0;
   }
 
   pub fnc perf_duration_ns(int started_ns, int finished_ns): int {
