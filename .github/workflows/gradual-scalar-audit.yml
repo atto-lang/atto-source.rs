@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --bin attoc
-          printf '%s\n' 'pub fnc guarded(int a,int b): int { if (b > 0) { return a / b; } else { return a / b; } }' 'pub fnc main():int { return guarded(84,2); }' > "$RUNNER_TEMP/guarded.atto"
+          printf '%s\n' 'pub fnc guarded(int a,int b): int { if (b > 0) { return b - 1; } else { return b - 1; } }' 'pub fnc main():int { return guarded(84,43); }' > "$RUNNER_TEMP/guarded.atto"
           target/debug/attoc --verify-audit-scalar-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto guarded > "$RUNNER_TEMP/report.json"
           target/debug/attoc "$RUNNER_TEMP/guarded.atto" -o "$RUNNER_TEMP/guarded.wasm"
           node --input-type=module - "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" <<'JS'
