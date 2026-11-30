@@ -114,6 +114,19 @@ impl BufferedStdio {
             self.ready.push_back(Ready { ticket: p.ticket, result: Ok(()) });
         }
     }
+    /// Trusted owner fast path: false means temporary pressure without a
+    /// queued record, receipt, ID consumption or ownership transfer.
+    /// The caller must use owned pending admission rather than spin.
+    pub fn try_admit_immediate(&mut self, owner: Owner, text: &str) -> Result<bool, Error> {
+        if owner.execution == 0 || owner.generation == 0 { return Err(Error::InvalidOwner); }
+        if let Some(e) = self.failure { return Err(e); }
+        if self.sealed { return Err(Error::Closed); }
+        if text.len() > 65_536 || text.len() > self.max_bytes { return Err(Error::Oversize); }
+        if !self.pending.is_empty() || !self.fits(text.len()) { return Ok(false); }
+        let id = self.id()?;
+        self.commit(id, text.to_owned());
+        Ok(true)
+    }
     /// String is borrowed until admission succeeds; copy only after budgets
     /// are checked. Rust str already guarantees well-formed UTF-8.
     pub fn admit(&mut self, owner: Owner, text: &str) -> Result<Admission, Error> {
@@ -299,4 +312,51 @@ mod tests {
         q.finish_sink(id, true).unwrap();
         assert!(q.drained());
     }
+    #[test]
+    fn immediate_path_preserves_fifo_and_zero_byte_active_capacity() {
+        let mut q = BufferedStdio::new(2, 4, 2, 4).unwrap();
+        assert_eq!(q.try_admit_immediate(A, ""), Ok(true));
+        let (active, text) = q.take_sink().unwrap();
+        assert!(text.is_empty());
+        assert_eq!(q.try_admit_immediate(A, ""), Ok(true));
+        let before = q.accounting();
+        let next = q.next;
+        for _ in 0..128 {
+            assert_eq!(q.try_admit_immediate(B, "x"), Ok(false));
+        }
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, next);
+        let b = ticket(q.admit(B, "B").unwrap());
+        assert_eq!(q.try_admit_immediate(A, "C"), Ok(false));
+        q.finish_sink(active, true).unwrap();
+        assert_eq!(q.take_ready(B, b), Ok(Some(Ok(()))));
+        let (empty, text) = q.take_sink().unwrap();
+        assert!(text.is_empty());
+        q.finish_sink(empty, true).unwrap();
+        let (last, text) = q.take_sink().unwrap();
+        assert_eq!(text, "B");
+        q.finish_sink(last, true).unwrap();
+        assert!(q.drained());
+        assert_eq!(q.accounting().accepted_bytes, 0);
+    }
+    #[test]
+    fn immediate_path_does_not_consume_receipts_and_preserves_terminal_errors() {
+        let mut q = BufferedStdio::new(1, 65_536, 1, 4).unwrap();
+        let max = "😀".repeat(16_384);
+        assert_eq!(q.try_admit_immediate(A, &max), Ok(true));
+        assert_eq!(q.try_admit_immediate(A, &(max + "x")), Err(Error::Oversize));
+        let a = ticket(q.admit(A, "a").unwrap());
+        let (id, _) = q.take_sink().unwrap();
+        q.finish_sink(id, true).unwrap();
+        let (id, _) = q.take_sink().unwrap();
+        q.finish_sink(id, true).unwrap();
+        assert_eq!(q.accounting().retained_receipts, 1);
+        assert_eq!(q.try_admit_immediate(B, "b"), Ok(true));
+        assert_eq!(q.take_ready(A, a), Ok(Some(Ok(()))));
+        q.seal();
+        assert_eq!(q.try_admit_immediate(A, ""), Err(Error::Closed));
+        q.abort();
+        assert_eq!(q.try_admit_immediate(A, ""), Err(Error::SinkFailed));
+    }
+
 }
