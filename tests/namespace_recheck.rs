@@ -159,3 +159,47 @@ fn exhaustive_three_unit_reverse_closure_against_fixed_point() {
     }
     println!("NAMESPACE_RECHECK_FIXED_POINT|4096 bounded graph/root cases");
 }
+
+#[test]
+fn actual_resolver_binding_facts_drive_same_provider_recheck() {
+    use atto_compiler::static_import_graph::{PackageId, Origin, ExportView, Scope as ImportScope, Tier};
+    use atto_compiler::import_v2::Kind;
+    let package=PackageId::new("@foo/bar/baz","1.0.0",ABI_A).unwrap();
+    let mut view=ExportView::new(Origin::External(package.clone()));
+    for (name,kind,public) in [("n",Kind::Namespace,true),("n.A",Kind::Class,true),
+        ("n.B",Kind::Class,true),("n.Private",Kind::Class,false)] {
+        view.add(name,name,kind,public).unwrap();
+    }
+    let scope=|name:&str|{
+        let mut s=ImportScope::new();
+        s.package(package.clone(),Some("p")).unwrap();
+        s.bind_verified("Item",Tier::Explicit,view.lookup(name).unwrap()).unwrap();
+        s
+    };
+    let a=scope("n.A");
+    let b=scope("n.B");
+    let x=a.incremental_nominal_binding_digest(&["Item","p.n.A"],&view,ABI_A).unwrap();
+    assert_eq!(x,a.incremental_nominal_binding_digest(&["p.n.A","Item"],&view,ABI_A).unwrap());
+    let y=b.incremental_nominal_binding_digest(&["Item","p.n.A"],&view,ABI_A).unwrap();
+    assert_ne!(x,y);
+    assert_ne!(x,a.incremental_nominal_binding_digest(&["Item","p.n.A"],&view,ABI_B).unwrap());
+    for names in [vec![],vec!["Item","Item"],vec!["Item","p.n.Private"],vec!["p.n.Missing"]] {
+        assert!(a.incremental_nominal_binding_digest(&names,&view,ABI_A).is_err());
+    }
+    let provider=bound("provider.atto","fnc f():int{return 1;}",ABI_A,vec![],Some(ABI_A));
+    let consumer=|digest:&str|bound("consumer.atto","fnc g():int{return 2;}",ABI_A,
+        vec![provider.id().clone()],Some(digest));
+    let before=vec![provider.clone(),consumer(&x)];
+    let after=vec![provider.clone(),consumer(&y)];
+    let p=plan(&before,&after).unwrap();
+    assert!(p.reparse.is_empty());
+    assert_eq!(p.recheck,[consumer(&y).id().clone()].into_iter().collect());
+    assert!(plan(&after,&after).unwrap().recheck.is_empty());
+    let mut changed_kind=ExportView::new(Origin::External(package));
+    changed_kind.add("n","n",Kind::Namespace,true).unwrap();
+    changed_kind.add("n.A","n.A",Kind::Enum,true).unwrap();
+    let mut s=ImportScope::new();
+    s.bind_verified("Item",Tier::Explicit,changed_kind.lookup("n.A").unwrap()).unwrap();
+    let enum_id=s.incremental_nominal_binding_digest(&["Item"],&changed_kind,ABI_A).unwrap();
+    assert_ne!(enum_id,a.incremental_nominal_binding_digest(&["Item"],&view,ABI_A).unwrap());
+}
