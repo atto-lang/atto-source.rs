@@ -581,6 +581,7 @@ struct FnCx<'a> {
     /// Non-escaping error-view binder; only explicitly admitted read-only
     /// properties may be lowered from the compiler-owned unwind slots.
     recover_error: Option<String>,
+    catch_views: Vec<(String, u32)>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
     loan_census: Option<crate::loan_binding_census::Record>,
@@ -2798,6 +2799,7 @@ impl<'a> FnCx<'a> {
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
+            catch_views: Vec::new(),
             trace: None,
             loan_census: None,
             ix: None,
@@ -2960,6 +2962,9 @@ impl<'a> FnCx<'a> {
 
     fn declare_local(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos,
                      allow_scalar_let_shadow: bool) -> R<u32> {
+        if self.catch_views.iter().any(|(binder, _)| binder == name) {
+            return Err(Diagnostic::new(pos, "E_RESERVED", "caught Error view cannot be shadowed"));
+        }
         if self.telemetry_aliases.iter().any(|alias| alias == name) {
             return Err(Diagnostic::new(pos, "E_TELEMETRY_ALIAS",
                 format!("opaque span alias '{name}' cannot be shadowed")));
@@ -3269,7 +3274,28 @@ impl<'a> FnCx<'a> {
                     // Conservative ownership: the handler and finally see
                     // every move the body might have made before failing.
                     let catch = match catch {
-                        Some((_binder, handler)) => Some(self.scoped(handler)?),
+                        Some((binder, handler)) => {
+                            // Bounded message-only view; no first-class Error ABI.
+                            if self.lookup(binder).is_some()
+                                || self.catch_views.iter().any(|(name, _)| name == binder)
+                                || self.g.names.contains_key(binder)
+                                || self.g.class(binder).is_some()
+                                || self.g.enum_(binder).is_some()
+                                || self.g.actor(binder).is_some()
+                                || crate::prelude::core_constructor(binder)
+                                || matches!(binder.as_str(), "self" | "stdio" | "process" | "Error" | "And" | "Or" | "Xor" | "sleeper")
+                            {
+                                return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
+                            }
+                            let slot = self.temp(Type::Str, *pos)?;
+                            let msg = self.unwind.expect("try needs unwind slots").2;
+                            self.catch_views.push((binder.clone(), slot));
+                            let checked = self.scoped(handler);
+                            self.catch_views.pop();
+                            let mut handler = vec![TStmt::Set(slot, TE { e: TExpr::Local(msg), ty: Type::Str })];
+                            handler.extend(checked?);
+                            Some(handler)
+                        },
                         None => None,
                     };
                     let finally = match finally {
@@ -5193,6 +5219,9 @@ impl<'a> FnCx<'a> {
                     ty: Type::Str,
                 }
             }
+            ExprKind::Var(name) if self.catch_views.iter().any(|(binder, _)| binder == name) => {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error is a scoped view; read its message"));
+            }
             ExprKind::Var(name) if name == "None" => {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
             }
@@ -5571,6 +5600,12 @@ impl<'a> FnCx<'a> {
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
         if let ExprKind::Var(n) = &base.kind {
+            if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
+                return match name {
+                    "message" => Ok(TE { e: TExpr::Local(*slot), ty: Type::Str }),
+                    _ => Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown caught Error property '{name}'"))),
+                };
+            }
             if self.recover_error.as_deref() == Some(n) {
                 let (_, _, msg, kind, _) = self.unwind.expect("recovery needs unwind slots");
                 // ErrorView is an ephemeral compiler-issued view, never a
@@ -5773,6 +5808,9 @@ impl<'a> FnCx<'a> {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
+            if self.catch_views.iter().any(|(binder, _)| binder == n) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error methods are not admitted"));
+            }
             if self.lookup(n).is_none() {
                 if let Some(c) = self.g.class(n) {
                     if let Some(me) = self.actor_name() {
@@ -6059,6 +6097,9 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if self.catch_views.iter().any(|(binder, _)| binder == name) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error is not callable"));
+        }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
                 return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an omittable formal"));
@@ -6682,7 +6723,6 @@ impl FnCx<'_> {
         let value = match ts {
             TStmt::Set(_, v) | TStmt::Return(Some(v)) => Some(v),
             TStmt::FieldSet { value, .. } | TStmt::StateFieldWrite { value, .. } => Some(value),
-| TStmt::Return(Some(v)) => Some(v),
             _ => None,
         };
         if let (Some((dst, slot, ty, src, pos)), Some(ix)) = (target, self.ix.as_mut()) {

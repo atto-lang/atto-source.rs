@@ -25,6 +25,10 @@ pub mod collection_layout_plan;
 pub mod collection_layout_storage;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
+/// Bounded source-compiled immutable List<int> pattern guest.
+pub mod list_pattern_guest;
+/// Compile-time typed pattern fragment reference; not general guest lowering.
+pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
@@ -37,6 +41,7 @@ pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
 mod index_scalar_cfg;
+mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
@@ -115,6 +120,8 @@ pub mod visibility_lower;
 pub mod routine_lower;
 /// Bounded reference scheduler gate; not yet wired to guest Wasm execution.
 pub mod state_admission;
+/// Owner-thread-only bounded stdio admission; not a guest transport.
+pub mod buffered_stdio;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
@@ -163,6 +170,22 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     Ok((bytes, receipt))
 }
 
+
+/// Opt-in diagnostic only. Uses the same checked guest capture and SSA
+/// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
+/// neither the returned model results nor this API enable strict admission.
+pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let report = index_scalar_cfg::emit_audit(&program, source, unit, selected, &bytes)?;
+    Ok((bytes, report))
+}
 
 /// Diagnostic census from the same checked program used for ordinary Wasm.
 /// Only a closed acyclic straight-line normal-completion profile is admitted.
@@ -539,6 +562,18 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
+                "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
+    // Bounded List matching uses checked typed heap IR, not an alternate emitter.
+    if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
         if coverage { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
