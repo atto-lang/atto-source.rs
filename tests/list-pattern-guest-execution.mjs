@@ -66,6 +66,75 @@ try {
       heap_witness:words.length===1 && words[0]===0n ? 'nonunique_empty' : 'unique_payload',panic_code:0
     }));
   }
+  // Exhaust the supported anchor layouts through the actual CLI and Wasm
+  // emitter. Distinct signed values reveal incorrectly selected cells.
+  // The oracle enumerates prefix/suffix lengths, not compiler start offsets.
+  let matrixCases=0;
+  let matrixMatched=0;
+  let matrixFallback=0;
+  for(let n=0;n<=32;n++){
+    const values=Array.from({length:n},(_,i)=>BigInt(i*7-113));
+    for(let m=0;m<=16;m++){
+      for(const leading of [false,true]){
+        for(const trailing of [false,true]){
+          if(m===0 && leading!==trailing)continue;
+          const atoms=[];
+          if(leading)atoms.push('...');
+          if(m>0){
+            for(let j=0;j<m-1;j++)atoms.push('is int');
+            atoms.push('is int as val selected');
+          }
+          if(trailing && m>0)atoms.push('...');
+          let expected=999n;
+          let witness=false;
+          // Search decompositions in shortest-prefix order. A standalone
+          // rest consumes the entire List; an exact empty pattern only
+          // matches an empty subject.
+          if(m===0 && leading && trailing){
+            witness=true;
+            expected=321n;
+          }else{
+            outer: for(let prefix=0;prefix<=values.length;prefix++){
+              for(let suffix=0;suffix<=values.length;suffix++){
+                if((!leading && prefix!==0)||(!trailing && suffix!==0))continue;
+                if(prefix+suffix+m!==values.length)continue;
+                const fixed=values.slice(prefix,values.length-suffix);
+                assert.equal(fixed.length,m);
+                expected=m===0?321n:fixed.at(-1);
+                witness=true;
+                break outer;
+              }
+            }
+          }
+          const label='anchor-'+n+'-'+m+'-'+Number(leading)+'-'+Number(trailing);
+          const source='pub fnc main(): int { val items: List<int> = List.of('+values.join(', ')+'); return match<int> items over on List.of('+atoms.join(', ')+') -> '+(m===0?'321':'selected')+', on _ -> 999 end; }';
+          const input=join(root,label+'.atto');
+          const output=join(root,label+'.wasm');
+          writeFileSync(input,source);
+          const result=compile(input,output);
+          assert.equal(result.error,undefined,label+': compiler process error');
+          assert.equal(result.status,0,label+': compile failed: '+result.stderr);
+          assert.ok(existsSync(output),label+': no guest artifact');
+          const bytes=readFileSync(output);
+          assert.ok(WebAssembly.validate(bytes),label+': invalid Wasm');
+          const mod=new WebAssembly.Module(bytes);
+          assert.deepEqual(WebAssembly.Module.imports(mod),[],label+': unexpected imports');
+          const guest=new WebAssembly.Instance(mod,{});
+          assert.equal(guest.exports.main(),expected,label+': incorrect guest witness');
+          assert.equal(guest.exports.panic_code.value,0,label+': unexpected panic');
+          assert.ok(guest.exports.memory instanceof WebAssembly.Memory,label+': missing guest memory');
+          matrixCases++;
+          if(witness)matrixMatched++;else matrixFallback++;
+          rmSync(input);
+          rmSync(output);
+        }
+      }
+    }
+  }
+  assert.equal(matrixCases,2178);
+  assert.ok(matrixMatched>0 && matrixFallback>0);
+  console.log('LIST_PATTERN_ANCHOR_MATRIX=PASS cases='+matrixCases+
+    ' matched='+matrixMatched+' fallback='+matrixFallback);
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
