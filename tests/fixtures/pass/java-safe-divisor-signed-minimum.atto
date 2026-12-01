@@ -1,0 +1,13 @@
+// expect-exit: 42
+// Every i64 numerator is safe with a divisor of INT64_MIN.
+fnc quotient(int n): int { return n / -9223372036854775808; }
+fnc identity(int n): int { return n / 1; }
+pub fnc main(): int {
+  if quotient(-9223372036854775808) neq 1 then return 1; fi
+  if quotient(9223372036854775807) neq 0 then return 2; fi
+  if quotient(-1) neq 0 then return 3; fi
+  if quotient(0) neq 0 then return 4; fi
+  if identity(-9223372036854775808) neq -9223372036854775808 then return 5; fi
+  if identity(9223372036854775807) neq 9223372036854775807 then return 6; fi
+  return 42;
+}

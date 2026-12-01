@@ -8,8 +8,8 @@
 //!   `type mut name` parameters are reassignable (grammar.ebnf, Java).
 //! * top-level overload identity is name + arity (Java reference).
 //! * a non-void function must return on every path (Java reference).
-//! * `int / int` is rejected: its result type is undecided (spec S-25; Java
-//!   yields `float`, LLVM rejects).
+//! * Signed `int / int` truncates toward zero. Only statically safe quotients
+//!   are admitted until ordinary typed arithmetic errors can be lowered.
 
 use std::collections::{BTreeMap, BTreeSet};
 
