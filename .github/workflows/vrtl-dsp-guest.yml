@@ -23,6 +23,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object tests/vrtl-dsp/moving_average.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-dsp/moving_average_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          echo "ATTO_CANONICAL_FIXTURE_BLOB=$(git hash-object tests/vrtl-dsp/moving_average_const_set.atto)"
           echo "ATTO_COMPILER_HEAD=$(git rev-parse HEAD)"
           echo "ATTO_COMPILER_TREE=$(git rev-parse HEAD^{tree})"
           echo "ATTO_FIXTURE_BLOB=$(git hash-object tests/vrtl-dsp/moving_average.atto)"
