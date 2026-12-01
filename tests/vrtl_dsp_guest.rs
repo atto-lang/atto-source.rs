@@ -78,3 +78,18 @@ fn exact_canonical_dsp_fixture() {
 fn canonical_dsp_division_matrix() {
     division_matrix("canonical_const_set", CANONICAL);
 }
+
+#[test]
+fn explicit_local_set_uses_existing_checked_assignment() {
+    let source = "fnc choose(int x): int { let int q = 1; set q = q + 1; if x > 0 then set q = q * 21; else set q = q + 38; fi return q; }";
+    run_exact_guest("set_branch_positive", source, "return choose(1);", 42);
+    run_exact_guest("set_branch_negative", source, "return choose(0);", 40);
+    for (source, diagnostic) in [
+        ("pub fnc main(): int { const int q = 1; set q = 42; return q; }", "E_IMMUTABLE"),
+        ("pub fnc main(): int { set absent = 42; return 42; }", "E_UNBOUND"),
+        ("pub fnc main(): int { let int q = 1; set q = true; return q; }", "E_TYPE"),
+    ] {
+        let err = atto_compiler::compile(source).expect_err("invalid set must reject");
+        assert!(err.to_string().contains(diagnostic), "{source}: {err}");
+    }
+}
