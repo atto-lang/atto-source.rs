@@ -1,0 +1,29 @@
+name: Exact Atto restart actor Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-restart/**'
+      - 'tests/vrtl_restart_actor.rs'
+      - '.github/workflows/vrtl-restart.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and actor source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-restart/restart_actor.atto)" = "d9f30e1228ae0146f7516d8bdca5355766d2fc47"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+      - name: Compile and execute real actor guest
+        run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_restart_actor -- --nocapture
