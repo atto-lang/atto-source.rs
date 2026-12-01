@@ -1,7 +1,7 @@
 // Strict source-to-Wasm candidate; not a general suspension-event or zero-GC proof.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFileSync, mkdtempSync, existsSync, rmSync} from 'node:fs';
+import {readFileSync, writeFileSync, mkdtempSync, existsSync, rmSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -39,7 +39,24 @@ try {
     const module=new WebAssembly.Module(bytes);
     assert.deepEqual(WebAssembly.Module.imports(module),[],'closed immediate execution profile');
     const guest=new WebAssembly.Instance(module,{});
-    assert.equal(guest.exports.main(),42n);
+    // A susp main intentionally exports atto.task.v1 instead of scalar main.
+    // These particular fixtures must finish in the initial turn: no host
+    // timer, dependency, cooperative yield or other request is allowed.
+    const sections=WebAssembly.Module.customSections(module,'atto.task.v1');
+    assert.equal(sections.length,1,'missing or duplicated task ABI marker');
+    assert.deepEqual([...new Uint8Array(sections[0])],[1]);
+    assert.equal(guest.exports.main,undefined,'unexpected scalar entry point in task module');
+    for(const name of ['main','resume','request','result','close']){
+      assert.equal(typeof guest.exports['atto_task_'+name],'function',
+        'missing task export '+name+'; exports='+JSON.stringify(WebAssembly.Module.exports(module)));
+    }
+    assert.ok(guest.exports.panic_code instanceof WebAssembly.Global,'documented panic_code global missing');
+    const handle=guest.exports.atto_task_main();
+    assert.equal(typeof handle,'bigint');
+    assert.notEqual(handle,0n);
+    assert.equal(guest.exports.atto_task_resume(handle,0n),0,'fixture must finish without a suspension request');
+    assert.equal(guest.exports.atto_task_result(handle),42n);
+    guest.exports.atto_task_close(handle);
     assert.equal(guest.exports.panic_code.value,0);
     const repeat=join(work,c.id+'-repeat.wasm');
     const again=spawnSync(attoc,[source,'-o',repeat],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
@@ -50,7 +67,28 @@ try {
    console.log('SUSP_MAY_CASE',c.id,'PASS',blob);
   }catch(e){failures.push(c.id);console.error('SUSP_MAY_CASE',c.id,'FAIL',String(e));}
  }
- console.log('SUSP_MAY_RESULT positive='+pos+' negative='+neg+' failures='+failures.length+' scope=closed_wasm_result_and_effect_diagnostics event_count=NOT_OBSERVED allocation=NOT_OBSERVED');
+ console.log('SUSP_MAY_RESULT positive='+pos+' negative='+neg+' failures='+failures.length+' scope=closed_task_abi_result_and_effect_diagnostics external_request=ZERO_FOR_PASS event_count=NOT_OBSERVED allocation=NOT_OBSERVED');
  assert.deepEqual(failures,[]);
  assert.equal(pos,8);assert.equal(neg,4);
+ // Independent executed fast-path witness, not a replacement for pinned fixtures.
+ const immediate=join(work,'ready-int.atto'), immediateOut=join(work,'ready-int.wasm');
+ writeFileSync(immediate,'pub susp fnc main(): int { return await (40 + 2); }\n');
+ const ready=spawnSync(attoc,[immediate,'-o',immediateOut],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+ assert.ifError(ready.error);assert.equal(ready.signal,null);assert.equal(ready.status,0,ready.stderr);
+ const readyModule=new WebAssembly.Module(readFileSync(immediateOut));
+ assert.deepEqual(WebAssembly.Module.imports(readyModule),[]);
+ const api=new WebAssembly.Instance(readyModule,{}).exports;
+ const h=api.atto_task_main();
+ assert.equal(api.atto_task_resume(h,0n),0,'immediately-ready integer must not request host suspension');
+ assert.equal(api.atto_task_result(h),42n);
+ api.atto_task_close(h);
+ assert.equal(api.panic_code.value,0);
+ const unmarked=join(work,'unmarked-ready-int.atto'), unmarkedOut=join(work,'unmarked-ready-int.wasm');
+ writeFileSync(unmarked,'pub fnc main(): int { return await 42; }\n');
+ const reject=spawnSync(attoc,[unmarked,'-o',unmarkedOut],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+ assert.ifError(reject.error);assert.equal(reject.signal,null);assert.equal(reject.status,1,reject.stderr);
+ assert.match(reject.stderr,/\bE_(?:SUSPEND|EFFECT)\b/);
+ assert.equal(existsSync(unmarkedOut),false);
+ console.log('SUSP_MAY_READY_INT PASS result=42 external_request=0 unmarked_rejected=1');
+
 }finally{rmSync(work,{recursive:true,force:true});}
