@@ -2,15 +2,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-const [sourcePath,cfgPath,reportPath,guestPath,variant]=process.argv.slice(2);
+const [sourcePath,cfgPath,reportPath,guestPath,variant,scenario]=process.argv.slice(2);
 assert.ok(variant==='right'||variant==='left');
+const inputs=new Map([['positive','43'],['zero','0'],['underflow','(0 - 9223372036854775807 - 1)']]);
+assert.ok(inputs.has(scenario),'unknown scenario');
 const bytes=p=>{const b=fs.readFileSync(p);assert.ok(b.length>0&&b.length<=1048576);return b;};
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const source=bytes(sourcePath),wire=bytes(cfgPath),guest=bytes(guestPath);
 // Bind the label to the exact generated fixture. The CFG may normalize
 // comparison operand order, but the two source spellings must both run.
 const guard=variant==='right'?'b > 0':'0 < b';
-const fixture=`pub fnc guarded(int a,int b): int { if (${guard}) { return b - 1; } else { return b - 1; } }\npub fnc main():int { return guarded(84,43); }\n`;
+const fixture=`pub fnc guarded(int a,int b): int { if (${guard}) { return b - 1; } else { return b - 1; } }\npub fnc main():int { return guarded(84,${inputs.get(scenario)}); }\n`;
 assert.ok(source.equals(Buffer.from(fixture)), 'source variant mismatch');
 assert.equal(wire.at(-1),10);
 const payload=wire.subarray(0,-1);
@@ -74,8 +76,17 @@ assert.deepEqual([...report.analysis.obligations].sort((a,b)=>a.value-b.value),
 assert.equal(1n-1n,0n);
 assert.ok(-(1n<<63n)-1n<-(1n<<63n));
 const {instance}=await WebAssembly.instantiate(guest,{});
-const result=instance.exports.main();
-assert.ok(result===42||result===42n);
 assert.ok(instance.exports.panic_code instanceof WebAssembly.Global, 'missing guest panic status');
-assert.equal(instance.exports.panic_code.value,0,'unexpected guest panic status');
-console.log(JSON.stringify({variant,obligations:2,actualGuest:42,checkElision:false}));
+assert.equal(instance.exports.panic_code.value,0,'initial guest panic status');
+let actualGuest;
+if(scenario==='underflow') {
+  assert.throws(()=>instance.exports.main(),WebAssembly.RuntimeError,'underflow must trap');
+  assert.equal(instance.exports.panic_code.value,1,'checked arithmetic overflow panic');
+  actualGuest='overflow';
+} else {
+  const expected=scenario==='positive'?42n:-1n;
+  assert.equal(instance.exports.main(),expected,'guest result mismatch');
+  assert.equal(instance.exports.panic_code.value,0,'unexpected guest panic status');
+  actualGuest=Number(expected);
+}
+console.log(JSON.stringify({variant,scenario,obligations:2,actualGuest,checkElision:false}));
