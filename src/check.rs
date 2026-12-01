@@ -4131,7 +4131,7 @@ impl<'a> FnCx<'a> {
         let Some(local) = self.lookup(name) else { return false; };
         let Type::Class(class) = local.ty else { return false; };
         if self.borrowed_slots.contains(&local.slot)
-            && !self.loans.get(&local.slot).is_some_and(|loan| loan.field.is_none())
+            && self.loans.get(&local.slot).is_none_or(|loan| loan.field.is_some())
         {
             return false;
         }
