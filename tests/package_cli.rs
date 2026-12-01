@@ -170,3 +170,79 @@ fn authenticated_cli_lock_digest_rejects_tampered_source() {
     assert_eq!(bad.status.code(), Some(1));
     assert!(!output.exists());
 }
+
+#[test]
+fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
+    use atto_compiler::borrow_export::{self, ReportContext};
+    use atto_compiler::package_resolver::{compile_locked_snapshot, SnapshotSource};
+    use atto_compiler::sha256::hex_digest;
+
+    const SHA: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+    const MAIN: &str = "import api from pkg '@org/project/package/provider';\r\npub fnc main(): int { return api.answer(); }\r\n";
+    const PROVIDER: &str = "use namespace api;\r\nfnc helper(): int { return 42; }\r\npub fnc answer(): int { return api.helper(); }\r\n";
+    let w = Workspace::new();
+    let manifest = "[package]\nname = \"@org/project/package\"\nversion = \"1.0.0\"\n[namespaces]\napi = \"lib/math.atto\"\n[exports]\n\"provider\" = \"api\"\n";
+    fs::write(w.root.join(".atto.pkg.toml"), manifest).unwrap();
+    let entry = w.root.join("src/main.atto");
+    let provider = w.root.join("lib/math.atto");
+    fs::write(&entry, MAIN).unwrap();
+    fs::write(&provider, PROVIDER).unwrap();
+    let sources = [
+        SnapshotSource { path: "lib/math.atto", source: PROVIDER },
+        SnapshotSource { path: "src/main.atto", source: MAIN },
+    ];
+    let mut lock = format!("[lock]\nmanifest_sha256=\"{}\"\n[files]\n", hex_digest(manifest.as_bytes()));
+    for unit in sources {
+        lock.push_str(&format!("\"{}\"=\"{}\"\n", unit.path, hex_digest(unit.source.as_bytes())));
+    }
+    fs::write(w.root.join(".atto.pkg.lock"), &lock).unwrap();
+    let trusted = hex_digest(lock.as_bytes());
+    let root = w.root.to_str().unwrap();
+    let explicit = ["--package-root", root, "--entry", "src/main.atto"];
+    let locked = [explicit.as_slice(), &["--trusted-lock-sha256", &trusted]].concat();
+    let discovered = ["--package", entry.to_str().unwrap()];
+
+    let clean = cli(&explicit);
+    assert!(clean.status.success(), "{}", String::from_utf8_lossy(&clean.stderr));
+    assert!(clean.stdout.starts_with(b"\0asm"));
+    let out = w.root.join("report.jsonl");
+    let flags = ["--borrow-report", out.to_str().unwrap(), "--compiler-git-sha", SHA];
+    let mut baseline = None;
+    for mode in [&explicit[..], &discovered[..], &locked[..]] {
+        let result = cli(&[mode, &flags].concat());
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout, clean.stdout);
+        let report = fs::read_to_string(&out).unwrap();
+        if let Some(previous) = &baseline { assert_eq!(&report, previous); }
+        else { baseline = Some(report); }
+    }
+    let report = baseline.unwrap();
+    let rows: Vec<_> = report.lines().collect();
+    assert_eq!(rows.len(), 3);
+    for (unit, expected_id, expected_count) in [(sources[0], 2, 2), (sources[1], 1, 1)] {
+        let path = format!("\"sourcePath\":\"{}\"", unit.path);
+        let digest = hex_digest(unit.source.as_bytes());
+        let actual: Vec<_> = rows.iter().filter(|row| row.contains(&path)).collect();
+        assert_eq!(actual.len(), expected_count, "{report}");
+        assert!(actual.iter().all(|row| row.contains(&format!("\"sourceSha256\":\"{digest}\",\"sourceUnitId\":{expected_id},"))));
+    }
+    assert!(rows[0].contains("_6_helper\""));
+    assert!(rows[1].contains("_6_answer\""));
+
+    borrow_export::begin();
+    let snapshot = compile_locked_snapshot("src/main.atto", manifest, &lock, &trusted, &sources);
+    let records = borrow_export::finish();
+    assert_eq!(snapshot.unwrap(), clean.stdout);
+    assert_eq!(borrow_export::report_lines(&records, &ReportContext {
+        compiler_git_sha: SHA, source_sha256: "", source_path: "", case: None,
+    }), report);
+
+    fs::write(&provider, PROVIDER.replace("42", "43")).unwrap();
+    let denied = cli(&[locked.as_slice(), &flags].concat());
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(denied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("E_LOCK_HASH"));
+    let denied_report = fs::read_to_string(out).unwrap();
+    assert!(denied_report.contains("\"mirUnavailable\":"));
+    assert!(!denied_report.contains("\"mir\":"));
+}

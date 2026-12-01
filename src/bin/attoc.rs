@@ -4,7 +4,7 @@
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
-//! Borrow conformance (single source only), extra flags:
+//! Borrow conformance (single source or package modes), extra flags:
 //!   --borrow-report OUT.jsonl --compiler-git-sha <40 hex> [--case ID]
 //!   writes atto-borrow-backend-report-v1 lines for atto-borrow-conform cross-check.
 //! AttoIndex facts (single source / --check), extra flags:
@@ -326,10 +326,6 @@ fn main() -> ExitCode {
         }
     }
     if let Some(out) = &report_path {
-        let Some(source) = &report_source else {
-            eprintln!("--borrow-report supports single-source compiles only");
-            return ExitCode::from(2);
-        };
         let mut records = atto_compiler::borrow_export::finish();
         if let Err(d) = &compiled {
             if !records.iter().any(|r| r.local.is_some()) {
@@ -342,7 +338,11 @@ fn main() -> ExitCode {
                 });
             }
         }
-        let digest = atto_compiler::sha256::hex_digest(source);
+        // Package MIR carries its own original source identity. Only single
+        // source mode supplies a digest to use for rows without an origin.
+        let digest = report_source.as_ref().map_or_else(String::new, |source| {
+            atto_compiler::sha256::hex_digest(source)
+        });
         let ctx = atto_compiler::borrow_export::ReportContext {
             compiler_git_sha: compiler_sha.as_deref().unwrap_or_default(),
             source_sha256: &digest,
