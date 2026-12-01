@@ -324,7 +324,7 @@ pub enum TSuspend {
 }
 
 // A typed immediately-ready scalar await is an ordinary value evaluation,
- // not a host request. Keep this internal to checking; no new task ABI status.
+// not a host request. Keep this internal to checking; no new task ABI status.
 enum CheckedSuspension {
     Ready(TE),
     Pending(TSuspend),
@@ -5474,7 +5474,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
-                Ok(Some(op.into_stmt(Some(slot)))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
                 let (op, got) = self.suspend_op(value)?;
@@ -5488,7 +5488,7 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(value.pos, format!(
                         "cannot assign {} to '{name}' of type {}", self.tn(got), self.tn(ty))));
                 }
-                Ok(Some(op.into_stmt(Some(slot)))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Expr(e) if is_suspension(e) => {
                 let (op, _) = self.suspend_op(e)?;
