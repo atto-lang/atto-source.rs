@@ -22,7 +22,7 @@ impl Record{
  pub(crate) fn after(&mut self,stmt:usize,ended:&[u32]){
   for b in &mut self.bindings{
    if b.issue==usize::MAX{b.issue=stmt;}
-   if ended.contains(&b.alias){if b.end.replace(stmt).is_some(){self.valid=false;}}
+   if ended.contains(&b.alias) && b.end.replace(stmt).is_some(){self.valid=false;}
   }
  }
 }
