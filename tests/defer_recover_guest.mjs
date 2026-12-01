@@ -12,6 +12,125 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
+  // Supported synchronous stage-scope cases from #935. The separate ordinary
+  // throw delegation target still fails (see #935 and conformance #781).
+  {
+    name: 'pipeline early exit only drops committed registration slots',
+    src: `fnc stage(bool early): int {
+  defer || -> { stdio.println("first"); };
+  if early then return 20; fi
+  defer 22 |> (|int captured| -> || -> { stdio.println(captured); });
+  return 22;
+}
+pub fnc main(): int {
+  const a = true |> stage;
+  stdio.println("between");
+  const b = false |> stage;
+  return a + b;
+}`,
+    stdout: "first\nbetween\n22\nfirst\n", value: 42n,
+  },
+  {
+    name: 'stage and caller recovery retain separate captures after cleanup and raise bypasses catch',
+    src: `fnc stage(int input): int {
+  recover input |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    cursor.next();
+  });
+  defer { stdio.println("stage cleanup"); };
+  raise Error("stage failure");
+}
+pub fnc main(): int {
+  recover 42 |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    return captured;
+  });
+  defer { stdio.println("caller cleanup"); };
+  try { return 7 |> stage; }
+  catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
+}`,
+    // Raise bypasses catches: unwind and recover in the stage before delegation
+    // to the caller; caller cleanup must not run before stage recovery.
+    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+  },
+  {
+    name: 'stage pending return is immutable across finally and defer before caller resumes',
+    src: `fnc stage(int input): int {
+  let int selected = input;
+  defer { stdio.println("stage defer"); };
+  recover |err, cursor| -> { stdio.println("UNEXPECTED recovery"); return 99; };
+  try { return selected; }
+  finally { selected = 99; stdio.println("stage finally"); }
+}
+pub fnc main(): int {
+  defer { stdio.println("caller defer"); };
+  const result = 42 |> stage;
+  stdio.println(result);
+  return result;
+}`,
+    stdout: "stage finally\nstage defer\n42\ncaller defer\n", value: 42n,
+  },
+  {
+    name: 'outer caller catch outranks pipeline-stage recovery',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      try { return 5 |> stage; }
+      catch (Error e) { stdio.println(e.message); return 42; }
+      finally { stdio.println("caller finally"); }
+    }`,
+    stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
+  },
+  {
+    name: 'function pipeline defer belongs to the invoked stage, never its caller',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      stdio.println("stage body");
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer { stdio.println("caller cleanup"); };
+      const result = 41 |> stage;
+      stdio.println("caller resumes");
+      return result;
+    }`,
+    stdout: 'stage body\nstage cleanup\ncaller resumes\ncaller cleanup\n', value: 42n,
+  },
+  {
+    name: 'normal stage exit retires recovery before subsequent caller raise',
+    src: `fnc stage(int x): int {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      return x;
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      const result = 5 |> stage;
+      stdio.println(result);
+      raise Error("caller error");
+    }`,
+    stdout: 'stage cleanup\n5\ncaller error\n', value: 42n,
+  },
+  {
+    name: 'prefix factory registers in caller only after invoked stage has exited',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer 40 |> stage |> (|int x| -> || -> { stdio.println(x); });
+      stdio.println("caller resumes");
+      return 42;
+    }`,
+    stdout: 'stage cleanup\ncaller resumes\n41\n', value: 42n,
+  },
+
+
   ...[
     ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
     ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
