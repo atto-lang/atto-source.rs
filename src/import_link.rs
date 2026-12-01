@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use crate::borrow_export::{ImportOrigins, SourceOrigin};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
 use crate::parser::Parser;
@@ -240,7 +241,14 @@ fn reject_forged_names(tokens: &[Token]) -> R<()> {
 
 /// Resolves one hop of relative .atto function imports and returns real
 /// tokens for the normal module-lower, production parser, checker and emitter.
-pub fn lower<F>(source: &str, logical: &Path, mut load: F) -> R<Vec<Token>>
+pub fn lower<F>(source: &str, logical: &Path, load: F) -> R<Vec<Token>>
+where F: FnMut(&Path) -> std::io::Result<String> {
+    Ok(lower_with_origins(source, logical, load, false)?.0)
+}
+
+pub(crate) fn lower_with_origins<F>(
+    source: &str, logical: &Path, mut load: F, capture: bool,
+) -> R<(Vec<Token>, ImportOrigins)>
 where F: FnMut(&Path) -> std::io::Result<String> {
     if source.len() > crate::SOURCE_CAP {
         return Err(diagnostic(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
@@ -253,7 +261,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     // a first-position header by the import linker.
     let lexed = crate::namespace::normalize(&lexer::lex(source)?, Some(logical))?;
     let (imports, root) = imports(&lexed, logical)?;
-    if imports.is_empty() { return Ok(lexed); }
+    let mut origins = ImportOrigins::new();
+    if imports.is_empty() { return Ok((lexed, origins)); }
     reject_forged_names(&root)?;
     // The validated namespace header is file identity, not a declaration:
     // analyze the root's functions without it (it stays in the output).
@@ -287,6 +296,19 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             let toks = imported_function_tokens(&lexed, &imp.path)?;
             let (funcs, heads) = functions(&toks)?;
             let module = format!("{RESERVED}{}", units.len());
+            if capture {
+                let path = imp.path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| diagnostic(imp.pos, "E_IMPORT_PATH",
+                        "borrow reports require UTF-8 dependency paths"))?.join("/");
+                let origin = std::sync::Arc::new(SourceOrigin {
+                    path,
+                    sha256: crate::sha256::hex_digest(text.as_bytes()),
+                    unit_id: units.len() + 2,
+                });
+                for name in funcs.keys() {
+                    origins.insert(crate::module_lower::member_symbol(&module, name), origin.clone());
+                }
+            }
             let mut rewritten = Vec::new();
             for (i, t) in toks.iter().enumerate() {
                 if !heads.contains(&i) && toks.get(i + 1).is_some_and(|t| t.tok == Tok::LParen)
@@ -391,7 +413,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     if all.len() > MAX_TOKENS {
         return Err(diagnostic(imports[0].pos, "E_SOURCE_LIMIT", "linked source token budget exceeded"));
     }
-    Ok(all)
+    Ok((all, origins))
 }
 
 

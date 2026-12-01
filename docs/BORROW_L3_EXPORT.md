@@ -18,6 +18,13 @@ atto-borrow-conform cross-check prog.borrow.jsonl
 Without `--borrow-report`, nothing is recorded and behaviour is unchanged.
 Exit codes and diagnostics are identical with or without the flag.
 
+For relative-file function imports through `attoc <entry.atto>` or
+`attoc --check <entry.atto>`, an imported function uses its provider's project-relative path,
+SHA-256 of the exact loaded bytes and a report-local source unit ID. Aliases
+and private helpers retain the same provider identity. Entry-local functions
+use source unit 1. The package resolver's CLI and complete dependency-snapshot
+attestation are separate coverage gaps.
+
 ## What is exported
 
 Only **top-level `fnc` bodies made of bindings, expression statements,

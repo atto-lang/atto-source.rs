@@ -338,6 +338,7 @@ fn main() -> ExitCode {
                     local: Some((d.code.to_string(), d.message.clone())),
                     mir: Err("rejected before per-function ownership analysis".to_string()),
                     prefix_at_error: false,
+                    origin: None,
                 });
             }
         }
