@@ -6723,7 +6723,6 @@ impl FnCx<'_> {
         let value = match ts {
             TStmt::Set(_, v) | TStmt::Return(Some(v)) => Some(v),
             TStmt::FieldSet { value, .. } | TStmt::StateFieldWrite { value, .. } => Some(value),
-| TStmt::Return(Some(v)) => Some(v),
             _ => None,
         };
         if let (Some((dst, slot, ty, src, pos)), Some(ix)) = (target, self.ix.as_mut()) {
