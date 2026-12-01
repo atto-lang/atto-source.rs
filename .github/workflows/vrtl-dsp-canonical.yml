@@ -1,0 +1,29 @@
+name: Exact canonical Atto DSP Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/vrtl-dsp-canonical.atto'
+      - 'tests/vrtl_dsp_canonical.rs'
+      - '.github/workflows/vrtl-dsp-canonical.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/vrtl-dsp-canonical.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+      - name: Compile and execute actual Wasm guests
+        run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_dsp_canonical -- --nocapture
