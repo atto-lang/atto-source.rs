@@ -1,6 +1,7 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
+//! Fixed array bounds: attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -33,8 +34,60 @@ fn valid_index_unit(path: &str) -> bool {
         && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+fn bounds_command(args: &[String]) -> ExitCode {
+    use atto_compiler::BoundsPolicy;
+    use std::io::Write;
+    let [mode, input, callable, rest @ ..] = args else { return usage(); };
+    let output = match rest {
+        [] => None,
+        [flag, path] if flag == "-o" && mode != "report" => Some(path),
+        _ => return usage(),
+    };
+    let policy = match mode.as_str() {
+        "report" => BoundsPolicy::Report,
+        "require" => BoundsPolicy::Require,
+        _ => return usage(),
+    };
+    let mut source = String::new();
+    if let Err(error) = std::fs::File::open(input).and_then(|file| {
+        file.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_string(&mut source)
+    }) {
+        eprintln!("{error}");
+        return ExitCode::from(2);
+    }
+    let (guest, sites) = match atto_compiler::compile_with_gradual_bounds(&source, callable, policy) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(1);
+        }
+    };
+    let written = if mode == "report" {
+        let rows = sites.iter().map(|site| {
+            let result = if site.proved() { "proved" } else { "unresolved" };
+            format!(
+                r#"{{"line":{},"column":{},"index_min":"{}","index_max":"{}","length":{},"result":"{}","runtime_check":"retained"}}"#,
+                site.pos.line, site.pos.col, site.index_lo, site.index_hi, site.length, result,
+            )
+        }).collect::<Vec<_>>().join(",");
+        writeln!(std::io::stdout().lock(), r#"{{"schema":"atto-gradual-bounds-v1","producer":"atto-source.rs","callable":"{}","source_sha256":"{}","obligations":[{}]}}"#,
+            callable, atto_compiler::sha256::hex_digest(source.as_bytes()), rows)
+    } else if let Some(path) = output {
+        std::fs::write(path, guest)
+    } else {
+        std::io::stdout().lock().write_all(&guest)
+    };
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => { eprintln!("{error}"); ExitCode::from(2) }
+    }
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|arg| arg == "--verify-bounds-v1") {
+        return bounds_command(&raw[1..]);
+    }
     if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
         if raw.len()!=2{return usage();}
         let mut source=String::new();
@@ -176,7 +229,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {

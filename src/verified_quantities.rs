@@ -83,11 +83,20 @@ pub(crate) fn has_declarations(tokens: &[Token]) -> bool {
 pub(crate) fn lower(source: &str, tokens: &[Token]) -> R<Option<Lowered>> {
     lower_mode(source, tokens, false)
 }
+fn fixed_array_constructor(tokens: &[Token]) -> bool {
+    tokens.windows(4).any(|window| matches!(
+        (&window[0].tok, &window[1].tok, &window[2].tok, &window[3].tok),
+        (Tok::Ident(owner), Tok::Dot, Tok::Ident(method), Tok::LParen)
+            if owner == "Array" && method == "of"
+    ))
+}
+
 pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Option<Lowered>> {
     let scalar_contract_profile = !strict && scalar_contract_header(tokens);
     if !scalar_contract_profile && !has_declarations(tokens) { return Ok(None); }
     let mut p = Parser { tokens, at: 0, lines: source.lines().map(|l| l.chars().collect()).collect(),
-        dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict, scalar_contract_profile };
+        dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict, scalar_contract_profile,
+        checked_arrays: !strict && fixed_array_constructor(tokens), bounds: None };
     let mut declarations = 0;
     while p.word("define") {
         declarations += 1;
@@ -115,9 +124,36 @@ pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Opti
     Ok(Some(Lowered::Closed))
 }
 
+pub(crate) fn lower_bounds(source: &str, tokens: &[Token], selected: &str)
+    -> R<(crate::check::TProgram, Vec<crate::BoundsSite>)>
+{
+    // This pilot admits the same closed, type-alias-first profile as ordinary
+    // fixed-array compilation. It does not introduce alternate source rules.
+    if !matches!(&tokens[0].tok, Tok::Ident(name) if name == "type") ||
+        !has_declarations(tokens) || !fixed_array_constructor(tokens) {
+        return Err(error(Pos { line: 1, col: 1 }, "E_VERIFY_BOUNDS_UNSUPPORTED", "expected a closed fixed-array input with a scalar type alias"));
+    }
+    let mut p = Parser {
+        tokens, at: 0, lines: source.lines().map(|line| line.chars().collect()).collect(),
+        dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(),
+        budget: 256, strict: false, scalar_contract_profile: false, checked_arrays: true,
+        bounds: Some(crate::gradual_bounds::Selection {
+            selected: selected.to_owned(), active: false, found: false, sites: Vec::new(),
+        }),
+    };
+    let program = bindings::lower(&mut p)?;
+    let bounds = p.bounds.expect("bounds selection initialized");
+    if !bounds.found {
+        return Err(error(Pos { line: 1, col: 1 }, "E_VERIFY_BOUNDS_SCOPE", "unknown callable for bounds selection"));
+    }
+    Ok((program, bounds.sites))
+}
+
 struct Parser<'a> {
     tokens: &'a [Token], at: usize, lines: Vec<Vec<char>>,
     dimensions: BTreeMap<String, Powers>, bases: BTreeSet<String>, units: BTreeMap<String,Unit>, budget: usize, strict: bool, scalar_contract_profile: bool,
+    checked_arrays: bool,
+    bounds: Option<crate::gradual_bounds::Selection>,
 }
 impl Parser<'_> {
     fn token(&self) -> &Token { &self.tokens[self.at.min(self.tokens.len()-1)] }
