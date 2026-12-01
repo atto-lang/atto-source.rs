@@ -228,6 +228,7 @@ fn compare(
     prefix: &[Event],
     middle: &[Event],
     suffix: &[Event],
+    check: impl Fn(&[Event]) -> Option<Counts>,
     oracle: impl Fn(&[usize]) -> Option<Counts>,
 ) -> (usize, usize) {
     let mut total = 0;
@@ -244,7 +245,7 @@ fn compare(
             .chain(suffix.iter().copied())
             .collect();
         let expected = oracle(&pos);
-        let actual = validate(&rows);
+        let actual = check(&rows);
         assert_eq!(actual, expected, "order {order:?}");
         total += 1;
         accepted += usize::from(actual.is_some());
@@ -263,6 +264,11 @@ fn overlap(p: &[usize], a: usize, b: usize, c: usize, d: usize) -> bool {
 
 #[test]
 fn lifecycle_permutations() {
+    check_lifecycle(validate);
+}
+
+#[cfg(test)]
+pub(crate) fn check_lifecycle(check: impl Fn(&[Event]) -> Option<Counts> + Copy) {
     let data = [
         Spawn(true),
         Send(1),
@@ -293,7 +299,7 @@ fn lifecycle_permutations() {
         Retire,
     ]
     .map(event);
-    let d = compare(&[], &data, &[], |p| {
+    let d = compare(&[], &data, &[], check, |p| {
         (chain(p, &[0, 1, 2, 3, 5]) && chain(p, &[1, 4, 5])).then_some(Counts {
             spawns: 1,
             admitted: 1,
@@ -301,7 +307,7 @@ fn lifecycle_permutations() {
             ..Counts::default()
         })
     });
-    let c = compare(&[], &control, &[], |p| {
+    let c = compare(&[], &control, &[], check, |p| {
         (chain(p, &[0, 1, 4, 6])
             && chain(p, &[0, 2, 3, 6])
             && chain(p, &[1, 3])
@@ -316,7 +322,7 @@ fn lifecycle_permutations() {
                 ..Counts::default()
             })
     });
-    let l = compare(&[], &lock, &[], |p| {
+    let l = compare(&[], &lock, &[], check, |p| {
         (chain(p, &[0, 1, 2, 3, 4, 5, 7]) && chain(p, &[1, 6, 7])).then_some(Counts {
             spawns: 1,
             admitted: 1,
@@ -376,9 +382,9 @@ fn lifecycle_permutations() {
         .to_vec(),
         data[..5].to_vec(),
     ];
-    assert!(validate(&data).is_some());
+    assert!(check(&data).is_some());
     for rows in bad {
-        assert!(validate(&rows).is_none());
+        assert!(check(&rows).is_none());
     }
     println!(
         "TYPED_LIFECYCLE_REFERENCE_PASS permutations=46080 accepted={} negatives=6",
@@ -388,6 +394,11 @@ fn lifecycle_permutations() {
 
 #[test]
 fn concurrent_permutations() {
+    check_concurrent(validate);
+}
+
+#[cfg(test)]
+pub(crate) fn check_concurrent(check: impl Fn(&[Event]) -> Option<Counts> + Copy) {
     let suffix = [event(Retire)];
     let middle = [
         Send(1),
@@ -402,7 +413,7 @@ fn concurrent_permutations() {
     let mut total = 0;
     let mut accepted = 0;
     for serial in [true, false] {
-        let (n, v) = compare(&[event(Spawn(serial))], &middle, &suffix, |p| {
+        let (n, v) = compare(&[event(Spawn(serial))], &middle, &suffix, check, |p| {
             let par = overlap(p, 1, 2, 4, 5);
             (chain(p, &[0, 1, 2])
                 && chain(p, &[3, 4, 5])
@@ -432,7 +443,7 @@ fn concurrent_permutations() {
             Finish(2, 2),
         ]
         .map(event);
-        let (n, v) = compare(&prefix, &middle, &[event(Close), event(Retire)], |p| {
+        let (n, v) = compare(&prefix, &middle, &[event(Close), event(Retire)], check, |p| {
             let intersect = overlap(p, 0, 1, 2, 3);
             (chain(p, &[0, 1, 4]) && chain(p, &[2, 3, 5]) && (!intersect || (!w1 && !w2)))
                 .then_some(Counts {
@@ -466,7 +477,7 @@ fn concurrent_permutations() {
         event(Close),
         second(Close),
     ];
-    let (n, v) = compare(&prefix, &middle, &[event(Retire), second(Retire)], |p| {
+    let (n, v) = compare(&prefix, &middle, &[event(Retire), second(Retire)], check, |p| {
         (p[0] < p[1] && p[2] < p[3]).then_some(Counts {
             spawns: 2,
             admitted: 2,
@@ -488,7 +499,7 @@ fn concurrent_permutations() {
         next(Close),
         next(Retire),
     ];
-    let (n, v) = compare(&[event(Spawn(false))], &middle, &[], |p| {
+    let (n, v) = compare(&[event(Spawn(false))], &middle, &[], check, |p| {
         chain(p, &[0, 1, 2, 3, 4]).then_some(Counts {
             spawns: 2,
             ..Counts::default()
@@ -508,7 +519,7 @@ fn concurrent_permutations() {
         next(Close),
         next(Retire),
     ];
-    assert!(validate(&good).is_some());
+    assert!(check(&good).is_some());
     let mut gap = good;
     gap[6].generation = 3;
     let mut stale = good.to_vec();
@@ -525,7 +536,7 @@ fn concurrent_permutations() {
         [Spawn(false), Send(1), Close, Retire].map(event).to_vec(),
         [Spawn(false), Admit, Close, Retire].map(event).to_vec(),
     ] {
-        assert!(validate(&rows).is_none());
+        assert!(check(&rows).is_none());
     }
     println!(
         "TYPED_CONCURRENT_REFERENCE_PASS permutations={total} accepted={accepted} negatives=6"
