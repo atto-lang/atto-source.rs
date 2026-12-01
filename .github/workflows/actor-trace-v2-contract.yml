@@ -5,7 +5,7 @@ on:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
-      - 'tests/actor_trace_evidence_model.py'
+      - 'tests/actor_trace_evidence_model.rs'
       - 'tests/check_actor_trace_v2.py'
       - 'tests/actor_trace_lifecycle_model.py'
       - 'tests/actor_trace_concurrent_model.py'
@@ -16,7 +16,7 @@ on:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
-      - 'tests/actor_trace_evidence_model.py'
+      - 'tests/actor_trace_evidence_model.rs'
       - 'tests/check_actor_trace_v2.py'
       - 'tests/actor_trace_lifecycle_model.py'
       - 'tests/actor_trace_concurrent_model.py'
@@ -41,9 +41,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           test "$(git hash-object contracts/actor-trace-v2.json)" = "732cf613c10a49bc75280f31ecfe6559614d4702"
+          rustc --version
+          model_dir="$(mktemp -d)"
+          trap 'rm -rf "$model_dir"' EXIT
+          rustc --edition=2021 --test tests/actor_trace_evidence_model.rs -o "$model_dir/evidence-debug"
+          "$model_dir/evidence-debug" --nocapture
+          rustc --edition=2021 --test -C opt-level=3 tests/actor_trace_evidence_model.rs -o "$model_dir/evidence-optimized"
+          "$model_dir/evidence-optimized" --nocapture
           python3 -m unittest discover -s tests -p test_actor_trace_v2_contract.py -v
-          python3 tests/actor_trace_evidence_model.py
-          python3 -O tests/actor_trace_evidence_model.py
           python3 tests/actor_trace_lifecycle_model.py
           python3 -O tests/actor_trace_lifecycle_model.py
           python3 tests/actor_trace_concurrent_model.py
