@@ -43,16 +43,28 @@ jobs:
           cargo build --locked --bin attoc
           for variant in right left; do
             if test "$variant" = right; then guard='b > 0'; else guard='0 < b'; fi
-            printf 'pub fnc guarded(int a,int b): int { if (%s) { return b - 1; } else { return b - 1; } }\n' "$guard" > "$RUNNER_TEMP/guarded.atto"
-            printf '%s\n' 'pub fnc main():int { return guarded(84,43); }' >> "$RUNNER_TEMP/guarded.atto"
-            target/debug/attoc --index-cfg-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto > "$RUNNER_TEMP/cfg.json"
-            target/debug/attoc --verify-audit-scalar-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto guarded > "$RUNNER_TEMP/report.json"
-            target/debug/attoc "$RUNNER_TEMP/guarded.atto" -o "$RUNNER_TEMP/guarded.wasm"
-            node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$variant"
-            if test "$variant" = right; then wrong=left; else wrong=right; fi
-            if node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$wrong" > "$RUNNER_TEMP/swapped-variant.log" 2>&1; then
-              echo 'Swapped source variant unexpectedly accepted' >&2
-              exit 1
-            fi
-            grep -Fq 'source variant mismatch' "$RUNNER_TEMP/swapped-variant.log"
+            for scenario in positive zero underflow; do
+              case "$scenario" in
+                positive) input=43 ;;
+                zero) input=0 ;;
+                underflow) input='(0 - 9223372036854775807 - 1)' ;;
+              esac
+              printf 'pub fnc guarded(int a,int b): int { if (%s) { return b - 1; } else { return b - 1; } }\n' "$guard" > "$RUNNER_TEMP/guarded.atto"
+              printf 'pub fnc main():int { return guarded(84,%s); }\n' "$input" >> "$RUNNER_TEMP/guarded.atto"
+              target/debug/attoc --index-cfg-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto > "$RUNNER_TEMP/cfg.json"
+              target/debug/attoc --verify-audit-scalar-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto guarded > "$RUNNER_TEMP/report.json"
+              target/debug/attoc "$RUNNER_TEMP/guarded.atto" -o "$RUNNER_TEMP/guarded.wasm"
+              node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$variant" "$scenario"
+              if test "$variant" = right; then wrong=left; else wrong=right; fi
+              if test "$scenario" = positive; then wrong_scenario=zero; else wrong_scenario=positive; fi
+              for control in variant scenario; do
+                claimed_variant="$variant"; claimed_scenario="$scenario"
+                if test "$control" = variant; then claimed_variant="$wrong"; else claimed_scenario="$wrong_scenario"; fi
+                if node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$claimed_variant" "$claimed_scenario" > "$RUNNER_TEMP/swapped-label.log" 2>&1; then
+                  echo 'Swapped source label unexpectedly accepted' >&2
+                  exit 1
+                fi
+                grep -Fq 'source variant mismatch' "$RUNNER_TEMP/swapped-label.log"
+              done
+            done
           done
