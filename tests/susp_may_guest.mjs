@@ -1,0 +1,56 @@
+// Strict source-to-Wasm candidate; not a general suspension-event or zero-GC proof.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync, mkdtempSync, existsSync, rmSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {join, resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+const fixtures=fileURLToPath(new URL('./susp-may/v1/',import.meta.url));
+const m=JSON.parse(readFileSync(join(fixtures,'manifest.json'),'utf8'));
+const expected=['short','long','hourglass','partial'].flatMap(x=>['no_await','skipped_await','unmarked_call'].map(y=>x+'_'+y));
+assert.equal(m.schema,'atto.rust.susp-may-fixture-pin.v1');
+assert.deepEqual(m.cases.map(c=>c.id),expected);
+const attoc=resolve(process.env.ATTOC||'target/release/attoc');
+const work=mkdtempSync(join(tmpdir(),'atto-may-susp-'));
+const failures=[];
+let pos=0,neg=0;
+try {
+ for(const c of m.cases){
+  try {
+   const source=join(fixtures,c.id+'.atto'),out=join(work,c.id+'.wasm');
+   const data=readFileSync(source);
+   const blob=createHash('sha1').update('blob '+data.length+'\0').update(data).digest('hex');
+   assert.equal(blob,c.blob,'immutable fixture bytes');
+   assert.equal(c.kind,c.id.endsWith('_unmarked_call')?'fail':'pass');
+   const run=spawnSync(attoc,[source,'-o',out],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+   assert.ifError(run.error);
+   assert.equal(run.signal,null);
+   if(c.kind==='fail'){
+    assert.equal(run.status,1,run.stderr);
+    assert.match(run.stderr,/\bE_(?:SUSPEND|EFFECT)\b/,'expected effect diagnostic');
+    assert.equal(existsSync(out),false,'negative emitted guest');
+    assert.equal(run.stdout,'','negative streamed guest');
+    neg++;
+   }else{
+    assert.equal(run.status,0,run.stderr);
+    const bytes=readFileSync(out);
+    assert.ok(WebAssembly.validate(bytes));
+    const module=new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],'closed immediate execution profile');
+    const guest=new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),42n);
+    assert.equal(guest.exports.panic_code.value,0);
+    const repeat=join(work,c.id+'-repeat.wasm');
+    const again=spawnSync(attoc,[source,'-o',repeat],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+    assert.ifError(again.error);assert.equal(again.status,0,again.stderr);
+    assert.deepEqual(readFileSync(repeat),bytes,'deterministic guest bytes');
+    pos++;
+   }
+   console.log('SUSP_MAY_CASE',c.id,'PASS',blob);
+  }catch(e){failures.push(c.id);console.error('SUSP_MAY_CASE',c.id,'FAIL',String(e));}
+ }
+ console.log('SUSP_MAY_RESULT positive='+pos+' negative='+neg+' failures='+failures.length+' scope=closed_wasm_result_and_effect_diagnostics event_count=NOT_OBSERVED allocation=NOT_OBSERVED');
+ assert.deepEqual(failures,[]);
+ assert.equal(pos,8);assert.equal(neg,4);
+}finally{rmSync(work,{recursive:true,force:true});}
