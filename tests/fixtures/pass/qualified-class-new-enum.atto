@@ -1,0 +1,28 @@
+// expect-exit: 42
+// java: rejects
+define enum Capability as
+    Stripped
+    Dynamic
+end
+define enum OtherCapability as
+    Stripped
+    Dynamic
+end
+define class Controller as
+    pub final Capability capability;
+    pub let int count = 40;
+    constructor(Capability initial) { self.capability = initial; }
+end
+
+pub fnc main(): int {
+    let c = Controller.new(Capability.Dynamic);
+    val ordinary = new Controller(Capability.Stripped);
+    val made = Controller.make(Capability.Dynamic);
+    val direct = Controller(Capability.Stripped);
+    if made.capability neq Capability.Dynamic then return 0; fi
+    if direct.capability neq Capability.Stripped then return 0; fi
+    if c.capability neq Capability.Dynamic then return 0; fi
+    if ordinary.capability neq Capability.Stripped then return 0; fi
+    c.count = c.count + 2;
+    return c.count;
+}

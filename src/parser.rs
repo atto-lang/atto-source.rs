@@ -3637,12 +3637,16 @@ impl Parser {
         } else {
             return Err(self.expected("'val', 'const' or 'let'"));
         };
-        // Java Parser.parseReferentMutability: `const mut` / `let mut` request a
-        // mutable referent (no effect on scalar values); `val` already means
-        // `const mut`, so `val mut` is a duplicate qualifier.
+        // Attached values use explicit referent permission. Keep ordinary
+        // compatibility parsing unchanged until its qualifier migration.
+        let attached_value_profile = self.struct_value_bindings.is_some();
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
-            if kind == BindKind::Val {
+            if attached_value_profile && kind == BindKind::Const {
+                return Err(Diagnostic::new(self.pos(), "E_CONST",
+                    "const mut cannot bind a runtime attached value"));
+            }
+            if kind == BindKind::Val && !attached_value_profile {
                 return Err(Diagnostic::new(
                     self.pos(),
                     "E_SYNTAX",
@@ -3690,7 +3694,9 @@ impl Parser {
         }
         self.advance();
         let init = self.parse_expr()?;
-        if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
+        // Only a source-written mut qualifier grants attached-value
+        // receiver authority; a fixed name alone grants no write permission.
+        if explicit_mut && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
             }
@@ -5701,6 +5707,12 @@ impl Parser {
                     }
                     self.advance();
                     let member = match self.peek().clone() {
+                        // Qualified construction is contextual: preserve the
+                        // normal method-call AST and resolve the nominal owner
+                        // in the typed checker, never by capitalization.
+                        Tok::Ident(m) if m == "new"
+                            && matches!(&e.kind, ExprKind::Var(_))
+                            && *self.peek_at(1) == Tok::LParen => m,
                         Tok::Ident(m) if !is_reserved(&m) => m,
                         // The collection factory spelling is contextual, not a
                         // global relaxation of the reserved 'of' keyword.
