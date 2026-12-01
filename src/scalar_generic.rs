@@ -191,6 +191,70 @@ fn specialize(template: &Template, to: &str, private_name: &str) -> Result<Vec<T
     Ok(result)
 }
 
+// Diagnostic-only projection for a deliberately limited mixed-nominal profile.
+// The normal checker owns lexical lookup and type-versus-value classification.
+// Never use a successful projection as evidence that generic execution is valid.
+// The dummy scalar choice is only for a rejection probe, not type inference.
+fn mixed_nominal_value_diagnostic(tokens: &[Token], templates: &[Template]) -> Option<Diagnostic> {
+    let [template] = templates else { return None };
+    // Do not project programs whose authority, nominal identities, or method
+    // resolution require another lowering pass. Unknown cases keep E_UNSUPPORTED.
+    if tokens.iter().any(|t| matches!(word(t),
+        Some("import" | "use" | "module" | "namespace" | "export" | "actor" |
+             "state" | "enum" | "trait" | "struct" | "interface" | "declare" |
+             "mtd" | "constructor"))) {
+        return None;
+    }
+    let private_name = "__atto_generic_diagnostic_only";
+    if tokens.iter().any(|t| word(t) == Some(private_name)) {
+        return None;
+    }
+    // No recursion, higher-order use, or synthetic call-site inference.
+    if template.source.iter().enumerate().any(|(i, t)|
+        i != template.name_offset && word(t) == Some(template.name.as_str())) {
+        return None;
+    }
+    let instance = specialize(template, "int", private_name).ok()?;
+    let mut projected = Vec::with_capacity(tokens.len());
+    let mut positions = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if i == template.start {
+            projected.extend_from_slice(&instance);
+            i = template.end;
+            continue;
+        }
+        if word(&tokens[i]) == Some(template.name.as_str()) {
+            // Every remaining occurrence must be a plain direct unary call.
+            // A binder, member, explicit type argument or nontrivial expression
+            // is outside this diagnostic-only subset.
+            if i == 0 || matches!(tokens[i - 1].tok, Tok::Dot | Tok::ColonColon) ||
+                tokens.get(i + 1).map(|t| &t.tok) != Some(&Tok::LParen) ||
+                tokens.get(i + 2).and_then(word).is_none() ||
+                tokens.get(i + 3).map(|t| &t.tok) != Some(&Tok::RParen) {
+                return None;
+            }
+            positions.push(tokens[i + 2].pos);
+            projected.push(Token { tok: Tok::Ident(private_name.into()), pos: tokens[i].pos });
+        } else {
+            projected.push(tokens[i].clone());
+        }
+        i += 1;
+    }
+    if positions.is_empty() || projected.len() > MAX_TOKENS {
+        return None;
+    }
+    let program = crate::parser::Parser::new(projected).parse_program().ok()?;
+    let diagnostic = crate::check::check(&program).err()?;
+    // Only propagate an ordinary checker type-as-value rejection at an
+    // original bare argument position. Discard all other probe outcomes.
+    if diagnostic.code == "E_TYPE_NOT_VALUE" && positions.contains(&diagnostic.pos) {
+        Some(diagnostic)
+    } else {
+        None
+    }
+}
+
 /// Rewrites direct generic invocations into source-local monomorphic instances.
 /// Underconstrained calls and unverified uninstantiated bodies fail closed.
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
@@ -246,6 +310,9 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         .windows(2)
         .any(|w| word(&w[0]) == Some("define") && matches!(word(&w[1]), Some("class" | "actor" | "state" | "module" | "enum")))
     {
+        if let Some(diagnostic) = mixed_nominal_value_diagnostic(&tokens, &templates) {
+            return Err(diagnostic);
+        }
         return Err(error(
             templates[0].pos,
             "E_UNSUPPORTED",
@@ -485,4 +552,30 @@ mod tests {
         let src = "define class C as pub fnc calculate<T>(int x): T { return x as T; } end pub fnc main(): int { return 0; }";
         assert_eq!(lower(lex(src).unwrap()).unwrap_err().code, "E_UNSUPPORTED");
     }
+    #[test]
+    fn mixed_nominal_generic_argument_uses_ordinary_value_lookup() {
+        let source = include_str!("../tests/fixtures/fail/1000-class-type-as-generic-value.atto");
+        let tokens = lex(source).unwrap();
+        let argument = tokens.iter().rev().find(|t| word(t) == Some("Parcel")).unwrap().pos;
+        let rejected = lower(tokens).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+        let rejected = crate::compile(source).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+    }
+
+    #[test]
+    fn diagnostic_projection_never_admits_mixed_nominal_programs() {
+        for source in [
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val int Parcel = 42; return identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity<int>(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return other.identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val identity = 1; return identity(Parcel); }",
+        ] {
+            assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_UNSUPPORTED", "{source}");
+        }
+    }
+
 }
