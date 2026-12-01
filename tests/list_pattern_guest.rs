@@ -122,11 +122,9 @@ fn reserved_names_and_adjacent_rests_fail_before_guest_artifact() {
         rejection(&source, "E_PATTERN_SOURCE");
     }
 
-    // Interior nonadjacent rests are valid in the broader specification,
-    // but are deliberately not executable under this restricted profile.
     let interior = BASE.replace("is int as val b, is int as val c",
         "is int as val b, ..., is int as val c");
-    rejection(&interior, "E_UNSUPPORTED");
+    assert!(compile(&interior).unwrap().starts_with(b"\0asm"));
 }
 
 #[test]
@@ -273,4 +271,15 @@ fn bounded_counted_groups_expand_without_binders_or_implicit_search() {
     ] {
         rejection(&source(p),code);
     }
+}
+
+#[test]
+fn interior_rest_dp_has_bounded_guest_locals_and_never_expands_decompositions() {
+    let items=(0..32).map(|i|i.to_string()).collect::<Vec<_>>().join(",");
+    let pattern="..., is int as val a, ..., 7, ..., is int as val b, ..., 23, ..., is int as val c, ...";
+    let source=format!("pub fnc main(): int {{ val items: List<int> = List.of({items}); return match<int> items over on List.of({pattern}) when b > 0 -> a + b + c, on _ -> 999 end; }}");
+    let checked=list_pattern_guest::try_lower(&lexer::lex(&source).unwrap()).unwrap().unwrap();
+    assert!(checked.funcs[0].locals.len() <= 1+19*33+2+16);
+    assert!(checked.funcs[0].locals.len() > 1);
+    assert!(compile(&source).unwrap().starts_with(b"\0asm"));
 }
