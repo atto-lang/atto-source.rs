@@ -3129,7 +3129,7 @@ impl<'a> FnCx<'a> {
                 Stmt::If { .. } | Stmt::While { .. } | Stmt::Loop { .. } | Stmt::For { .. }
                 | Stmt::Break(_) | Stmt::Continue(_) => None,
                 Stmt::Assign { .. } => Some("reassignment (no canonical re-initialization op)"),
-                Stmt::FieldAssign { .. } => Some("field assignment"),
+                Stmt::FieldAssign { .. } => None, // The typed field checker decides trace admission.
                 Stmt::Match { .. } => Some("match statement (pattern arms not exported yet)"),
                 Stmt::ForIn { .. } => Some("generator for-in loop (generator protocol not exported)"),
                 Stmt::Try { .. } | Stmt::Defer { .. } | Stmt::Recover { .. }
@@ -4123,7 +4123,38 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Block(match_setup))
     }
 
+    // The canonical wire can represent a root access for a scalar field only
+    // when its authority comes from the owner or a whole-object loan. The
+    // projected-loan producer already marks its whole function unavailable.
+    fn can_export_field_write(&self, target: &Expr, field: &str) -> bool {
+        let ExprKind::Var(name) = &target.kind else { return false; };
+        let Some(local) = self.lookup(name) else { return false; };
+        let Type::Class(class) = local.ty else { return false; };
+        if self.borrowed_slots.contains(&local.slot)
+            && !self.loans.get(&local.slot).is_some_and(|loan| loan.field.is_none())
+        {
+            return false;
+        }
+        let class = &self.g.classes[class as usize];
+        !class.name.starts_with("__atto_tuple_private_")
+            && class.fields.iter().any(|candidate| {
+                candidate.name == field
+                    && candidate.visibility != FieldVisibility::Private
+                    && candidate.mode != FieldMode::ActorState
+                    && candidate.binding.rebindable()
+                    && matches!(candidate.ty,
+                        Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))
+            })
+    }
+
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
+        if self.trace.as_ref().is_some_and(|trace| trace.active())
+            && !self.can_export_field_write(target, field)
+        {
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("field assignment requires unsupported place provenance");
+            }
+        }
         if let ExprKind::Var(name) = &target.kind {
             if let Some(local) = self.lookup(name) {
                 if self.borrowed_slots.contains(&local.slot) && !self.loans.contains_key(&local.slot) {
@@ -4132,6 +4163,10 @@ impl<'a> FnCx<'a> {
                 }
                 if let Some(loan) = self.loans.get(&local.slot).copied() {
                     if !loan.mutable {
+                        let slot = local.slot;
+                        if let Some(tr) = self.trace.as_mut() {
+                            tr.field_write(slot, Some(loan.owner), pos);
+                        }
                         return Err(Diagnostic::new(pos, "E_BORROW", "shared borrow cannot mutate a field"));
                     }
                     let Type::Class(c) = local.ty else { unreachable!("tracked loans must be class typed") };
@@ -4165,6 +4200,9 @@ impl<'a> FnCx<'a> {
                     }
                     let checked = self.consume_expected(value, fty)?;
                     if checked.ty != fty { return Err(type_err(value.pos, "borrowed field assignment type mismatch")); }
+                    if let Some(tr) = self.trace.as_mut() {
+                        tr.field_write(slot, Some(loan.owner), pos);
+                    }
                     return Ok(TStmt::FieldSet { obj: TE { e: TExpr::Local(slot), ty: Type::Class(c) },
                         offset, ty: fty, value: checked });
                 }
@@ -4182,6 +4220,7 @@ impl<'a> FnCx<'a> {
                         "cannot mutate a field through a readonly borrowed handle"));
                 }
                 if self.moved.contains(&slot) {
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
@@ -4224,12 +4263,14 @@ impl<'a> FnCx<'a> {
                 }
                 if self.loans.values().any(|loan| loan.owner == slot &&
                     (loan.field.is_none() || loan.field == Some(offset))) {
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active loan"));
                 }
                 let checked = self.consume_expected(value, fty)?;
                 // RHS may execute nested calls and take! the owner, or
                 // introduce an overlapping loan. Revalidate AFTER effects.
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
                 if self.moved.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "class field assignment RHS moved its owner"));
