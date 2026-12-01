@@ -8,6 +8,17 @@ fn run_actor(name: &str, actor_type: &str, actor_src: &str,
 
 fn run_actors(name: &str, actor_type: &str, actor_src: &str,
               groups: &[&[i64]], expected_lines: &[&str]) {
+    let schedule: Vec<usize> = groups.iter().enumerate()
+        .flat_map(|(i, group)| std::iter::repeat(i).take(group.len())).collect();
+    run_scheduled(name, actor_type, actor_src, groups, &schedule, expected_lines);
+}
+
+fn run_scheduled(name: &str, actor_type: &str, actor_src: &str,
+                 groups: &[&[i64]], schedule: &[usize], expected_lines: &[&str]) {
+    assert_eq!(schedule.len(), groups.iter().map(|g| g.len()).sum::<usize>());
+    for (i,g) in groups.iter().enumerate() {
+        assert_eq!(schedule.iter().filter(|&&x| x == i).count(),g.len());
+    }
     let mut sends = String::new();
     for (i, mail) in groups.iter().enumerate() {
         sends.push_str(&format!("  val device{i} = spawn {actor_type}();\n"));
@@ -68,14 +79,21 @@ const mainHost = {inst:null};
 const main = new WebAssembly.Instance(module,{atto:host(mainHost)});
 mainHost.inst=main;
 if (String(main.exports.main()) !== '0') throw Error('Atto main failed');
-for (const actor of actors) {
-  if (actor.inst === main) throw Error('actor not isolated');
-  let sequence=0n;
-  for (const value of actor.queue)
-    actor.inst.exports.actor_receive(actor.type,value,sequence++);
-  if (actor.inst.exports.panic_code.value !== 0)
-    throw Error('actor panic code ' + actor.inst.exports.panic_code.value);
+const schedule = JSON.parse(process.argv[2]);
+const offsets = actors.map(() => 0);
+for (const id of schedule) {
+  const actor = actors[id];
+  if (!actor || actor.inst === main || offsets[id] >= actor.queue.length)
+    throw Error('invalid dispatch schedule');
+  const before = lines.length;
+  const sequence = offsets[id]++;
+  actor.inst.exports.actor_receive(actor.type, actor.queue[sequence], BigInt(sequence));
+  if (actor.inst.exports.panic_code.value !== 0 || line !== '' || lines.length !== before + 1)
+    throw Error('invalid per-dispatch observation');
 }
+if (actors.some((actor,id)=>offsets[id] !== actor.queue.length))
+  throw Error('undelivered messages');
+
 if (main.exports.panic_code.value !== 0) throw Error('main panic');
 if (line !== '') throw Error('unterminated output');
 const got = lines.join(',');
@@ -84,7 +102,8 @@ if (got !== process.argv[1])
 console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.length);
 "#;
     let expected = expected_lines.join(",");
-    let mut child = Command::new("node").args(["-e", script, &expected])
+    let dispatch = format!("[{}]", schedule.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+    let mut child = Command::new("node").args(["-e", script, &expected, &dispatch])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("Node.js is required for real actor WebAssembly tests");
     child.stdin.take().unwrap().write_all(&wasm).unwrap();
@@ -114,4 +133,14 @@ fn timeline_equal_deadlines_and_zero() {
     run_actor("timeline-equal","VirtualTimeline",SOURCE,
       &[0,0,-1,-1,-1,-3,-2,0],
       &["1","2","0","0","-12","0","1","-10"]);
+}
+
+#[test]
+fn timeline_interleaved_instances() {
+    // Each mailbox retains its own order; alternate the two actors.
+    let a = [2,-2,-2,-1,-4];
+    let b = [-4,-3,0,-1,-1];
+    run_scheduled("timeline-interleaved","VirtualTimeline",SOURCE,
+      &[&a,&b], &[0,1,0,1,0,1,0,1,0,1],
+      &["1","0","1","0","2","1","2","0","2","-12"]);
 }
