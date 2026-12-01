@@ -153,5 +153,10 @@ fn modem_guest() {
 
 #[test]
 fn shared_vrtl_admission_guest() {
-    run_exact_guest("vrtl_admission", include_str!("virtual-hardware/vrtl_admission.atto"), "return vrtl_fixture();", 42);
+    run_exact_guest(
+        "vrtl_admission",
+        include_str!("virtual-hardware/vrtl_admission.atto"),
+        "return vrtl_fixture();",
+        42,
+    );
 }
