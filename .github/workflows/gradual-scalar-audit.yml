@@ -49,4 +49,10 @@ jobs:
             target/debug/attoc --verify-audit-scalar-v1 "$RUNNER_TEMP/guarded.atto" guarded.atto guarded > "$RUNNER_TEMP/report.json"
             target/debug/attoc "$RUNNER_TEMP/guarded.atto" -o "$RUNNER_TEMP/guarded.wasm"
             node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$variant"
+            if test "$variant" = right; then wrong=left; else wrong=right; fi
+            if node tests/gradual-scalar-audit-oracle.mjs "$RUNNER_TEMP/guarded.atto" "$RUNNER_TEMP/cfg.json" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/guarded.wasm" "$wrong" > "$RUNNER_TEMP/swapped-variant.log" 2>&1; then
+              echo 'Swapped source variant unexpectedly accepted' >&2
+              exit 1
+            fi
+            grep -Fq 'source variant mismatch' "$RUNNER_TEMP/swapped-variant.log"
           done
