@@ -18,29 +18,93 @@ fn corpus(kind: &str) -> Vec<(String, String)> {
     v
 }
 
+// Preserve corpus order and all existing acceptance criteria, but report
+// every mismatch in a run. A failure must still fail the entire test.
+fn check_corpus(
+    cases: impl IntoIterator<Item = (String, String)>,
+    mut check: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut count = 0;
+    let mut failures = Vec::new();
+    for (name, src) in cases {
+        count += 1;
+        if let Err(reason) = check(&src) {
+            failures.push(format!("{name}: {reason}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {count} fixtures failed:\n{}",
+            failures.len(),
+            failures.join("\n")
+        ))
+    }
+}
+
+#[test]
+fn fixture_reporting_preserves_order_and_failure_status() {
+    let cases = [
+        ("a.atto".to_string(), "bad-a".to_string()),
+        ("b.atto".to_string(), "good".to_string()),
+        ("c.atto".to_string(), "bad-c".to_string()),
+    ];
+    let mut visited = Vec::new();
+    let failure = check_corpus(cases.clone(), |src| {
+        visited.push(src.to_string());
+        if src == "good" {
+            Ok(())
+        } else {
+            Err(src.to_string())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(visited, ["bad-a", "good", "bad-c"]);
+    assert_eq!(failure, "2 of 3 fixtures failed:\na.atto: bad-a\nc.atto: bad-c");
+    assert!(check_corpus(cases, |_| Ok(())).is_ok());
+}
+
 #[test]
 fn positive_fixtures_compile_to_valid_looking_modules() {
     let c = corpus("pass");
     assert!(c.len() >= 25);
-    for (name, src) in c.iter().chain(corpus("panic").iter()) {
-        let bytes = atto_compiler::compile(src).unwrap_or_else(|d| panic!("{name}: {d}"));
-        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0", "{name}");
-        assert_eq!(atto_compiler::compile(src).unwrap(), bytes, "{name}: deterministic");
-    }
+    check_corpus(c.into_iter().chain(corpus("panic")), |src| {
+        let bytes = atto_compiler::compile(src).map_err(|d| d.to_string())?;
+        if bytes.get(..8) != Some(&b"\0asm\x01\0\0\0"[..]) {
+            return Err("invalid or truncated Wasm header".to_string());
+        }
+        let repeated = atto_compiler::compile(src)
+            .map_err(|d| format!("repeat compilation failed: {d}"))?;
+        if repeated != bytes {
+            return Err("deterministic compilation mismatch".to_string());
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 #[test]
 fn negative_fixtures_fail_closed_with_expected_code() {
     let c = corpus("fail");
     assert!(c.len() >= 25);
-    for (name, src) in c {
-        let want = header(&src, "expect-error").unwrap_or_else(|| panic!("{name}: no expect-error"));
-        let d = atto_compiler::compile(&src).expect_err(&name);
-        assert_eq!(d.code, want, "{name}: {d}");
-        if let Some(line) = header(&src, "expect-line") {
-            assert_eq!(d.pos.line.to_string(), line, "{name}");
+    check_corpus(c, |src| {
+        let want = header(src, "expect-error").ok_or("no expect-error".to_string())?;
+        let d = match atto_compiler::compile(src) {
+            Ok(_) => return Err(format!("unexpected acceptance; expected {want}")),
+            Err(d) => d,
+        };
+        if d.code != want {
+            return Err(format!("expected {want}, got {d}"));
         }
-    }
+        if let Some(line) = header(src, "expect-line") {
+            if d.pos.line.to_string() != line {
+                return Err(format!("expected line {line}, got {}", d.pos.line));
+            }
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 #[test]
