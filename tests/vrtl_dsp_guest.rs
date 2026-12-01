@@ -2,6 +2,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 const SOURCE: &str = include_str!("vrtl-dsp/moving_average.atto");
+const CANONICAL: &str = include_str!("vrtl-dsp/moving_average_const_set.atto");
 fn run_exact_guest(name: &str, source: &str, body: &str, expected: i64) {
     let guest = format!("{source}\npub fnc main(): int {{\n{body}\n}}\n");
     let wasm = atto_compiler::compile(&guest)
@@ -47,8 +48,7 @@ console.log('REAL_ATTO_GUEST_EXECUTED '+String(got)+' panic=0');
 fn exact_dsp_fixture() {
     run_exact_guest("dsp_fixture", SOURCE, "return vrtl_dsp_fixture();", 42);
 }
-#[test]
-fn independent_dsp_division_matrix() {
+fn division_matrix(profile: &str, source: &str) {
     const INVALID: i64 = -9223372036854775807;
     let mut cases = 0;
     for n in [1i64,2,3,7,31,255,256,1023,32768,65535,65536] {
@@ -62,7 +62,7 @@ fn independent_dsp_division_matrix() {
             cases+=1;
         }
         body.push_str("return 42;");
-        run_exact_guest(&format!("dsp_count_{n}"),SOURCE,&body,42);
+        run_exact_guest(&format!("{profile}_dsp_count_{n}"),source,&body,42);
     }
     let mut body=String::new();
     for (i,n) in [-1i64,0,65537,i64::MAX].into_iter().enumerate() {
@@ -70,7 +70,20 @@ fn independent_dsp_division_matrix() {
         cases+=1;
     }
     body.push_str("return 42;");
-    run_exact_guest("dsp_invalid_count",SOURCE,&body,42);
+    run_exact_guest(&format!("{profile}_dsp_invalid_count"),source,&body,42);
     assert_eq!(cases,158);
-    println!("VRTL_DSP_WASM differential={cases} failures=0");
+    println!("VRTL_DSP_WASM profile={profile} differential={cases} failures=0");
+}
+
+#[test]
+fn independent_dsp_division_matrix() {
+    division_matrix("historical", SOURCE);
+}
+#[test]
+fn exact_canonical_dsp_fixture() {
+    run_exact_guest("canonical_const_set_dsp_fixture", CANONICAL, "return vrtl_dsp_fixture();", 42);
+}
+#[test]
+fn canonical_dsp_division_matrix() {
+    division_matrix("canonical_const_set", CANONICAL);
 }
