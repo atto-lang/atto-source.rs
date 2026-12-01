@@ -35,10 +35,26 @@ fn classify(
 
 #[test]
 fn exhaustive_classification_and_mutation_controls() {
-    let backends = ["java", "llvm", "net", "rust", "wasm", "forge", "attomq", "reference"];
+    let backends = [
+        "java",
+        "llvm",
+        "net",
+        "rust",
+        "wasm",
+        "forge",
+        "attomq",
+        "reference",
+    ];
     let subjects = ["compiled_atto_guest", "runtime_host", "reference_model"];
-    let emissions = ["online_linearization_points", "reconstructed_after_quiescence"];
-    let mutations = [Mutation::IgnoreSubject, Mutation::IgnoreFlags, Mutation::IgnoreEmission];
+    let emissions = [
+        "online_linearization_points",
+        "reconstructed_after_quiescence",
+    ];
+    let mutations = [
+        Mutation::IgnoreSubject,
+        Mutation::IgnoreFlags,
+        Mutation::IgnoreEmission,
+    ];
     let mut classes = [0usize; 2];
     let mut killed = [0usize; 3];
     let mut total = 0usize;
@@ -76,7 +92,13 @@ fn exhaustive_classification_and_mutation_controls() {
 fn unsupported_backend_and_missing_receipts_fail_closed() {
     for backend in ["js", "cranelift", "atto", "realtime", "hdl", "", "JAVA"] {
         assert_eq!(
-            classify(backend, "compiled_atto_guest", "online_linearization_points", [true; 6], Mutation::None),
+            classify(
+                backend,
+                "compiled_atto_guest",
+                "online_linearization_points",
+                [true; 6],
+                Mutation::None
+            ),
             Evidence::DiagnosticOnly
         );
     }
@@ -84,7 +106,13 @@ fn unsupported_backend_and_missing_receipts_fail_closed() {
         let mut flags = [true; 6];
         flags[missing] = false;
         assert_eq!(
-            classify("rust", "compiled_atto_guest", "online_linearization_points", flags, Mutation::None),
+            classify(
+                "rust",
+                "compiled_atto_guest",
+                "online_linearization_points",
+                flags,
+                Mutation::None
+            ),
             Evidence::DiagnosticOnly
         );
     }
