@@ -2,7 +2,7 @@ name: Exact Atto DSP guest
 on:
   pull_request:
     paths:
-      - 'tests/vrtl-DSP/**'
+      - 'tests/vrtl-dsp/**'
       - 'tests/vrtl_dsp_guest.rs'
       - '.github/workflows/vrtl-dsp-guest.yml'
 permissions:
