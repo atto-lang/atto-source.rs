@@ -215,3 +215,50 @@ fn missing_nested_fi_is_rejected() {
     }"#;
     assert!(atto_compiler::compile(source).is_err());
 }
+
+
+// This oracle is independent of the compiler and guest actor implementation.
+// It models only the bounded serial fixture's public command/response contract.
+fn runtime_trace_oracle(mail: &[i64]) -> Vec<String> {
+    use std::collections::VecDeque;
+    let mut phase=0i64;
+    let mut queue=VecDeque::new();
+    mail.iter().map(|&command| {
+        let result=match (phase,command) {
+            (_, -5)=>phase,
+            (0,-1)=>{phase=1;-1},
+            (1,-1)=>-10,
+            (1,-2)=>{queue.clear();phase=2;-2},
+            (1,-3)=>queue.pop_front().unwrap_or(-12),
+            (1,-4)=>queue.len() as i64,
+            (1,n) if n<0=>-13,
+            (1,_) if queue.len()==2=>-11,
+            (1,n)=>{queue.push_back(n);queue.len() as i64},
+            _=>-10,
+        };
+        result.to_string()
+    }).collect()
+}
+
+#[test]
+fn atto_runtime_generated_stateful_trace_oracle() {
+    let mut groups=Vec::new();
+    for seed in 0..8usize {
+        let mut mail=vec![-5, 7, -1, -3];
+        let commands=[0, i64::MAX, 17, -3, -4, -9, -1, 29];
+        for round in 0..4 {
+            for i in 0..commands.len() {
+                mail.push(commands[(i+seed+round)%commands.len()]);
+            }
+        }
+        mail.extend([-2,-5,-1,29,-3,-4]);
+        groups.push(mail);
+    }
+    let want:Vec<String>=groups.iter().flat_map(|mail|runtime_trace_oracle(mail)).collect();
+    let inputs:Vec<&[i64]>=groups.iter().map(Vec::as_slice).collect();
+    let outputs:Vec<&str>=want.iter().map(String::as_str).collect();
+    assert_eq!(outputs.len(),336);
+    run_actors("atto-runtime-generated-oracle", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &inputs,&outputs);
+    println!("VRTL_STATEFUL_TRACE actors=8 observations=336");
+}
