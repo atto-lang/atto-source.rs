@@ -7,6 +7,11 @@ assert.ok(variant==='right'||variant==='left');
 const bytes=p=>{const b=fs.readFileSync(p);assert.ok(b.length>0&&b.length<=1048576);return b;};
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const source=bytes(sourcePath),wire=bytes(cfgPath),guest=bytes(guestPath);
+// Bind the label to the exact generated fixture. The CFG may normalize
+// comparison operand order, but the two source spellings must both run.
+const guard=variant==='right'?'b > 0':'0 < b';
+const fixture=`pub fnc guarded(int a,int b): int { if (${guard}) { return b - 1; } else { return b - 1; } }\npub fnc main():int { return guarded(84,43); }\n`;
+assert.ok(source.equals(Buffer.from(fixture)), 'source variant mismatch');
 assert.equal(wire.at(-1),10);
 const payload=wire.subarray(0,-1);
 const cfg=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(payload));
@@ -71,4 +76,6 @@ assert.ok(-(1n<<63n)-1n<-(1n<<63n));
 const {instance}=await WebAssembly.instantiate(guest,{});
 const result=instance.exports.main();
 assert.ok(result===42||result===42n);
+assert.ok(instance.exports.panic_code instanceof WebAssembly.Global, 'missing guest panic status');
+assert.equal(instance.exports.panic_code.value,0,'unexpected guest panic status');
 console.log(JSON.stringify({variant,obligations:2,actualGuest:42,checkElision:false}));
