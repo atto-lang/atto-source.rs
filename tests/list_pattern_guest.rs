@@ -176,3 +176,79 @@ fn lone_rest_matches_nonempty_and_empty_without_branch_budget_exhaustion() {
         assert!(compile(source).unwrap().starts_with(b"\0asm"));
     }
 }
+
+#[test]
+fn all_bounded_anchor_layouts_have_ordered_in_bounds_witnesses() {
+    let mut cases = 0;
+    let mut loads = 0;
+    for n in 0usize..=32 {
+        let values = vec!["1"; n].join(", ");
+        for m in 0usize..=16 {
+            for leading in [false, true] {
+                for trailing in [false, true] {
+                    if m == 0 && leading != trailing { continue; }
+                    let mut parts = Vec::new();
+                    if leading { parts.push("..."); }
+                    if m != 0 {
+                        parts.extend(std::iter::repeat("is int").take(m - 1));
+                        parts.push("is int as val selected");
+                    }
+                    if trailing && m != 0 { parts.push("..."); }
+                    let pattern = parts.join(", ");
+                    let result = if m == 0 { "1" } else { "selected" };
+                    let source = format!(
+                        "pub fnc main(): int {{ val items: List<int> = List.of({values}); return match<int> items over on List.of({pattern}) -> {result}, on _ -> 0 end; }}"
+                    );
+                    let expected: Vec<usize> = if m > n {
+                        vec![]
+                    } else if m == 0 && leading && trailing {
+                        vec![0]
+                    } else {
+                        match (leading, trailing) {
+                            (true, true) => (0..=n-m).collect(),
+                            (true, false) => vec![n-m],
+                            (false, true) => vec![0],
+                            (false, false) if n == m => vec![0],
+                            (false, false) => vec![],
+                        }
+                    };
+                    let checked = list_pattern_guest::try_lower(
+                        &lexer::lex(&source).unwrap()).unwrap().unwrap();
+                    let body = &checked.funcs[0].body;
+                    assert!(checked.heap);
+                    let TStmt::Set(0, allocation) = &body[0] else {
+                        panic!("missing allocation: {source}");
+                    };
+                    assert!(matches!(&allocation.e, TExpr::CollectionAlloc(size)
+                        if *size == ((n + 1) * 8) as u32));
+                    let mut tail = body.last().unwrap();
+                    for start in expected {
+                        let TStmt::If(arms, Some(otherwise)) = tail else {
+                            panic!("missing witness: {source}");
+                        };
+                        assert_eq!(arms.len(), 1);
+                        let TStmt::Return(Some(value)) = &arms[0].1[0] else {
+                            panic!("missing witness return: {source}");
+                        };
+                        if m == 0 {
+                            assert!(matches!(&value.e, TExpr::I64(1)));
+                        } else {
+                            let TExpr::CollectionLoad { offset, .. } = &value.e else {
+                                panic!("missing selected cell: {source}");
+                            };
+                            assert_eq!(*offset, ((start + m) * 8) as u32);
+                            assert!(*offset >= 8 && *offset + 8 <= ((n + 1) * 8) as u32);
+                            loads += 1;
+                        }
+                        assert_eq!(otherwise.len(), 1);
+                        tail = &otherwise[0];
+                    }
+                    assert!(matches!(tail, TStmt::Return(Some(value))
+                        if matches!(&value.e, TExpr::I64(0))), "extra witness: {source}");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert_eq!((cases, loads), (2178, 5968));
+}
