@@ -53,6 +53,16 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: Test provenance guards only (not compiler evidence)
         run: node --test tests/verify-list-pattern-proof.test.mjs
+      - name: Replay bounded List arithmetic lemmas (not guest proof)
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/formal/list-pattern-bounds.smt2)" = "0103d0a1d83729c090bf2bfc94422caebe576c96"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60s z3 -smt2 tests/formal/list-pattern-bounds.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat)"
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.85.1 --profile minimal
