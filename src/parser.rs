@@ -3160,6 +3160,15 @@ impl Parser {
                 self.terminator()?;
                 Ok(s)
             }
+            // Contextual explicit rebinding of an existing local. Reuse
+            // the checked assignment path (mutability, type and active loans).
+            // Keep named functions/methods called set unaffected.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) => {
+                self.advance();
+                let s = self.parse_simple_assign()?;
+                self.terminator()?;
+                Ok(s)
+            }
             // Java Parser.looksLikePrimitiveTypeFirstImmutableBinding: exactly
             // `int|bool|string|String name = expr` is an immutable binding.
             Some("int" | "bool" | "string" | "String")
