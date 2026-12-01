@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'tests/susp-may/**'
       - 'tests/susp_may_guest.mjs'
+      - 'tests/immediate_await_guest.mjs'
       - '.github/workflows/susp-may-exact-head.yml'
 permissions:
   contents: read
@@ -37,3 +38,5 @@ jobs:
           cargo +1.85.1 build --locked --release --bin attoc
           node --check tests/susp_may_guest.mjs
           ATTOC=target/release/attoc node tests/susp_may_guest.mjs
+          node --check tests/immediate_await_guest.mjs
+          ATTOC=target/release/attoc node tests/immediate_await_guest.mjs
