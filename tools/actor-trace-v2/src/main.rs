@@ -254,20 +254,115 @@ fn contract() -> Result<(), String> {
     }
     Ok(())
 }
+#[derive(Default)]
+struct Requirements {
+    backend: Option<String>,
+    subject: Option<String>,
+    emission: Option<String>,
+    parallel: bool,
+    reads: bool,
+    cross: bool,
+    min_admitted: usize,
+    min_control: usize,
+}
+
+fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(Requirements, Vec<std::ffi::OsString>), String> {
+    let mut requirements = Requirements::default();
+    let mut paths = Vec::new();
+    let mut args = args.into_iter();
+    let mut literal = false;
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(arg) = args.next() {
+        if literal {
+            paths.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            literal = true;
+            continue;
+        }
+        let Some(flag) = arg.to_str() else {
+            paths.push(arg);
+            continue;
+        };
+        if !flag.starts_with('-') {
+            paths.push(arg);
+            continue;
+        }
+        if !seen.insert(flag.to_owned()) {
+            return Err(format!("duplicate option {flag}"));
+        }
+        match flag {
+            "--require-parallel-receives" => requirements.parallel = true,
+            "--require-parallel-reads" => requirements.reads = true,
+            "--require-cross-actor-overlap" => requirements.cross = true,
+            "--require-backend" | "--require-subject" | "--require-emission" => {
+                let value = args.next().and_then(|v| v.into_string().ok()).ok_or("missing option value")?;
+                let (slot, allowed) = match flag {
+                    "--require-backend" => (&mut requirements.backend, BACKENDS),
+                    "--require-subject" => (&mut requirements.subject, SUBJECTS),
+                    _ => (&mut requirements.emission, EMISSIONS),
+                };
+                if !allowed.contains(&value.as_str()) {
+                    return Err("invalid producer requirement".into());
+                }
+                *slot = Some(value);
+            }
+            "--min-admitted" | "--min-control-dispatches" => {
+                let value = args.next().and_then(|v| v.into_string().ok()).ok_or("missing witness count")?;
+                let n = value.parse::<usize>().map_err(|_| "invalid minimum witness count")?;
+                if n > 100_000 {
+                    return Err("invalid minimum witness count".into());
+                }
+                if flag == "--min-admitted" {
+                    requirements.min_admitted = n;
+                } else {
+                    requirements.min_control = n;
+                }
+            }
+            _ => return Err(format!("unknown option {flag}")),
+        }
+    }
+    if paths.is_empty() {
+        return Err("usage: atto-trace-v2-reference [requirements] TRACE.json ...".into());
+    }
+    Ok((requirements, paths))
+}
+
+fn qualify(v: &Value, requirements: &Requirements) -> Result<Counts, String> {
+    let c = verify(v)?;
+    for (key, expected) in [
+        ("backend", &requirements.backend),
+        ("subject", &requirements.subject),
+        ("emission", &requirements.emission),
+    ] {
+        if let Some(expected) = expected {
+            if v["producer"][key].as_str() != Some(expected.as_str()) {
+                return Err(format!("required {key} evidence tier mismatch"));
+            }
+        }
+    }
+    if c.admitted < requirements.min_admitted || c.control < requirements.min_control
+        || (requirements.parallel && !c.parallel)
+        || (requirements.reads && !c.reads)
+        || (requirements.cross && !c.cross)
+    {
+        return Err("required witness missing".into());
+    }
+    Ok(c)
+}
+
 fn run() -> Result<(), String> {
     contract()?;
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty() {
-        return Err("usage: atto-trace-v2-reference TRACE.json ... (reference only)".into());
-    }
-    for path in args {
+    let (requirements, paths) = arguments(std::env::args_os().skip(1))?;
+    for path in paths {
         let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .map_err(|e| e.to_string())?
             .take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        let c = verify(&parse(&bytes)?)?;
+        let c = qualify(&parse(&bytes)?, &requirements)?;
         println!(
             "ACTOR_TRACE_V2_PASS {} {}",
             std::path::Path::new(&path).display(),
@@ -397,5 +492,75 @@ mod tests {
             rows.push(json!({"seq":rows.len(),"kind":kind,"actor_id":"a","generation":1}));
         }
         assert_eq!(verify(&v).unwrap().completed, 300);
+    }
+
+    // Exercise the exact byte decoder, identifier interning, and lifecycle
+    // validator against the independent partial-order oracle for every order.
+    fn wire(rows: &[Event]) -> Option<Counts> {
+        let mut encoded = valid();
+        let events: Vec<_> = rows.iter().enumerate().map(|(i,e)| {
+            use Kind::*;
+            let (name, msg, rid, serial) = match e.kind {
+                Spawn(s) => ("actor_spawn", None, None, Some(s)),
+                Send(m) => ("send_accept", Some(m), None, None),
+                Start(m,r) => ("receive_start", Some(m), Some(r), None),
+                Finish(m,r) => ("receive_complete", Some(m), Some(r), None),
+                Discard(m) => ("message_discard", Some(m), None, None),
+                Admit => ("control_admit", None, None, None),
+                Dispatch => ("control_dispatch", None, None, None),
+                ReadEnter(r) => ("critical_read_enter", None, Some(r), None),
+                ReadExit(r) => ("critical_read_exit", None, Some(r), None),
+                WriteEnter(r) => ("critical_write_enter", None, Some(r), None),
+                WriteExit(r) => ("critical_write_exit", None, Some(r), None),
+                Close => ("actor_close", None, None, None),
+                Retire => ("actor_retire", None, None, None),
+            };
+            let mut row = json!({"seq":i,"kind":name,"actor_id":format!("actor-{}",e.actor),"generation":e.generation});
+            if let Some(m) = msg { row["message_id"] = json!(format!("message-{m}")); }
+            if let Some(r) = rid { row["receiver_id"] = json!(format!("receiver-{r}")); }
+            if let Some(s) = serial { row["serial"] = json!(s); }
+            row
+        }).collect();
+        encoded["events"] = Value::Array(events);
+        let bytes = serde_json::to_vec(&encoded).unwrap();
+        verify(&parse(&bytes).unwrap()).ok()
+    }
+
+    #[test]
+    fn exhaustive_wire_partial_order_refinement() {
+        model::check_lifecycle(wire);
+        model::check_concurrent(wire);
+        println!("WIRE_PARTIAL_ORDER_REFERENCE_PASS permutations=59160 explicit_negatives=12");
+    }
+
+    #[test]
+    fn command_line_requirements_fail_closed() {
+        let parse_args = |args: &[&str]| arguments(args.iter().map(std::ffi::OsString::from));
+        let v = valid();
+        let (req, paths) = parse_args(&["--require-backend","reference","--require-subject","reference_model","--require-emission","online_linearization_points","--min-admitted","1","a.json","b.json"]).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(qualify(&v,&req).is_ok());
+        for args in [
+            vec!["--require-backend","java","a.json"],
+            vec!["--min-admitted","2","a.json"],
+            vec!["--min-control-dispatches","1","a.json"],
+            vec!["--require-parallel-receives","a.json"],
+            vec!["--require-parallel-reads","a.json"],
+            vec!["--require-cross-actor-overlap","a.json"],
+        ] {
+            assert!(qualify(&v,&parse_args(&args).unwrap().0).is_err(), "{args:?}");
+        }
+        for args in [
+            vec!["--require-backend","unknown","a.json"],
+            vec!["--min-admitted","-1","a.json"],
+            vec!["--min-admitted","100001","a.json"],
+            vec!["--min-admitted"],
+            vec!["--unknown","a.json"],
+            vec!["--require-parallel-reads","--require-parallel-reads","a.json"],
+            vec![],
+        ] {
+            assert!(parse_args(&args).is_err(), "{args:?}");
+        }
+        assert_eq!(parse_args(&["--","-file.json"]).unwrap().1[0], "-file.json");
     }
 }
