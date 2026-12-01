@@ -231,8 +231,14 @@ fn websocket_fragment_state_partition_executes_real_guest() {
     }
     assert_eq!(case, 52);
     source.push_str("return 0;\n}\n");
-    let bytes = link(&source, WS, QUIC, COMPUTE).expect("compile opcode partition guest");
-    assert_eq!(bytes, link(&source, WS, QUIC, COMPUTE).unwrap());
+    // This guest imports only websocket. Keep the linked package graph closed;
+    // unrelated QUIC and compute units must not be smuggled into the fixture.
+    let compile = || compile_linked("tests/stdlib/websocket_partition.atto", &[
+        LinkUnit { path: "tests/stdlib/websocket_partition.atto", package: "atto-app@1", source: &source },
+        LinkUnit { path: "stdlib/std/websocket.atto", package: "atto-std@1", source: WS },
+    ]);
+    let bytes = compile().expect("compile opcode partition guest");
+    assert_eq!(bytes, compile().unwrap());
     let mut child = Command::new("node")
         .args(["-e", "const fs=require('node:fs');const assert=require('node:assert/strict');const m=new WebAssembly.Module(fs.readFileSync(0));assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),0n,'fragment-state partition case');assert.equal(i.exports.panic_code.value,0);"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
