@@ -338,8 +338,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
         return compile_prelexed(tokens, Some(logical_path));
     }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
-    compile_prelexed(tokens, Some(logical_path))
+    if borrow_export::enabled() {
+        let (tokens, origins) = import_link::lower_with_origins(&source, logical_path, checked_load, true)?;
+        borrow_export::with_import_origins(origins, || compile_prelexed(tokens, Some(logical_path)))
+    } else {
+        let tokens = import_link::lower(&source, logical_path, checked_load)?;
+        compile_prelexed(tokens, Some(logical_path))
+    }
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
