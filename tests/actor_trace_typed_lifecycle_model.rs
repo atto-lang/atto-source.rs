@@ -443,18 +443,24 @@ pub(crate) fn check_concurrent(check: impl Fn(&[Event]) -> Option<Counts> + Copy
             Finish(2, 2),
         ]
         .map(event);
-        let (n, v) = compare(&prefix, &middle, &[event(Close), event(Retire)], check, |p| {
-            let intersect = overlap(p, 0, 1, 2, 3);
-            (chain(p, &[0, 1, 4]) && chain(p, &[2, 3, 5]) && (!intersect || (!w1 && !w2)))
-                .then_some(Counts {
-                    spawns: 1,
-                    admitted: 2,
-                    completed: 2,
-                    parallel: true,
-                    reads: intersect,
-                    ..Counts::default()
-                })
-        });
+        let (n, v) = compare(
+            &prefix,
+            &middle,
+            &[event(Close), event(Retire)],
+            check,
+            |p| {
+                let intersect = overlap(p, 0, 1, 2, 3);
+                (chain(p, &[0, 1, 4]) && chain(p, &[2, 3, 5]) && (!intersect || (!w1 && !w2)))
+                    .then_some(Counts {
+                        spawns: 1,
+                        admitted: 2,
+                        completed: 2,
+                        parallel: true,
+                        reads: intersect,
+                        ..Counts::default()
+                    })
+            },
+        );
         total += n;
         accepted += v;
     }
@@ -477,15 +483,21 @@ pub(crate) fn check_concurrent(check: impl Fn(&[Event]) -> Option<Counts> + Copy
         event(Close),
         second(Close),
     ];
-    let (n, v) = compare(&prefix, &middle, &[event(Retire), second(Retire)], check, |p| {
-        (p[0] < p[1] && p[2] < p[3]).then_some(Counts {
-            spawns: 2,
-            admitted: 2,
-            completed: 2,
-            cross: overlap(p, 0, 1, 2, 3),
-            ..Counts::default()
-        })
-    });
+    let (n, v) = compare(
+        &prefix,
+        &middle,
+        &[event(Retire), second(Retire)],
+        check,
+        |p| {
+            (p[0] < p[1] && p[2] < p[3]).then_some(Counts {
+                spawns: 2,
+                admitted: 2,
+                completed: 2,
+                cross: overlap(p, 0, 1, 2, 3),
+                ..Counts::default()
+            })
+        },
+    );
     total += n;
     accepted += v;
     let next = |kind| Event {
