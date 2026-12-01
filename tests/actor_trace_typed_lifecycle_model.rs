@@ -2,29 +2,30 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Spawn(bool),
-    Send(u8),
-    Start(u8, u8),
-    Finish(u8, u8),
-    Discard(u8),
+    Send(u64),
+    Start(u64, u64),
+    Finish(u64, u64),
+    Discard(u64),
     Admit,
     Dispatch,
-    ReadEnter(u8),
-    ReadExit(u8),
-    WriteEnter(u8),
-    WriteExit(u8),
+    ReadEnter(u64),
+    ReadExit(u64),
+    WriteEnter(u64),
+    WriteExit(u64),
     Close,
     Retire,
 }
 use Kind::*;
 
 #[derive(Clone, Copy, Debug)]
-struct Event {
-    actor: u8,
-    generation: u8,
-    kind: Kind,
+pub(crate) struct Event {
+    pub(crate) actor: u64,
+    pub(crate) generation: u64,
+    pub(crate) kind: Kind,
 }
+#[cfg(test)]
 fn event(kind: Kind) -> Event {
     Event {
         actor: 1,
@@ -35,33 +36,33 @@ fn event(kind: Kind) -> Event {
 
 #[derive(Default)]
 struct Actor {
-    generation: u8,
+    generation: u64,
     serial: bool,
     closed: bool,
     fenced: bool,
     retired: bool,
     control: bool,
-    ready: VecDeque<u8>,
-    active: BTreeMap<u8, u8>,
-    readers: BTreeSet<u8>,
-    writer: Option<u8>,
+    ready: VecDeque<u64>,
+    active: BTreeMap<u64, u64>,
+    readers: BTreeSet<u64>,
+    writer: Option<u64>,
 }
 #[derive(Default, Debug, PartialEq, Eq)]
-struct Counts {
-    spawns: usize,
-    admitted: usize,
-    completed: usize,
-    discarded: usize,
-    control: usize,
-    parallel: bool,
-    reads: bool,
-    cross: bool,
+pub(crate) struct Counts {
+    pub(crate) spawns: usize,
+    pub(crate) admitted: usize,
+    pub(crate) completed: usize,
+    pub(crate) discarded: usize,
+    pub(crate) control: usize,
+    pub(crate) parallel: bool,
+    pub(crate) reads: bool,
+    pub(crate) cross: bool,
 }
-fn validate(events: &[Event]) -> Option<Counts> {
+pub(crate) fn validate(events: &[Event]) -> Option<Counts> {
     if events.is_empty() || events.len() > 100_000 {
         return None;
     }
-    let mut actors: BTreeMap<u8, Actor> = BTreeMap::new();
+    let mut actors: BTreeMap<u64, Actor> = BTreeMap::new();
     let mut messages = BTreeSet::new();
     let mut c = Counts::default();
     for &Event {
@@ -206,6 +207,7 @@ fn validate(events: &[Event]) -> Option<Counts> {
     }
     Some(c)
 }
+#[cfg(test)]
 fn permutations(n: usize, mut check: impl FnMut(&[usize])) {
     fn visit(i: usize, p: &mut [usize], check: &mut impl FnMut(&[usize])) {
         if i == p.len() {
@@ -221,6 +223,7 @@ fn permutations(n: usize, mut check: impl FnMut(&[usize])) {
     let mut p: Vec<_> = (0..n).collect();
     visit(0, &mut p, &mut check);
 }
+#[cfg(test)]
 fn compare(
     prefix: &[Event],
     middle: &[Event],
@@ -249,9 +252,11 @@ fn compare(
     assert!(accepted > 0 && accepted < total);
     (total, accepted)
 }
+#[cfg(test)]
 fn chain(p: &[usize], ids: &[usize]) -> bool {
     ids.windows(2).all(|w| p[w[0]] < p[w[1]])
 }
+#[cfg(test)]
 fn overlap(p: &[usize], a: usize, b: usize, c: usize, d: usize) -> bool {
     p[a] < p[d] && p[c] < p[b]
 }
