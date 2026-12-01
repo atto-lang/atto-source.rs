@@ -266,7 +266,7 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
             out.push((format!("self.{f}"), e.pos)),
         ExprKind::StateRead(f) => out.push((format!("self.{f}"), e.pos)),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) => {}
+        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::Spawn(_) => {}
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a)
         | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
         | ExprKind::Await(a) => expr_names(a, out, gaps),
