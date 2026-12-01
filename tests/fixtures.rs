@@ -43,6 +43,24 @@ fn check_corpus(
     }
 }
 
+// Keep independent checks visible even when a single fixture fails twice.
+fn finish_checks(failures: Vec<String>) -> Result<(), String> {
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+#[test]
+fn fixture_reporting_preserves_multiple_checks_per_case() {
+    assert!(finish_checks(Vec::new()).is_ok());
+    assert_eq!(
+        finish_checks(vec!["wrong code".to_string(), "wrong line".to_string()]).unwrap_err(),
+        "wrong code; wrong line"
+    );
+}
+
 #[test]
 fn fixture_reporting_preserves_order_and_failure_status() {
     let cases = [
@@ -71,15 +89,16 @@ fn positive_fixtures_compile_to_valid_looking_modules() {
     assert!(c.len() >= 25);
     check_corpus(c.into_iter().chain(corpus("panic")), |src| {
         let bytes = atto_compiler::compile(src).map_err(|d| d.to_string())?;
-        if bytes.get(..8) != Some(&b"\0asm\x01\0\0\0"[..]) {
-            return Err("invalid or truncated Wasm header".to_string());
+        let mut failures = Vec::new();
+        if !bytes.starts_with(b"\0asm\x01\0\0\0") {
+            failures.push("invalid or truncated Wasm header".to_string());
         }
-        let repeated = atto_compiler::compile(src)
-            .map_err(|d| format!("repeat compilation failed: {d}"))?;
-        if repeated != bytes {
-            return Err("deterministic compilation mismatch".to_string());
+        match atto_compiler::compile(src) {
+            Ok(repeated) if repeated == bytes => {}
+            Ok(_) => failures.push("deterministic compilation mismatch".to_string()),
+            Err(d) => failures.push(format!("repeat compilation failed: {d}")),
         }
-        Ok(())
+        finish_checks(failures)
     })
     .unwrap_or_else(|reason| panic!("{reason}"));
 }
@@ -89,20 +108,21 @@ fn negative_fixtures_fail_closed_with_expected_code() {
     let c = corpus("fail");
     assert!(c.len() >= 25);
     check_corpus(c, |src| {
-        let want = header(src, "expect-error").ok_or("no expect-error".to_string())?;
+        let want = header(src, "expect-error").ok_or_else(|| "no expect-error".to_string())?;
         let d = match atto_compiler::compile(src) {
             Ok(_) => return Err(format!("unexpected acceptance; expected {want}")),
             Err(d) => d,
         };
+        let mut failures = Vec::new();
         if d.code != want {
-            return Err(format!("expected {want}, got {d}"));
+            failures.push(format!("expected {want}, got {}: {d}", d.code));
         }
         if let Some(line) = header(src, "expect-line") {
             if d.pos.line.to_string() != line {
-                return Err(format!("expected line {line}, got {}", d.pos.line));
+                failures.push(format!("expected line {line}, got {}", d.pos.line));
             }
         }
-        Ok(())
+        finish_checks(failures)
     })
     .unwrap_or_else(|reason| panic!("{reason}"));
 }
