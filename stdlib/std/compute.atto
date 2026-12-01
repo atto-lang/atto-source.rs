@@ -17,6 +17,37 @@ pub fnc compute_alignment_valid(int alignment): bool {
   return false;
 }
 
+// Private bounded quotient fallback for nonnegative n and positive d.
+// Doubling is admitted only when scale + scale <= n; since weight <= scale,
+// both additions are representable. During descent, scale == d * weight
+// while weight > 0; n == quotient * d + remaining. The two loops each
+// have a fixed 63-step bound, with division only by the safe literal 2.
+// Replace with compiler-proved division once flow-sensitive proofs cover
+// these call sites; never change the checked integer error contract.
+fnc compute_positive_quotient(int n, int d): int {
+  if n < 0 || d <= 0 then return -1; fi
+  let scale: int = d;
+  let weight: int = 1;
+  for (let int i = 0; i < 63; i = i + 1) {
+    if scale <= n - scale then
+      scale = scale + scale;
+      weight = weight + weight;
+    fi
+  }
+  let remaining: int = n;
+  let quotient: int = 0;
+  for (let int i = 0; i < 63; i = i + 1) {
+    if weight == 0 then return quotient; fi
+    if remaining >= scale then
+      remaining = remaining - scale;
+      quotient = quotient + weight;
+    fi
+    scale = scale / 2;
+    weight = weight / 2;
+  }
+  return quotient;
+}
+
 // Exact bytes == element_size * element_count, overflow-safe. Zero-length
 // buffers are legal but cannot themselves prove allocatable GPU memory.
 pub fnc compute_exact_buffer_layout(
@@ -27,7 +58,7 @@ pub fnc compute_exact_buffer_layout(
   fi
   if !compute.compute_alignment_valid(alignment) then return false; fi
   if element_count == 0 then return byte_length == 0; fi
-  if element_bytes > 9223372036854775807 / element_count then
+  if element_bytes > compute.compute_positive_quotient(9223372036854775807, element_count) then
     return false;
   fi
   return byte_length == element_bytes * element_count;
@@ -47,17 +78,17 @@ pub fnc compute_workgroup_valid(
   if max_invocations <= 0 then return false; fi
   if local_x > max_invocations then return false; fi
   let xy: int = local_x;
-  if local_y > max_invocations / xy then return false; fi
+  if local_y > compute.compute_positive_quotient(max_invocations, xy) then return false; fi
   xy = xy * local_y;
-  if local_z > max_invocations / xy then return false; fi
+  if local_z > compute.compute_positive_quotient(max_invocations, xy) then return false; fi
   return true;
 }
 
 // Compute ceil(global_size/local_size) without global_size+local_size-1.
 pub fnc compute_groups_for_axis(int global_size, int local_size): int {
   if global_size <= 0 || local_size <= 0 then return -1; fi
-  let groups: int = global_size / local_size;
-  if (global_size - (global_size / local_size) * local_size) != 0 then groups = groups + 1; fi
+  let groups: int = compute.compute_positive_quotient(global_size, local_size);
+  if (global_size - groups * local_size) != 0 then groups = groups + 1; fi
   return groups;
 }
 
