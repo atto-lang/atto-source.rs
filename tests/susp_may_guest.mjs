@@ -39,6 +39,9 @@ try {
     const module=new WebAssembly.Module(bytes);
     assert.deepEqual(WebAssembly.Module.imports(module),[],'closed immediate execution profile');
     const guest=new WebAssembly.Instance(module,{});
+    assert.equal(typeof guest.exports.main,'function',
+      'documented closed main export missing; exports='+JSON.stringify(WebAssembly.Module.exports(module)));
+    assert.ok(guest.exports.panic_code instanceof WebAssembly.Global,'documented panic_code global missing');
     assert.equal(guest.exports.main(),42n);
     assert.equal(guest.exports.panic_code.value,0);
     const repeat=join(work,c.id+'-repeat.wasm');
