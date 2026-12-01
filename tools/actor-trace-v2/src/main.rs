@@ -266,7 +266,9 @@ struct Requirements {
     min_control: usize,
 }
 
-fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(Requirements, Vec<std::ffi::OsString>), String> {
+fn arguments(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<(Requirements, Vec<std::ffi::OsString>), String> {
     let mut requirements = Requirements::default();
     let mut paths = Vec::new();
     let mut args = args.into_iter();
@@ -297,7 +299,10 @@ fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(Requ
             "--require-parallel-reads" => requirements.reads = true,
             "--require-cross-actor-overlap" => requirements.cross = true,
             "--require-backend" | "--require-subject" | "--require-emission" => {
-                let value = args.next().and_then(|v| v.into_string().ok()).ok_or("missing option value")?;
+                let value = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .ok_or("missing option value")?;
                 let (slot, allowed) = match flag {
                     "--require-backend" => (&mut requirements.backend, BACKENDS),
                     "--require-subject" => (&mut requirements.subject, SUBJECTS),
@@ -309,8 +314,13 @@ fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(Requ
                 *slot = Some(value);
             }
             "--min-admitted" | "--min-control-dispatches" => {
-                let value = args.next().and_then(|v| v.into_string().ok()).ok_or("missing witness count")?;
-                let n = value.parse::<usize>().map_err(|_| "invalid minimum witness count")?;
+                let value = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .ok_or("missing witness count")?;
+                let n = value
+                    .parse::<usize>()
+                    .map_err(|_| "invalid minimum witness count")?;
                 if n > 100_000 {
                     return Err("invalid minimum witness count".into());
                 }
@@ -342,7 +352,8 @@ fn qualify(v: &Value, requirements: &Requirements) -> Result<Counts, String> {
             }
         }
     }
-    if c.admitted < requirements.min_admitted || c.control < requirements.min_control
+    if c.admitted < requirements.min_admitted
+        || c.control < requirements.min_control
         || (requirements.parallel && !c.parallel)
         || (requirements.reads && !c.reads)
         || (requirements.cross && !c.cross)
@@ -537,30 +548,52 @@ mod tests {
     fn command_line_requirements_fail_closed() {
         let parse_args = |args: &[&str]| arguments(args.iter().map(std::ffi::OsString::from));
         let v = valid();
-        let (req, paths) = parse_args(&["--require-backend","reference","--require-subject","reference_model","--require-emission","online_linearization_points","--min-admitted","1","a.json","b.json"]).unwrap();
+        let (req, paths) = parse_args(&[
+            "--require-backend",
+            "reference",
+            "--require-subject",
+            "reference_model",
+            "--require-emission",
+            "online_linearization_points",
+            "--min-admitted",
+            "1",
+            "a.json",
+            "b.json",
+        ])
+        .unwrap();
         assert_eq!(paths.len(), 2);
-        assert!(qualify(&v,&req).is_ok());
+        assert!(qualify(&v, &req).is_ok());
         for args in [
-            vec!["--require-backend","java","a.json"],
-            vec!["--min-admitted","2","a.json"],
-            vec!["--min-control-dispatches","1","a.json"],
-            vec!["--require-parallel-receives","a.json"],
-            vec!["--require-parallel-reads","a.json"],
-            vec!["--require-cross-actor-overlap","a.json"],
+            vec!["--require-backend", "java", "a.json"],
+            vec!["--min-admitted", "2", "a.json"],
+            vec!["--min-control-dispatches", "1", "a.json"],
+            vec!["--require-parallel-receives", "a.json"],
+            vec!["--require-parallel-reads", "a.json"],
+            vec!["--require-cross-actor-overlap", "a.json"],
         ] {
-            assert!(qualify(&v,&parse_args(&args).unwrap().0).is_err(), "{args:?}");
+            assert!(
+                qualify(&v, &parse_args(&args).unwrap().0).is_err(),
+                "{args:?}"
+            );
         }
         for args in [
-            vec!["--require-backend","unknown","a.json"],
-            vec!["--min-admitted","-1","a.json"],
-            vec!["--min-admitted","100001","a.json"],
+            vec!["--require-backend", "unknown", "a.json"],
+            vec!["--min-admitted", "-1", "a.json"],
+            vec!["--min-admitted", "100001", "a.json"],
             vec!["--min-admitted"],
-            vec!["--unknown","a.json"],
-            vec!["--require-parallel-reads","--require-parallel-reads","a.json"],
+            vec!["--unknown", "a.json"],
+            vec![
+                "--require-parallel-reads",
+                "--require-parallel-reads",
+                "a.json",
+            ],
             vec![],
         ] {
             assert!(parse_args(&args).is_err(), "{args:?}");
         }
-        assert_eq!(parse_args(&["--","-file.json"]).unwrap().1[0], "-file.json");
+        assert_eq!(
+            parse_args(&["--", "-file.json"]).unwrap().1[0],
+            "-file.json"
+        );
     }
 }
