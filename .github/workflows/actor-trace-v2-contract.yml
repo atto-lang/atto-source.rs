@@ -6,6 +6,7 @@ on:
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.rs'
+      - 'tests/actor_trace_typed_lifecycle_model.rs'
       - 'tests/check_actor_trace_v2.py'
       - 'tests/actor_trace_lifecycle_model.py'
       - 'tests/actor_trace_concurrent_model.py'
@@ -17,6 +18,7 @@ on:
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
       - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.rs'
+      - 'tests/actor_trace_typed_lifecycle_model.rs'
       - 'tests/check_actor_trace_v2.py'
       - 'tests/actor_trace_lifecycle_model.py'
       - 'tests/actor_trace_concurrent_model.py'
@@ -48,6 +50,10 @@ jobs:
           "$model_dir/evidence-debug" --nocapture
           rustc --edition=2021 --test -C opt-level=3 tests/actor_trace_evidence_model.rs -o "$model_dir/evidence-optimized"
           "$model_dir/evidence-optimized" --nocapture
+          rustc --edition=2021 --test tests/actor_trace_typed_lifecycle_model.rs -o "$model_dir/lifecycle-debug"
+          "$model_dir/lifecycle-debug" --nocapture
+          rustc --edition=2021 --test -C opt-level=3 tests/actor_trace_typed_lifecycle_model.rs -o "$model_dir/lifecycle-optimized"
+          "$model_dir/lifecycle-optimized" --nocapture
           python3 -m unittest discover -s tests -p test_actor_trace_v2_contract.py -v
           python3 tests/actor_trace_lifecycle_model.py
           python3 -O tests/actor_trace_lifecycle_model.py
