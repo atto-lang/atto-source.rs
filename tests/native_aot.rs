@@ -82,8 +82,14 @@ fn aot_machine_code_is_built_ahead_of_execution_and_runs_without_source() {
     // Only native .cwasm is left; the source and intermediate Wasm are absent.
     assert!(!source.exists());
     assert!(!w.path("module.wasm").exists());
-    let run = Command::new(&wasmtime).arg("run").arg("--invoke").arg("main")
-        .arg(&output).output().expect("start native AOT runtime");
+    // Wasmtime must refuse precompiled native code without explicit trust.
+    let denied = Command::new(&wasmtime).arg("run").arg("--invoke").arg("main")
+        .arg(&output).output().expect("start default-deny native runtime");
+    assert!(!denied.status.success(), "native module must require explicit trust");
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-precompiled"));
+    // Only opt in for this freshly generated artifact in our isolated workdir.
+    let run = Command::new(&wasmtime).arg("run").arg("--allow-precompiled")
+        .arg("--invoke").arg("main").arg(&output).output().expect("start native AOT runtime");
     assert!(run.status.success(), "precompiled native module failed:\n{}",
         String::from_utf8_lossy(&run.stderr));
     let stdout = String::from_utf8_lossy(&run.stdout);

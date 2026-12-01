@@ -55,7 +55,8 @@ On the same supported platform with a matching trusted Wasmtime runtime:
 
 ```sh
 # The AttoLang guest currently exports main() -> i64, not WASI _start.
-wasmtime run --invoke main /tmp/atto-slice.cwasm
+# Only for the trusted artifact just produced by the build above.
+wasmtime run --allow-precompiled --invoke main /tmp/atto-slice.cwasm
 ```
 
 `--invoke` is an unstable Wasmtime CLI feature; runtime-only embedded
