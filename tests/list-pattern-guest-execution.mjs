@@ -135,6 +135,42 @@ try {
   assert.ok(matrixMatched>0 && matrixFallback>0);
   console.log('LIST_PATTERN_ANCHOR_MATRIX=PASS cases='+matrixCases+
     ' matched='+matrixMatched+' fallback='+matrixFallback);
+  // Bounded literal/guard refinement: all short ternary-valued lists.
+  // Distinguish structural witness selection from guard-based re-search.
+  function enumerateGuardCases(){
+   const out=[];for(let n=0;n<=5;n++)for(let code=0;code<3**n;code++){
+    let k=code;const values=Array.from({length:n},()=>{const v=k%3-1;k=Math.floor(k/3);return v});
+    const candidates=values.slice(0,-1).map((v,i)=>({literal:v,value:values[i+1]})).filter(x=>x.literal===0);
+    const first=candidates[0],expected=first&&first.value>0?first.value:999;
+    const retry=candidates.find(c=>c.value>0)?.value??999;
+    out.push({values,expected,retry});
+   }
+   return out;
+  }
+  let guardCases=0,guardAccepted=0,guardRetryControls=0;
+  for(const {values,expected,retry} of enumerateGuardCases()){
+    const label='literal-guard-'+guardCases;
+    const source='pub fnc main(): int { val items: List<int> = List.of('+values.join(', ')+'); return match<int> items over on List.of(..., 0, is int as val selected, ...) when selected > 0 -> selected, on _ -> 999 end; }';
+    const input=join(root,label+'.atto'),output=join(root,label+'.wasm');
+    writeFileSync(input,source);
+    const result=compile(input,output);
+    assert.equal(result.error,undefined,label+': compiler process error');
+    assert.equal(result.status,0,label+': compile failed: '+result.stderr);
+    assert.ok(existsSync(output),label+': no guest artifact');
+    const bytes=readFileSync(output);
+    assert.ok(WebAssembly.validate(bytes),label+': invalid Wasm');
+    const mod=new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(mod),[],label+': unexpected imports');
+    const guest=new WebAssembly.Instance(mod,{});
+    assert.equal(guest.exports.main(),BigInt(expected),label+': first structural witness/guard mismatch');
+    assert.equal(guest.exports.panic_code.value,0,label+': unexpected panic');
+    guardCases++;if(expected!==999)guardAccepted++;if(expected!==retry)guardRetryControls++;
+    rmSync(input);rmSync(output);
+  }
+  assert.equal(guardCases,364);
+  assert.equal(guardAccepted,90);
+  assert.equal(guardRetryControls,42);
+  console.log('LIST_PATTERN_GUARD_REFINEMENT=PASS cases='+guardCases+' accepted='+guardAccepted+' retry_counterexamples='+guardRetryControls);
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
