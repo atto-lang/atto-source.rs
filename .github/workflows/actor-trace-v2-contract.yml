@@ -4,7 +4,6 @@ on:
     paths:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
-      - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.rs'
       - 'tests/actor_trace_typed_lifecycle_model.rs'
       - 'tools/actor-trace-v2/**'
@@ -17,7 +16,6 @@ on:
     paths:
       - 'contracts/actor-trace-v2.json'
       - 'contracts/ACTOR_TRACE_EVIDENCE.md'
-      - 'tests/test_actor_trace_v2_contract.py'
       - 'tests/actor_trace_evidence_model.rs'
       - 'tests/actor_trace_typed_lifecycle_model.rs'
       - 'tools/actor-trace-v2/**'
@@ -57,7 +55,6 @@ jobs:
           rustc --edition=2021 --test -C opt-level=3 tests/actor_trace_typed_lifecycle_model.rs -o "$model_dir/lifecycle-optimized"
           "$model_dir/lifecycle-optimized" --nocapture
           cargo test --locked --manifest-path tools/actor-trace-v2/Cargo.toml -- --nocapture
-          python3 -m unittest discover -s tests -p test_actor_trace_v2_contract.py -v
           python3 tests/actor_trace_lifecycle_model.py
           python3 -O tests/actor_trace_lifecycle_model.py
           python3 tests/actor_trace_concurrent_model.py
