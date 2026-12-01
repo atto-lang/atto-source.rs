@@ -190,7 +190,7 @@ fn all_bounded_anchor_layouts_have_ordered_in_bounds_witnesses() {
                     let mut parts = Vec::new();
                     if leading { parts.push("..."); }
                     if m != 0 {
-                        parts.extend(std::iter::repeat("is int").take(m - 1));
+                        parts.resize(parts.len() + m - 1, "is int");
                         parts.push("is int as val selected");
                     }
                     if trailing && m != 0 { parts.push("..."); }
