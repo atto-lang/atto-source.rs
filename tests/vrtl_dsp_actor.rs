@@ -1,4 +1,4 @@
-//! Actual Atto rolling average in compiled actor Wasm, serial host.
+//! Real compiled Atto timeline actor in a serial per-instance Wasm host.
 use std::io::Write;
 use std::process::{Command, Stdio};
 fn run_actor(name: &str, actor_type: &str, actor_src: &str,
@@ -8,6 +8,17 @@ fn run_actor(name: &str, actor_type: &str, actor_src: &str,
 
 fn run_actors(name: &str, actor_type: &str, actor_src: &str,
               groups: &[&[i64]], expected_lines: &[&str]) {
+    let schedule: Vec<usize> = groups.iter().enumerate()
+        .flat_map(|(i, group)| std::iter::repeat(i).take(group.len())).collect();
+    run_scheduled(name, actor_type, actor_src, groups, &schedule, expected_lines);
+}
+
+fn run_scheduled(name: &str, actor_type: &str, actor_src: &str,
+                 groups: &[&[i64]], schedule: &[usize], expected_lines: &[&str]) {
+    assert_eq!(schedule.len(), groups.iter().map(|g| g.len()).sum::<usize>());
+    for (i,g) in groups.iter().enumerate() {
+        assert_eq!(schedule.iter().filter(|&&x| x == i).count(),g.len());
+    }
     let mut sends = String::new();
     for (i, mail) in groups.iter().enumerate() {
         sends.push_str(&format!("  val device{i} = spawn {actor_type}();\n"));
@@ -68,14 +79,21 @@ const mainHost = {inst:null};
 const main = new WebAssembly.Instance(module,{atto:host(mainHost)});
 mainHost.inst=main;
 if (String(main.exports.main()) !== '0') throw Error('Atto main failed');
-for (const actor of actors) {
-  if (actor.inst === main) throw Error('actor not isolated');
-  let sequence=0n;
-  for (const value of actor.queue)
-    actor.inst.exports.actor_receive(actor.type,value,sequence++);
-  if (actor.inst.exports.panic_code.value !== 0)
-    throw Error('actor panic code ' + actor.inst.exports.panic_code.value);
+const schedule = JSON.parse(process.argv[2]);
+const offsets = actors.map(() => 0);
+for (const id of schedule) {
+  const actor = actors[id];
+  if (!actor || actor.inst === main || offsets[id] >= actor.queue.length)
+    throw Error('invalid dispatch schedule');
+  const before = lines.length;
+  const sequence = offsets[id]++;
+  actor.inst.exports.actor_receive(actor.type, actor.queue[sequence], BigInt(sequence));
+  if (actor.inst.exports.panic_code.value !== 0 || line !== '' || lines.length !== before + 1)
+    throw Error('invalid per-dispatch observation');
 }
+if (actors.some((actor,id)=>offsets[id] !== actor.queue.length))
+  throw Error('undelivered messages');
+
 if (main.exports.panic_code.value !== 0) throw Error('main panic');
 if (line !== '') throw Error('unterminated output');
 const got = lines.join(',');
@@ -84,7 +102,8 @@ if (got !== process.argv[1])
 console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.length);
 "#;
     let expected = expected_lines.join(",");
-    let mut child = Command::new("node").args(["-e", script, &expected])
+    let dispatch = format!("[{}]", schedule.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+    let mut child = Command::new("node").args(["-e", script, &expected, &dispatch])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("Node.js is required for real actor WebAssembly tests");
     child.stdin.take().unwrap().write_all(&wasm).unwrap();
@@ -95,8 +114,6 @@ console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.l
     assert!(out.contains("VHW_ACTOR_EXECUTED"), "{name}: missing host receipt: {out}");
     println!("VHW_ACTOR_GUEST name={name} {}", out.trim());
 }
-
-
 
 const SCALAR:&str=include_str!("vrtl-dsp-actor/moving_average.atto");
 const ACTOR:&str=include_str!("vrtl-dsp-actor/moving_average_actor.atto");
@@ -134,4 +151,15 @@ fn rolling_boundary_sequence(){
  assert_eq!(mail.len(),125);
  let expected=reference(&mail);
  run_actor("dsp-boundaries","VirtualMovingAverage",&source,&mail,&expected.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[test]
+fn rolling_interleaved_instances(){
+ let source=format!("{SCALAR}\n{ACTOR}");
+ let a=[-32768,-32768,-32768,32767,32767,32767,-65536,0];
+ let b=[3,6,9,12,32768,-65536,-1,0];
+ let ra=reference(&a);let rb=reference(&b);
+ let expected:Vec<_>=ra.iter().zip(&rb).flat_map(|(a,b)|[a.as_str(),b.as_str()]).collect();
+ let schedule:Vec<_>=(0..a.len()).flat_map(|_|[0,1]).collect();
+ run_scheduled("dsp-interleaved","VirtualMovingAverage",&source,&[&a,&b],&schedule,&expected);
 }
