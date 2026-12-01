@@ -3358,6 +3358,9 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Expr(e))
             }
+            Some("await") if !self.in_suspending =>
+                Err(Diagnostic::new(pos, "E_SUSPEND",
+                    "explicit await requires a susp/suspends callable")),
             // `await e;` is an expression statement only inside a susp callable.
             Some(w) if UNSUPPORTED_STMT.contains(&w) && !(w == "await" && self.in_suspending) =>
                 Err(unsupported(pos, &format!("'{w}'"))),
@@ -4981,11 +4984,15 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "pipeline await takes only the left-hand value"));
                 }
-                // This compiler has no Future suspension lowering. A checked
-                // non-converting int ascription is the immediate identity.
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "explicit pipeline await requires a susp/suspends callable"));
+                }
+                // Preserve the effect in the AST. The checked suspension path
+                // decides whether this is immediately ready or actually pending.
                 self.grow(1)?;
                 links += 1;
-                c = Expr { kind: ExprKind::Ascribe(Box::new(c), Type::Int, false), pos };
+                c = Expr { kind: ExprKind::Await(Box::new(c)), pos };
                 continue;
             }
             let stage = self.parse_postfix()?;
@@ -5410,11 +5417,9 @@ impl Parser {
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
             }
-            // Elsewhere keep the immediate int-await identity (#631).
             Tok::Ident(s) if s == "await" => {
-                self.advance();
-                let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(inner), Type::Int, false), pos });
+                return Err(Diagnostic::new(pos, "E_SUSPEND",
+                    "explicit await requires a susp/suspends callable"));
             },
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
