@@ -29,20 +29,29 @@ pub enum RecordOutcome {
     Recorded,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct CounterObservation {
+    pub count: u64,
+    pub saturated: bool,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PerfCounterBank {
     enabled: bool,
     counts: [u64; 7],
+    saturated: [bool; 7],
 }
 
 impl PerfCounterBank {
     pub const fn new(enabled: bool) -> Self {
-        Self { enabled, counts: [0; 7] }
+        Self { enabled, counts: [0; 7], saturated: [false; 7] }
     }
 
     /// O(1) actor-local counter hook: no clock reads, allocations, formatting,
     /// atomics, locks, I/O, runnable tasks, guest code or imports.
     /// A disabled sink must not sample or resolve the probe ID.
+    /// Recorded means admitted, not necessarily a representable increment;
+    /// consult observation for sticky saturation.
     pub fn record(&mut self, probe: u32, sample_key: i64, every_n: i64) -> RecordOutcome {
         if !self.enabled {
             return RecordOutcome::Disabled;
@@ -53,10 +62,24 @@ impl PerfCounterBank {
         let Some(slot) = slot_for_probe(probe) else {
             return RecordOutcome::UnknownProbe;
         };
-        self.counts[slot] = self.counts[slot].saturating_add(1);
+        if self.counts[slot] == u64::MAX {
+            self.saturated[slot] = true;
+        } else {
+            self.counts[slot] += 1;
+        }
         RecordOutcome::Recorded
     }
 
+    /// Exact until an admitted increment would exceed MAX. Sticky thereafter,
+    /// including across disable/enable; a saturated value is only a lower bound.
+    /// No conversion to artifact-local function call counts is implied.
+    pub fn observation(&self, probe: u32) -> Option<CounterObservation> {
+        slot_for_probe(probe).map(|slot| CounterObservation {
+            count: self.counts[slot], saturated: self.saturated[slot],
+        })
+    }
+
+    /// Legacy numeric projection; callers requiring exactness use observation.
     pub fn count(&self, probe: u32) -> Option<u64> {
         slot_for_probe(probe).map(|slot| self.counts[slot])
     }
@@ -113,7 +136,20 @@ mod tests {
         let mut b = PerfCounterBank::new(true);
         b.counts[0] = u64::MAX - 1;
         assert_eq!(b.record(23, 42, 1), RecordOutcome::Recorded);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:false}));
+        b.set_enabled(false);
+        assert_eq!(b.record(23,42,1),RecordOutcome::Disabled);
+        b.set_enabled(true);
+        assert_eq!(b.record(23,42,0),RecordOutcome::Unsampled);
+        assert_eq!(b.record(30,42,1),RecordOutcome::UnknownProbe);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:false}));
         assert_eq!(b.record(23, 42, 1), RecordOutcome::Recorded);
         assert_eq!(b.count(23), Some(u64::MAX));
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:true}));
+        assert_eq!(b.observation(24), Some(CounterObservation {count:0,saturated:false}));
+        assert_eq!(b.observation(30),None);
+        b.set_enabled(false);
+        b.set_enabled(true);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:true}));
     }
 }
