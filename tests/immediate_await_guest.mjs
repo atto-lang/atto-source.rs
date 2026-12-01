@@ -26,7 +26,7 @@ const malformed = [
   'return 42 |> std.await;',
 ];
 const cases = [
-  ...unmarked.map(body=>({marker:'',body,diagnostic:/\\bE_SUSPEND\\b/})),
+  ...unmarked.map(body=>({marker:'',body,diagnostic:/\bE_SUSPEND\b/})),
   ...malformed.map(body=>({marker:'susp ',body,diagnostic:null})),
   ...malformed.map(body=>({marker:'',body,diagnostic:null})),
   ...['susp','suspends','⧖','∂'].flatMap(marker=>[
