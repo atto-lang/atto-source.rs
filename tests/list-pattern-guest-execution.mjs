@@ -249,6 +249,32 @@ try {
   assert.equal(dpCases,1092);
   assert.ok(dpMatches>0&&dpGuardRejections>0);
   console.log('LIST_PATTERN_INTERIOR_DP_GUEST=PASS cases='+dpCases+' matched='+dpMatches+' guard_rejections='+dpGuardRejections);
+  // Restricted nonescaping immutable integer Tuple subject: exact width,
+  // no unbounded rest. The internal scratch representation never escapes.
+  const tupleCases=[
+    ['int,int,int','7,7,8','...(2 of 7), is int','42',42n],
+    ['int,int,int','7,8,7','...(2 of 7), is int','42',9n],
+    ['int,int','1,2','is int','42',9n],
+    ['int,int','1,2','is int, is int, is int','42',9n],
+    ['int,int','1,2','is int as val x, is int as val y','x + y',3n],
+    ['int','42,','is int as val x','x',42n],
+    ['','','...(0 of int)','42',42n],
+    ['int','1,','...(0 of int)','42',9n],
+    ['int,int','1,2','...(2 of int)','42',42n],
+  ];
+  for(const [i,[ty,values,pattern,expr,expected]] of tupleCases.entries()){
+    const input=join(root,'tuple-'+i+'.atto'),output=join(root,'tuple-'+i+'.wasm');
+    writeFileSync(input,'pub fnc main(): int { val items: Tuple<'+ty+'> = ('+values+'); return match<int> items over on Tuple.of('+pattern+') -> '+expr+', on _ -> 9 end; }');
+    const result=compile(input,output);
+    assert.equal(result.error,undefined);
+    assert.equal(result.status,0,result.stderr);
+    const module=new WebAssembly.Module(readFileSync(output));
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest=new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,pattern);
+    assert.equal(guest.exports.panic_code.value,0);
+  }
+  console.log('TUPLE_FIXED_INT_PATTERN_GUEST=PASS cases='+tupleCases.length);
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
