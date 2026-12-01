@@ -36,4 +36,5 @@ jobs:
           check verification/formal/dsp-greedy-quotient-v1.smt2 942ad4e229d2c0cbd827b9b6060bda75f880b360 'unsat unsat unsat unsat sat sat'
           check verification/formal/dsp-rolling-bounds-v1.smt2 8a8884b6bc73621d711434463faec9ffc422abd7 'unsat unsat unsat unsat unsat sat sat'
           check verification/formal/dsp-product-comparison-v1.smt2 678a308d5d7e6f9fd8892e09ef9dba3a750b3aad 'unsat unsat unsat unsat sat sat'
+          check verification/formal/dsp-signed-bits-v1.smt2 ed654e30386c31f45295578ff618f1cb6917f8a5 'unsat unsat unsat unsat unsat unsat sat sat'
           test -z "$(git status --porcelain --untracked-files=all)"
