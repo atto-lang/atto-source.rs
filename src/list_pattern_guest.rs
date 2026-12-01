@@ -83,8 +83,8 @@ struct Arm {
     terms: Vec<Term>, guard: Option<(String,BinOp,i64)>, fallback: i64,
 }
 type Sequence = Vec<Option<Fixed>>;
-fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>,Sequence)> {
-    p.expect_word("List")?;
+fn match_pattern(p: &mut Cursor<'_>, tuple: bool) -> R<(bool,bool,Vec<Fixed>,Sequence)> {
+    p.expect_word(if tuple { "Tuple" } else { "List" })?;
     p.expect(Tok::Dot)?;
     p.expect_word("of")?;
     p.expect(Tok::LParen)?;
@@ -164,6 +164,9 @@ fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>,Sequence)> {
             }
         }
     }
+    if tuple && seq.iter().any(Option::is_none) {
+        return Err(err(p.pos(),"E_PATTERN_SOURCE","Tuple.of requires exact arity; unbounded rest forbidden"));
+    }
     let leading = seq.first().is_some_and(Option::is_none);
     // A lone rest spans the entire input, including an empty List.
     // It is both an unanchored prefix and an unanchored suffix.
@@ -211,7 +214,7 @@ fn terms(p: &mut Cursor<'_>, allowed: &BTreeSet<String>) -> R<Vec<Term>> {
     }
     Ok(result)
 }
-fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
+fn parse(p: &mut Cursor<'_>, tuple: bool) -> R<(Vec<i64>,Arm)> {
     p.word("pub");
     p.expect_word("fnc")?;
     p.expect_word("main")?;
@@ -223,16 +226,38 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
     p.expect_word("val")?;
     let name = p.ident()?;
     p.expect(Tok::Colon)?;
-    p.expect_word("List")?;
-    p.expect(Tok::Lt)?;
-    p.expect_word("int")?;
-    p.expect(Tok::Gt)?;
+    let declared_arity = if tuple {
+        p.expect_word("Tuple")?;
+        p.expect(Tok::Lt)?;
+        let mut arity = 0usize;
+        if !p.eat(Tok::Gt) {
+            loop {
+                p.expect_word("int")?;
+                arity += 1;
+                if arity > MAX_FIXED {
+                    return Err(err(p.pos(),"E_PATTERN_BUDGET","tuple arity exceeds restricted profile"));
+                }
+                if p.eat(Tok::Gt) { break; }
+                p.expect(Tok::Comma)?;
+            }
+        }
+        Some(arity)
+    } else {
+        p.expect_word("List")?;
+        p.expect(Tok::Lt)?;
+        p.expect_word("int")?;
+        p.expect(Tok::Gt)?;
+        None
+    };
     p.expect(Tok::Assign)?;
-    p.expect_word("List")?;
-    p.expect(Tok::Dot)?;
-    p.expect_word("of")?;
+    if !tuple {
+        p.expect_word("List")?;
+        p.expect(Tok::Dot)?;
+        p.expect_word("of")?;
+    }
     p.expect(Tok::LParen)?;
     let mut values=Vec::new();
+    let mut tuple_comma = false;
     if !p.eat(Tok::RParen) {
         loop {
             if values.len() >= MAX_VALUES {
@@ -241,9 +266,16 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
             values.push(p.i64_literal()?);
             if p.eat(Tok::RParen) { break; }
             p.expect(Tok::Comma)?;
+            tuple_comma = true;
             if p.peek() == &Tok::RParen {
+                if tuple { p.expect(Tok::RParen)?; break; }
                 return Err(err(p.pos(),"E_PATTERN_SOURCE","trailing constructor comma"));
             }
+        }
+    }
+    if let Some(arity) = declared_arity {
+        if arity != values.len() || (arity == 1 && !tuple_comma) {
+            return Err(err(p.pos(),"E_PATTERN_SOURCE","tuple constructor must match declared arity and singleton comma"));
         }
     }
     p.expect(Tok::Semi)?;
@@ -255,7 +287,7 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
     p.expect_word(&name)?;
     p.expect_word("over")?;
     p.expect_word("on")?;
-    let (leading,trailing,items,sequence) = match_pattern(p)?;
+    let (leading,trailing,items,sequence) = match_pattern(p,tuple)?;
     let names: BTreeSet<String> = items.iter().filter_map(|item|
         if let Fixed::Capture(name) = item {Some(name.clone())} else {None}
     ).collect();
@@ -504,7 +536,18 @@ pub fn try_lower(tokens:&[Token])->R<Option<TProgram>>{
         (&v[0].tok,&v[1].tok,&v[2].tok),
         (Tok::Ident(a),Tok::Dot,Tok::Ident(b))
         if a=="List" && b=="of"));
-    if !typed||!ctor{return Ok(None);}
-    let (values,arm)=parse(&mut Cursor::new(tokens))?;
+    // Narrow dispatch: require an actual on Tuple.of arm as well as
+    // an explicit tuple type. Ordinary tuple construction/destructuring
+    // remains on the existing independent compiler path.
+    let tuple_pattern=tokens.windows(4).any(|v|matches!(
+        (&v[0].tok,&v[1].tok,&v[2].tok,&v[3].tok),
+        (Tok::Ident(on),Tok::Ident(ty),Tok::Dot,Tok::Ident(of))
+        if on=="on" && ty=="Tuple" && of=="of"));
+    let tuple_type=tokens.windows(2).any(|v|matches!(
+        (&v[0].tok,&v[1].tok),
+        (Tok::Ident(ty),Tok::Lt) if ty=="Tuple"));
+    let tuple=tuple_type && tuple_pattern;
+    if !tuple && (!typed||!ctor) {return Ok(None);}
+    let (values,arm)=parse(&mut Cursor::new(tokens),tuple)?;
     build(&values,&arm).map(Some)
 }
