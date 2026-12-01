@@ -52,7 +52,7 @@ fn rejects_bad_constructor_and_unverified_patterns(){
     rejection(&BASE.replace("List.of(10, 20, 30, 40, 50)",
         "List.of(10, 20,)"),"E_PATTERN_SOURCE");
     rejection(&BASE.replace("..., is int as val a",
-        "...(2 of int), is int as val a"),"E_UNSUPPORTED");
+        "...(2 of bool), is int as val a"),"E_UNSUPPORTED");
     rejection(&BASE.replace("on List.of(..., is int as val a",
         "on List.of(..., pattern.of<int>(\"...\"), is int as val a"),"E_UNSUPPORTED");
     rejection(&BASE.replace("val items: List<int>","let items: List<int>"),
@@ -251,4 +251,26 @@ fn all_bounded_anchor_layouts_have_ordered_in_bounds_witnesses() {
         }
     }
     assert_eq!((cases, loads), (2178, 5968));
+}
+
+#[test]
+fn bounded_counted_groups_expand_without_binders_or_implicit_search() {
+    let source = |pattern: &str| format!(
+        "pub fnc main(): int {{ val items: List<int> = List.of(7, 7, 8); return match<int> items over on List.of({pattern}) -> 42, on _ -> 9 end; }}"
+    );
+    for p in ["...(2 of 7, 1 of int)", "...(0 of int), ...(3 of _)",
+              "..., ...(2 of 7), ...", "...(3 of is int)", "...(16 of int)"] {
+        assert!(compile(&source(p)).unwrap().starts_with(b"\0asm"), "{p}");
+    }
+    for (p,code) in [
+        ("...(17 of int)", "E_PATTERN_BUDGET"),
+        ("...(8 of int, 9 of int)", "E_PATTERN_BUDGET"),
+        ("...(0 of is bool)", "E_UNSUPPORTED"),
+        ("...(0 of int as val x)", "E_PATTERN_BINDING"),
+        ("...(1 of ...)", "E_UNSUPPORTED"),
+        ("...(-1 of int)", "E_PATTERN_SOURCE"),
+        ("..., ...(0 of int), ...", "E_PATTERN_SOURCE"),
+    ] {
+        rejection(&source(p),code);
+    }
 }
