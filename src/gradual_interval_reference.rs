@@ -229,7 +229,7 @@ mod tests {
 /// branch polarity and reachability. No memory, calls or loops are modeled.
 pub mod scalar_path {
     use super::{classify, Interval, Obligation, Outcome};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ValueId(pub u32);
@@ -253,6 +253,8 @@ pub mod scalar_path {
     #[derive(Clone, Debug, Default)]
     pub struct PathFacts {
         values: BTreeMap<ValueId, Interval>,
+        // Pair (a,b) represents a <= b, with true marking a < b.
+        order: BTreeMap<(ValueId, ValueId), bool>,
     }
 
     impl PathFacts {
@@ -301,6 +303,75 @@ pub mod scalar_path {
             Ok(next)
         }
 
+        // Reachability over (node, has_strict_edge). A path with at
+        // least one strict comparison implies a strict endpoint ordering.
+        fn ordered(&self, from: ValueId, to: ValueId, strict: bool) -> bool {
+            let mut pending = VecDeque::from([(from, false)]);
+            let mut seen = BTreeSet::new();
+            while let Some((node, has_strict)) = pending.pop_front() {
+                if !seen.insert((node, has_strict)) { continue; }
+                if node == to && (!strict || has_strict) { return true; }
+                for (&(a,b), &edge_strict) in &self.order {
+                    if a == node { pending.push_back((b,has_strict || edge_strict)); }
+                }
+            }
+            false
+        }
+
+        fn insert_order(&mut self, a: ValueId, b: ValueId, strict: bool)
+            -> Result<(), FactError>
+        {
+            if self.ordered(b,a,!strict) { return Err(FactError::Contradiction); }
+            if self.ordered(a,b,strict) { return Ok(()); }
+            if self.order.len() >= 256 && !self.order.contains_key(&(a,b)) {
+                return Err(FactError::Budget);
+            }
+            self.order.entry((a,b)).and_modify(|old| *old |= strict).or_insert(strict);
+            Ok(())
+        }
+
+        /// A separate model API for an actual comparison of immutable SSA
+        /// operands on a selected edge. The caller must establish source
+        /// correspondence, operand identity, branch polarity and reachability.
+        /// No external memory, alias, arbitrary assertion or phi facts.
+        pub fn relational_branch(&self, lhs: ValueId, cmp: Compare, rhs: ValueId, taken: bool)
+            -> Result<Self, FactError>
+        {
+            let mut next = self.branch(lhs,cmp,rhs,taken)?;
+            let effective = if taken { cmp } else { cmp.negate() };
+            match effective {
+                Compare::Lt => next.insert_order(lhs,rhs,true)?,
+                Compare::Le => next.insert_order(lhs,rhs,false)?,
+                Compare::Gt => next.insert_order(rhs,lhs,true)?,
+                Compare::Ge => next.insert_order(rhs,lhs,false)?,
+                Compare::Eq => {
+                    next.insert_order(lhs,rhs,false)?;
+                    next.insert_order(rhs,lhs,false)?;
+                }
+                Compare::Ne => {
+                    if next.ordered(lhs,rhs,false) && next.ordered(rhs,lhs,false) {
+                        return Err(FactError::Contradiction);
+                    }
+                    // No disjunctive relation represented in this domain.
+                }
+            }
+            Ok(next)
+        }
+
+        /// Relational array-index candidate: nonnegative index plus a strict
+        /// ordering against the same immutable SSA length value. The producer
+        /// must prove that this value is the actual collection length at use.
+        pub fn index_candidate(&self, index: ValueId, length: ValueId)
+            -> Result<Outcome, FactError>
+        {
+            let i = self.interval(index)?;
+            let n = self.interval(length)?;
+            let ordinary = classify(Obligation::Index { index: i, length: n });
+            if ordinary == Outcome::ModelSafe || (i.lo >= 0 && self.ordered(index,length,true)) {
+                Ok(Outcome::ModelSafe)
+            } else { Ok(Outcome::Unknown) }
+        }
+
         /// Join two independently validated incoming edges. Keep only values
         /// inherited from the common predecessor; branch-local definitions
         /// require real SSA phi validation, which this model does not supply.
@@ -308,6 +379,8 @@ pub mod scalar_path {
         pub fn merge_inherited(&self, left: &Self, right: &Self)
             -> Result<Self, FactError>
         {
+            // Deliberately forget all relational edges at a join. Even a
+            // common-looking relation needs validated incoming CFG lineage.
             let mut joined = Self::default();
             for (&id, &base) in &self.values {
                 let a = left.interval(id)?;
@@ -330,8 +403,8 @@ pub mod scalar_path {
         {
             let a = self.interval(lhs)?;
             let b = self.interval(rhs)?;
-            let outcome = self.arithmetic(op, lhs, rhs)?;
-            let range = if outcome == Outcome::ModelSafe {
+            let ordinary = op.classify(a, b);
+            let (outcome, range) = if ordinary == Outcome::ModelSafe {
                 let (lo, hi) = match op {
                     Arithmetic::Add => (i128::from(a.lo)+i128::from(b.lo), i128::from(a.hi)+i128::from(b.hi)),
                     Arithmetic::Subtract => (i128::from(a.lo)-i128::from(b.hi), i128::from(a.hi)-i128::from(b.lo)),
@@ -343,11 +416,37 @@ pub mod scalar_path {
                     // Quotient range is conservatively full-width in v1.
                     Arithmetic::Divide => (i128::from(i64::MIN), i128::from(i64::MAX)),
                 };
-                Interval::new(i64::try_from(lo).map_err(|_| FactError::Contradiction)?,
-                    i64::try_from(hi).map_err(|_| FactError::Contradiction)?).ok_or(FactError::Contradiction)?
-            } else { Interval::full() };
+                let range = Interval::new(i64::try_from(lo).map_err(|_| FactError::Contradiction)?,
+                    i64::try_from(hi).map_err(|_| FactError::Contradiction)?).ok_or(FactError::Contradiction)?;
+                (Outcome::ModelSafe, range)
+            } else if let Some(range) = self.relational_result(op, lhs, rhs, a, b) {
+                (Outcome::ModelSafe, range)
+            } else {
+                (ordinary, Interval::full())
+            };
             self.define(result, range)?;
             Ok(outcome)
+        }
+
+        fn relational_result(&self, op: Arithmetic, lhs: ValueId, rhs: ValueId,
+            a: Interval, b: Interval) -> Option<Interval>
+        {
+            if !matches!(op, Arithmetic::Subtract) {
+                return None;
+            }
+            if lhs == rhs {
+                return Interval::new(0, 0);
+            }
+            // The nonnegative difference of two nonpositive operands can
+            // exceed MAX only at 0 - MIN. Exclude that pair explicitly.
+            let fits_nonnegative = b.lo >= 0 || a.hi < 0 || (a.hi == 0 && b.lo > i64::MIN);
+            if fits_nonnegative && self.ordered(rhs, lhs, false) {
+                return Interval::new(0, i64::MAX);
+            }
+            if (a.lo >= 0 || b.hi <= 0) && self.ordered(lhs, rhs, false) {
+                return Interval::new(i64::MIN, 0);
+            }
+            None
         }
 
         pub fn arithmetic(&self, op: Arithmetic, lhs: ValueId, rhs: ValueId)
@@ -355,17 +454,27 @@ pub mod scalar_path {
         {
             let a = self.interval(lhs)?;
             let b = self.interval(rhs)?;
-            Ok(classify(match op {
-                Arithmetic::Add => Obligation::Add(a, b),
-                Arithmetic::Subtract => Obligation::Sub(a, b),
-                Arithmetic::Multiply => Obligation::Mul(a, b),
-                Arithmetic::Divide => Obligation::Div(a, b),
-            }))
+            let ordinary = op.classify(a, b);
+            if ordinary == Outcome::Unknown && self.relational_result(op, lhs, rhs, a, b).is_some() {
+                return Ok(Outcome::ModelSafe);
+            }
+            Ok(ordinary)
         }
     }
 
     #[derive(Clone, Copy, Debug)]
     pub enum Arithmetic { Add, Subtract, Multiply, Divide }
+
+    impl Arithmetic {
+        fn classify(self, a: Interval, b: Interval) -> Outcome {
+            classify(match self {
+                Arithmetic::Add => Obligation::Add(a, b),
+                Arithmetic::Subtract => Obligation::Sub(a, b),
+                Arithmetic::Multiply => Obligation::Mul(a, b),
+                Arithmetic::Divide => Obligation::Div(a, b),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -443,6 +552,48 @@ mod path_tests {
 #[cfg(test)]
 mod transfer_tests {
     use super::{scalar_path::*, *};
+
+    #[test]
+    fn ordered_same_sign_subtraction_contains_concrete_results() {
+        let (a, b, zero, result) = (ValueId(0), ValueId(1), ValueId(2), ValueId(3));
+        let mut facts = PathFacts::default();
+        facts.parameter(a).unwrap();
+        facts.parameter(b).unwrap();
+        facts.constant(zero, 0).unwrap();
+        let points = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+        for (lower, higher, nonpositive_bound) in [(a, b, Compare::Le), (b, a, Compare::Lt)] {
+            for (signed_operand, sign) in [(lower, Compare::Ge), (higher, nonpositive_bound)] {
+                let order = facts.relational_branch(lower, Compare::Le, higher, true).unwrap();
+                assert_eq!(order.arithmetic(Arithmetic::Subtract, a, b), Ok(Outcome::Unknown));
+                let mut path = order.relational_branch(signed_operand, sign, zero, true).unwrap();
+                let opposite = order.relational_branch(signed_operand, sign, zero, false).unwrap();
+                assert_eq!(opposite.arithmetic(Arithmetic::Subtract, a, b), Ok(Outcome::Unknown));
+                assert_eq!(path.arithmetic(Arithmetic::Subtract, a, b), Ok(Outcome::ModelSafe));
+                assert_eq!(path.checked_result(result, Arithmetic::Subtract, a, b), Ok(Outcome::ModelSafe));
+                let range = path.interval(result).unwrap();
+                for x in points {
+                    for y in points {
+                        let (low, high) = if lower == a { (x, y) } else { (y, x) };
+                        let same_sign = match sign {
+                            Compare::Ge => low >= 0,
+                            Compare::Le => high <= 0,
+                            Compare::Lt => high < 0,
+                            _ => unreachable!(),
+                        };
+                        if low <= high && same_sign {
+                            assert!(range.contains(x.checked_sub(y).unwrap()));
+                        }
+                    }
+                }
+            }
+        }
+        let risky = facts.relational_branch(b, Compare::Le, a, true).unwrap()
+            .relational_branch(a, Compare::Le, zero, true).unwrap();
+        assert_eq!(risky.arithmetic(Arithmetic::Subtract, a, b), Ok(Outcome::Unknown));
+        assert_eq!(0_i64.checked_sub(i64::MIN), None);
+        assert_eq!(facts.checked_result(result, Arithmetic::Subtract, a, a), Ok(Outcome::ModelSafe));
+        assert_eq!(facts.interval(result).unwrap(), Interval::new(0, 0).unwrap());
+    }
 
     #[test]
     fn branch_join_forgets_one_sided_safety() {
@@ -631,5 +782,83 @@ pub mod scoped_policy {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod relational_tests {
+    use super::{scalar_path::*, *};
+    fn base() -> PathFacts {
+        let mut f=PathFacts::default();
+        for id in 0..3 { f.parameter(ValueId(id)).unwrap(); }
+        f.constant(ValueId(3),0).unwrap();
+        f
+    }
+
+    #[test]
+    fn nonnegative_and_relational_upper_bound_prove_index_candidate() {
+        let (i,n,z)=(ValueId(0),ValueId(1),ValueId(3));
+        let root=base();
+        let lower=root.relational_branch(i,Compare::Ge,z,true).unwrap();
+        let upper=lower.relational_branch(i,Compare::Lt,n,true).unwrap();
+        assert_eq!(lower.index_candidate(i,n),Ok(Outcome::Unknown));
+        assert_eq!(upper.index_candidate(i,n),Ok(Outcome::ModelSafe));
+        assert_eq!(root.relational_branch(i,Compare::Lt,n,true).unwrap().index_candidate(i,n),Ok(Outcome::Unknown));
+        assert_eq!(lower.relational_branch(i,Compare::Le,n,true).unwrap().index_candidate(i,n),Ok(Outcome::Unknown));
+        assert_eq!(lower.relational_branch(i,Compare::Ge,n,false).unwrap().index_candidate(i,n),Ok(Outcome::ModelSafe));
+    }
+
+    #[test]
+    fn transitive_order_and_contradictory_cycles() {
+        let (i,m,n,z)=(ValueId(0),ValueId(1),ValueId(2),ValueId(3));
+        let f=base().relational_branch(i,Compare::Ge,z,true).unwrap()
+            .relational_branch(i,Compare::Le,m,true).unwrap()
+            .relational_branch(m,Compare::Lt,n,true).unwrap();
+        assert_eq!(f.index_candidate(i,n),Ok(Outcome::ModelSafe));
+        assert!(matches!(f.relational_branch(n,Compare::Le,i,true),Err(FactError::Contradiction)));
+        let equal=base().relational_branch(i,Compare::Eq,m,true).unwrap();
+        assert!(matches!(equal.relational_branch(i,Compare::Ne,m,true),Err(FactError::Contradiction)));
+        assert!(matches!(base().relational_branch(i,Compare::Lt,i,true),Err(FactError::Contradiction)));
+    }
+
+    #[test]
+    fn join_and_new_ssa_identity_do_not_reuse_relational_proofs() {
+        let (i,n,z,new_n)=(ValueId(0),ValueId(1),ValueId(3),ValueId(4));
+        let root=base().relational_branch(i,Compare::Ge,z,true).unwrap();
+        let mut yes=root.relational_branch(i,Compare::Lt,n,true).unwrap();
+        let no=root.relational_branch(i,Compare::Lt,n,false).unwrap();
+        yes.parameter(new_n).unwrap();
+        assert_eq!(yes.index_candidate(i,new_n),Ok(Outcome::Unknown));
+        assert_eq!(root.merge_inherited(&yes,&no).unwrap().index_candidate(i,n),Ok(Outcome::Unknown));
+    }
+
+    #[test]
+    fn concrete_edge_oracle_never_accepts_invalid_index() {
+        let (i,m,n,z)=(ValueId(0),ValueId(1),ValueId(2),ValueId(3));
+        let ops=[Compare::Lt,Compare::Le,Compare::Gt,Compare::Ge,Compare::Eq,Compare::Ne];
+        let eval=|a:i64,c:Compare,b:i64| match c {
+            Compare::Lt=>a<b,Compare::Le=>a<=b,Compare::Gt=>a>b,
+            Compare::Ge=>a>=b,Compare::Eq=>a==b,Compare::Ne=>a!=b,
+        };
+        for first in ops { for second in ops { for t1 in [false,true] { for t2 in [false,true] {
+            let r=base().relational_branch(i,Compare::Ge,z,true).unwrap()
+                .relational_branch(i,first,m,t1)
+                .and_then(|f|f.relational_branch(m,second,n,t2));
+            for x in 0..=3 { for y in -3..=3 { for len in -3..=3 {
+                if eval(x,first,y)==t1 && eval(y,second,len)==t2 {
+                    let f=r.as_ref().expect("reachable sample must not be rejected");
+                    if f.index_candidate(i,n)==Ok(Outcome::ModelSafe) { assert!(x<len); }
+                }
+            }}}
+        }}}}
+    }
+
+    #[test]
+    fn relation_budget_and_missing_operands_fail_closed() {
+        let mut f=PathFacts::default();
+        for id in 0..=257 { f.parameter(ValueId(id)).unwrap(); }
+        for id in 1..=256 { f=f.relational_branch(ValueId(0),Compare::Lt,ValueId(id),true).unwrap(); }
+        assert!(matches!(f.relational_branch(ValueId(0),Compare::Lt,ValueId(257),true),Err(FactError::Budget)));
+        assert!(matches!(f.relational_branch(ValueId(0),Compare::Lt,ValueId(999),true),Err(FactError::MissingValue)));
     }
 }
