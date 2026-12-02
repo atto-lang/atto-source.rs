@@ -792,6 +792,27 @@ check('boolean/named-short-circuit-and-eager-xor-real-guest', () => {
   assert.equal(result.value, 0n);
   assert.equal(result.stdout, 'false\ntrue\nRHS\ntrue\nRHS\ntrue\nfalse\ntrue\nRHS\ntrue\nRHS\ntrue\nRHS\ntrue\n');
 });
+check('boolean/effectful-direct-pack-eager-order-real-guest', () => {
+  const source = [
+    'fnc yes(int n): bool { stdio.println(n); return true; }',
+    'fnc no(int n): bool { stdio.println(n); return false; }',
+    'pub fnc main(): int {',
+    '  stdio.println(And([no(1), yes(2), no(3)]));',
+    '  stdio.println(Or([yes(4), no(5), yes(6)]));',
+    '  stdio.println(Xor([yes(7), yes(8), yes(9)]));',
+    '  stdio.println(And([yes(10)]));',
+    '  stdio.println(And([]));',
+    '  stdio.println(Or([]));',
+    '  stdio.println(Xor([]));',
+    '  return 42;',
+    '}',
+  ].join('\n');
+  const compiled = compile(source);
+  assert.equal(compiled.ok, true, compiled.message);
+  const result = runGuest(compiled.wasm);
+  assert.equal(result.value, 42n);
+  assert.equal(result.stdout, '1\n2\n3\nfalse\n4\n5\n6\ntrue\n7\n8\n9\ntrue\n10\ntrue\ntrue\nfalse\nfalse\n');
+});
 check('formal/compiled-guest-trace-nonvacuous', () => {
   assert.ok(tracedActorInstances >= 1, 'no compiled actor guest actually executed');
   assert.ok(tracedActorMessages >= 2, 'no compiled mailbox deliveries actually executed');
