@@ -4976,20 +4976,12 @@ impl Parser {
                 return Err(Diagnostic::new(pos, "E_SYNTAX",
                     "defer/recover registration must start with the keyword before the pipeline"));
             }
+            // The published pipeline contract reserves explicit suspending
+            // callable stages; bare await is not a named pipeline function.
+            // Keep prefix await and its checked effect handling unchanged.
             if self.eat_word("await") {
-                if matches!(self.peek(), Tok::LParen | Tok::Lt) {
-                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
-                        "pipeline await takes only the left-hand value"));
-                }
-                // Preserve the effect for both ready and pending operands.
-                if !self.in_suspending {
-                    return Err(Diagnostic::new(pos, "E_SUSPEND",
-                        "pipeline await requires a susp/suspends callable"));
-                }
-                self.grow(1)?;
-                links += 1;
-                c = Expr { kind: ExprKind::Await(Box::new(c)), pos };
-                continue;
+                return Err(Diagnostic::new(pos, "E_SYNTAX",
+                    "bare pipeline await is not a callable stage; use explicit await in a suspending callable"));
             }
             let stage = self.parse_postfix()?;
             let (name, mut args) = match stage.kind {

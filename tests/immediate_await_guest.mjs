@@ -8,12 +8,18 @@ const attoc = process.env.ATTOC || 'target/debug/attoc';
 const root = await mkdtemp(join(tmpdir(), 'atto-await-'));
 const header = 'fnc identity(int n): int { return n; }\n';
 const cases = [
-  ['return 42 |> await;', 42n],
-  ['return 42 |> await |> identity;', 42n],
+  // The published pipeline-stage contract rejects bare await. Preserve
+  // the old inputs as explicit negative controls, not silently deleted cases.
+  ['return 42 |> await;', null],
+  ['return 42 |> await |> identity;', null],
   ['return await 42;', 42n],
   ['return identity(await 42);', 42n],
-  ['return identity(41) + 1 |> await |> identity;', 42n],
-  ['return 42 |> await |> await;', 42n],
+  ['return identity(41) + 1 |> await |> identity;', null],
+  ['return 42 |> await |> await;', null],
+  ['val x = 42; return await x;', 42n],
+  ['return await (40 + 2);', 42n],
+  ['return await identity(42);', 42n],
+  ['return await (await 42);', 42n],
   ['return true |> await;', null],
   ['return 42 |> await(7);', null],
   ['return 42 |> await<int>;', null],
@@ -27,7 +33,9 @@ try {
     const r = spawnSync(attoc, [src, '-o', bin], {encoding:'utf8', timeout:30000});
     assert.ifError(r.error);
     if (expected === null) {
-      assert.notEqual(r.status, 0, body);
+      assert.equal(r.signal, null, body);
+      assert.equal(r.status, 1, body + ": " + r.stderr);
+      if (/\|>\s*await\b/.test(body)) assert.match(r.stderr, /\bE_SYNTAX\b/, body);
       await assert.rejects(stat(bin), {code:'ENOENT'});
       continue;
     }
