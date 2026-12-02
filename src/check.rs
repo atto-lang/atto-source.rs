@@ -6211,11 +6211,11 @@ impl<'a> FnCx<'a> {
                 let pack = args.len() == 1 && matches!(&args[0].kind, ExprKind::Array(_));
                 let values: &[Expr] = if pack {
                     let ExprKind::Array(items) = &args[0].kind else { unreachable!() };
-                    if items.iter().any(|e| !matches!(&e.kind,
-                        ExprKind::Bool(_) | ExprKind::Var(_))) {
-                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                            "boolean array gate pack admits only bool literals or bindings"));
-                    }
+                    // A directly supplied literal pack is reduced using pure
+                    // Boolean operations after checking all its elements. The
+                    // eager typed fold evaluates every reached element exactly
+                    // once in source order, including after a decisive value.
+                    // No observable array identity or storage escapes this call.
                     items
                 } else { args };
                 if !pack && values.len() < 2 {
