@@ -1,0 +1,50 @@
+use atto_compiler::{compile, diag::report_v1, sha256::hex_digest};
+
+#[test]
+fn real_compiler_results_and_original_source_hash() {
+    let sha = "a".repeat(40);
+    for source in [
+        "pub fnc main(): int { return 42; }",
+        "pub fnc main(): int { return missing; }",
+        "pub fnc main(): int {\n  val string s = \"😀😀\"; return nope;\n}",
+    ] {
+        let ordinary = compile(source);
+        let (accepted, json) = report_v1(source, "src/main.atto", &sha).unwrap();
+        assert_eq!(accepted, ordinary.is_ok());
+        assert!(json.contains(&format!("\"source_sha256\":\"{}\"", hex_digest(source.as_bytes()))));
+        assert!(json.contains("\"profile_compliance\":\"NOT_VERIFIED\""));
+        if let Err(d) = ordinary {
+            assert!(json.contains(&format!("\"code\":\"{}\"", d.code)));
+            assert!(json.contains("\"fixes\":[],\"rule\":null"));
+        } else {
+            assert!(json.contains("\"diagnostics\":[]"));
+        }
+    }
+    let (_, json) = report_v1("pub fnc main(): int { return missing; }", "src/main.atto", &sha).unwrap();
+    assert!(json.contains("\"code\":\"E_UNBOUND\""));
+    assert!(json.contains("\"position\":{\"line\":1,\"col\":30}") || json.contains("\"position\":null"));
+}
+
+#[test]
+fn invalid_transport_inputs_rejected() {
+    let sha = "a".repeat(40);
+    for unit in ["", "../x.atto", "/x.atto", "x//y.atto", "x\\y", "a:b", "a\nb"] {
+        assert!(report_v1("", unit, &sha).is_err());
+    }
+    for invalid in ["main", &"0".repeat(40), &"A".repeat(40)] {
+        assert!(report_v1("", "x.atto", invalid).is_err());
+    }
+    assert!(report_v1(&" ".repeat(atto_compiler::SOURCE_CAP+1), "x.atto", &sha).is_err());
+}
+
+#[test]
+fn cli_rejection_has_json_and_nonzero_exit() {
+    let path = std::env::temp_dir().join(format!("atto-diagnostic-cli-{}.atto", std::process::id()));
+    std::fs::write(&path, "pub fnc main(): int { return missing; }").unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_attoc"))
+        .arg("--diagnostics-v1").arg(&path).arg("src/main.atto").arg("a".repeat(40))
+        .output().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8(result.stdout).unwrap().contains("\"code\":\"E_UNBOUND\""));
+}
