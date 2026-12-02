@@ -33,6 +33,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='%H %T'
           node formal/boolean-reduction-contract-check.mjs
+          test "$(git hash-object formal/boolean-wasm-lowering-witness.mjs)" = a8d6314866f7cb56688871ae483ca5fc4cb5a442
+          node formal/boolean-wasm-lowering-witness.mjs
       - name: Replay abstract SMT obligations
         shell: bash
         run: |
@@ -42,4 +44,6 @@ jobs:
           z3 --version
           test "$(timeout 30 z3 -smt2 formal/boolean-reduction-invariants.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat sat sat'
           test "$(timeout 30 z3 -smt2 formal/boolean-pack-prefix-refinement.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
+          test "$(git hash-object formal/boolean-wasm-i32-invariants.smt2)" = 293ce3ab068b96b48ddd6558bf61d320a8600143
+          test "$(timeout 30 z3 -smt2 formal/boolean-wasm-i32-invariants.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat sat sat'
           echo 'HOST_REFERENCE_ONLY; compiler and guest qualification remains separate'
