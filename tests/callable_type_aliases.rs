@@ -234,3 +234,94 @@ fn value_identifiers_cannot_be_reused_as_wrapped_parameter_types() {
         assert_eq!(d.code, "E_UNSUPPORTED_TYPE", "{source}: {d}");
     }
 }
+
+
+// All explicit parameter-tuple spellings denote the same ordered scalar
+// signature. These tests exercise the production lexer, parser and interner.
+#[test]
+fn zero_parameter_aliases_and_return_first_fnc_share_identity() {
+    let p = parsed(r#"
+        type A = () => int;
+        type B = () -> int;
+        type C = (). => int;
+        type D = (). -> int;
+        type E = ||. => int;
+        type F = ||. -> int;
+        type G = Fnc<int, ()>;
+        type H = Fnc<int, .()>;
+        type I = Fnc<int, (||)>;
+        pub fnc main(): int { return 42; }
+    "#);
+    assert_eq!(p.type_names.len(), 1);
+    let signature = CallableSignature::from_source_type(
+        Type::Callable(0), &p.type_names, p.funcs[0].pos,
+    ).unwrap();
+    assert!(signature.params.is_empty());
+    assert_eq!(signature.result, Type::Int);
+}
+
+#[test]
+fn return_first_fnc_parameter_tuple_is_ordered_and_not_runtime_tuple() {
+    let p = parsed(r#"
+        type A = (int,bool). -> int;
+        type B = |int,bool|. => int;
+        type C = Fnc<int, (int,bool)>;
+        type D = Fnc<int, .(int,bool)>;
+        type E = Fnc<int, (|int,bool|)>;
+        pub fnc main(): int { return 42; }
+    "#);
+    assert_eq!(p.type_names.len(), 1);
+    let signature = CallableSignature::from_source_type(
+        Type::Callable(0), &p.type_names, p.funcs[0].pos,
+    ).unwrap();
+    assert_eq!(signature.params, [Type::Int, Type::Bool]);
+    assert_eq!(signature.result, Type::Int);
+}
+
+#[test]
+fn zero_parameter_types_compile_without_runtime_storage() {
+    for signature in [
+        "() => int", "() -> int", "(). => int", "(). -> int",
+        "||. => int", "||. -> int", "Fnc<int,()>",
+        "Fnc<int,.()>", "Fnc<int,(||)>",
+    ] {
+        let source = format!("type D = {signature}; pub fnc main(): int {{ return 42; }}");
+        let wasm = atto_compiler::compile(&source)
+            .unwrap_or_else(|d| panic!("{signature}: {d}"));
+        assert!(wasm.starts_with(b"\0asm"), "{signature}");
+    }
+}
+
+#[test]
+fn scalar_fnc_constructor_rejects_malformed_and_unrepresented_types() {
+    for source in [
+        "type D = Fnc<int>;",
+        "type D = Fnc<int,int>;",
+        "type D = Fnc<int,(),bool>;",
+        "type D = Fnc<int,(int,)>;",
+        "type D = Fnc<int,(|int|>;",
+        "type D = Fnc<int,(void)>;",
+        "type D = Fnc<Option<int>,()>;",
+        "type D = Fnc<int,((||))>;",
+        "type D = Fnc<int,. (|int|)>;",
+        "type Fnc = (). -> int;",
+    ] {
+        assert!(matches!(bad_parse(source),
+            "E_UNSUPPORTED_TYPE" | "E_SYNTAX" | "E_DUPLICATE" |
+            "E_SEMICOLON" | "E_UNKNOWN_TYPE"), "{source}");
+    }
+}
+
+#[test]
+fn callable_adt_storage_fails_closed_until_typed_dispatch_exists() {
+    // These are deliberate unsupported-profile controls, NOT a claim that
+    // Option/Result of callable values are implemented.
+    for ty in ["Option<D>", "Result<D,string>", "Result<int,D>"] {
+        let src = format!(
+            "type D = (). -> int; fnc probe({ty} x): int {{ return 42; }} \
+             pub fnc main(): int {{ return 42; }}"
+        );
+        let error = atto_compiler::compile(&src).expect_err("no callable ADT ABI");
+        assert_eq!(error.code, "E_UNSUPPORTED_TYPE", "{ty}: {error}");
+    }
+}
