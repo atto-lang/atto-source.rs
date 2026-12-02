@@ -3440,21 +3440,21 @@ impl<'a> FnCx<'a> {
                 // An array literal in this exact builtin position is an
                 // unescaped, read-only scalar argument pack. No general
                 // heap Array<bool> value, indexing, or mutable alias exists.
-                let values: &[Expr] = if args.len() == 1 {
+                let (values, literal_pack): (&[Expr], bool) = if args.len() == 1 {
                     match &args[0].kind {
                         ExprKind::Array(items) => {
                             if items.iter().any(|e| !matches!(&e.kind,
                                 ExprKind::Bool(_) | ExprKind::Var(_))) {
                                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                                    "boolean array gate pack admits only immutable bool literals or bindings"));
+                                    "boolean array gate pack admits only bool literals or bindings"));
                             }
-                            items
+                            (items, true)
                         }
                         _ => return Err(Diagnostic::new(pos, "E_ARITY",
                             format!("{name} expects at least 2 bool arguments or a scalar array literal"))),
                     }
-                } else { args };
-                if values.len() < 2 {
+                } else { (args, false) };
+                if !literal_pack && values.len() < 2 {
                     return Err(Diagnostic::new(pos, "E_ARITY",
                         format!("{name} expects at least 2 bool arguments")));
                 }
@@ -3462,23 +3462,31 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT",
                         format!("{name} has too many boolean operands")));
                 }
-                // Normal functions eagerly evaluate all arguments; nested
-                // typed binary builtins retain exact left-to-right behavior.
+                let bool_value = |v| TE { e: TExpr::Bool(v), ty: Type::Bool };
                 let mut iter = values.iter();
-                let first = iter.next().expect("checked operand minimum");
+                let Some(first) = iter.next() else {
+                    return Ok(bool_value(b == Builtin::And));
+                };
                 let mut accumulated = self.value(first)?;
                 if accumulated.ty != Type::Bool {
                     return Err(type_err(first.pos, format!("{name} needs bool arguments")));
                 }
+                // Check all operands, even those skipped at runtime. Reuse the
+                // existing typed value-producing ternary for lazy scalar gates.
+                // Literal packs and XOR retain eager left-to-right evaluation.
                 for arg in iter {
                     let next = self.value(arg)?;
                     if next.ty != Type::Bool {
                         return Err(type_err(arg.pos, format!("{name} needs bool arguments")));
                     }
-                    accumulated = TE {
-                        e: TExpr::Builtin(b, Box::new(accumulated), Box::new(next)),
-                        ty: Type::Bool,
+                    let e = match (literal_pack, b) {
+                        (false, Builtin::And) => TExpr::Ternary(
+                            Box::new(accumulated), Box::new(next), Box::new(bool_value(false))),
+                        (false, Builtin::Or) => TExpr::Ternary(
+                            Box::new(accumulated), Box::new(bool_value(true)), Box::new(next)),
+                        _ => TExpr::Builtin(b, Box::new(accumulated), Box::new(next)),
                     };
+                    accumulated = TE { e, ty: Type::Bool };
                 }
                 return Ok(accumulated);
             }
