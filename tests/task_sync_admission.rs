@@ -7,19 +7,28 @@ fn rejected_source(source: &str) {
     assert_eq!(d.code, "E_UNSUPPORTED", "{d}");
 }
 
+fn rejected_with(source: &str, expected: &str) {
+    let d = compile(source).expect_err("task guest lowering must fail closed");
+    assert_eq!(d.code, expected, "{source}: {d}");
+    if expected == "E_UNSUPPORTED_TYPE" {
+        assert!(d.message.contains("sealed Future/TaskFuture/ActorFuture awaits"), "{d}");
+    }
+}
+
 #[test]
-fn sync_reserved_as_whole_word_task_context_only() {
+fn sync_and_task_reserved_as_whole_words() {
     assert!(is_reserved("sync"));
     assert!(!is_reserved("synchronous"));
     assert!(!is_reserved("sync_data"));
-    // 'task' remains contextual during migration.
-    assert!(!is_reserved("task"));
+    assert!(is_reserved("task"));
+    assert!(!is_reserved("task_data"));
+    assert!(compile("pub fnc main(): int { val task_data = 42; return task_data; }").is_ok());
 }
 
 #[test]
 fn typed_task_and_sync_aliases_never_fall_into_wrong_lowering() {
     rejected_source("pub fnc main(): int { val x = task<int> { return 42; }; return 0; }");
-    rejected_source("pub fnc main(): int { val x = task { return 42; }; return 0; }");
+    rejected_with("pub fnc main(): int { val x = task { return 42; }; return 0; }", "E_SUSPEND");
     rejected_source("pub fnc main(): int { do task<int> { return 42; }; return 0; }");
     rejected_source("pub fnc main(): int { do sync task<int> { return 42; }; return 0; }");
     rejected_source("pub fnc main(): int { val x = sync task<int> { return 42; }; return 0; }");
@@ -75,16 +84,18 @@ fn reserved_sync_cannot_be_local_variable() {
 fn cancellable_typed_task_must_not_emit_guest_until_scope_and_retirement_are_real() {
     // Future.cancel() cannot be treated as a normal method call while the
     // typed task itself lacks cancellation-safe continuation lowering.
-    rejected_source(
+    rejected_with(
         "pub susp fnc main(): int {          val Future<int> pending = task<int> { return 42; };          pending.cancel(); return 42; }",
+        "E_UNSUPPORTED_TYPE",
     );
     // Discarded tasks must not detach and evade lexical scope cancellation.
     rejected_source(
         "pub susp fnc main(): int {          do task<void> { return; }; return 42; }",
     );
     // Nested cancellation must not be implemented as a normal direct call.
-    rejected_source(
+    rejected_with(
         "pub susp fnc main(): int {          val Future<void> pending = task<void> {            do task<void> { return; }; return;          }; pending.cancel(); return 42; }",
+        "E_UNSUPPORTED_TYPE",
     );
 }
 
