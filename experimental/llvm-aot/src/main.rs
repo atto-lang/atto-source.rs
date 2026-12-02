@@ -828,10 +828,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_noncanonical_infix_xor_before_native_lowering() {
+    fn rejects_obsolete_single_caret_before_native_lowering() {
         let err = compile_ir("pub fnc main(): int { return 6 ^ 3; }")
-            .expect_err("single infix caret is not XOR");
-        assert!(err.contains("E_UNSUPPORTED: single infix caret"), "{err}");
+            .expect_err("obsolete infix caret must fail in frontend");
+        assert!(err.contains("E_UNSUPPORTED") && err.contains("single infix caret"),
+            "{err}");
         assert!(!err.contains("E_UNSUPPORTED_NATIVE_BITWISE"), "{err}");
     }
 
