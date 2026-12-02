@@ -61,3 +61,60 @@ fn signed_average_matrix(){
  run_exact_guest("canonical-dsp-matrix",SOURCE,&body,42);
  println!("VRTL_DSP_CANONICAL_MATRIX cases={cases}");
 }
+
+#[test]
+fn complete_quotient_classes_wasm_guest() {
+    let body = r#"
+let int q = 0;
+let int checked = 0;
+while q <= 32768 do
+    if vrtl_dsp_quotient(q, 1) != q then return -1; fi
+    set checked = checked + 1;
+    set q = q + 1;
+done
+return checked;
+"#;
+    run_exact_guest("canonical-dsp-all-quotients", SOURCE, body, 32769);
+}
+
+#[test]
+fn complete_count_boundaries_wasm_guest() {
+    // Algebraic expected results, independently checked against Rust division below.
+    // Each compiled guest loop must complete exactly the expected inventory.
+    let body = r#"
+let int n = 1;
+let int checked = 0;
+while n <= 65536 do
+    const lo = -32768 * n;
+    const hi = 32767 * n;
+    if vrtl_dsp_average(lo, n) != -32768 then return -1; fi
+    if vrtl_dsp_average(lo + 1, n) != -32767 then return -2; fi
+    if n eq 1 then
+        if vrtl_dsp_average(-1, n) != -1 then return -3; fi
+    else
+        if vrtl_dsp_average(-1, n) != 0 then return -3; fi
+    fi
+    if vrtl_dsp_average(0, n) != 0 then return -4; fi
+    if vrtl_dsp_average(hi - 1, n) != 32766 then return -5; fi
+    if vrtl_dsp_average(hi, n) != 32767 then return -6; fi
+    if vrtl_dsp_average(lo - 1, n) != -9223372036854775807 then return -7; fi
+    if vrtl_dsp_average(hi + 1, n) != -9223372036854775807 then return -8; fi
+    set checked = checked + 8;
+    set n = n + 1;
+done
+return checked;
+"#;
+    for n in 1_i64..=65536 {
+        let lo = -32768 * n;
+        let hi = 32767 * n;
+        assert_eq!(
+            [lo / n, (lo + 1) / n, -1 / n, 0 / n, (hi - 1) / n, hi / n],
+            [-32768, -32767, if n == 1 { -1 } else { 0 }, 0, 32766, 32767]
+        );
+        assert!(lo - 1 < lo && hi + 1 > hi);
+    }
+    let witnesses = (0_i64..=32768).filter(|q| (*q & 32767) != *q).count();
+    assert_eq!(witnesses, 1);
+    run_exact_guest("canonical-dsp-all-count-boundaries", SOURCE, body, 524288);
+    println!("DSP_COMPLETE_COUNT_BOUNDARIES|classes=32769|counts=65536|cases=524288|negative_witnesses={witnesses}");
+}
