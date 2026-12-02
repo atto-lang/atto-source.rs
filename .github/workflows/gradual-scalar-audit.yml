@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/gradual_interval_reference.rs)" = "1aaf238ffbec7f25bfecf0fc3ab4c37f2cdbcb2c"
+          test "$(git hash-object src/gradual_interval_reference.rs)" = "aa50655278011a13aaaaed669ced494dc23e0a22"
           rustc --version
       - name: Execute shared and real compiler audit tests
         run: |

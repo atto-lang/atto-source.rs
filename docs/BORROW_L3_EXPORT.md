@@ -18,10 +18,17 @@ atto-borrow-conform cross-check prog.borrow.jsonl
 Without `--borrow-report`, nothing is recorded and behaviour is unchanged.
 Exit codes and diagnostics are identical with or without the flag.
 
+For relative-file function imports through `attoc <entry.atto>` or
+`attoc --check <entry.atto>`, an imported function uses its provider's project-relative path,
+SHA-256 of the exact loaded bytes and a report-local source unit ID. Aliases
+and private helpers retain the same provider identity. Entry-local functions
+use source unit 1. The package resolver's CLI and complete dependency-snapshot
+attestation are separate coverage gaps.
+
 ## What is exported
 
 Only **top-level `fnc` bodies made of bindings, expression statements,
-blocks, `return` and structured control flow** (`if`/`elif`/`else`, `while`,
+supported scalar field writes, blocks, `return` and structured control flow** (`if`/`elif`/`else`, `while`,
 `loop`, `for`, `break`, `continue`) are exported. The allowed expressions are literals,
 names, unary and binary operators, calls, `new`, field reads and ownership
 operators. Everything else is reported as `mirUnavailable` with a reason:
@@ -29,7 +36,8 @@ operators. Everything else is reported as `mirUnavailable` with a reason:
 - `match` statements, ternaries and generator `for-in` loops;
 - method calls (no receiver effect summary yet);
 - closures;
-- reassignment and field assignment;
+- reassignment of a local and field writes through unsupported places,
+  including projected loans and protected state;
 - unwind, state and generator statements;
 - actors and `self`;
 - reborrows;
@@ -41,6 +49,7 @@ The exporter never emits a partial graph silently.
 |---|---|
 | parameter / `val x = new C()` / scalar binding | `Init` (scalars have `copy: true`) |
 | name read | `Read`; through a `borrow! mut` binder it is `WriteThrough` |
+| rebindable public scalar field write through a named owner or a whole-object loan | `Write` or `WriteThrough` after RHS evaluation, or at the ownership guard if it rejects before the RHS |
 | `take! x`, or a class local in an argument, initializer or return | `Move` (retargeted into the binding when the initializer is exactly `x` / `take! x`) |
 | `copy!! x` (flat class, AOT-authenticated) | `DeepCopy{graphProven:true}` |
 | `val b = borrow! [mut] x` | `Borrow`; `EndBorrow` when the binder's scope ends |

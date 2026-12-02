@@ -1,0 +1,39 @@
+name: Rust fixed-array bounds and Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'src/gradual_bounds.rs'
+      - 'src/verified_quantities.rs'
+      - 'src/verified_quantity_bindings.rs'
+      - 'src/lib.rs'
+      - 'src/bin/attoc.rs'
+      - 'src/wasm.rs'
+      - 'tests/fixtures/gradual-bounds/**'
+      - 'tests/gradual-bounds.mjs'
+      - '.github/workflows/gradual-fixed-array-bounds.yml'
+permissions:
+  contents: read
+jobs:
+  wasm-bounds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify head and execute checked and required Wasm
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          cargo build --locked --bin attoc
+          node tests/gradual-bounds.mjs "$PWD/target/debug/attoc"
+          cargo test --locked --test strict_fixed_array_integration
+          cargo build --locked --release --bin attoc
+          node tests/gradual-bounds.mjs "$PWD/target/release/attoc"
