@@ -1,0 +1,3 @@
+# Browser transport arithmetic model
+
+This is a QF_BV model of the signed lengths, bounded by SOURCE_CAP=65536, and subtraction-based admission in src/lib.rs compile_mode. Five invariant queries must be UNSAT and three boundary/mutation queries SAT. Local shared-library Z3 transcript independently reproduced on 2026-12-02 UTC. Model SHA-256 73bc6000809516d88dfe71a9a138cb798165165e29480886c13edfdcd4bb42e6; Git blob d6bec7fbc03832b278a32baf4cce54e0e4853f03. This establishes arithmetic equivalence and no admitted 32-bit length wrap; it does not establish pointer validity, host-side writes, memory lifetimes, guest output admission or actual compiler execution. Preserve the runtime guard and test its behavior separately.

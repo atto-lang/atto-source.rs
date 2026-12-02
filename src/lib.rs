@@ -934,11 +934,13 @@ mod abi {
         compile_mode(length, 0, 0)
     }
 
+    #[cfg(feature = "browser-strict-export")]
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
         compile_mode(length, 1, 0)
     }
 
+    #[cfg(feature = "browser-js-export")]
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
         compile_mode(length, 2, 0)
@@ -948,16 +950,19 @@ mod abi {
     /// unit bytes in INPUT. The combined length is bounded by input_capacity().
     /// Status 0 => accepted JSONL; status 1 => diagnostic and empty result.
     /// No guest ABI change.
+    #[cfg(feature = "browser-index-export")]
     #[no_mangle]
     pub extern "C" fn compile_index_facts_v1(length: i32, unit_length: i32) -> i32 {
         compile_mode(length, 3, unit_length)
     }
 
+    #[cfg(feature = "browser-index-export")]
     fn valid_index_unit(unit: &str) -> bool {
         !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
             && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
     }
 
+    #[cfg(feature = "browser-index-export")]
     fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
         use crate::index_export::{self, FactsContext};
         let pos = Pos { line: 1, col: 1 };
@@ -1027,6 +1032,7 @@ mod abi {
                     )
                 }
             };
+            #[cfg(feature = "browser-index-export")]
             let unit = if mode == 3 {
                 // SAFETY: length + unit_length was bounded above; synchronous host call.
                 let raw = unsafe { std::slice::from_raw_parts(
@@ -1037,10 +1043,14 @@ mod abi {
                 }
             } else { "" };
             let result = match mode {
+                #[cfg(feature = "browser-index-export")]
                 3 => index_facts(source, unit),
+                #[cfg(feature = "browser-strict-export")]
                 1 => super::compile_verified_strict(source),
+                #[cfg(feature = "browser-js-export")]
                 2 => super::compile_js(source).map(String::into_bytes),
-                _ => super::compile(source),
+                0 => super::compile(source),
+                _ => Err(Diagnostic::new(Pos {line:1,col:1}, "E_COMPILER_MODE", "compiler service unavailable in this artifact")),
             };
             match result {
                 Ok(bytes) => {
