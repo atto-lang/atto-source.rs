@@ -1,0 +1,45 @@
+name: Boolean reductions reference and SMT (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/check.rs'
+      - 'src/parser.rs'
+      - 'src/wasm.rs'
+      - 'tests/preview_boolean.rs'
+      - 'tests/conformance.mjs'
+      - 'formal/boolean-*.mjs'
+      - 'formal/boolean-*.smt2'
+      - '.github/workflows/boolean-reduction-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject foreign PR head before checkout
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact head and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          node formal/boolean-reduction-contract-check.mjs
+      - name: Replay abstract SMT obligations
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(timeout 30 z3 -smt2 formal/boolean-reduction-invariants.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat sat sat'
+          test "$(timeout 30 z3 -smt2 formal/boolean-pack-prefix-refinement.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
+          echo 'HOST_REFERENCE_ONLY; compiler and guest qualification remains separate'
