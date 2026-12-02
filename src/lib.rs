@@ -139,6 +139,17 @@ pub mod type_declarations;
 pub mod wasm;
 
 pub use diag::{Diagnostic, Pos};
+mod gradual_bounds;
+pub use gradual_bounds::{BoundsPolicy, BoundsSite};
+
+/// Verify fixed-array bounds in one callable while preserving checked Wasm.
+pub fn compile_with_gradual_bounds(
+    source: &str,
+    selected: &str,
+    policy: BoundsPolicy,
+) -> Result<(Vec<u8>, Vec<BoundsSite>), Diagnostic> {
+    gradual_bounds::compile(source, selected, policy)
+}
 
 pub const SOURCE_CAP: usize = 64 * 1024;
 pub const ABI_VERSION: u32 = 2;
@@ -327,8 +338,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
         return compile_prelexed(tokens, Some(logical_path));
     }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
-    compile_prelexed(tokens, Some(logical_path))
+    if borrow_export::enabled() {
+        let (tokens, origins) = import_link::lower_with_origins(&source, logical_path, checked_load, true)?;
+        borrow_export::with_import_origins(origins, || compile_prelexed(tokens, Some(logical_path)))
+    } else {
+        let tokens = import_link::lower(&source, logical_path, checked_load)?;
+        compile_prelexed(tokens, Some(logical_path))
+    }
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
