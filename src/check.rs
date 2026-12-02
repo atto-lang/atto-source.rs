@@ -4673,6 +4673,16 @@ impl<'a> FnCx<'a> {
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
+            OwnershipOp::BindingTransfer => {
+                // Phase one: checked intrinsic by-value scalars only. Do not
+                // infer owner retirement or move permission from this spelling.
+                let value = self.value(inner)?;
+                if !matches!(value.ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                        "binding transfer requires an intrinsic int/bool value in this profile"));
+                }
+                Ok(value)
+            }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a named owned local"));
