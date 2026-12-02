@@ -275,6 +275,34 @@ try {
     assert.equal(guest.exports.panic_code.value,0);
   }
   console.log('TUPLE_FIXED_INT_PATTERN_GUEST=PASS cases='+tupleCases.length);
+  const typedTupleCases=[
+    ['int,bool','42,true','is int as val x, is bool as val flag','flag eq true','x',42n],
+    ['int,bool','42,false','is int as val x, is bool as val flag','flag eq true','x',9n],
+    ['bool,int','true,42','true, is int as val x','','x',42n],
+    ['bool,int','false,42','true, is int as val x','','x',9n],
+    ['bool,int','true,42','1, is int as val x','','x',9n],
+    ['int,int','1,42','true, is int as val x','','x',9n],
+    ['bool,int','true,42','is int, is int as val x','','x',9n],
+    ['bool,bool,int','true,false,42','...(2 of bool), is int as val x','','x',42n],
+    ['bool,int','true,42','...(2 of int)','','42',9n],
+    ['bool,int','false,42','...(0 of bool), false, is int as val x','','x',42n],
+    ['bool,int','false,42','is bool as val flag, is int as val x','flag neq true','x',42n],
+  ];
+  for(const [i,[ty,values,pat,guard,expr,expected]] of typedTupleCases.entries()){
+    const input=join(root,'typed-tuple-'+i+'.atto'),output=join(root,'typed-tuple-'+i+'.wasm');
+    writeFileSync(input,'pub fnc main(): int { val items: Tuple<'+ty+'> = ('+values+'); return match<int> items over on Tuple.of('+pat+') '+(guard?'when '+guard+' ':'')+'-> '+expr+', on _ -> 9 end; }');
+    const result=compile(input,output);
+    assert.equal(result.error,undefined);
+    assert.equal(result.status,0,result.stderr);
+    const module=new WebAssembly.Module(readFileSync(output));
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest=new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,pat);
+    assert.equal(guest.exports.panic_code.value,0);
+    assert.equal(guest.exports.memory,undefined,'typed tuple must not expose collection linear memory');
+    assert.ok(!WebAssembly.Module.exports(module).some(x=>x.kind==='memory'));
+  }
+  console.log('TUPLE_TYPED_SCALAR_PATTERN_GUEST=PASS cases='+typedTupleCases.length+' memory_exports=0');
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
