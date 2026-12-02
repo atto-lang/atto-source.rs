@@ -1,0 +1,83 @@
+name: Browser compiler ABI size attribution (non-release)
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'src/lib.rs'
+      - 'tests/browser-abi-size-profile.mjs'
+      - 'tests/formal/browser-input-range.smt2'
+      - 'tests/formal/check-browser-input-range.py'
+      - 'tests/browser-strict-service-profile.mjs'
+      - 'tests/browser-index-facts-v1.mjs'
+      - 'tests/browser/checked-scalar-esm.test.mjs'
+      - 'tests/rust_browser_compiler_e2e.mjs'
+      - 'tests/conditional-return-browser.mjs'
+      - '.github/workflows/browser-abi-size-profile.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  size-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: full
+            flags: ''
+          - profile: core
+            flags: '--no-default-features'
+          - profile: strict
+            flags: '--no-default-features --features browser-strict-export'
+          - profile: js
+            flags: '--no-default-features --features browser-js-export'
+          - profile: index
+            flags: '--no-default-features --features browser-index-export'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Install solver for abstract arithmetic proof
+        if: matrix.profile == 'full'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq z3
+      - name: Measure service exports with exact compiler toolchain
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROFILE: ${{ matrix.profile }}
+          FLAGS: ${{ matrix.flags }}
+          CARGO_NET_OFFLINE: 'true'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          if [[ "$PROFILE" == full ]]; then
+            z3 --version
+            python3 tests/formal/check-browser-input-range.py
+          fi
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+          cargo +1.85.1 build --locked --offline --release --bin attoc
+          read -r -a options <<< "$FLAGS"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown "${options[@]}" -- -C link-arg=--max-memory=67108864
+          artifact=target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          node tests/browser-abi-size-profile.mjs "$PROFILE" "$artifact"
+          node --test tests/conditional-return-browser.mjs
+          node --test tests/rust_browser_compiler_e2e.mjs
+          if [[ "$PROFILE" == full || "$PROFILE" == js ]]; then
+            ATTO_COMPILER_WASM="$artifact" node --test tests/browser/checked-scalar-esm.test.mjs
+          fi
+          if [[ "$PROFILE" == full || "$PROFILE" == index ]]; then
+            node tests/browser-index-facts-v1.mjs "$artifact" target/release/attoc
+          fi
+          if [[ "$PROFILE" == full || "$PROFILE" == strict ]]; then
+            ATTO_COMPILER_WASM="$artifact" node --test tests/browser-strict-service-profile.mjs
+          fi
+          echo 'NON_RELEASE_MEASUREMENT: separate from mandatory 1 MiB release gate'
