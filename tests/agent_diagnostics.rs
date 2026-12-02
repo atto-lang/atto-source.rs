@@ -22,7 +22,10 @@ fn real_compiler_results_and_original_source_hash() {
     }
     let (_, json) = report_v1("pub fnc main(): int { return missing; }", "src/main.atto", &sha).unwrap();
     assert!(json.contains("\"code\":\"E_UNBOUND\""));
-    assert!(json.contains("\"position\":{\"line\":1,\"col\":30}") || json.contains("\"position\":null"));
+    assert!(json.contains("\"position\":{\"line\":1,\"col\":30}"));
+    let (_, unicode) = report_v1("pub fnc main(): int {\n  val string s = \"😀😀\"; return nope;\n}", "src/main.atto", &sha).unwrap();
+    assert!(unicode.contains("\"position\":{\"line\":2,\"col\":31}"));
+    assert!(unicode.contains("\"precision\":\"compiler_reported_start\""));
 }
 
 #[test]
@@ -47,4 +50,21 @@ fn cli_rejection_has_json_and_nonzero_exit() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(result.status.code(), Some(1));
     assert!(String::from_utf8(result.stdout).unwrap().contains("\"code\":\"E_UNBOUND\""));
+}
+
+
+#[test]
+fn cli_acceptance_and_transport_failure_are_distinct() {
+    let path = std::env::temp_dir().join(format!("atto-diagnostic-cli-ok-{}.atto", std::process::id()));
+    std::fs::write(&path, "pub fnc main(): int { return 42; }").unwrap();
+    let run = |git: &str| std::process::Command::new(env!("CARGO_BIN_EXE_attoc"))
+        .arg("--diagnostics-v1").arg(&path).arg("src/main.atto").arg(git)
+        .output().unwrap();
+    let good = run(&"a".repeat(40));
+    assert_eq!(good.status.code(), Some(0));
+    assert!(String::from_utf8(good.stdout).unwrap().contains("\"diagnostics\":[]"));
+    let bad = run("main");
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty());
+    std::fs::remove_file(path).unwrap();
 }
