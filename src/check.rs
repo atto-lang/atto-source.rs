@@ -4677,9 +4677,9 @@ impl<'a> FnCx<'a> {
                 // Phase one: checked intrinsic by-value scalars only. Do not
                 // infer owner retirement or move permission from this spelling.
                 let value = self.value(inner)?;
-                if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
+                if !matches!(value.ty, Type::Int | Type::Bool) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                        "binding transfer of non-Copy or unproved storage requires lifecycle qualification"));
+                        "binding transfer requires an intrinsic int/bool value in this profile"));
                 }
                 Ok(value)
             }

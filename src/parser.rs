@@ -3703,7 +3703,7 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        let transfer = kind == BindKind::Let && self.eat(&Tok::LeftArrow);
+        let transfer = kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
         if !transfer {
             if *self.peek() != Tok::Assign {
                 return Err(Diagnostic::new(
