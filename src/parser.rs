@@ -388,7 +388,7 @@ impl Parser {
     fn is_type_word(&self, n: usize) -> bool {
         matches!(
             self.word_at(n),
-            Some("int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
+            Some("int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc" | "Fnc")
         ) || self.word_at(n).is_some_and(|w| UNSUPPORTED_TYPES.contains(&w) || self.type_aliases.contains_key(w))
     }
 
@@ -443,9 +443,39 @@ impl Parser {
         self.intern_callable(params, result, pos)
     }
 
+    // Fnc<R, P> is a return-first signature; P is an explicitly contextual
+    // parameter tuple, not a single runtime tuple argument. The scalar
+    // interner still rejects unsupported parameter/result representations.
+    fn parse_fnc_constructor(&mut self, pos: Pos) -> R<Type> {
+        self.expect(Tok::Lt, "'<' after Fnc")?;
+        let result = self.parse_type()?;
+        self.expect(Tok::Comma, "',' before Fnc parameter tuple")?;
+        let dotted = self.eat(&Tok::Dot);
+        self.expect(Tok::LParen, "'(' to start Fnc parameter tuple")?;
+        let barred = !dotted && self.eat(&Tok::Pipe);
+        let end = if barred { Tok::Pipe } else { Tok::RParen };
+        let mut params = Vec::new();
+        if *self.peek() != end {
+            loop {
+                if params.len() >= MAX_PARAMS {
+                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
+                        "callable signature exceeds maximum parameter count"));
+                }
+                params.push(self.parse_type()?);
+                if !self.eat(&Tok::Comma) { break; }
+            }
+        }
+        self.expect(end, "closing delimiter after Fnc parameter tuple")?;
+        if barred {
+            self.expect(Tok::RParen, "')' after explicit parameter tuple")?;
+        }
+        self.expect(Tok::Gt, "'>' after Fnc arguments")?;
+        self.intern_callable(params, result, pos)
+    }
+
     fn is_type_word_name(&self, name: &str) -> bool {
         matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64"
-            | "string" | "String" | "fnc" | "Option" | "Result"
+            | "string" | "String" | "fnc" | "Fnc" | "Option" | "Result"
             | "ActorRef" | "ActorMail" | "Generator")
             || is_reserved(name) || UNSUPPORTED_TYPES.contains(&name)
     }
@@ -481,7 +511,7 @@ impl Parser {
             }
             self.expect(Tok::RParen, "')' after parenthesized type")?;
             let dotted = self.eat(&Tok::Dot);
-            if self.eat(&Tok::FatArrow) || (dotted && self.eat(&Tok::Arrow)) {
+            if self.eat(&Tok::FatArrow) || ((dotted || params.is_empty()) && self.eat(&Tok::Arrow)) {
                 let result = self.parse_type()?;
                 return self.intern_callable(params, result, pos);
             }
@@ -499,6 +529,7 @@ impl Parser {
         self.advance();
         let ty = match name.as_str() {
             "int" => Type::Int,
+            "Fnc" => self.parse_fnc_constructor(pos)?,
             "fnc" => {
                 if self.eat(&Tok::LParen) {
                     self.parse_callable_delimited(Tok::RParen, pos, true)?
@@ -2128,7 +2159,7 @@ impl Parser {
             || self.word_at(0).is_some_and(|w| self.type_aliases.contains_key(w))
             || matches!(self.peek(), Tok::Ident(_))
             && (matches!(self.peek_at(1), Tok::Ident(_))
-                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef"))
+                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Fnc"))
                     && *self.peek_at(1) == Tok::Lt))
         {
             // Recognize generic type-first bindings without treating
