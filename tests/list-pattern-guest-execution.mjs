@@ -299,8 +299,10 @@ try {
     const guest=new WebAssembly.Instance(module,{});
     assert.equal(guest.exports.main(),expected,pat);
     assert.equal(guest.exports.panic_code.value,0);
+    assert.equal(guest.exports.memory,undefined,'typed tuple must not expose collection linear memory');
+    assert.ok(!WebAssembly.Module.exports(module).some(x=>x.kind==='memory'));
   }
-  console.log('TUPLE_TYPED_SCALAR_PATTERN_GUEST=PASS cases='+typedTupleCases.length);
+  console.log('TUPLE_TYPED_SCALAR_PATTERN_GUEST=PASS cases='+typedTupleCases.length+' memory_exports=0');
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
