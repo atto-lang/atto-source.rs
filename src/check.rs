@@ -4247,6 +4247,7 @@ impl<'a> FnCx<'a> {
                 // binding. Preserve the specific borrow diagnostic without
                 // granting new write authority or relaxing provenance.
                 if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
