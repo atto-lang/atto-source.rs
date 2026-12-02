@@ -559,7 +559,7 @@ check('robustness/random-garbage-never-traps-compiler', () => {
   }
 });
 
-check('boolean/short-circuit-vs-eager-builtin-real-guest', () => {
+check('boolean/lazy-scalar-and-eager-xor-real-guest', () => {
   const source = [
     'fnc touched(): bool { stdio.println("RHS"); return true; }',
     'pub fnc main(): int {',
@@ -568,6 +568,16 @@ check('boolean/short-circuit-vs-eager-builtin-real-guest', () => {
     '  stdio.println(true && touched());',
     '  stdio.println(false || touched());',
     '  stdio.println(And(false, touched()));',
+    '  stdio.println(Or(true, touched()));',
+    '  stdio.println(And(true, touched(), touched()));',
+    '  stdio.println(Or(false, touched(), touched()));',
+    '  stdio.println(Xor(touched(), touched(), touched()));',
+    '  stdio.println(And([]));',
+    '  stdio.println(Or([]));',
+    '  stdio.println(Xor([]));',
+    '  stdio.println(And([false]));',
+    '  stdio.println(Or([true]));',
+    '  stdio.println(Xor([true]));',
     '  return 0;',
     '}',
   ].join('\n');
@@ -575,7 +585,7 @@ check('boolean/short-circuit-vs-eager-builtin-real-guest', () => {
   assert.equal(compiled.ok, true, compiled.message);
   const result = runGuest(compiled.wasm);
   assert.equal(result.value, 0n);
-  assert.equal(result.stdout, 'false\ntrue\nRHS\ntrue\nRHS\ntrue\nRHS\nfalse\n');
+  assert.equal(result.stdout, 'false\ntrue\nRHS\ntrue\nRHS\ntrue\nfalse\ntrue\nRHS\nRHS\ntrue\nRHS\ntrue\nRHS\nRHS\nRHS\ntrue\ntrue\nfalse\nfalse\nfalse\ntrue\ntrue\n');
 });
 check('formal/compiled-guest-trace-nonvacuous', () => {
   assert.ok(tracedActorInstances >= 1, 'no compiled actor guest actually executed');
