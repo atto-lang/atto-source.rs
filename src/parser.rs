@@ -3827,7 +3827,11 @@ impl Parser {
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
-                    || (self.is_word("else") && self.word_at(1) == Some("if") && {
+                    // Preserve the same-line migration alias; an 'else'
+                    // followed by a new-line 'if' starts a nested statement
+                    // with its own closing fi. Canonical arm spelling is elif.
+                    || (self.is_word("else") && self.word_at(1) == Some("if")
+                        && self.toks.get(self.i + 1).is_some_and(|next| next.pos.line == self.pos().line) && {
                         self.advance();
                         self.advance();
                         true
