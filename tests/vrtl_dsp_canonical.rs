@@ -108,7 +108,7 @@ return checked;
         let lo = -32768 * n;
         let hi = 32767 * n;
         assert_eq!(
-            [lo / n, (lo + 1) / n, -1 / n, 0 / n, (hi - 1) / n, hi / n],
+            [lo, lo + 1, -1, 0, hi - 1, hi].map(|sum| sum / n),
             [-32768, -32767, if n == 1 { -1 } else { 0 }, 0, 32766, 32767]
         );
         assert!(lo - 1 < lo && hi + 1 > hi);
