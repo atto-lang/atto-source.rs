@@ -443,12 +443,14 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
 pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+    matches!(scoped_span_import_profile(tokens), Ok(true))
+}
+
+/// Validate the closed import inventory before the ordinary library resolver.
+/// Unknown exports and duplicate bindings fail here; no external lookup.
+pub(crate) fn scoped_span_import_profile(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
-    let has_main = tokens.windows(4).any(|w|
-        word(&w[0], "pub") && word(&w[1], "suspends")
-        && word(&w[2], "fnc") && word(&w[3], "main"));
-    let has_package = tokens.windows(2).any(|w| word(&w[0], "from") && word(&w[1], "pkg"));
     let has_timeout = tokens.windows(2).any(|w| word(&w[0], "with") && word(&w[1], "timeout"));
     const BANNED: &[&str] = &[
         "task", "spawn", "actor", "supervisor", "channel", "rx", "Observable",
@@ -458,36 +460,82 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    // This is a closed, compiler-owned guest-runtime profile, not a general
-    // package resolver. Require precisely the two named imports at the start
-    // of the file, in either order; no alias, wildcard or additional import.
-    let import_kind = |w: &[lexer::Token]| -> Option<u8> {
-        if w.len() != 6 || !word(&w[0], "import") || !word(&w[2], "from")
-            || !word(&w[3], "pkg") || w[5].tok != Tok::Semi {
-            return None;
+    // Exactly two leading named-import declarations, no other import or use.
+    // The existing single suspending main / using / timeout gates remain.
+    let mut end = 0usize;
+    let mut headers = Vec::with_capacity(2);
+    for _ in 0..2 {
+        if !tokens.get(end).is_some_and(|t| word(t, "import")) { return Ok(false); }
+        let Some(width) = tokens[end..].iter().position(|t| matches!(t.tok, Tok::Semi | Tok::Eof)) else {
+            return Ok(false);
+        };
+        if tokens[end + width].tok != Tok::Semi { return Ok(false); }
+        headers.push(&tokens[end..end + width]);
+        end += width + 1;
+    }
+    let body = &tokens[end..];
+    if !body.get(..4).is_some_and(|w| word(&w[0], "pub") && word(&w[1], "suspends")
+        && word(&w[2], "fnc") && word(&w[3], "main"))
+        || !has_timeout || !body.iter().any(|t| word(t, "using"))
+        || !body.iter().any(|t| word(t, "await"))
+        || tokens.iter().filter(|t| word(t, "fnc")).count() != 1
+        || body.iter().any(|t| word(t, "import") || word(t, "use"))
+        || tokens.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if BANNED.contains(&s.as_str()))) {
+        return Ok(false);
+    }
+    let mut bindings = Vec::<(&str, &str, u8)>::new();
+    for header in headers {
+        let n = header.len();
+        if n < 5 || !word(&header[n-3], "from") || !word(&header[n-2], "pkg") {
+            return Ok(false);
         }
-        match (&w[1].tok, &w[4].tok) {
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "span" && package == "core.telemetry" => Some(1),
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "sleep" && package == "std.time" => Some(2),
-            _ => None,
+        let Tok::Str(package) = &header[n-1].tok else { return Ok(false); };
+        let mut i = 1;
+        while i < n-3 {
+            let Tok::Ident(export) = &header[i].tok else { return Ok(false); };
+            let pos = header[i].pos;
+            i += 1;
+            let local = if i < n-3 && word(&header[i], "as") {
+                i += 1;
+                if i >= n-3 { return Ok(false); }
+                let Tok::Ident(local) = &header[i].tok else { return Ok(false); };
+                i += 1;
+                local.as_str()
+            } else { export.as_str() };
+            let kind = match (package.as_str(), export.as_str()) {
+                ("core.telemetry", "span") => 1,
+                ("std.time", "sleep") => 2,
+                _ => return Err(Diagnostic::new(pos, "E_MODULE", "unknown scoped resource package export")),
+            };
+            if matches!(local, "stdio" | "time" | "telemetry" | "timeout" | "main")
+                || bindings.iter().any(|&(_, prior, prior_kind)| prior == local || prior_kind == kind) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate or conflicting scoped resource import"));
+            }
+            // Aliases are allowed only at their existing checked using/await
+            // call sites. Reject reserved names and all other alias uses; do
+            // not extend the v2 name resolver to arbitrary local shadowing.
+            if local != export.as_str() {
+                if local.starts_with("__") || parser::is_reserved(local) || matches!(local, "span" | "sleep") {
+                    return Err(Diagnostic::new(pos, "E_RESERVED", "reserved scoped resource alias"));
+                }
+                let mut used = false;
+                for (j, tok) in body.iter().enumerate() {
+                    if !word(tok, local) { continue; }
+                    let call = j > 0 && word(&body[j-1], if kind == 1 { "using" } else { "await" })
+                        && body.get(j+1).is_some_and(|t| t.tok == Tok::LParen);
+                    if !call { return Err(Diagnostic::new(tok.pos, "E_UNSUPPORTED", "scoped resource alias outside its checked call site")); }
+                    used = true;
+                }
+                if !used { return Err(Diagnostic::new(pos, "E_UNBOUND", "unused scoped resource alias")); }
+            }
+            bindings.push((export.as_str(), local, kind));
+            if i == n-3 { break; }
+            if header[i].tok != Tok::Comma { return Ok(false); }
+            i += 1;
+            if i == n-3 { return Ok(false); }
         }
-    };
-    let exact_imports = match (tokens.get(..6).and_then(import_kind),
-                               tokens.get(6..12).and_then(import_kind)) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    } && tokens.get(12..).is_some_and(|body| !body.iter().any(|t|
-        word(t, "import") || word(t, "use")));
-    exact_imports && has_main && has_package && has_timeout
-        && tokens.iter().any(|t| word(t, "using"))
-        && tokens.iter().any(|t| word(t, "await"))
-        && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
-        && !tokens.iter().any(|t| match &t.tok {
-            Tok::Ident(s) => BANNED.contains(&s.as_str()),
-            _ => false,
-        })
+    }
+    Ok(bindings.len() == 2 && bindings[0].2 != bindings[1].2)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)

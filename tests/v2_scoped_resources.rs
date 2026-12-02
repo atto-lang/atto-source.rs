@@ -23,7 +23,28 @@ pub suspends fnc main(): int {
   }
   return 0;
 }"#;
-    assert!(atto_compiler::compile(source).is_ok());
+    let actual = atto_compiler::compile(source).expect("checked aliases");
+    let canonical = source.replace("span as start_span", "span")
+        .replace("sleep as delay", "sleep")
+        .replace("using start_span(", "using span(")
+        .replace("await delay(", "await sleep(");
+    assert_eq!(actual, atto_compiler::compile(&canonical).expect("canonical imports"));
+}
+
+#[test]
+fn scoped_aliases_require_unique_checked_call_sites() {
+    let valid = EXACT.replace("import span from", "import span as begin_span from")
+        .replace("using span(", "using begin_span(");
+    assert!(atto_compiler::compile(&valid).is_ok());
+    for source in [
+        EXACT.replace("import span from", "import span as begin_span from"),
+        valid.replace("return 0;", "let begin_span = 42; return 0;"),
+        valid.replace("await sleep(1);", "begin_span(\"extra\"); await sleep(1);"),
+        valid.replace("import sleep from", "import sleep as begin_span from"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "{source}");
+        assert!(atto_compiler::library::expand(&source).is_err(), "{source}");
+    }
 }
 
 #[test]

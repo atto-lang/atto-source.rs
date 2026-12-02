@@ -741,7 +741,7 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
     // ordinary compiler library units or external filesystem packages.
     // All other explicit package selectors retain their existing rejection.
     if !allow_local && alias_pos.is_none()
-        && crate::is_scoped_span_guest(&lexer::lex(source)?) {
+        && crate::scoped_span_import_profile(&lexer::lex(source)?)? {
         return Ok(source.to_string());
     }
     let imports = library_imports(source)?;
