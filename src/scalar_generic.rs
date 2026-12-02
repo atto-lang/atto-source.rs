@@ -158,6 +158,23 @@ fn context(tokens: &[Token], at: usize, end: usize) -> Option<&'static str> {
     None
 }
 
+// A colon in the value arm of a ternary is not an ascription marker.
+// Conservatively decline ambiguous body colons in the bounded token pass;
+// ordinary typed syntax remains the responsibility of the parser.
+fn possible_ternary_colon(tokens: &[Token], colon: usize) -> bool {
+    let mut depth = 0usize;
+    for token in tokens[..colon].iter().rev() {
+        match token.tok {
+            Tok::RParen => depth += 1,
+            Tok::LParen if depth > 0 => depth -= 1,
+            Tok::LParen | Tok::Semi | Tok::LBrace if depth == 0 => break,
+            Tok::Question if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn specialize(template: &Template, to: &str, private_name: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut result = template.source.clone();
     result[template.name_offset].tok = Tok::Ident(private_name.into());
@@ -171,7 +188,9 @@ fn specialize(template: &Template, to: &str, private_name: &str) -> Result<Vec<T
         if word(&result[i]) != Some(template.parameter.as_str()) {
             continue;
         }
-        let marker_type = i > 0 && (result[i - 1].tok == Tok::Colon || word(&result[i - 1]) == Some("as"));
+        let marker_type = i > 0 && (word(&result[i - 1]) == Some("as")
+            || (result[i - 1].tok == Tok::Colon
+                && (i <= params_end + 2 || !possible_ternary_colon(&result, i - 1))));
         let type_first_formal = i > template.name_offset + 1
             && i < params_end
             && matches!(result[i - 1].tok, Tok::LParen | Tok::Comma)
@@ -478,6 +497,29 @@ mod tests {
         let words: Vec<_> = lowered.iter().filter_map(word).collect();
         assert!(words.contains(&"__atto_generic_0_int"));
         assert!(!words.contains(&"T"));
+    }
+
+    #[test]
+    fn ternary_value_arm_is_not_a_generic_type_position() {
+        for body in [
+            "return true ? 1 : T;",
+            "return (true ? 1 : T);",
+            "return true ? (1 + 2) : T;",
+            "return true ? 1 : (false ? 2 : T);",
+        ] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE", "{source}");
+        }
+    }
+
+    #[test]
+    fn ordinary_generic_type_positions_survive_ternary_guard() {
+        for body in ["return (true ? 1 : 2) as T;", "return (true ? 1 : 2) : T;", "val x: T = 1; return x;"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            let lowered = lower(lex(&source).unwrap()).unwrap();
+            assert!(lowered.iter().all(|t| word(t) != Some("T")));
+            assert!(lowered.iter().any(|t| word(t) == Some("__atto_generic_0_int")));
+        }
     }
 
     #[test]
