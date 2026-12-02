@@ -5,6 +5,11 @@ on:
       - 'Cargo.toml'
       - 'src/lib.rs'
       - 'tests/browser-abi-size-profile.mjs'
+      - 'tests/browser-strict-service-profile.mjs'
+      - 'tests/browser-index-facts-v1.mjs'
+      - 'tests/browser/checked-scalar-esm.test.mjs'
+      - 'tests/rust_browser_compiler_e2e.mjs'
+      - 'tests/conditional-return-browser.mjs'
       - '.github/workflows/browser-abi-size-profile.yml'
   workflow_dispatch:
 permissions:
@@ -56,4 +61,14 @@ jobs:
           artifact=target/wasm32-unknown-unknown/release/atto_compiler.wasm
           node tests/browser-abi-size-profile.mjs "$PROFILE" "$artifact"
           node --test tests/conditional-return-browser.mjs
+          node --test tests/rust_browser_compiler_e2e.mjs
+          if [[ "$PROFILE" == full || "$PROFILE" == js ]]; then
+            ATTO_COMPILER_WASM="$artifact" node --test tests/browser/checked-scalar-esm.test.mjs
+          fi
+          if [[ "$PROFILE" == full || "$PROFILE" == index ]]; then
+            node tests/browser-index-facts-v1.mjs "$artifact" target/release/attoc
+          fi
+          if [[ "$PROFILE" == full || "$PROFILE" == strict ]]; then
+            ATTO_COMPILER_WASM="$artifact" node --test tests/browser-strict-service-profile.mjs
+          fi
           echo 'NON_RELEASE_MEASUREMENT: separate from mandatory 1 MiB release gate'
