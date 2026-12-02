@@ -75,3 +75,7 @@ Actual native-vs-Wasm compiler equivalence, positive keyed guest execution,
 missing `on` rejection with no guest artifact, wrong send-type rejection,
 namespace isolation, malformed host string bounds, and exact-tree CI receipt.
 Releasing a compiler artifact or claiming multi-backend parity is separate.
+
+## Theatre integration and additional identity regressions
+
+The owner-approved public layout targets `std.theatre.ensemble.registry` and `std.theatre.ensemble.keyed` (atto-lang/atto-spec#319, #439; atto-lang/atto-platform-conformance#849). The existing `ActorRegistry.get_or_create` intrinsic remains the narrow local implementation; this PR does not implement the new module path or general import syntax. Additional positive fixtures `73-actor-keyed-registry-nominal-type-isolation.atto` and `74-actor-keyed-registry-component-boundary.atto` exercise K02: same namespace/application key with different nominal actor types, and distinct namespace/key component boundaries with the same concatenated bytes. Both expect independent actor state. The latter is a tuple-boundary case, not a real shard-hash collision. Fixtures authored, NOT_EXECUTED on this revision; the historical subtree receipt does not cover them. No Java or other backend support is asserted.
