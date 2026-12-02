@@ -128,6 +128,19 @@ fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
 }
 
 #[test]
+fn immutable_owner_with_live_shared_loan_preserves_rejected_write_evidence() {
+    let record = main_record(
+        "pub fnc main(): int { val c = new C(); val view = borrow! c; c.x = 42; return view.x; }",
+    );
+    assert_eq!(code(&record), Some("E_BORROW"));
+    assert!(record.prefix_at_error);
+    assert_eq!(
+        ops(&record),
+        ["Init(1)", "Borrow(1,2,shared)", "Write(1)", "EndBorrow(2)", "Return"]
+    );
+}
+
+#[test]
 fn disjoint_scalar_field_store_with_projected_loan_remains_unavailable() {
     let record = main_record(concat!(
         "define class D as pub let int x = 1; pub let int y = 0; end ",
