@@ -1,2 +1,3 @@
-// expect-error: E_TYPE
-pub susp fnc main(): int { val x = 3; return await x; }
+// expect-error: E_SUSPEND
+// The original marked ready-int case is now an executed positive in immediate_await_guest.mjs.
+pub fnc main(): int { val x = 3; return await x; }

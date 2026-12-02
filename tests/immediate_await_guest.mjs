@@ -17,6 +17,8 @@ const cases = [
   ['return identity(41) + 1 |> await |> identity;', null],
   ['return 42 |> await |> await;', null],
   ['val x = 42; return await x;', 42n],
+  // Former task-await_int negative: marked ready integers are valid.
+  ['val x = 3; return await x;', 3n],
   ['return await (40 + 2);', 42n],
   ['return await identity(42);', 42n],
   ['return await (await 42);', 42n],

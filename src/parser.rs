@@ -3927,6 +3927,12 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("switch")?;
         let subject = self.parse_expr()?;
+        // The legacy Java-compatible arrow-arm statement form is a distinct
+        // recognized surface, not the executable scalar colon-switch subset.
+        // Preserve its unsupported diagnostic without admitting its bodies.
+        if !procedural && self.is_word("case") {
+            return Err(unsupported(self.pos(), "legacy switch without 'over'"));
+        }
         self.expect_word("over")?;
         let braced = self.eat(&Tok::LBrace);
         if !procedural && !braced {
