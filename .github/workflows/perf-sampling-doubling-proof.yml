@@ -4,6 +4,7 @@ on:
     paths:
       - 'core/perf_policy.atto'
       - 'verification/formal/perf-sampling-doubling-v1.smt2'
+      - 'verification/formal/perf-sampling-termination-v1.smt2'
       - '.github/workflows/perf-sampling-doubling-proof.yml'
 permissions:
   contents: read
@@ -32,5 +33,10 @@ jobs:
           test "$actual" = "$expected"
           printf '%s\n' "$actual"
           echo 'SAMPLING_ABSTRACT_MODEL_PASS unsat=6 sat=2; GUEST_EXECUTION=NOT_EXECUTED'
+          actual="$(z3 verification/formal/perf-sampling-termination-v1.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          echo 'SAMPLING_TERMINATION_MODEL_PASS unsat=5 sat=2; GUEST_EXECUTION=NOT_EXECUTED'
           git diff --exit-code HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
