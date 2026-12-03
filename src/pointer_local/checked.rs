@@ -12,11 +12,16 @@ pub(super) struct Guard {
     pub(super) limit: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Assignment { Owner(usize), Copy(usize) }
+
 #[derive(Debug)]
 pub(crate) struct Receipt {
     pub(super) owner_literals: Vec<u64>,
     // For each projected read in source order, index of its owner declaration.
     pub(super) read_owners: Vec<usize>,
+    // Exact projected declaration sequence; erased lifecycle events have no slots.
+    pub(super) assignments: Vec<Assignment>,
     // One nonzero mask per print and final return, in copied declaration order.
     pub(super) tail_copy_masks: Vec<u8>,
     pub(super) tail_exprs: Vec<Vec<Atom>>,
@@ -49,6 +54,7 @@ impl Receipt {
         let f = &p.funcs[0];
         let count = self.owner_literals.len();
         if count == 0 || count > 8 || self.read_owners.len() != count
+            || self.assignments.len() != 2 * count
             || self.guard.as_ref().is_some_and(|g| g.copy_index >= count)
             || f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
             || f.locals.len() != 2 * count || f.locals.iter().any(|t| *t != Type::Int)
@@ -62,31 +68,39 @@ impl Receipt {
         let mut copies = Vec::with_capacity(count);
         let mut seen_slots = [false;16];
         let mut seen_owners = [false;8];
-        for (stmt, literal) in f.body[..count].iter().zip(&self.owner_literals) {
-            let TStmt::Set(slot, init) = stmt else {
-                return Err(self.deny("missing checked owner initialization"));
+        for (stmt, assignment) in f.body[..2*count].iter().zip(&self.assignments) {
+            let TStmt::Set(slot, value) = stmt else {
+                return Err(self.deny("missing checked scalar declaration"));
             };
             let index = *slot as usize;
-            if index >= 2 * count || seen_slots[index] || init.ty != Type::Int
-                || !matches!(&init.e, TExpr::I64(v) if u64::try_from(*v).ok() == Some(*literal)) {
-                return Err(self.deny("checked owner initialization mismatch"));
+            if index >= 2 * count || seen_slots[index] || value.ty != Type::Int {
+                return Err(self.deny("checked scalar slot mismatch"));
+            }
+            match *assignment {
+                Assignment::Owner(i) => {
+                    if i != owners.len() || i >= count
+                        || !matches!(&value.e, TExpr::I64(v) if u64::try_from(*v).ok() == Some(self.owner_literals[i])) {
+                        return Err(self.deny("checked owner initialization mismatch"));
+                    }
+                    owners.push(*slot);
+                }
+                Assignment::Copy(i) => {
+                    if i != copies.len() || i >= count {
+                        return Err(self.deny("checked copy declaration order mismatch"));
+                    }
+                    let owner_index = self.read_owners[i];
+                    if owner_index >= owners.len() || seen_owners[owner_index]
+                        || !matches!(&value.e, TExpr::Local(s) if *s == owners[owner_index]) {
+                        return Err(self.deny("checked scalar binding provenance mismatch"));
+                    }
+                    seen_owners[owner_index] = true;
+                    copies.push(*slot);
+                }
             }
             seen_slots[index] = true;
-            owners.push(*slot);
         }
-        for (stmt, &owner_index) in f.body[count..2*count].iter().zip(&self.read_owners) {
-            let TStmt::Set(slot, read) = stmt else {
-                return Err(self.deny("missing checked copied binding"));
-            };
-            let index = *slot as usize;
-            if index >= 2 * count || seen_slots[index] || owner_index >= count
-                || seen_owners[owner_index] || read.ty != Type::Int
-                || !matches!(&read.e, TExpr::Local(s) if *s == owners[owner_index]) {
-                return Err(self.deny("checked scalar binding provenance mismatch"));
-            }
-            seen_slots[index] = true;
-            seen_owners[owner_index] = true;
-            copies.push(*slot);
+        if owners.len() != count || copies.len() != count {
+            return Err(self.deny("incomplete checked declaration inventory"));
         }
         let mut tail = 2 * count;
         if let Some(guard) = &self.guard {
@@ -193,6 +207,20 @@ mod tests {
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF", "mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn interleaved_declarations_require_exact_source_order() {
+        let src = "pub fnc main(): int { let x: int = 20; val Pointer<int> px = ref! x; val a = deref! px; unref! px; let y: int = 22; val Pointer<int> py = rt ref y; val b = deref! py; unref! py; return a + b; }";
+        let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof = proof.unwrap();
+        assert_eq!(proof.assignments, vec![Assignment::Owner(0),Assignment::Copy(0),Assignment::Owner(1),Assignment::Copy(1)]);
+        let typed = crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        let mut p=typed.clone();
+        p.funcs[0].body.swap(1,2);
+        assert_eq!(proof.reconcile(&p).unwrap_err().code,"E_POINTER_TYPED_PROOF");
     }
 
     #[test]

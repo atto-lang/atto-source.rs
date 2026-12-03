@@ -315,3 +315,67 @@ fn multiple_pointer_release_diamonds_require_complete_disjoint_arms() {
         "if a > 0 { unref! px; unref! py; } else { unref! px; unref! py; } val stale = deref! py;",
     ] { reject(&format!("{prefix} {branch} return a + b; }}")); }
 }
+
+#[test]
+fn all_seventy_two_lane_source_interleavings_match_scalar_projection() {
+    let statements = [
+        ("let x: int = 20;", "let x: int = 20;"),
+        ("val Pointer<int> px = ref! x;", ""),
+        ("val a = deref! px;", "val a = x;"),
+        ("unref! px;", ""),
+        ("let y: int = 22;", "let y: int = 22;"),
+        ("val Pointer<int> py = rt ref y;", ""),
+        ("val b = rt deref py;", "val b = y;"),
+        ("rt unref py;", ""),
+    ];
+    let mut tested=0;
+    for mask in 0u16..256 {
+        if mask.count_ones()!=4 {continue;}
+        let(mut a,mut b)=(0,4);
+        let mut source=String::from("pub fnc main(): int { ");
+        let mut scalar=source.clone();
+        for i in 0..8 {
+            let n=if mask & (1<<i)!=0 {let n=a;a+=1;n} else {let n=b;b+=1;n};
+            source.push_str(statements[n].0);source.push(' ');
+            scalar.push_str(statements[n].1);scalar.push(' ');
+        }
+        source.push_str("return a + b; }");
+        scalar.push_str("return a + b; }");
+        assert_eq!(compile_ok(&source),compile_ok(&scalar),"{source}");
+        tested+=1;
+    }
+    assert_eq!(tested,70);
+}
+
+#[test]
+fn interleaving_requires_prior_declarations_and_complete_release() {
+    let x = "let x: int = 20;";
+    let px = "val Pointer<int> px = ref! x;";
+    let a = "val a = deref! px;";
+    let rx = "unref! px;";
+    let y = "let y: int = 22;";
+    let py = "val Pointer<int> py = ref! y;";
+    let b = "val b = deref! py;";
+    let ry = "unref! py;";
+    for statements in [
+        [px,x,a,rx,y,py,b,ry],
+        [x,a,px,rx,y,py,b,ry],
+        [x,px,rx,a,y,py,b,ry],
+        [x,px,a,rx,y,b,py,ry],
+        [x,px,a,rx,py,y,b,ry],
+        [x,px,a,rx,y,py,ry,b],
+        [x,px,a,"stdio.println(a);",y,py,b,ry],
+        [x,px,a,rx,y,py,b,rx],
+    ] {
+        reject(&format!("pub fnc main(): int {{ {} return a + b; }}",statements.join(" ")));
+    }
+}
+
+#[test]
+fn interleaving_and_terminal_release_diamond_compose() {
+    let source="pub fnc main(): int { let x: int = 20; val Pointer<int> px = ref! x; val a = deref! px; unref! px; let y: int = 22; val Pointer<int> py = ref! y; val b = deref! py; if b > 0 { unref! py; } else { rt unref py; } return a + b; }";
+    let scalar="pub fnc main(): int { let x: int = 20; val a = x; let y: int = 22; val b = y; if b > 0 { } else { } return a + b; }";
+    assert_eq!(compile_ok(source),compile_ok(scalar));
+    reject(&source.replace("if b > 0","if a > 0"));
+    reject(&source.replace("else { rt unref py; }","else { rt unref px; }"));
+}
