@@ -47,8 +47,11 @@ fn invalid_operator_types_and_retired_xor_remain_rejected() {
 fn literal_bool_array_packs_cannot_become_general_array_runtime() {
     valid("pub fnc main(): int { stdio.println(And([true, true, false])); return 0; }");
     invalid("pub fnc main(): int { val list = [true,false]; return 0; }");
-    invalid(r#"
+    valid(r#"
         fnc effect(): bool { return true; }
         pub fnc main(): int { stdio.println(And([effect(), false])); return 0; }
     "#);
+    invalid("pub fnc main(): int { stdio.println(And([false, 1 + 2])); return 0; }");
+    invalid("pub fnc main(): int { stdio.println(Or([true, [false]])); return 0; }");
+    invalid("pub fnc main(): int { stdio.println(Xor([true, 7])); return 0; }");
 }

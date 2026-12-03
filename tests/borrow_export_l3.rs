@@ -77,6 +77,80 @@ fn owner_read_during_mutable_loan_rejects_at_the_read() {
 }
 
 #[test]
+fn scalar_field_store_preserves_rhs_order_for_owner_and_exclusive_loan() {
+    let owner = main_record(
+        "pub fnc main(): int { let c = new C(); val n = 42; c.x = n; return c.x; }",
+    );
+    assert_eq!(code(&owner), None);
+    assert_eq!(ops(&owner), [
+        "Init(1)", "Init(2,copy)", "Read(2)", "Write(1)", "Read(1)", "Return",
+    ]);
+
+    let exclusive = main_record(
+        "pub fnc main(): int { let c = new C(); val w = borrow! mut c; val n = 42; w.x = n; return w.x; }",
+    );
+    assert_eq!(code(&exclusive), None);
+    assert_eq!(ops(&exclusive), [
+        "Init(1)", "Borrow(1,2,mut)", "Init(3,copy)", "Read(3)",
+        "WriteThrough(1,2)", "WriteThrough(1,2)", "EndBorrow(2)", "Return",
+    ]);
+}
+
+#[test]
+fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
+    let owner = main_record(
+        "pub fnc main(): int { let c = new C(); val view = borrow! c; c.x = 42; return view.x; }",
+    );
+    assert_eq!(code(&owner), Some("E_BORROW"));
+    assert!(owner.prefix_at_error);
+    assert_eq!(ops(&owner), [
+        "Init(1)", "Borrow(1,2,shared)", "Write(1)", "EndBorrow(2)", "Return",
+    ]);
+
+    let shared = main_record(
+        "pub fnc main(): int { let c = new C(); val view = borrow! c; view.x = 42; return view.x; }",
+    );
+    assert_eq!(code(&shared), Some("E_BORROW"));
+    assert!(shared.prefix_at_error);
+    assert_eq!(ops(&shared), [
+        "Init(1)", "Borrow(1,2,shared)", "WriteThrough(1,2)", "EndBorrow(2)", "Return",
+    ]);
+
+    let moved_by_rhs = main_record(concat!(
+        "fnc consume(C c): int { return 42; } ",
+        "pub fnc main(): int { let c = new C(); c.x = consume(take! c); return 0; }",
+    ));
+    assert_eq!(code(&moved_by_rhs), Some("E_MOVED"));
+    assert!(moved_by_rhs.prefix_at_error);
+    assert_eq!(ops(&moved_by_rhs), [
+        "Init(1)", "Read(1)", "Move(1->1000001)", "Write(1)", "Return",
+    ]);
+}
+
+#[test]
+fn immutable_owner_with_live_shared_loan_preserves_rejected_write_evidence() {
+    let record = main_record(
+        "pub fnc main(): int { val c = new C(); val view = borrow! c; c.x = 42; return view.x; }",
+    );
+    assert_eq!(code(&record), Some("E_BORROW"));
+    assert!(record.prefix_at_error);
+    assert_eq!(
+        ops(&record),
+        ["Init(1)", "Borrow(1,2,shared)", "Write(1)", "EndBorrow(2)", "Return"]
+    );
+}
+
+#[test]
+fn disjoint_scalar_field_store_with_projected_loan_remains_unavailable() {
+    let record = main_record(concat!(
+        "define class D as pub let int x = 1; pub let int y = 0; end ",
+        "pub fnc main(): int { let d = new D(); val x = borrow! d.x; d.y = 41; return x + d.y; }",
+    ));
+    assert_eq!(code(&record), None);
+    assert!(matches!(&record.mir, Err(why) if why.contains("field projection")));
+}
+
+#[test]
 fn block_scope_end_closes_the_loan_before_a_later_move() {
     let r = main_record(
         "pub fnc main(): int { let c = new C(); block { val v = borrow! c; val n = v.x; } val m = take! c; return m.x; }",
@@ -216,6 +290,90 @@ fn cli_report_requires_a_compiler_sha_and_rejects_stray_flags() {
     assert_eq!(stray.status.code(), Some(2));
     let dangling = attoc(&["--check", "tests/fixtures/pass/01-answer.atto", "--borrow-report"]);
     assert_eq!(dangling.status.code(), Some(2));
+}
+
+#[test]
+fn cli_attributes_linked_functions_to_the_exact_provider_bytes() {
+    use atto_compiler::sha256::hex_digest;
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("attoc-borrow-linked-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let vendor = dir.join("vendor");
+    fs::create_dir(&vendor).unwrap();
+    let entry = concat!(
+        "use namespace app;\n",
+        "import compute as left from \"./vendor/left.atto\";\n",
+        "import compute as right from \"./vendor/right.atto\";\n",
+        "pub fnc main(): int { return left() + right(); }\n",
+    );
+    let original_left = "fnc helper(): int { return 20; }\r\npub fnc compute(): int { return helper(); }\r\n";
+    let edited_left = "fnc helper(): int { return 21; }\r\npub fnc compute(): int { return helper(); }\r\n";
+    let right = "pub fnc compute(): int { return 22; }\n";
+    fs::write(dir.join("main.atto"), entry).unwrap();
+    fs::write(vendor.join("right.atto"), right).unwrap();
+
+    let mut previous_artifact = None;
+    for left in [original_left, edited_left] {
+        fs::write(vendor.join("left.atto"), left).unwrap();
+        let plain = Command::new(env!("CARGO_BIN_EXE_attoc"))
+            .current_dir(&dir)
+            .args(["main.atto", "-o", "plain.wasm"])
+            .output().unwrap();
+        assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+        let output = Command::new(env!("CARGO_BIN_EXE_attoc"))
+            .current_dir(&dir)
+            .args(["main.atto", "-o", "report.wasm", "--borrow-report", "report.jsonl", "--compiler-git-sha", SHA])
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let artifact = fs::read(dir.join("report.wasm")).unwrap();
+        assert_eq!(artifact, fs::read(dir.join("plain.wasm")).unwrap());
+        assert_ne!(previous_artifact.as_ref(), Some(&artifact));
+        previous_artifact = Some(artifact);
+        let report = fs::read_to_string(dir.join("report.jsonl")).unwrap();
+        assert_eq!(report.lines().count(), 4);
+        for (path, source, unit, count) in [
+            ("main.atto", entry, 1, 1),
+            ("vendor/left.atto", left, 2, 2),
+            ("vendor/right.atto", right, 3, 1),
+        ] {
+            let records: Vec<_> = report.lines()
+                .filter(|line| line.contains(&format!(r#""sourcePath":"{path}""#)))
+                .collect();
+            assert_eq!(records.len(), count, "{path}: {report}");
+            let digest = hex_digest(source.as_bytes());
+            for record in records {
+                assert!(record.contains(&format!(r#""sourceSha256":"{digest}","sourceUnitId":{unit},"#)), "{record}");
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linked_function_origins_survive_later_compilations_in_the_same_collection() {
+    use atto_compiler::borrow_export::ReportContext;
+    use atto_compiler::compile_with_imports;
+    use std::path::Path;
+
+    borrow_export::begin();
+    for provider in ["left.atto", "right.atto"] {
+        let source = format!(
+            "import value from \"./{provider}\"; pub fnc main(): int {{ return value(); }}",
+        );
+        compile_with_imports(&source, Path::new("main.atto"), |path| {
+            assert_eq!(path, Path::new(provider));
+            Ok("pub fnc value(): int { return 42; }".to_owned())
+        }).unwrap();
+    }
+    let report = borrow_export::report_lines(&borrow_export::finish(), &ReportContext {
+        compiler_git_sha: SHA,
+        source_sha256: &"a".repeat(64),
+        source_path: "main.atto",
+        case: None,
+    });
+    assert_eq!(report.matches(r#""sourcePath":"left.atto""#).count(), 1);
+    assert_eq!(report.matches(r#""sourcePath":"right.atto""#).count(), 1);
 }
 
 // ---------------------------------------------------------------------------
