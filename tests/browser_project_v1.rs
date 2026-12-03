@@ -136,3 +136,22 @@ fn structurally_verified_scalar_bodies_attribute_general_checker_errors() {
         assert_eq!(reordered.diagnostic, d.diagnostic);
     }
 }
+
+#[test]
+fn structurally_verified_nested_scalar_control_flow_keeps_file_identity() {
+    use atto_compiler::browser_project_v1::compile_request_located;
+    for source in [
+        "pub fnc double(int x): int { if true then return x + false; else return x; fi }",
+        "pub fnc double(int x): int { while true do val y: int = false; done return x; }",
+        "pub fnc double(int x): int { loop { val y: int = false; break; } return x; }",
+    ] {
+        let data = pack(&[("main.atto", MAIN), ("math.atto", source)], 0);
+        let d = compile_request_located(&data).unwrap_err();
+        assert_eq!(d.diagnostic.code, "E_TYPE", "{source}: {:?}", d);
+        assert_eq!(d.file_index, Some(1), "{source}: {:?}", d);
+        let swapped = compile_request_located(&pack(&[("math.atto", source), ("main.atto", MAIN)], 1)).unwrap_err();
+        assert_eq!(swapped.file_index, Some(0));
+        assert_eq!(d.diagnostic, swapped.diagnostic);
+        assert_eq!(d.diagnostic, compile_request(&data).unwrap_err());
+    }
+}

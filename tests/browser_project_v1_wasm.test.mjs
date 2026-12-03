@@ -86,3 +86,17 @@ test('verified direct scalar body diagnostics extend beyond returns',()=>{
     assert.equal(api.project_error_file_v1(),2);
   }
 });
+
+test('nested verified scalar control flow keeps diagnostic file identity',()=>{
+  for(const source of [
+    'pub fnc double(int x): int { if true then return x + false; else return x; fi }',
+    'pub fnc double(int x): int { while true do val y: int = false; done return x; }',
+    'pub fnc double(int x): int { loop { val y: int = false; break; } return x; }'
+  ]) {
+    const broken=files.map(([p,s])=>[p,p==='math.atto'?source:s]);
+    assert.equal(compile(pack(broken)),null);
+    assert.equal(api.project_error_file_v1(),2);
+    assert.equal(compile(pack([broken[1],broken[0],...broken.slice(2)],1)),null);
+    assert.equal(api.project_error_file_v1(),1);
+  }
+});
