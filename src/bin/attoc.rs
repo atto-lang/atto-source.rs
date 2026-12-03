@@ -19,12 +19,44 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
+    eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s == "--return-clause-report") {
+        use std::io::Write;
+        if raw.len() != 6 || !raw[1].ends_with(".atto") { return usage(); }
+        let input = match std::fs::File::open(&raw[1]) {
+            Ok(f) => f,
+            Err(e) => { eprintln!("return clause source: {e}"); return ExitCode::from(2); }
+        };
+        let mut bytes = Vec::new();
+        const LIMIT: usize = 64 * 1024;
+        if input.take((LIMIT + 1) as u64).read_to_end(&mut bytes).is_err() || bytes.len() > LIMIT {
+            eprintln!("return clause source exceeds budget or could not be read");
+            return ExitCode::from(2);
+        }
+        let source = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => { eprintln!("return clause source must be UTF-8"); return ExitCode::from(2); }
+        };
+        // Identity is caller-declared. This check-only report path never
+        // emits executable code or writes a workspace artifact.
+        match atto_compiler::index_facts::emit_return_clause_report(
+            &source, &raw[2], &raw[3], &raw[4], &raw[5]) {
+            Ok(report) => {
+                if writeln!(std::io::stdout().lock(), "{report}").is_err() {
+                    return ExitCode::from(1);
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => { eprintln!("{e}"); return ExitCode::from(1); }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if raw.first().is_some_and(|s| s=="--index-facts") {
         use std::io::Write;
