@@ -3809,6 +3809,22 @@ impl Parser {
         let mut return_type = if self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
+        // A grouped result clause belongs to the completed pipe head, not
+        // to a formal parameter. Preserve the typed AST and checked ABI.
+        if *self.peek() == Tok::LParen
+            && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+        {
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+            self.expect(Tok::LParen, "'(' before lambda return clause")?;
+            if !self.eat(&Tok::Colon) {
+                self.expect(Tok::FatArrow, "':' or '=>' in lambda return clause")?;
+            }
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::RParen, "')' after lambda return clause")?;
+        }
         if self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
@@ -3818,7 +3834,14 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' after legacy '=>' return type")?;
         } else {
             self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
-            if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
+            if self.eat(&Tok::Lt) {
+                if return_type.is_some() {
+                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                        "duplicate lambda return type annotation"));
+                }
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
                 let checkpoint = (self.i, self.depth, self.height);
