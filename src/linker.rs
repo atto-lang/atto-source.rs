@@ -4,10 +4,12 @@
 //! The caller must provide source units and trusted canonical package identities;
 //! no symlinks, network fetches or host capabilities are consulted. Reject
 //! import cycles, conflicting module names and untrusted re-exports before Wasm.
+use crate::borrow_export::{self, LinkedOrigins, SourceOrigin};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
 use crate::{module_lower, parser, visibility_lower};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 type R<T> = Result<T, Diagnostic>;
 const MAX_UNITS: usize = 64;
@@ -913,6 +915,23 @@ fn qualify_bound_modules(source: &str, aliases: &BTreeMap<String, String>) -> R<
 /// Root '+' and local './' imports both resolve within the supplied file map.
 /// Cyclic edges, duplicate module identities and re-exports fail closed.
 pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
+    compile_linked_impl(entry_path, units, None)
+}
+
+/// Compile with identities of the original inputs before manifest rewriting.
+pub(crate) fn compile_linked_with_digests(
+    entry_path: &str,
+    units: &[LinkUnit<'_>],
+    original_digests: &BTreeMap<String, String>,
+) -> R<Vec<u8>> {
+    compile_linked_impl(entry_path, units, Some(original_digests))
+}
+
+fn compile_linked_impl(
+    entry_path: &str,
+    units: &[LinkUnit<'_>],
+    original_digests: Option<&BTreeMap<String, String>>,
+) -> R<Vec<u8>> {
     if units.is_empty() || units.len() > MAX_UNITS {
         return Err(err(Pos::default(), "E_SOURCE_LIMIT", "invalid linked source-unit count"));
     }
@@ -1077,15 +1096,35 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
         }
         map
     };
+    let capture = borrow_export::enabled();
+    let mut origins = LinkedOrigins::new();
+    let mut end_line = 0;
     let mut pieces: Vec<String> = Vec::with_capacity(ordered.len() + 1);
-    for (path, data) in ordered {
+    let mut push_piece = |piece: String, unit: &LinkUnit<'_>, unit_id: usize| -> R<()> {
+        if capture {
+            let sha256 = match original_digests {
+                Some(digests) if unit.path != BUILTIN_ALIGNED_PATH => {
+                    digests.get(unit.path).cloned().ok_or_else(|| {
+                        err(Pos::default(), "E_INTERNAL", "linked unit lacks original source digest")
+                    })?
+                }
+                _ => crate::sha256::hex_digest(unit.source.as_bytes()),
+            };
+            end_line += 1 + piece.bytes().filter(|b| *b == b'\n').count() as u32;
+            let origin = SourceOrigin { path: unit.path.to_string(), sha256, unit_id };
+            origins.push((end_line, Arc::new(origin)));
+        }
+        pieces.push(piece);
+        Ok(())
+    };
+    for (index, (path, data)) in ordered.into_iter().enumerate() {
         let unit = files
             .get(path.as_str())
             .ok_or_else(|| err(Pos::default(), "E_UNBOUND", "linked unit vanished"))?;
         let map = file_aliases(&header_bound(unit.source, path.as_str(), &files)?);
-        pieces.push(qualify_bound_modules(&data, &map)?);
+        push_piece(qualify_bound_modules(&data, &map)?, unit, index + 2)?;
     }
-    pieces.push(qualify_bound_modules(&hdr.body, &file_aliases(&hdr))?);
+    push_piece(qualify_bound_modules(&hdr.body, &file_aliases(&hdr))?, root, 1)?;
     let linked = pieces.join("\n");
     if linked.len() > crate::SOURCE_CAP {
         return Err(err(
@@ -1095,7 +1134,19 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
         ));
     }
     let _entry_namespace = hdr.namespace;
-    crate::compile(&linked).map_err(|mut diagnostic| {
+    let compiled = if capture {
+        crate::library::expand(&linked).and_then(|expanded| {
+            // A layout-changing library transform has no segment map here.
+            // Keep compiling and suppress MIR for unmapped bodies.
+            if expanded != linked {
+                origins.clear();
+            }
+            borrow_export::with_linked_origins(origins, || crate::compile_inner(&expanded, None))
+        })
+    } else {
+        crate::compile(&linked)
+    };
+    compiled.map_err(|mut diagnostic| {
         diagnostic.message = demangle_linked_names(&diagnostic.message, &aliases);
         diagnostic
     })

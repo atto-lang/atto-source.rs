@@ -287,6 +287,8 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
     let identity = metadata.identity();
     let mut pending = vec![entry.to_string()];
     let mut loaded = BTreeMap::<String, String>::new();
+    let capture_unlocked = pins.is_none() && crate::borrow_export::enabled();
+    let mut original_digests = BTreeMap::new();
     let mut seen = BTreeSet::new();
     while let Some(relative) = pending.pop() {
         if !seen.insert(relative.clone()) {
@@ -323,6 +325,8 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
                     format!("source content changed after trusted lock for '{relative}'"),
                 ));
             }
+        } else if capture_unlocked {
+            original_digests.insert(relative.clone(), crate::sha256::hex_digest(src.as_bytes()));
         }
         let src = linker::resolve_manifest_imports(&src, &relative, &metadata)?;
         metadata.check_provider(&relative, &src)?;
@@ -347,7 +351,8 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             package: &identity,
         })
         .collect();
-    linker::compile_linked(entry, &units)
+    let digests = pins.map_or(&original_digests, |pins| &pins.files);
+    linker::compile_linked_with_digests(entry, &units, digests)
 }
 
 /// Discover the *nearest* package manifest above an entry file and return its
@@ -610,7 +615,7 @@ pub fn compile_locked_snapshot(
             package: &identity,
         })
         .collect();
-    linker::compile_linked(entry, &units)
+    linker::compile_linked_with_digests(entry, &units, &pins.files)
 }
 
 

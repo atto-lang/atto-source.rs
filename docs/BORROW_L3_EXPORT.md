@@ -22,8 +22,20 @@ For relative-file function imports through `attoc <entry.atto>` or
 `attoc --check <entry.atto>`, an imported function uses its provider's project-relative path,
 SHA-256 of the exact loaded bytes and a report-local source unit ID. Aliases
 and private helpers retain the same provider identity. Entry-local functions
-use source unit 1. The package resolver's CLI and complete dependency-snapshot
-attestation are separate coverage gaps.
+use source unit 1.
+
+`--borrow-report` also works with `--package`, `--package-root … --entry …`
+and `--trusted-lock-sha256`. Package functions use canonical package-relative
+paths and hashes of the bytes loaded and checked before manifest imports are
+rewritten. The entry is unit 1 and providers are numbered from 2 in the
+linker's dependency order. The in-memory linked build and authenticated
+snapshot API use the same evidence collection when it is enabled. Incremental
+artifact hits are bypassed for report collection so the in-pass checker runs
+and produces current evidence.
+
+The release verifier can compare the JSONL with an independently supplied
+`--source-inventory`. Build options, manifest and lock authenticity, and any
+sources without function records require separate release input checks.
 
 ## What is exported
 

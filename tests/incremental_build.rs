@@ -92,6 +92,35 @@ fn cache_hit_returns_byte_identical_artifact_without_recompiling() {
 }
 
 #[test]
+fn incremental_borrow_reports_recheck_current_cross_package_sources() {
+    use atto_compiler::borrow_export::{self, ReportContext};
+    use atto_compiler::sha256::hex_digest;
+
+    let entry = "src/main.atto";
+    let mut compiler = IncrementalCompiler::default();
+    for (current, changed) in [(MATH, false), (MATH_TRIPLE, true)] {
+        let mut units = graph3(current);
+        units[2].package = "provider@1.0.0";
+        let clean = compiler.compile(entry, &units).unwrap();
+        assert_eq!(compiler.compile(entry, &units).unwrap(), clean);
+        units.reverse();
+
+        borrow_export::begin();
+        let compiled = compiler.compile(entry, &units);
+        let records = borrow_export::finish();
+        assert_eq!(compiled.unwrap(), clean);
+        assert_eq!(records.len(), 3);
+        let report = borrow_export::report_lines(&records, &ReportContext {
+            compiler_git_sha: &"a".repeat(40), source_sha256: "", source_path: "", case: None,
+        });
+        let math = report.lines().find(|line| line.contains("\"sourcePath\":\"lib/math.atto\"")).unwrap();
+        assert!(math.contains(&format!("\"sourceSha256\":\"{}\",\"sourceUnitId\":2,", hex_digest(current.as_bytes()))));
+        assert_eq!(math.contains(&hex_digest(MATH_TRIPLE.as_bytes())), changed);
+    }
+    assert_eq!((compiler.stats().hits, compiler.stats().misses), (2, 2));
+}
+
+#[test]
 fn reachable_byte_change_always_invalidates() {
     let mut c = IncrementalCompiler::default();
     let a = c.compile("src/main.atto", &graph3(MATH)).unwrap();

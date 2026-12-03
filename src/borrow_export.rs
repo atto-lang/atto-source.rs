@@ -695,7 +695,7 @@ pub struct Record {
     /// Ok(graph) or Err(reason the graph is unavailable).
     pub mir: Result<ExportGraph, String>,
     pub prefix_at_error: bool,
-    /// Original provider of a function lowered by the relative-file linker.
+    /// Original file of a function lowered by a source linker.
     pub origin: Option<Arc<SourceOrigin>>,
 }
 
@@ -707,21 +707,36 @@ pub struct SourceOrigin {
 }
 
 pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
+/// Inclusive end lines of consecutive pieces in the linker's flattened source.
+pub(crate) type LinkedOrigins = Vec<(u32, Arc<SourceOrigin>)>;
+
+enum Origins {
+    Imports(ImportOrigins),
+    Linked(LinkedOrigins),
+}
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
-    static IMPORT_ORIGINS: RefCell<ImportOrigins> = const { RefCell::new(BTreeMap::new()) };
+    static ORIGINS: RefCell<Option<Origins>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn with_import_origins<T>(origins: ImportOrigins, compile: impl FnOnce() -> T) -> T {
-    struct Restore(ImportOrigins);
+    with_origins(Origins::Imports(origins), compile)
+}
+
+pub(crate) fn with_linked_origins<T>(origins: LinkedOrigins, compile: impl FnOnce() -> T) -> T {
+    with_origins(Origins::Linked(origins), compile)
+}
+
+fn with_origins<T>(origins: Origins, compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Origins>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            IMPORT_ORIGINS.with(|map| map.replace(std::mem::take(&mut self.0)));
+            ORIGINS.with(|scope| scope.replace(self.0.take()));
         }
     }
 
-    let _restore = Restore(IMPORT_ORIGINS.with(|map| map.replace(origins)));
+    let _restore = Restore(ORIGINS.with(|scope| scope.replace(Some(origins))));
     compile()
 }
 
@@ -741,11 +756,27 @@ pub fn enabled() -> bool {
 
 /// Called by the checker once per checked body.
 pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
-                     outcome: Option<&Diagnostic>, end: Pos) {
+                     outcome: Option<&Diagnostic>, pos: Pos) {
     if !enabled() {
         return;
     }
+    let (origin, missing_linked_origin) = ORIGINS.with(|scope| match scope.borrow().as_ref() {
+        Some(Origins::Imports(map)) => (map.get(function).cloned(), false),
+        Some(Origins::Linked(lines)) => {
+            let origin = lines.iter()
+                .find(|(end, _)| pos.line > 0 && pos.line <= *end)
+                .map(|(_, origin)| origin.clone());
+            let missing = origin.is_none();
+            (origin, missing)
+        }
+        None => (None, false),
+    });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
+    let (trace, why_untraced) = if missing_linked_origin {
+        (None, "linked function has no verified source origin")
+    } else {
+        (trace, why_untraced)
+    };
     let (mir, prefix_at_error) = match trace {
         None => (Err(why_untraced.to_string()), false),
         Some(mut t) => {
@@ -759,7 +790,7 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
                 t.close_open_loops_for_prefix();
             }
             if t.active() {
-                t.returned(end);
+                t.returned(pos);
             }
             match t.unavailable {
                 Some(reason) => (Err(reason), false),
@@ -769,7 +800,6 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     };
     SINK.with(|s| {
         if let Some(records) = s.borrow_mut().as_mut() {
-            let origin = IMPORT_ORIGINS.with(|map| map.borrow().get(function).cloned());
             records.push(Record { function: function.to_string(), local, mir, prefix_at_error, origin });
         }
     });
