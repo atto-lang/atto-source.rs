@@ -181,6 +181,9 @@ fail.push(...[
   'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
   'pub fnc main(): int { return match<void> 5 over _ -> 42 end; }'
 ]);
+// Shared direct descriptor i64 and semantic coverage controls.
+pass.push(...["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]);
+fail.push(...["const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }","const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }"]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
