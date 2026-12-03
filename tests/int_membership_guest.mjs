@@ -118,7 +118,7 @@ pass.push(...[
   'const Pattern[] ps = [in [2,3], on 7]; '+program('3','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
   'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] when false -> 0, ps[0] -> 42, _ -> 0'),
   'const Pattern[] ps = [on 5, is int]; '+program('7','ps[1] -> 42'),
-  'const Pattern[] ps = [on 5, on 7]; pub fnc main(): int { do match 7 over ps[0] -> { return 0; } ps[1] -> { return 42; } _ -> { return 0; } end; }'
+  'const Pattern[] ps = [on 5, on 7]; pub fnc main(): int { do match 7 over ps[0] -> { return 0; } ps[1] -> { return 42; } _ -> { return 0; } end }'
 ]);
 fail.push(...[
   'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[2] -> 42, _ -> 0'),
@@ -142,7 +142,7 @@ try {
     const built = spawnSync(attoc,[input,'-o',output],{encoding:'utf8',timeout:30000});
     assert.ifError(built.error); assert.equal(built.signal,null);
     if (i < pass.length) {
-      assert.equal(built.status,0,built.stderr);
+      assert.equal(built.status,0,`positive case ${i}: ${source}\n${built.stderr}`);
       const bytes = await readFile(output);
       assert.ok(WebAssembly.validate(bytes));
       const module = new WebAssembly.Module(bytes);
@@ -152,7 +152,7 @@ try {
       assert.equal(guest.exports.main(),42n);
       assert.equal(guest.exports.panic_code.value,0);
     } else {
-      assert.equal(built.status,1,built.stderr);
+      assert.equal(built.status,1,`negative case ${i-pass.length}: ${source}\n${built.stderr}`);
       await assert.rejects(stat(output),{code:'ENOENT'});
     }
   }
