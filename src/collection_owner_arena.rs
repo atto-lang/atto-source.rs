@@ -120,3 +120,101 @@ mod tests{
         println!("COLLECTION_OWNER_ARENA_LIFECYCLE_PASS");
     }
 }
+
+/// Trusted host-side admission failure. This is not a guest error ABI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmittedError {
+    Placement(placement::StrictError),
+    Arena(ArenaError),
+    Extent,
+}
+impl ArenaSequence {
+    /// Explicit host operation, with the effect decision supplied by trusted
+    /// lowering/caller policy. No guest may supply its own authority bit.
+    /// None is an empty descriptor without any backing reservation.
+    /// The existing arena must already have been admitted by its owner.
+    pub fn new_with_effect(
+        arena: &mut OwnerArena, initial: &[i64], allocation_allowed: bool,
+    ) -> Result<Option<Self>, AdmittedError> {
+        if arena.is_retired() { return Err(AdmittedError::Arena(ArenaError::Retired)); }
+        let len = u64::try_from(initial.len()).map_err(|_| AdmittedError::Extent)?;
+        let plan = placement::plan_strict(placement::StrictFacts {
+            kind: placement::StrictKind::Dynamic,
+            facts: Facts { static_len: None, len, lifetime: Lifetime::OwnerRegion,
+                ownership_proved: true, identity_observable: true, stack_remaining: 0,
+                heap_remaining: arena.remaining_bytes() as u64 },
+            provided_inline: None, region_proved: true, allocation_allowed,
+        }).map_err(AdmittedError::Placement)?;
+        let bytes = match plan {
+            placement::StrictPlacement::EmptySentinel => return Ok(None),
+            placement::StrictPlacement::NewBacking { bytes } =>
+                usize::try_from(bytes).map_err(|_| AdmittedError::Extent)?,
+            _ => return Err(AdmittedError::Extent),
+        };
+        let handle = arena.allocate(bytes, 8).map_err(AdmittedError::Arena)?;
+        // Exclusive arena access and a newly issued exact-size handle.
+        // Scalar writes are infallible; no callbacks or suspension.
+        let dst = arena.write(handle).expect("fresh exclusive arena handle");
+        assert_eq!(dst.len(), bytes);
+        for (chunk, value) in dst.chunks_exact_mut(8).zip(initial) {
+            chunk.copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(Some(Self { handle, len: initial.len() }))
+    }
+}
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+    #[test]
+    fn authorization_and_physical_alignment_preserve_existing_storage() {
+        let mut cases = 0;
+        for capacity in 0..=64 {
+            for prefix in 0..=capacity.min(9) {
+                for len in 0..=6 {
+                    for allowed in [false, true] {
+                        let mut a = OwnerArena::new(capacity).unwrap();
+                        let guard = if prefix > 0 {
+                            let h = a.allocate(prefix, 1).unwrap();
+                            a.write(h).unwrap().fill(0xa5);
+                            Some(h)
+                        } else { None };
+                        let input = [11, -22, 33, -44, 55, -66];
+                        let before = a.used_bytes();
+                        let out = ArenaSequence::new_with_effect(&mut a, &input[..len], allowed);
+                        let bytes = len * 8;
+                        let end = ((prefix + 7) / 8) * 8 + bytes;
+                        if len == 0 {
+                            assert!(matches!(out, Ok(None)));
+                            assert_eq!(a.used_bytes(), before);
+                        } else if !allowed {
+                            assert!(matches!(out, Err(AdmittedError::Placement(placement::StrictError::AllocationDenied))));
+                            assert_eq!(a.used_bytes(), before);
+                        } else if bytes > capacity - prefix {
+                            assert!(matches!(out, Err(AdmittedError::Placement(placement::StrictError::HeapBudget))));
+                            assert_eq!(a.used_bytes(), before);
+                        } else if end > capacity {
+                            assert!(matches!(out, Err(AdmittedError::Arena(ArenaError::OutOfSpace))));
+                            assert_eq!(a.used_bytes(), before);
+                        } else {
+                            let s = out.unwrap().unwrap();
+                            assert_eq!(a.used_bytes(), end);
+                            for (i, v) in input[..len].iter().enumerate() {
+                                assert_eq!(s.get(&a, i as i64), Ok(*v));
+                            }
+                        }
+                        if let Some(h) = guard {
+                            assert!(a.read(h).unwrap().iter().all(|&b| b == 0xa5));
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 8470);
+        let mut a = OwnerArena::new(8).unwrap();
+        a.retire();
+        assert!(matches!(ArenaSequence::new_with_effect(&mut a, &[], false),
+            Err(AdmittedError::Arena(ArenaError::Retired))));
+        println!("ARENA_EFFECT_ADMISSION_PASS cases={cases} retired_control=1");
+    }
+}
