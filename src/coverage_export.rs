@@ -89,6 +89,17 @@ fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
 }
 
+/// Region probes must name a static statement; coverage-only events have
+/// a separate identity domain. Error probes may represent either form.
+fn valid_site_kind(kind: &str, statement: Option<usize>) -> bool {
+    match kind {
+        "function" | "branch" | "cleanup" => statement.is_none(),
+        "region" => statement.is_some(),
+        "error" => true,
+        _ => false,
+    }
+}
+
 /// The final successful visit of a checked body must have the same event
 /// inventory length as an earlier visit. A shorter retry may otherwise retain
 /// orphaned counters; a longer retry may silently change the map.
@@ -143,7 +154,7 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
             resolved.func = names[&(s.function_index, s.func.clone())].clone();
             semantic_id(&st.unit, &resolved)
         }).collect();
-        if !valid_id(&st.unit) || ids.iter().any(|id| !valid_id(id)) || st.sites.iter().any(|s| !valid_id(&s.func) || s.pos.line == 0 || s.pos.col == 0) { return None; }
+        if !valid_id(&st.unit) || ids.iter().any(|id| !valid_id(id)) || st.sites.iter().any(|s| !valid_id(&s.func) || !valid_site_kind(s.kind, s.statement) || s.pos.line == 0 || s.pos.col == 0) { return None; }
         let mut order: Vec<_> = (0..ids.len()).collect();
         order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
         if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
@@ -217,6 +228,9 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
         let expected = crate::index_export::checked_function_key(&base, r.index, counts[&base] > 1);
         if s.func != expected || !valid_id(&s.func) {
             return Err("coverage body identity differs from static inventory");
+        }
+        if !valid_site_kind(s.kind, s.statement) {
+            return Err("invalid coverage obligation kind or statement identity");
         }
         referenced.insert(s.function_index);
         if s.kind == "function" {
@@ -390,6 +404,18 @@ mod tests {
         assert!(finish().1.is_empty());
     }
     #[test]
+    fn invalid_site_kind_or_statement_rejects_standalone_map() {
+        let p = Pos { line: 1, col: 1 };
+        for (kind, statement) in [("region", None), ("unknown", None), ("cleanup", Some(0)), ("branch", Some(0))] {
+            begin("src/x.atto");
+            set_base(0);
+            site(0, "f/0", 0, None, "function", "", p);
+            site(0, "f/0", 1, statement, kind, "", p);
+            assert!(emission_plan(2).is_none());
+            assert!(finish().1.is_empty());
+        }
+    }
+    #[test]
     fn no_emission_no_map() {
         begin("src/test.atto");
         set_base(0);
@@ -428,6 +454,13 @@ mod tests {
         assert!(verify_index_sites(&unit, &wrong, &records).is_err());
         wrong = sites.clone();
         wrong[1].kind = "cleanup";
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].statement = None;
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].kind = "unknown";
+        wrong[1].statement = None;
         assert!(verify_index_sites(&unit, &wrong, &records).is_err());
         wrong = sites.clone();
         wrong.push(sites[1].clone());
