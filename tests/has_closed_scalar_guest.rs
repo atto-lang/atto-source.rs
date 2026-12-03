@@ -57,3 +57,25 @@ fn rejects_before_wasm() {
     let mutable=source("has x -> 42").replace("val p =","let p =");
     assert_eq!(compile(&mutable).unwrap_err().code,"E_UNSUPPORTED");
 }
+
+#[test]
+fn static_presence_has_no_additional_checked_allocation_sites() {
+    use atto_compiler::compile_with_allocation_census;
+    let has=source("has (x: _, ready: is bool) -> 42");
+    let plain=format!("{ROOT}pub fnc main(): int {{ val p = new Parcel(); return 42; }}");
+    let (_,a)=compile_with_allocation_census(&has).expect("checked straight-line has census");
+    let (_,b)=compile_with_allocation_census(&plain).expect("checked baseline census");
+    assert_eq!(a.allocations.len(),1);
+    assert_eq!(a.allocations,b.allocations);
+    assert_eq!(a.bytes,b.bytes);
+    assert!(a.heap_enabled);
+    println!("HAS_STATIC_CHECKED_ALLOCATION_CENSUS sites={} bytes={}",a.allocations.len(),a.bytes);
+}
+#[test]
+fn legacy_switch_diagnostic_is_not_a_grammar_waiver() {
+    let legacy=include_str!("fixtures/fail/34-match.atto");
+    assert_eq!(compile(legacy).unwrap_err().code,"E_UNSUPPORTED");
+    let malformed="pub fnc main(): int { switch 1 nonsense }";
+    assert_eq!(compile(malformed).unwrap_err().code,"E_SYNTAX");
+    execute("pub fnc main(): int { do switch 1 over case 1: return 42; default: return 0; end; }",42);
+}

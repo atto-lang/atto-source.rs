@@ -4108,6 +4108,11 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("switch")?;
         let subject = self.parse_expr()?;
+        if self.is_word("case") || self.is_word("default") {
+            // Historical Java-compatible case/default spelling has no
+            // 'over' header. Keep the profile unsupported, not executable.
+            return Err(unsupported(self.pos(), "legacy switch without 'over'"));
+        }
         self.expect_word("over")?;
         let braced = self.eat(&Tok::LBrace);
         if !procedural && !braced {
