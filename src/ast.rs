@@ -443,6 +443,8 @@ pub enum Stmt {
 
 #[derive(Clone, Debug)]
 pub enum Pattern {
+    /// Contextual readonly field constraints, checked against the actual nominal layout.
+    HasFields(Vec<(String, HasConstraint)>),
     /// Compiler-only success gate in a conditional-return match. The parser
     /// never admits this as a user pattern; checking expands it into a typed
     /// exhaustive match with an ordinary return on the approved branch.
@@ -463,6 +465,14 @@ pub enum Pattern {
     Variant(String, String),
     /// Tagged built-in ADT variant, optionally binding the payload.
     Adt(String, Option<String>),
+}
+
+#[derive(Clone, Debug)]
+pub enum HasConstraint {
+    Present,
+    Is(Type),
+    Int(i64),
+    Bool(bool),
 }
 
 #[derive(Clone, Debug)]
