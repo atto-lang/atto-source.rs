@@ -58,8 +58,8 @@ const positives=[
 ];
 const wrap=body=>'pub fnc main(): int { val int x = match true over on true -> { '+body+' } on false -> { return 3; } end; return x; }';
 const negatives=[
- [wrap('defer { return 42; } return 7;'),'E_MATCH_VALUE'],
- [wrap('defer { stdio.print(7); } return 7;'),'E_MATCH_VALUE'],
+ [wrap('defer { return 42; }; return 7;'),'E_MATCH_VALUE'],
+ [wrap('defer { stdio.print(7); }; return 7;'),'E_MATCH_VALUE'],
  [wrap('val int stdio = 1; defer stdio.stdout.write("A"); return 7;'),'E_IO_SHADOW'],
  [wrap('defer stdio.stdout.write("A"); val int y = match true over on true -> 7 end; return y;'),'E_MATCH'],
  [wrap('defer stdio.stdout.write("A"); return false;'),'E_TYPE'],
