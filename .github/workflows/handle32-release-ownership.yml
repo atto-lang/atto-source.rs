@@ -23,7 +23,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
           work="$(mktemp -d)"
-          rustc --edition=2024 --test src/actor_slab_heap.rs -D warnings -o "$work/slab"
+          rustc --edition=2021 --test src/actor_slab_heap.rs -D warnings -o "$work/slab"
           "$work/slab" --nocapture
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
