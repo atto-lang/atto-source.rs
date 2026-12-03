@@ -255,8 +255,13 @@ impl ActorSlabHeap {
             }
             gen_bits = gen_bits_cfg;
         }
-        let table = capacity as usize * 8;
-        let count = (table + HEADER_BYTES).div_ceil(PAGE_BYTES) as u32;
+        // Handle table extent must be validated before narrowing to host usize.
+        // On wasm32/i686 a valid slot-bit count can still exceed address space.
+        let table_extent = u64::from(capacity) * 8 + HEADER_BYTES as u64;
+        if table_extent > self.reserve as u64 {
+            return Err(SlabError::OutOfMemory);
+        }
+        let count = table_extent.div_ceil(PAGE_BYTES as u64) as u32;
         let first = self.take_pages(count)?;
         self.pages[first as usize] = Page {
             kind: Kind::Meta,
@@ -300,7 +305,13 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = (end.div_ceil(self.granule) * self.granule).min(self.reserve);
+        // The rounded mathematical extent can exceed usize even though the
+        // reserved extent is representable. Clamp before using it as a size.
+        let mut target = end
+            .div_ceil(self.granule)
+            .checked_mul(self.granule)
+            .unwrap_or(self.reserve)
+            .min(self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -1078,5 +1089,32 @@ mod golden_v2_tests {
         if let Some(i) = (0..got.len()).find(|&i| got[i] != expected[i]) {
             panic!("golden v2 word {i}: {} != {}", got[i], expected[i]);
         }
+    }
+}
+
+#[cfg(test)]
+mod width_preflight_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_handle_table_is_rejected_before_host_width_narrowing() {
+        for capacity in [8192_u32, 1 << 29, (1 << 29) + 1, (1 << 30) - 1] {
+            let mut c = Config::new(64 * 1024, 64 * 1024);
+            c.handle_capacity = capacity;
+            assert!(matches!(
+                ActorSlabHeap::new(c),
+                Err(SlabError::OutOfMemory)
+            ));
+        }
+    }
+
+    #[test]
+    fn huge_commit_granule_is_clamped_to_small_reserve() {
+        let mut c = Config::new(64 * 1024, 4096);
+        c.commit_granule = usize::MAX;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        let r = h.allocate(16, 8).unwrap();
+        assert_eq!(h.bytes(r, 16).unwrap(), &[0; 16]);
+        assert_eq!(h.stats().committed_bytes, 4096);
     }
 }
