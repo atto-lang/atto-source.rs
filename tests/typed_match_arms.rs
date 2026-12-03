@@ -110,3 +110,57 @@ fn typed_arm_must_exit_and_bad_annotation_fails_closed() {
         }
     "#, "E_SYNTAX");
 }
+
+#[test]
+fn grouped_and_trailing_result_clauses_share_checked_dispatch() {
+    let baseline = r#"pub fnc main(): int {
+        return match 7 over
+            on 0 -> 0,
+            on n when n > 0 -> n + 35,
+            on _ -> -3,
+        end;
+    }"#;
+    let mixed = r#"pub fnc main(): int {
+        return match 7 over
+            on 0 (=> int) -> 0,
+            on n when n > 0 (: int) -> n + 35,
+            on _ -> -3 as <int>,
+        end;
+    }"#;
+    assert_eq!(compile(baseline).unwrap(), compile(mixed).unwrap());
+    accepted(r#"pub fnc main(): int {
+        return match 7 over
+            on 7 -> <int> { return 42; },
+            on _ -> { return 0; } as <int>,
+        end;
+    }"#);
+    accepted(r#"fnc absent(): Option<int> { return None; }
+        pub fnc main(): int {
+            return match absent() over
+                on None (: int) -> 42,
+                on Some(n) (=> int) -> n,
+            end;
+        }"#);
+}
+
+#[test]
+fn result_clauses_do_not_cast_or_override_a_previous_annotation() {
+    for arm in [
+        "on _ (: int) -> true",
+        "on _ (=> bool) -> true",
+        "on _ -> true as <int>",
+        "on _ -> <bool> true",
+    ] {
+        rejected(&format!("pub fnc main(): int {{ return match 7 over {arm}, end; }}"), "E_TYPE");
+    }
+    for arm in [
+        "on _ (: int) -> <int> 42",
+        "on _ (=> int) -> 42 as <int>",
+        "on _ -> 42 as <int> as <int>",
+        "on _ (: ) -> 42",
+        "on _ (=> int -> 42",
+    ] {
+        rejected(&format!("pub fnc main(): int {{ return match 7 over {arm}, end; }}"), "E_SYNTAX");
+    }
+    rejected("pub fnc main(): int { return match 7 over on _ -> {} as <int>, end; }", "E_RETURN");
+}
