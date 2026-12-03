@@ -565,7 +565,116 @@ fn check_direct_channel_call(template: &Template, signature: &ChannelSignature, 
 
 /// Rewrites direct generic invocations into source-local monomorphic instances.
 /// Underconstrained calls and unverified uninstantiated bodies fail closed.
+// Closed whole-unit pilot: private one-input generic shared identity plus
+// direct-new scalar-field classes and a straight-line main. Inline only the
+// proved, effect-free identity; let the actual checker create a lexical loan.
+// This deliberately does not implement a general generic callable ABI.
+fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
+    use std::collections::BTreeSet;
+    let w = |i:usize| tokens.get(i).and_then(word);
+    let at = |i:usize| tokens.get(i).map(|t| &t.tok);
+    let identifier = |i:usize| -> Option<&str> {
+        let id=w(i)?;
+        (!crate::parser::is_reserved(id) && scalar(&tokens[i]).is_none()).then_some(id)
+    };
+    let mut p=0;
+    let mut classes=BTreeMap::<&str,&str>::new();
+    // Keep all class declarations verbatim for actual parser and checker.
+    // One public scalar field, no constructor effects or callable shadowing.
+    while w(p)==Some("define") && w(p+1)==Some("class") {
+        let class=identifier(p+2)?;
+        let field=identifier(p+7)?;
+        if w(p+3)!=Some("as") || w(p+4)!=Some("pub") || w(p+5)!=Some("let")
+            || w(p+6)!=Some("int") || at(p+8)!=Some(&Tok::Assign)
+            || !matches!(at(p+9),Some(Tok::Int(Some(_))))
+            || at(p+10)!=Some(&Tok::Semi) || w(p+11)!=Some("end")
+            || classes.len()>=16 || classes.insert(class,field).is_some() { return None; }
+        p+=12;
+    }
+    if classes.is_empty() { return None; }
+    let start=p;
+    let name=identifier(p+1)?;
+    let type_name=identifier(p+3)?;
+    let lifetime=identifier(p+7)?;
+    let param=identifier(p+18)?;
+    // Exactly one universally quantified type and lifetime; both borrow types
+    // name the same slots and the body returns its sole parameter unchanged.
+    if w(p)!=Some("fnc") || at(p+2)!=Some(&Tok::Lt) || at(p+4)!=Some(&Tok::Comma)
+        || !matches!(w(p+5),Some("lt"|"lifetime")) || at(p+6)!=Some(&Tok::Bang)
+        || at(p+8)!=Some(&Tok::Gt) || at(p+9)!=Some(&Tok::LParen)
+        || w(p+10)!=Some("Borrow") || at(p+11)!=Some(&Tok::Lt) || w(p+12)!=Some(type_name)
+        || at(p+13)!=Some(&Tok::Comma) || w(p+14)!=Some("lt") || at(p+15)!=Some(&Tok::Assign)
+        || w(p+16)!=Some(lifetime) || at(p+17)!=Some(&Tok::Gt) || at(p+19)!=Some(&Tok::RParen)
+        || !matches!(at(p+20),Some(Tok::Colon|Tok::Arrow)) || w(p+21)!=Some("Borrow")
+        || at(p+22)!=Some(&Tok::Lt) || w(p+23)!=Some(type_name) || at(p+24)!=Some(&Tok::Comma)
+        || w(p+25)!=Some("lt") || at(p+26)!=Some(&Tok::Assign) || w(p+27)!=Some(lifetime)
+        || at(p+28)!=Some(&Tok::Gt) || at(p+29)!=Some(&Tok::LBrace) || w(p+30)!=Some("return")
+        || w(p+31)!=Some(param) || at(p+32)!=Some(&Tok::Semi) || at(p+33)!=Some(&Tok::RBrace)
+        || name=="main" || lifetime=="static" || classes.contains_key(name)
+        || type_name==name || param==name || param==type_name { return None; }
+    // Run the same signature verifier as the general fail-closed path.
+    if explicit_lifetime_signature(tokens,p+3,p+8).code!="E_LIFETIME_GUEST_UNSUPPORTED" { return None; }
+    p+=34;
+    if w(p)!=Some("pub") || w(p+1)!=Some("fnc") || w(p+2)!=Some("main")
+        || at(p+3)!=Some(&Tok::LParen) || at(p+4)!=Some(&Tok::RParen)
+        || !matches!(at(p+5),Some(Tok::Colon|Tok::Arrow)) || w(p+6)!=Some("int")
+        || at(p+7)!=Some(&Tok::LBrace) { return None; }
+    let mut out=tokens[..start].to_vec();
+    out.extend_from_slice(&tokens[p..p+8]); p+=8;
+    let mut owners=BTreeMap::<&str,&str>::new();
+    let mut locals=BTreeSet::<&str>::new();
+    let mut calls=0;
+    while w(p)==Some("val") {
+        let local=identifier(p+1)?;
+        if local==name || classes.contains_key(local) || !locals.insert(local)
+            || locals.len()>64 || at(p+2)!=Some(&Tok::Assign) { return None; }
+        if w(p+3)==Some("new") {
+            let class=w(p+4)?;
+            if !classes.contains_key(class) || at(p+5)!=Some(&Tok::LParen)
+                || at(p+6)!=Some(&Tok::RParen) || at(p+7)!=Some(&Tok::Semi) { return None; }
+            owners.insert(local,class);
+            out.extend_from_slice(&tokens[p..p+8]); p+=8;
+        } else {
+            if w(p+3)!=Some(name) || at(p+4)!=Some(&Tok::LParen)
+                || at(p+6)!=Some(&Tok::RParen) || at(p+7)!=Some(&Tok::Semi) { return None; }
+            let owner=w(p+5)?;
+            let _class=owners.get(owner)?;
+            // The sole return origin is the caller's actual named owner.
+            // Fresh substitution; this is a shared loan, not an owned alias.
+            use crate::lifetime_regions_v1::{instantiate_shared_return,InputLoanRegion,SharedReturnSignature};
+            let sig=SharedReturnSignature{binders:1,input_binders:&[0],result_binder:0,result_origins:&[0],outlives:&[]};
+            if instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1}],1).is_err(){return None;}
+            out.extend_from_slice(&tokens[p..p+3]);
+            let pos=tokens[p+3].pos;
+            out.push(Token{tok:Tok::Ident("borrow".into()),pos});
+            out.push(Token{tok:Tok::Bang,pos:Pos{line:pos.line,col:pos.col+6}});
+            out.push(tokens[p+5].clone());
+            out.push(tokens[p+7].clone());
+            calls+=1;p+=8;
+        }
+    }
+    if calls==0 || w(p)!=Some("return") { return None; }
+    // No other executable expression, call, escape, mutation or nested scope.
+    // The ordinary parser still checks the arithmetic grammar and field types.
+    let mut j=p+1;
+    while at(j)!=Some(&Tok::Semi) {
+        match at(j)? {
+            Tok::Int(Some(_))|Tok::Plus|Tok::Minus|Tok::Star|Tok::Slash|Tok::LParen|Tok::RParen => j+=1,
+            Tok::Ident(id) if locals.contains(id.as_str()) && at(j+1)==Some(&Tok::Dot) => {
+                let field=identifier(j+2)?;
+                if !classes.values().any(|&x|x==field) {return None;}
+                j+=3;
+            },
+            _=>return None,
+        }
+    }
+    if at(j+1)!=Some(&Tok::RBrace)||at(j+2)!=Some(&Tok::Eof)||j+3!=tokens.len(){return None;}
+    out.extend_from_slice(&tokens[p..]);
+    Some(out)
+}
+
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+    if let Some(lowered)=lower_shared_identity_guest(&tokens){return Ok(lowered);}
     let mut templates = Vec::<Template>::new();
     let mut i = 0;
     let mut braces = 0usize;
@@ -1053,5 +1162,45 @@ mod generic_lifetime_source_tests {
     fn scalar_generic_and_opaque_comment_control() {
         let source="/* fnc id<T, lt! a> */ fnc id<T>(T x): T { return x; } pub fnc main(): int { return id<int>(42); }";
         assert!(crate::compile(source).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod shared_identity_guest_tests {
+    use super::*;
+    use crate::lexer::lex;
+    const DECL:&str="define class Left as pub let int value = 20; end define class Right as pub let int value = 22; end fnc identity<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }";
+    fn source(body:&str)->String{format!("{DECL} pub fnc main(): int {{ {body} }}")}
+    #[test]
+    fn real_checked_loan_lowering_two_types() {
+        let src=source("val x = new Left(); val y = new Right(); val first = identity(x); val second = identity(y); return 2 * first.value + second.value - 20;");
+        let lowered=lower(lex(&src).unwrap()).unwrap();
+        assert_eq!(lowered.iter().filter(|x|word(x)==Some("borrow")).count(),2);
+        assert!(lowered.iter().all(|x|word(x)!=Some("identity")));
+        let emitted=crate::compile(&src).unwrap();
+        let (checked,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
+        assert_eq!(checked,emitted);
+        assert_eq!(loans.len(),2);
+        assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass && l.field.is_none() && !l.reads.is_empty() && l.end.is_some()));
+        assert_ne!(loans[0].owner,loans[1].owner);
+        assert_ne!(loans[0].alias,loans[1].alias);
+        assert!(crate::compile(&src.replace("lt! a","lifetime! a")).is_ok());
+    }
+    #[test]
+    fn no_ownership_escape_or_scope_guessing() {
+        for body in [
+            "val x = new Left(); val a = identity(x); val b = identity(a); return b.value;",
+            "val x = new Left(); val a = identity(x); x.value = 3; return a.value;",
+            "val x = new Left(); val a = identity(x); val b = take! x; return a.value;",
+            "val x = new Left(); val a = identity(x); return a;",
+            "val x = new Left(); return identity(x).value;",
+            "val x = new Left(); val identity = identity(x); return identity.value;",
+            "val x = new Left(); val a = identity(new Left()); return a.value;",
+            "val x = new Left(); val a = identity(x); val x = new Right(); return a.value;",
+            "val x = new Left(); val a = identity(x); return a.missing;",
+        ] {
+            let s=source(body);
+            assert!(crate::compile(&s).is_err(),"{s}");
+        }
     }
 }
