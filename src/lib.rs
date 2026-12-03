@@ -83,6 +83,8 @@ pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
+/// Host-only serialized task polling meter; no guest checkpoint lowering.
+pub mod host_cooperation_gate;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
