@@ -70,6 +70,100 @@ fn scalar(t: &Token) -> Option<&'static str> {
     }
 }
 
+// Only this bounded signature profile is understood. Even a proven direct
+// return is rejected until typed loan lowering and actual guest emission exist.
+// This runs on lexed tokens (never raw text or a string/comment payload).
+fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Diagnostic {
+    let pos = tokens[begin].pos;
+    let unsupported = || error(pos, "E_LIFETIME_GUEST_UNSUPPORTED",
+        "generic shared-return signature requires typed borrow-result guest lowering");
+    let invalid = |why: &str| error(pos, "E_LIFETIME", why);
+    let mut types = Vec::<&str>::new();
+    let mut regions = Vec::<&str>::new();
+    let mut p = begin;
+    while p < end {
+        let Some(name) = tokens.get(p).and_then(word) else { return invalid("expected generic binder"); };
+        if matches!(name, "lt" | "lifetime") && tokens.get(p+1).is_some_and(|t| t.tok == Tok::Bang) {
+            let bang = &tokens[p+1];
+            let Some(id) = tokens.get(p+2).and_then(word) else { return invalid("expected lifetime binder identifier"); };
+            let id_pos = tokens[p+2].pos;
+            if bang.pos.line != tokens[p].pos.line || bang.pos.col != tokens[p].pos.col + name.chars().count() as u32
+                || (id_pos.line == bang.pos.line && id_pos.col <= bang.pos.col + 1) {
+                return invalid("lifetime binder requires contiguous bang and a separator");
+            }
+            if id == "static" || crate::parser::is_reserved(id) || regions.contains(&id) {
+                return invalid("duplicate or reserved lifetime binder");
+            }
+            regions.push(id); p += 3;
+        } else {
+            if scalar(&tokens[p]).is_some() || crate::parser::is_reserved(name) || types.contains(&name) {
+                return invalid("invalid generic type binder");
+            }
+            types.push(name); p += 1;
+        }
+        if p == end { break; }
+        if tokens.get(p).is_none_or(|t| t.tok != Tok::Comma) || p+1 >= end {
+            return invalid("malformed generic binder list");
+        }
+        p += 1;
+    }
+    if regions.len() > 64 || types.len() > 4 {
+        return error(pos, "E_SOURCE_LIMIT", "too many lifetime/type binders");
+    }
+    // Deliberately admit only simple Borrow<T, lt=a> type syntax for this
+    // diagnostic profile. All other types/body forms remain unsupported.
+    let at = |j| tokens.get(j).map(|t| &t.tok);
+    let w = |j| tokens.get(j).and_then(word);
+    let borrow = |j: usize| -> Result<(usize, usize), Diagnostic> {
+        if w(j) != Some("Borrow") || at(j+1) != Some(&Tok::Lt)
+            || at(j+3) != Some(&Tok::Comma) || w(j+4) != Some("lt")
+            || at(j+5) != Some(&Tok::Assign) || at(j+7) != Some(&Tok::Gt) {
+            return Err(unsupported());
+        }
+        let ty = w(j+2).and_then(|v| types.iter().position(|x| *x == v))
+            .ok_or_else(|| invalid("unknown generic pointee type"))?;
+        let lt = w(j+6).and_then(|v| regions.iter().position(|x| *x == v))
+            .ok_or_else(|| invalid("unbound lifetime or unproved static lifetime"))?;
+        Ok((ty, lt))
+    };
+    p = end + 1;
+    if at(p) != Some(&Tok::LParen) { return unsupported(); }
+    p += 1;
+    let mut params = Vec::<(&str, usize, usize)>::new();
+    loop {
+        let (ty, lt) = match borrow(p) { Ok(x) => x, Err(e) => return e };
+        let Some(name) = w(p+8) else { return unsupported(); };
+        if params.iter().any(|x| x.0 == name) { return invalid("duplicate parameter"); }
+        if params.len() == 64 { return error(pos, "E_SOURCE_LIMIT", "too many borrowed inputs"); }
+        params.push((name,ty,lt));
+        p += 9;
+        if at(p) == Some(&Tok::RParen) { p += 1; break; }
+        if at(p) != Some(&Tok::Comma) { return unsupported(); }
+        p += 1;
+    }
+    if !matches!(at(p), Some(Tok::Colon | Tok::Arrow)) { return unsupported(); }
+    let (result_ty, result_lt) = match borrow(p+1) { Ok(x) => x, Err(e) => return e };
+    p += 9;
+    if at(p) != Some(&Tok::LBrace) || w(p+1) != Some("return")
+        || at(p+3) != Some(&Tok::Semi) || at(p+4) != Some(&Tok::RBrace) {
+        return unsupported();
+    }
+    let Some(origin) = w(p+2).and_then(|v| params.iter().position(|x| x.0 == v)) else {
+        return invalid("return is not an original borrowed parameter");
+    };
+    if params[origin].1 != result_ty { return invalid("returned pointee type differs"); }
+    use crate::lifetime_regions_v1::{instantiate_shared_return, CallLifetimeError, InputLoanRegion, SharedReturnSignature};
+    let binders: Vec<_> = params.iter().map(|x| x.2).collect();
+    let sig = SharedReturnSignature { binders: regions.len(), input_binders: &binders,
+        result_binder: result_lt, result_origins: &[origin], outlives: &[] };
+    let args = vec![InputLoanRegion {required: 0, allowed: 1}; params.len()];
+    match instantiate_shared_return(1, &sig, &args, 0) {
+        Ok(_) => unsupported(),
+        Err(CallLifetimeError::UnprovenOrigin) => invalid("returned parameter lifetime is not universally justified"),
+        Err(_) => invalid("invalid lifetime signature facts"),
+    }
+}
+
 fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnostic> {
     if word(&tokens[i]) != Some("fnc") {
         return Ok(None);
@@ -79,6 +173,16 @@ fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnosti
     };
     if tokens.get(i + 2).map(|t| &t.tok) != Some(&Tok::Lt) {
         return Ok(None);
+    }
+    // Detect lifetime kind syntax before scalar generic template rewriting.
+    // No lifetime binder is erased or interpreted as a scalar type.
+    if let Some(end) = tokens.iter().enumerate().skip(i+3)
+        .take_while(|(_,t)| !matches!(t.tok, Tok::LParen | Tok::LBrace | Tok::Semi | Tok::Eof))
+        .find_map(|(j,t)| (t.tok == Tok::Gt).then_some(j)) {
+        if (i+3..end).any(|j| matches!(tokens.get(j).and_then(word), Some("lt" | "lifetime"))
+            && tokens.get(j+1).is_some_and(|t| t.tok == Tok::Bang)) {
+            return Err(explicit_lifetime_signature(tokens, i+3, end));
+        }
     }
     let mut parameters = Vec::<String>::new();
     let mut cursor = i + 3;
@@ -920,4 +1024,34 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod generic_lifetime_source_tests {
+    use super::*;
+    use crate::lexer::lex;
+    #[test]
+    fn explicit_lifetime_signatures_fail_closed_with_precise_origin_diagnostics() {
+        for (decl, code) in [
+            ("fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME_GUEST_UNSUPPORTED"),
+            ("fnc id<T, lifetime! a>(Borrow<T, lt=a> x) -> Borrow<T, lt=a> { return x; }", "E_LIFETIME_GUEST_UNSUPPORTED"),
+            ("fnc id<T, lt! a, lt! b>(Borrow<T, lt=a> x, Borrow<T, lt=b> y): Borrow<T, lt=a> { return y; }", "E_LIFETIME"),
+            ("fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=static> { return x; }", "E_LIFETIME"),
+            ("fnc id<T, lt! a, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME"),
+            ("fnc id<T, lt! a>(Borrow<T, lt=b> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME"),
+            ("fnc id<T, lt!a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME"),
+            ("fnc id<T, lt ! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; }", "E_LIFETIME"),
+            ("fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return missing; }", "E_LIFETIME"),
+            ("fnc id<T, U, lt! a>(Borrow<T, lt=a> x): Borrow<U, lt=a> { return x; }", "E_LIFETIME"),
+        ] {
+            let source=format!("{decl} pub fnc main(): int {{ return 42; }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code,code,"{source}");
+            assert_eq!(crate::compile(&source).unwrap_err().code,code,"{source}");
+        }
+    }
+    #[test]
+    fn scalar_generic_and_opaque_comment_control() {
+        let source="/* fnc id<T, lt! a> */ fnc id<T>(T x): T { return x; } pub fnc main(): int { return id<int>(42); }";
+        assert!(crate::compile(source).is_ok());
+    }
 }
