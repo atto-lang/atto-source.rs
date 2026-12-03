@@ -133,8 +133,8 @@ try{
   assert.match(await run(scalarTrap, 'main() -> 41'), /main\(\) -> 41/);
   const caughtTrap = 'fnc fail(): int throws(Error) { throw Error("guest failed"); }\npub fnc main(): int { val Result<int,Error> r = trap fail(); match r over on Ok(v) -> { return v; } on Err(e) -> { stdio.println(e.message); return 13; } end }';
   assert.match(await run(caughtTrap, 'main() -> 13'), /guest failed\nmain\(\) -> 13/);
-  const optionalTrap = 'fnc maybe(): Option<int> { return None; }\npub fnc main(): int { val Result<Option<int>,Error> r = trap maybe(); match r over on Err(e) -> { return 0; } on Ok(v) -> { match v over on None -> { return 17; } on Some(n) -> { return n; } end } end }';
-  assert.match(await run(optionalTrap, 'main() -> 17'), /main\(\) -> 17/);
+  const optionalTrap = 'fnc maybe(): Option<int> { return None; }\npub fnc main(): int { val Result<int,Error> r = trap maybe(); match r over on Err(e) -> { stdio.println(e.message); return 17; } on Ok(v) -> { return 0; } end }';
+  assert.match(await run(optionalTrap, 'main() -> 17'), /trapped Option returned None\nmain\(\) -> 17/);
   const legacyTrap = 'pub fnc main(): int { match trap 42 over on Some(x) -> { return x; } on None -> { return 0; } end }';
   assert.match(await run(legacyTrap, 'E_TYPE'), /E_TYPE/);
   const invalidJoin = 'fnc parse(int n): Result<int,string> { return Ok(n); }\npub fnc main(): int { val x = trap parse(42); return 0; }';
