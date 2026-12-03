@@ -1,7 +1,9 @@
 //! Retain the verified lifetime graph through source erasure and bind it to
 //! actual checked scalar slots. This is a bounded bridge, not general MIR.
 use super::checked::Assignment;
-use super::lifetime::{self, Block, CopySlot, Error, Event, Exit, Handle, Lane, Place};
+use super::lifetime::{self, Block, Error, Event, Exit, Lane};
+use super::typed::{self, HandleId, LocalPointer, Operation, PlaceSlot, TypedBlock, ValueSlot};
+use crate::ast::Type;
 
 #[derive(Debug)]
 struct OwnedBlock { events: Vec<Event>, exit: Exit }
@@ -19,7 +21,7 @@ impl Proof {
     }
 
     pub(super) fn bind(&self, owners: &[u32], copies: &[u32], read_owners: &[usize],
-        assignments: &[Assignment], guard: Option<usize>, masks: &[u8]) -> Result<(), Error> {
+        assignments: &[Assignment], guard: Option<usize>, masks: &[u8], locals: &[Type]) -> Result<(), Error> {
         let n = self.lanes.len();
         if n == 0 || n > 8 || owners.len() != n || copies.len() != n ||
             read_owners.len() != n || assignments.len() != 2*n ||
@@ -35,7 +37,7 @@ impl Proof {
         for (i,&slot) in owners.iter().enumerate() {
             let ci=by_owner[i].ok_or(Error::Identity)?;
             // Erased handles are abstract identities, never actual guest slots.
-            bound.push(Lane { place: Place(slot), handle: Handle(16+i as u32), copy: CopySlot(copies[ci]) });
+            bound.push(LocalPointer { place: PlaceSlot(slot), handle: HandleId(i), value: ValueSlot(copies[ci]), referent: *locals.get(slot as usize).ok_or(Error::Identity)? });
         }
         let place = |p| self.lanes.iter().position(|l| l.place==p).ok_or(Error::Identity);
         let handle = |h| self.lanes.iter().position(|l| l.handle==h).ok_or(Error::Identity);
@@ -84,19 +86,18 @@ impl Proof {
             let mut events=Vec::new();
             for &e in &b.events {
                 events.push(match e {
-                    Event::Init(p)=>Event::Init(bound[place(p)?].place),
-                    Event::Acquire(p,h)=>Event::Acquire(bound[place(p)?].place,bound[handle(h)?].handle),
-                    Event::Read(h,s)=>Event::Read(bound[handle(h)?].handle,bound[copy(s)?].copy),
-                    Event::Release(h)=>Event::Release(bound[handle(h)?].handle),
-                    Event::GuardCopy(s)=>Event::GuardCopy(bound[copy(s)?].copy),
-                    Event::UseCopy(s)=>Event::UseCopy(bound[copy(s)?].copy),
-                    Event::Effect=>Event::Effect,
+                    Event::Init(p)=>Operation::Initialize(bound[place(p)?].place),
+                    Event::Acquire(p,h)=>Operation::AcquireReadOnly(bound[place(p)?].place,bound[handle(h)?].handle),
+                    Event::Read(h,s)=>Operation::ReadCopy(bound[handle(h)?].handle,bound[copy(s)?].value),
+                    Event::Release(h)=>Operation::Consume(bound[handle(h)?].handle),
+                    Event::GuardCopy(s)=>Operation::GuardCopy(bound[copy(s)?].value),
+                    Event::UseCopy(s)=>Operation::UseCopy(bound[copy(s)?].value),
+                    Event::Effect=>Operation::Effect,
                 });
             }
-            rebound.push(OwnedBlock{events,exit:b.exit});
+            rebound.push(TypedBlock{ops:events,exit:b.exit});
         }
-        let blocks:Vec<_>=rebound.iter().map(|b|Block{events:&b.events,exit:b.exit}).collect();
-        lifetime::verify_many(&bound,&blocks)
+        typed::verify(locals,&bound,&rebound)
     }
 
     #[cfg(test)]

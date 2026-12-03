@@ -134,7 +134,7 @@ impl Receipt {
         };
         self.check_scalar(value, &copies, self.tail_copy_masks[self.prints], &self.tail_exprs[self.prints])?;
         self.lifetime_proof.bind(&owners, &copies, &self.read_owners, &self.assignments,
-            self.guard.as_ref().map(|g|g.copy_index), &self.tail_copy_masks)
+            self.guard.as_ref().map(|g|g.copy_index), &self.tail_copy_masks, &f.locals)
             .map_err(|_| self.deny("retained lifetime graph disagrees with checked scalar slots or effects"))
     }
 

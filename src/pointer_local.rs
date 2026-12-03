@@ -21,6 +21,7 @@ mod checked;
 mod multiple;
 mod expression;
 mod proof;
+mod typed;
 use checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
