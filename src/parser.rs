@@ -4250,7 +4250,8 @@ impl Parser {
             let membership = over && self.eat_word("in");
             let type_test = over && self.is_word("is");
             let has = over && self.has_arm_start();
-            if over && !membership && !type_test && !has && !self.eat_word("on") {
+            let stored_has = over && !has && self.stored_has_head();
+            if over && !membership && !type_test && !has && !stored_has && !self.eat_word("on") {
                 let msg = if self.is_word("else") || self.is_word("default") {
                     "match has no default/else keyword; use 'on _ -> { ... }'"
                 } else {
@@ -4260,6 +4261,8 @@ impl Parser {
             }
             let pattern = if has {
                 self.parse_has_fields()?
+            } else if stored_has {
+                self.pattern_ref(false)?
             } else if membership {
                 self.parse_int_membership()?
             } else if !over && self.eat_word("else") {
@@ -4590,6 +4593,8 @@ impl Parser {
                 self.parse_static_type_pattern()?
             } else if self.has_arm_start() {
                 self.parse_has_fields()?
+            } else if self.stored_has_head() {
+                self.pattern_ref(false)?
             } else {
                 self.expect_word("on")?;
                 self.parse_pattern()?
@@ -4707,11 +4712,17 @@ impl Parser {
     fn parse_pattern_descriptor(&mut self, depth: u32) -> R<Pattern> {
         let pos = self.pos();
         if depth >= 32 { return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "nested Pattern limit")); }
+        if self.has_arm_start() { return self.parse_has_fields(); }
         if self.eat_word("on") {
             if self.is_word("true") || self.is_word("false") {
                 let b = self.is_word("true"); self.advance(); return Ok(Pattern::Bool(b));
             }
-            if matches!(self.peek(), Tok::Ident(_)) { return self.pattern_ref(false); }
+            if matches!(self.peek(), Tok::Ident(_)) {
+                if self.stored_has_head() {
+                    return Err(Diagnostic::new(self.pos(), "E_PATTERN_TYPE", "stored has descriptor is used directly, not as on equality"));
+                }
+                return self.pattern_ref(false);
+            }
             let neg = self.eat(&Tok::Minus);
             let n = match self.peek() {
                 Tok::Int(Some(v)) => if neg { -(*v as i64) } else { *v as i64 },
@@ -4898,8 +4909,15 @@ impl Parser {
             matches!(self.peek_at(1), Tok::Ident(name) if name != "when"))
     }
 
+    fn stored_has_head(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(name)
+            if matches!(self.pattern_constants.get(name), Some((false, Pattern::HasFields(_)))))
+    }
+
     fn parse_has_fields(&mut self) -> R<Pattern> {
         let pos = self.pos();
+        // The contextual keyword is not a use of a same-spelled constant.
+        self.pattern_name_uses.insert(self.i);
         self.expect_word("has")?;
         if !self.eat(&Tok::LParen) {
             let (field, _) = self.ident("a public data field")?;
@@ -4949,6 +4967,9 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> R<Pattern> {
         let pos = self.pos();
+        if self.stored_has_head() {
+            return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "use a stored has descriptor as a bare match arm"));
+        }
         if matches!(self.peek(), Tok::Ident(name) if self.pattern_constants.contains_key(name)) {
             return self.pattern_ref(false);
         }

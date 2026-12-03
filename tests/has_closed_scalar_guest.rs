@@ -79,3 +79,39 @@ fn legacy_switch_diagnostic_is_not_a_grammar_waiver() {
     assert_eq!(compile(malformed).unwrap_err().code,"E_SYNTAX");
     execute("pub fnc main(): int { do switch 1 over case 1: return 42; default: return 0; end; }",42);
 }
+
+#[test]
+fn stored_has_direct_arms_erase_to_the_same_compiled_guest() {
+    for (descriptor, arms) in [
+        ("has x", "selected -> 42"),
+        ("has (x: _, ready: is bool)", "selected -> 42"),
+        ("has (x: on 42, ready: on true)", "selected -> 42, on _ -> 0"),
+        ("has (x: on 41, ready: on true)", "selected -> 0, on _ -> 42"),
+    ] {
+        let direct = source(&arms.replace("selected",descriptor));
+        let stored = format!("const Pattern selected = {descriptor}; {}",source(arms));
+        assert_eq!(compile(&stored).unwrap(),compile(&direct).unwrap());
+        execute(&stored,42);
+    }
+    let alias = format!("const Pattern original = has x; const Pattern selected = original; {}",source("selected -> 42"));
+    execute(&alias,42);
+    let contextual = format!("const Pattern has = has x; {}",source("has -> 42"));
+    execute(&contextual,42);
+    let statement = format!("const Pattern selected = has x; {ROOT}pub fnc main(): int {{ val p = new Parcel(); match p over selected -> {{ return 42; }} end }}");
+    execute(&statement,42);
+}
+
+#[test]
+fn stored_has_rejects_wrapping_escape_shadowing_and_unimplemented_arrays() {
+    for (src, code) in [
+        (format!("const Pattern selected = has x; {}",source("on selected -> 42")),"E_PATTERN_TYPE"),
+        (format!("const Pattern original = has x; const Pattern selected = on original; {}",source("selected -> 42")),"E_PATTERN_TYPE"),
+        (format!("const Pattern selected = has x; {ROOT}pub fnc main(): int {{ val q = selected; return 42; }}"),"E_PATTERN_ESCAPE"),
+        (format!("const Pattern selected = has x; {ROOT}pub fnc main(): int {{ val selected = 42; return 42; }}"),"E_PATTERN_ESCAPE"),
+        (format!("const Pattern[] selected = [has x]; {}",source("selected -> 42")),"E_UNSUPPORTED"),
+        (format!("const Pattern selected = has missing; {}",source("selected -> 42")),"E_UNBOUND"),
+        (format!("const Pattern selected = has x; {}",source("selected when true -> 42, on _ -> 0")),"E_UNSUPPORTED"),
+    ] {
+        assert_eq!(compile(&src).unwrap_err().code,code,"{src}");
+    }
+}
