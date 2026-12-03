@@ -31,6 +31,7 @@ pub mod list_pattern_guest;
 pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
+pub mod channel_width;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
 /// Upstream candidate commit 8b4d90f6b31b6c11483b9025a5055d91079ce220.
 /// Source Git blob c167fe483abed0d38d5c8a25777e529d705ba48c.
@@ -85,6 +86,8 @@ pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
+/// Host-only serialized task polling meter; no guest checkpoint lowering.
+pub mod host_cooperation_gate;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;

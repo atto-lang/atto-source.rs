@@ -7,6 +7,7 @@ on:
       - 'Cargo.lock'
       - 'tests/shared-sequence-write-recovery-v1/**'
       - 'tests/shared-sequence-write-recovery.mjs'
+      - 'tests/sequence-index-capability-census.mjs'
       - '.github/workflows/shared-sequence-write-recovery.yml'
 permissions:
   contents: read
@@ -27,6 +28,7 @@ jobs:
           rustup toolchain install 1.85.1 --profile minimal
           cargo +1.85.1 build --locked --bin attoc
           node --version
+          node tests/sequence-index-capability-census.mjs
           node tests/shared-sequence-write-recovery.mjs
       - name: Verify unchanged source
         if: ${{ always() }}

@@ -217,6 +217,24 @@ fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&st
     slots.into_iter().map(|x| x.map(str::to_owned).ok_or_else(fail)).collect()
 }
 
+// A colon in the value arm of a ternary is not an ascription marker.
+// Conservatively decline ambiguous body colons in the bounded token pass;
+// ordinary typed syntax remains the responsibility of the parser.
+fn possible_ternary_colon(tokens: &[Token], colon: usize) -> bool {
+    let mut depth = 0usize;
+    for token in tokens[..colon].iter().rev() {
+        match token.tok {
+            Tok::RParen => depth += 1,
+            Tok::LParen if depth > 0 => depth -= 1,
+            Tok::LParen | Tok::Semi | Tok::LBrace if depth == 0 => break,
+            Tok::Question if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+
 fn specialize(template: &Template, types: &[String], private_name: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut result = template.source.clone();
     result[template.name_offset].tok = Tok::Ident(private_name.into());
@@ -230,7 +248,9 @@ fn specialize(template: &Template, types: &[String], private_name: &str) -> Resu
         let Some(slot) = word(&result[i]).and_then(|w| template.parameters.iter().position(|p| p == w)) else {
             continue;
         };
-        let marker_type = i > 0 && (result[i - 1].tok == Tok::Colon || word(&result[i - 1]) == Some("as"));
+        let marker_type = i > 0 && (word(&result[i - 1]) == Some("as")
+            || (result[i - 1].tok == Tok::Colon
+                && (i <= params_end + 2 || !possible_ternary_colon(&result, i - 1))));
         let type_first_formal = i > template.name_offset + 1
             && i < params_end
             && matches!(result[i - 1].tok, Tok::LParen | Tok::Comma)
@@ -248,6 +268,143 @@ fn specialize(template: &Template, types: &[String], private_name: &str) -> Resu
         result.remove(0);
     }
     Ok(result)
+}
+
+// Diagnostic-only Channel signature path. Only simple type-first formals
+// Channel<T> name and a direct Channel<T> result are recognized. This path
+// never emits a specialization or grants a capability: the runtime ABI does
+// not exist yet. Ordinary scalar specialization is not changed.
+fn channel_formal_slots(template: &Template) -> Option<Vec<usize>> {
+    let end = pair(&template.source, template.binder_end, Tok::LParen, Tok::RParen)?;
+    let result = template.source.get(end + 1..end + 6)?;
+    if result[0].tok != Tok::Colon || word(&result[1]) != Some("Channel")
+        || result[2].tok != Tok::Lt || result[4].tok != Tok::Gt
+        || template.source.get(end + 6)?.tok != Tok::LBrace
+        || !template.parameters.iter().any(|p| Some(p.as_str()) == word(&result[3])) {
+        return None;
+    }
+    let mut slots = Vec::new();
+    let mut names = Vec::new();
+    for formal in template.source[template.binder_end + 1..end].split(|t| t.tok == Tok::Comma) {
+        let [channel, lt, ty, gt, name] = formal else { return None; };
+        if word(channel) != Some("Channel") || lt.tok != Tok::Lt || gt.tok != Tok::Gt { return None; }
+        let name = word(name)?;
+        if crate::parser::is_reserved(name) || names.contains(&name) || template.parameters.iter().any(|p| p == name) { return None; }
+        names.push(name);
+        slots.push(template.parameters.iter().position(|p| Some(p.as_str()) == word(ty))?);
+    }
+    Some(slots)
+}
+
+// An intentionally narrow lexical prefix: only straight-line immutable local
+// declarations in the current braced callable. Never carry evidence across
+// control flow, nested scopes, unknown statements, or mutable bindings.
+fn constructor_width(actual: &[Token]) -> Option<crate::channel_width::PayloadWidth> {
+    use crate::channel_width::PayloadWidth;
+    let [channel,dot,new,lt,ty,gt,lp,capacity,rp] = actual else { return None; };
+    if word(channel) != Some("Channel") || dot.tok != Tok::Dot || word(new) != Some("new")
+        || lt.tok != Tok::Lt || gt.tok != Tok::Gt || lp.tok != Tok::LParen || rp.tok != Tok::RParen
+        || !matches!(capacity.tok, Tok::Int(Some(n)) if n > 0 && n <= i64::MAX as u64) {
+        return None;
+    }
+    word(ty).and_then(PayloadWidth::from_source)
+}
+
+fn local_channel_witnesses(base: &[Token], at: usize) -> BTreeMap<String, crate::channel_width::PayloadWidth> {
+    use crate::channel_width::PayloadWidth;
+    let mut empty = BTreeMap::new();
+    // Locate the outer callable body, not the most recent nested block.
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i,t) in base[..at].iter().enumerate() {
+        match t.tok {
+            Tok::LBrace => { if depth == 0 { start = Some(i+1); } depth += 1; }
+            Tok::RBrace => { if depth == 0 { return empty; } depth -= 1; if depth == 0 { start = None; } }
+            _ => {}
+        }
+    }
+    if depth != 1 { return empty; }
+    let Some(start) = start else { return empty; };
+    let prefix = &base[start..at];
+    let mut statements = prefix.split(|t| t.tok == Tok::Semi).peekable();
+    let mut witnesses = BTreeMap::new();
+    while let Some(stmt) = statements.next() {
+        if statements.peek().is_none() {
+            // Current call must be the complete RHS of a val declaration.
+            let valid = match stmt {
+                [v,name,eq] => word(v)==Some("val") && word(name).is_some() && eq.tok==Tok::Assign,
+                [v,ch,lt,ty,gt,name,eq] => word(v)==Some("val") && word(ch)==Some("Channel")
+                    && lt.tok==Tok::Lt && gt.tok==Tok::Gt && word(ty).and_then(PayloadWidth::from_source).is_some()
+                    && word(name).is_some() && eq.tok==Tok::Assign,
+                _ => false,
+            };
+            if !valid { return empty; }
+            break;
+        }
+        let (name,declared,rhs) = match stmt {
+            [v,name,eq,rhs @ ..] if word(v)==Some("val") && eq.tok==Tok::Assign => (word(name),None,rhs),
+            [v,ch,lt,ty,gt,name,eq,rhs @ ..] if word(v)==Some("val") && word(ch)==Some("Channel")
+                && lt.tok==Tok::Lt && gt.tok==Tok::Gt && eq.tok==Tok::Assign => {
+                let Some(width)=word(ty).and_then(PayloadWidth::from_source) else { return empty; };
+                (word(name),Some(width),rhs)
+            }
+            _ => return empty,
+        };
+        let Some(name)=name else { return empty; };
+        if crate::parser::is_reserved(name) || witnesses.contains_key(name) { return empty; }
+        let width=constructor_width(rhs).or_else(|| match rhs {
+            [alias] => word(alias).and_then(|n| witnesses.get(n).copied()),
+            _ => None,
+        });
+        let Some(width)=width else { return empty; };
+        if declared.is_some_and(|d| d!=width) { return empty; }
+        witnesses.insert(name.to_owned(),width);
+    }
+    // Do not let a name introduced in the current declaration authenticate
+    // its own RHS. Any duplicate local binder invalidates the prefix.
+    if prefix.split(|t| t.tok==Tok::Semi).last().and_then(|stmt| {
+        stmt.iter().rev().nth(1).and_then(word)
+    }).is_some_and(|n| witnesses.contains_key(n)) { return empty; }
+    empty.append(&mut witnesses);
+    empty
+}
+
+fn check_direct_channel_call(template: &Template, slots: &[usize], base: &[Token], at: usize) -> Diagnostic {
+    use crate::channel_width::{PayloadWidth, WidthSlots};
+    let pos = base[at].pos;
+    let unknown = || error(pos, "E_INFER", "Channel generic call needs complete direct constructor width witnesses");
+    let mut ledger = WidthSlots::default();
+    let mut cursor = at + 1;
+    if base.get(cursor).map(|t| &t.tok) == Some(&Tok::Lt) {
+        cursor += 1;
+        for slot in 0..template.parameters.len() {
+            let Some(width) = base.get(cursor).and_then(word).and_then(PayloadWidth::from_source) else {
+                return error(pos,"E_UNSUPPORTED_TYPE","Channel generic argument needs a concrete signed source width");
+            };
+            if let Err(e) = ledger.observe(slot,width,pos) { return e; }
+            cursor += 1;
+            let expected = if slot + 1 == template.parameters.len() { Tok::Gt } else { Tok::Comma };
+            if base.get(cursor).map(|t| &t.tok) != Some(&expected) {
+                return error(pos,"E_TYPE","Channel generic type argument arity mismatch");
+            }
+            cursor += 1;
+        }
+    }
+    let Some(end) = pair(base,cursor,Tok::LParen,Tok::RParen) else { return unknown(); };
+    // Direct constructor or authenticated straight-line immutable local.
+    let locals = local_channel_witnesses(base, at);
+    let actuals: Vec<_> = base[cursor + 1..end].split(|t| t.tok == Tok::Comma).collect();
+    if actuals.len() != slots.len() { return error(pos,"E_TYPE","Channel generic call argument arity mismatch"); }
+    for (slot, actual) in slots.iter().zip(actuals) {
+        let width = constructor_width(actual).or_else(|| match actual {
+            [name] => word(name).and_then(|n| locals.get(n).copied()),
+            _ => None,
+        });
+        let Some(width) = width else { return unknown(); };
+        if let Err(e) = ledger.observe(*slot,width,actual[0].pos) { return e; }
+    }
+    if (0..template.parameters.len()).any(|slot| ledger.get(slot).is_none()) { return unknown(); }
+    error(pos,"E_CHANNEL_GUEST_UNSUPPORTED","Channel generic width witnesses agree; checked transport, ownership and guest ABI are not implemented")
 }
 
 /// Rewrites direct generic invocations into source-local monomorphic instances.
@@ -328,6 +485,14 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             || base
                 .windows(2)
                 .any(|w| matches!(word(&w[0]), Some("val" | "let" | "const")) && word(&w[1]) == Some(template.name.as_str()))
+            || base.windows(3).any(|w| {
+                (word(&w[1]) == Some(template.name.as_str())
+                    && scalar(&w[0]).is_some()
+                    && matches!(w[2].tok, Tok::Comma | Tok::RParen | Tok::Assign | Tok::LParen))
+                    || (word(&w[0]) == Some(template.name.as_str())
+                        && w[1].tok == Tok::Colon
+                        && scalar(&w[2]).is_some())
+            })
         {
             return Err(error(
                 template.pos,
@@ -356,6 +521,9 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 "E_GENERIC_SCOPE",
                 "generic function name cannot be rebound through member or namespace access",
             ));
+        }
+        if let Some(slots) = channel_formal_slots(&templates[tid]) {
+            return Err(check_direct_channel_call(&templates[tid], &slots, &base, at));
         }
         let mut args_at = at + 1;
         let explicit = if base.get(args_at).map(|t| &t.tok) == Some(&Tok::Lt) {
@@ -448,6 +616,17 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             "E_UNSUPPORTED",
             "uninstantiated generic definition cannot be type-checked in this browser profile",
         ));
+    }
+    // Bound all expanded instances before cloning any template body.
+    let projected = requested.keys().fold(out.len().checked_add(1), |total, (tid, _)| {
+        let t = &templates[*tid];
+        let removed = t.binder_end.checked_sub(t.name_offset + 1)?;
+        let length = t.source.len().checked_sub(removed)?
+            .checked_sub(usize::from(word(&t.source[0]) == Some("pub")))?;
+        total?.checked_add(length)
+    });
+    if !projected.is_some_and(|n| n <= MAX_TOKENS) {
+        return Err(error(templates[0].pos, "E_SOURCE_LIMIT", "expanded generics exceed token budget"));
     }
     for ((tid, to), generated) in &requested {
         out.extend(specialize(&templates[*tid], to, generated)?);
@@ -558,4 +737,113 @@ mod tests {
         let src = "define class C as pub fnc calculate<T>(int x): T { return x as T; } end pub fnc main(): int { return 0; }";
         assert_eq!(lower(lex(src).unwrap()).unwrap_err().code, "E_UNSUPPORTED");
     }
+    #[test]
+    fn ternary_value_arms_do_not_become_type_tokens() {
+        for body in ["return true ? 1 : T;", "return (true ? 1 : T);",
+            "return true ? (1 + 2) : T;", "return true ? 1 : (false ? 2 : T);"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE", "{source}");
+        }
+        let source = "fnc first<T,U>(T a,U b): T { return true ? a : U; } pub fnc main(): int { return first<int,bool>(42,true); }";
+        assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE");
+        for body in ["return (true ? 1 : 2) as T;", "return (true ? 1 : 2) : T;", "val x: T = 1; return x;"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            let lowered = lower(lex(&source).unwrap()).unwrap();
+            assert!(lowered.iter().all(|t| word(t) != Some("T")));
+        }
+    }
+
+    #[test]
+    fn ordered_multi_slot_instances_and_cross_slot_rejection() {
+        let source = "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val b = first<bool,int>(true,1); return first<int,bool>(20,b) + first<int,bool>(22,false); }";
+        let lowered = lower(lex(source).unwrap()).unwrap();
+        let words: Vec<_> = lowered.iter().filter_map(word).collect();
+        assert_eq!(words.iter().filter(|w| **w == "__atto_generic_0_int_bool").count(), 3);
+        assert_eq!(words.iter().filter(|w| **w == "__atto_generic_0_bool_int").count(), 2);
+        assert!(crate::compile(source).is_ok());
+        let four = "fnc first<T,U,V,W>(T a,U b,V c,W d): T { return a; } pub fnc main(): int { return first<int,bool,int,bool>(42,true,1,false); }";
+        assert!(crate::compile(four).is_ok());
+        let inferred = "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(42,true); }";
+        assert!(crate::compile(inferred).is_ok());
+        let ambiguous = "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x = 42; return first(x,true); }";
+        assert!(crate::compile(ambiguous).is_err());
+        for expression in ["first<int,bool>(42,1)", "first<int,int>(42,true)", "first<int>(42,true)",
+            "first<int,bool,int>(42,true)", "first<i8,bool>(42,true)"] {
+            let src = format!("fnc first<T,U>(T a,U b): T {{ return a; }} pub fnc main(): int {{ return {expression}; }}");
+            assert!(crate::compile(&src).is_err(), "{expression}");
+        }
+    }
+
+    #[test]
+    fn generic_shadow_and_preclone_expansion_are_bounded() {
+        for formal in ["int identity", "identity: int"] {
+            let source = format!("fnc identity<T>(T x): T {{ return x; }} fnc other({formal}): int {{ return identity; }} pub fnc main(): int {{ return identity<int>(42); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_DUPLICATE");
+        }
+        let mut source = String::new();
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            source.push_str(&format!("fnc repeat{n}<T>(int x): T {{ "));
+            for _ in 0..120 { source.push_str("val unused = 1; "); }
+            source.push_str("return x as T; } ");
+        }
+        source.push_str("pub fnc main(): int { ");
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            for ty in ["int", "float", "bool", "string"] {
+                source.push_str(&format!("val v = repeat{n}<{ty}>(5); "));
+            }
+        }
+        source.push_str("return 0; }");
+        let tokens = lex(&source).unwrap();
+        assert!(tokens.len() < MAX_TOKENS);
+        assert_eq!(lower(tokens).unwrap_err().code, "E_SOURCE_LIMIT");
+    }
+
+    #[test]
+    fn channel_generic_direct_witnesses_remain_non_executable() {
+        let first = "fnc carry<T>(Channel<T> x): Channel<T> { return x; } ";
+        let choose = "fnc choose<T,U>(Channel<T> x,Channel<U> y): Channel<T> { return x; } ";
+        let same = "fnc choose<T>(Channel<T> x,Channel<T> y): Channel<T> { return x; } ";
+        for (decl,call,code) in [
+            (first,"carry<i8>(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry<int>(Channel.new<i8>(1))","E_CHANNEL_WIDTH"),
+            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (choose,"choose<i8,int>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (choose,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (choose,"choose<i8,i8>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (same,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (same,"choose(Channel.new<i8>(1),Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry<i8>(unknown)","E_INFER"),
+            (first,"carry<i8,int>(Channel.new<i8>(1))","E_TYPE"),
+            (first,"carry<i8>(Channel.new<i8>(0))","E_INFER"),
+        ] {
+            let source=format!("{decl} pub fnc main(): int {{ val x = {call}; return 42; }}");
+            let e=lower(lex(&source).unwrap()).unwrap_err();
+            assert_eq!(e.code,code,"{source}: {e}");
+            let e=crate::compile(&source).expect_err(&source);
+            assert_eq!(e.code,code,"{source}: {e}");
+        }
+    }
+
+    #[test]
+    fn channel_immutable_local_witnesses_fail_closed_at_scope_boundaries() {
+        let decl="fnc carry<T>(Channel<T> x): Channel<T> { return x; } ";
+        for (body,code) in [
+            ("val original = Channel.new<i8>(1); val output = carry<i8>(original);","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val Channel<i8> original = Channel.new<i8>(1); val output = carry<int>(original);","E_CHANNEL_WIDTH"),
+            ("val original = Channel.new<i8>(1); val alias = original; val output = carry(alias);","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val alias = original; val output = carry<i64>(alias);","E_CHANNEL_WIDTH"),
+            ("let original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); val original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val Channel<int> original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); val original = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); if true then val output = carry<i8>(original); fi","E_INFER"),
+        ] {
+            let src=format!("{decl} pub fnc main(): int {{ {body} return 42; }}");
+            assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
+            assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
+        }
+    }
+
 }
