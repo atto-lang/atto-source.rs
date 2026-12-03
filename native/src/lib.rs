@@ -28,6 +28,13 @@ pub fn compile_checked_i32(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_i32_object(&module)
 }
 
+/// General runtime-checked guarded i32 pilot, not the conservative static
+/// admission profile. One public unary main; checked traps on executed paths.
+pub fn compile_guarded_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    codegen::emit_guarded_i32_object(&module)
+}
+
 /// Compile the current scalar grammar with opt-in signed i64 overflow traps.
 /// No safety/effect certificate is emitted: those IR schemas cannot yet
 /// express the new conditional integer-overflow failure edges.
