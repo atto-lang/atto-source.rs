@@ -29,7 +29,7 @@ jobs:
           "$RUNNER_TEMP/slab-test" --exact tests::compressed32_reference_width_boundary_parity | tee "$RUNNER_TEMP/codec.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/codec.log"
           "$RUNNER_TEMP/slab-test" --exact tests::actual_handle_history_refinement --nocapture | tee "$RUNNER_TEMP/history.log"
-          grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/history.log"
+          grep -Ex '(test tests::actual_handle_history_refinement \.\.\. )?HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/history.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/history.log"
           "$RUNNER_TEMP/slab-test" --test-threads=1 | tee "$RUNNER_TEMP/slab.log"
           grep -F 'test result: ok. 15 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/slab.log"
