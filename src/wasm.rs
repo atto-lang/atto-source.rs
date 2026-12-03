@@ -154,6 +154,7 @@ struct Layout {
     str_base: u32,
     /// global index of actor-state global 0
     state_base: u32,
+    coverage_rank: Option<(u32, Vec<u32>)>,
     /// Per-instance free-list for 32-byte generator continuation frames.
     gen_free_global: Option<u32>,
     /// Function index within source funcs+runtime helpers: first appended
@@ -169,6 +170,12 @@ struct Layout {
     task_first_func: u32,
 }
 impl Layout {
+    fn global_index(&self, g: u32) -> u32 {
+        let mapped = self.coverage_rank.as_ref().and_then(|(base, ranks)| {
+            g.checked_sub(*base).and_then(|i| ranks.get(i as usize)).map(|rank| *base + *rank)
+        }).unwrap_or(g);
+        self.state_base + mapped
+    }
     fn import(&self, i: Import) -> u32 {
         self.imports.iter().position(|x| *x == i).expect("import registered by checker") as u32
     }
@@ -577,7 +584,7 @@ impl Emit<'_> {
             TStmt::GlobalSet(g, v) => {
                 self.expr(v);
                 self.op(0x24);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TStmt::Expr(v) => {
                 self.expr(v);
@@ -1061,7 +1068,7 @@ impl Emit<'_> {
             }
             TExpr::GlobalGet(g) => {
                 self.op(0x23);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TExpr::CollectionAlloc(n) | TExpr::Alloc(n) => {
                 self.i32c(*n as i32);
@@ -1621,6 +1628,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
         refinement_check: quantity_division.then_some(base_helpers + 1),
         str_base,
         state_base: 1 + u32::from(p.heap),
+        coverage_rank: crate::coverage_export::emission_plan(p.globals.len()),
         gen_free_global: (!p.generators.is_empty()).then_some(
             1 + u32::from(p.heap) + p.globals.len() as u32
         ),
@@ -1893,6 +1901,24 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
         bodies.push(code);
     }
 
+    // Append getter functions after all original functions and runtime helpers.
+    // The canonical counter cells already exist in p.globals; no new cells.
+    let cov = layout.coverage_rank.as_ref().map(|(base, ranks)| (*base, ranks.len() as u32));
+    let site_getters = crate::coverage_export::site_getters();
+    let site_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    if site_getters {
+        if let Some((base, n)) = cov {
+            let sig = types.idx(Sig(vec![], vec![I64]));
+            for i in 0..n {
+                func_types.push(sig);
+                let mut code = vec![0, 0x23]; // no locals; global.get
+                uleb(&mut code, (layout.state_base + base + i) as u64);
+                code.push(0x0b);
+                bodies.push(code);
+            }
+        }
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -1983,7 +2009,20 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + cov.map_or(0, |(_, n)| n as u64));
+    if let Some((base, n)) = cov {
+        for i in 0..n {
+            if site_getters {
+                name(&mut exp, &format!("__atto_cov_site_{i}"));
+                exp.push(0x00);
+                uleb(&mut exp, (site_getter_base + i) as u64);
+            } else {
+                name(&mut exp, &format!("__atto_cov_{i}"));
+                exp.push(0x03);
+                uleb(&mut exp, 1 + u64::from(p.heap) + (base + i) as u64);
+            }
+        }
+    }
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2073,6 +2112,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
         all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
+    if site_getters {
+        if let Some((_, n)) = cov {
+            all.extend((0..n).map(|i| format!("atto.coverage.site.{i}")));
+        }
+    }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {
@@ -2084,6 +2128,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
     uleb(&mut names, sub.len() as u64);
     names.extend(sub);
     section(&mut out, 0, names);
+
+    if site_getters {
+        if let Some((_, n)) = cov {
+            let mut metadata = Vec::new();
+            name(&mut metadata, "atto.coverage.sites.v1");
+            uleb(&mut metadata, n as u64);
+            section(&mut out, 0, metadata);
+        }
+    }
 
     if has_actors {
         // custom "atto.actors": vec(name) indexed by actor type

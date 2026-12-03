@@ -10,6 +10,13 @@
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
 //!   writes atto-index-facts-v1 lines (diagnostic header only on rejection).
+//! Coverage instrumentation (single source), extra flags:
+//!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
+//!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
+//!   Experimental --coverage-site-getters instead exports read-only () -> i64
+//!   __atto_cov_site_<n> functions and atto.coverage.sites.v1 metadata.
+//! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
+//!   --index-unit. This is an operator-declared tree, not Git membership proof.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,7 +30,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -31,6 +38,18 @@ fn valid_index_unit(path: &str) -> bool {
     !path.is_empty() && !path.contains(':') && !path.contains('\\')
         && !path.chars().any(char::is_control)
         && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
+// The orchestrator must independently verify this tree and source membership.
+// A bare full Git OID and a sha256: single-file digest are different domains.
+fn valid_pr_tree(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
+}
+fn valid_pr_unit(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 1024 && s.ends_with(".atto")
+        && !s.contains('\\') && !s.contains(':') && !s.chars().any(char::is_control)
+        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 fn main() -> ExitCode {
@@ -88,13 +107,54 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut full_coverage = false;
+    let mut coverage_site_getters = false;
+    let mut coverage_map: Option<String> = None;
+    let mut coverage_git_tree: Option<String> = None;
+    let mut static_manifest: Option<String> = None;
+
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--coverage=full" || a == "--coverage" {
+            if coverage || full_coverage { return usage(); }
+            full_coverage = true;
+            continue;
+        }
+        if a == "--coverage-site-getters" {
+            if coverage_site_getters { return usage(); }
+            coverage_site_getters = true;
+            continue;
+        }
+        if a == "--coverage-map" {
+            if coverage_map.is_some() { return usage(); }
+            match it.next() { Some(v) => coverage_map = Some(v), None => return usage() }
+            continue;
+        }
+        if a == "--static-manifest-sha256" {
+            // AttoIndex workspace manifest (atto_index_coverage_manifest) for
+            // multi-unit workspaces; the single-unit default only matches an
+            // index that contains exactly this unit.
+            if static_manifest.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+                    static_manifest = Some(v),
+                _ => { eprintln!("--static-manifest-sha256 needs 64 lowercase hex digits"); return ExitCode::from(2); }
+            }
+            continue;
+        }
+        if a == "--coverage-git-tree" {
+            if coverage_git_tree.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if valid_pr_tree(&v) => coverage_git_tree = Some(v),
+                _ => return usage(),
+            }
+            continue;
+        }
         if let Some(mode) = a.strip_prefix("--coverage=") {
-            if mode != "functions" || coverage {
-                eprintln!("E_COVERAGE_UNSUPPORTED: only --coverage=functions is implemented");
+            if mode != "functions" || coverage || full_coverage {
+                eprintln!("E_COVERAGE_UNSUPPORTED: expected exactly one coverage mode");
                 return ExitCode::from(2);
             }
             coverage = true;
@@ -142,7 +202,16 @@ fn main() -> ExitCode {
             None => return usage(),
         }
     }
-    if coverage && (owned_unwind || javascript || strict || report_path.is_some()) {
+    if coverage_site_getters && !full_coverage {
+        eprintln!("--coverage-site-getters requires --coverage=full");
+        return ExitCode::from(2);
+    }
+    if coverage_git_tree.is_some() && (!full_coverage || coverage_map.is_none() || index_path.is_none()
+        || !index_unit.as_deref().is_some_and(valid_pr_unit)) {
+        eprintln!("--coverage-git-tree requires coverage, map, index and canonical logical --index-unit");
+        return ExitCode::from(2);
+    }
+    if (coverage || full_coverage) && (owned_unwind || javascript || strict || report_path.is_some()) {
         eprintln!("coverage cannot be combined with alternate emitters or borrow reports");
         return ExitCode::from(2);
     }
@@ -161,7 +230,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
-    } else if index_unit.is_some() {
+    } else if index_unit.is_some() && !full_coverage {
         return usage();
     }
     if report_path.is_some() {
@@ -176,7 +245,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -217,6 +286,35 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let cov_source_path = match &input { Input::Single(p) => Some(p.clone()), _ => None };
+    if full_coverage || coverage_map.is_some() {
+        if !full_coverage || coverage_map.is_none() || cov_source_path.is_none() || javascript || strict
+            || owned_unwind || report_path.is_some() {
+            eprintln!("--coverage=full requires --coverage-map MAP.json and a single-source Wasm compile \
+                       (not --check, --package, --emit=js, --verify=strict, --owned-unwind-v1 or borrow reports)");
+            return ExitCode::from(2);
+        }
+        let unit = index_unit.clone().or_else(|| cov_source_path.clone()).unwrap_or_default();
+        // A combined index/map must use an admissible logical identity before
+        // any sidecar is written. Absolute source filenames are not unit keys.
+        if index_path.is_some() && !valid_pr_unit(&unit) {
+            eprintln!("combined coverage and index require a canonical relative --index-unit");
+            return ExitCode::from(2);
+        }
+        // Reject identical output paths before writing any sidecar. This is
+        // lexical path checking, not a claim of filesystem alias resolution.
+        let mut paths = std::collections::BTreeSet::new();
+        for p in [cov_source_path.as_deref(), output.as_deref(), coverage_map.as_deref(), index_path.as_deref()].into_iter().flatten() {
+            if !paths.insert(Path::new(p)) {
+                eprintln!("coverage input/output paths must be distinct"); return ExitCode::from(2);
+            }
+        }
+        atto_compiler::coverage_export::begin_with_site_getters(&unit, coverage_site_getters);
+    }
+    if static_manifest.is_some() && !full_coverage {
+        eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
+        return ExitCode::from(2);
+    }
     let mut external_index_dependency = false;
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
@@ -228,8 +326,12 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
-            if coverage {
+            if report_path.is_some() || index_path.is_some() || full_coverage { report_source = Some(source.as_bytes().to_vec()); }
+            if full_coverage {
+                let logical = index_unit.as_deref().unwrap_or(&path);
+                let result = atto_compiler::compile_full_coverage(&source, Path::new(logical));
+                (path, result)
+            } else if coverage {
                 (path, atto_compiler::compile_function_coverage(&source))
             } else if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
@@ -294,6 +396,7 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
+    let mut index_records = None;
     if let Some(out) = &index_path {
         if external_index_dependency {
             eprintln!("E_INDEX_DEPENDENCY_UNVERIFIED: linked unit requires dependency manifest; no facts published");
@@ -322,6 +425,54 @@ fn main() -> ExitCode {
         let published = if compiled.is_ok() { records.as_slice() } else { &[] };
         if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
+            return ExitCode::from(2);
+        }
+        index_records = Some(records);
+    }
+    if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
+        let (unit, sites) = atto_compiler::coverage_export::finish();
+        if sites.is_empty() {
+            eprintln!("{map_path}: program has no coverage sites (nothing to instrument)");
+            return ExitCode::from(2);
+        }
+        let hex = |b: &[u8]| atto_compiler::sha256::hex_digest(b);
+        let compiler_bytes = match std::env::current_exe().and_then(std::fs::read) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
+        };
+        // Distinct evidence configuration: never reuse a legacy map for getters.
+        let config = if coverage_site_getters {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1;counter-abi=site-getters-v1"
+        } else {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1"
+        };
+        // In standalone mode retain the explicitly namespaced source-file digest.
+        // In PR mode retain the caller-declared Git tree; the single-unit static
+        // manifest still binds the exact compiled source bytes. No attestation.
+        let source_tree = coverage_git_tree.clone().unwrap_or_else(|| format!("sha256:{}", hex(source)));
+        let artifact = hex(bytes);
+        let compiler_digest = hex(&compiler_bytes);
+        let config_digest = hex(config.as_bytes());
+        let manifest = if let Some(records) = &index_records {
+            if let Err(reason) = atto_compiler::coverage_export::verify_index_sites(&unit, &sites, records) {
+                eprintln!("coverage/index identity mismatch: {reason}");
+                return ExitCode::from(2);
+            }
+            if let Some(m) = static_manifest.clone() { Some(m) } else {
+            match atto_compiler::coverage_export::single_unit_manifest_sha256(
+                &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {
+                Some(digest) => Some(digest),
+                None => { eprintln!("invalid single-unit index manifest identity"); return ExitCode::from(2); }
+            }
+            }
+        } else { static_manifest.clone() };
+        let ctx = atto_compiler::coverage_export::MapContext {
+            source_tree: &source_tree, artifact_sha256: &artifact, compiler_sha256: &compiler_digest,
+            config_sha256: &config_digest, static_manifest_sha256: manifest.as_deref(),
+            target: "wasm32-browser-guest",
+        };
+        if std::fs::write(map_path, atto_compiler::coverage_export::map_json(&unit, &sites, &ctx)).is_err() {
+            eprintln!("{map_path}: cannot write coverage map");
             return ExitCode::from(2);
         }
     }
@@ -373,6 +524,28 @@ fn main() -> ExitCode {
         Err(d) => {
             eprintln!("{label}: {d}");
             ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod pr_coverage_identity_tests {
+    use super::*;
+    #[test]
+    fn git_oid_and_single_source_digest_are_distinct() {
+        assert!(valid_pr_tree(&"a".repeat(40)));
+        assert!(valid_pr_tree(&"b".repeat(64)));
+        assert!(!valid_pr_tree(&format!("sha256:{}", "b".repeat(64))));
+        assert!(!valid_pr_tree(&"A".repeat(40)));
+        assert!(!valid_pr_tree(&"0".repeat(40)));
+        assert!(!valid_pr_tree("HEAD"));
+    }
+    #[test]
+    fn canonical_unit_paths_only() {
+        assert!(valid_pr_unit("src/é.atto"));
+        for path in ["", "/src/a.atto", "src//a.atto", "./a.atto", "src/../a.atto",
+                     "C:/a.atto", "src\\a.atto", "a.txt", "a\n.atto"] {
+            assert!(!valid_pr_unit(path), "{path:?}");
         }
     }
 }

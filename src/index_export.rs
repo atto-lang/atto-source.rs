@@ -385,6 +385,10 @@ fn condition_text(source: &str, pos: Pos) -> String {
 /// Compiler-issued region identity, scoped to a checked body and its site
 /// enumeration. Qualification additionally requires the exact build/map and
 /// static manifest. An edit can renumber sites; never migrate hits by ordinal.
+pub(crate) fn checked_function_key(base: &str, index: u32, overloaded: bool) -> String {
+    if overloaded { format!("{base}~{index}") } else { base.to_string() }
+}
+
 pub fn site_key(function_key: &str, ordinal: usize) -> String {
     format!("{function_key}/site/{ordinal}")
 }
@@ -399,9 +403,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     for r in records { *counts.entry((r.qname.as_str(),r.arity)).or_default() += 1; }
     let fkey = |r: &FnRecord| {
         let base=format!("{}/{}",r.qname,r.arity);
-        if counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1 {
-            format!("{base}~{}",r.index)
-        } else { base }
+        checked_function_key(&base, r.index, counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1)
     };
     let by_index: std::collections::BTreeMap<u32, String> =
         records.iter().map(|r| (r.index, fkey(r))).collect();
