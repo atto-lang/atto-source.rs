@@ -212,6 +212,8 @@ pub struct Parser {
     erlang_body: bool,
     state_method: bool,
     state_binder: Option<String>,
+    // Only the outer return-arm guard expression may stop at a grouped result clause.
+    arm_guard_depth: Option<u32>,
 }
 
 struct TypeFirstField {
@@ -269,6 +271,7 @@ impl Parser {
             erlang_body: false,
             state_method: false,
             state_binder: None,
+            arm_guard_depth: None,
         }
     }
 
@@ -2234,6 +2237,27 @@ impl Parser {
     /// once-only subject evaluation, exhaustive pattern checker, strict return
     /// typing, unreachable-arm detection and Wasm branches. It does not
     /// pretend that arbitrary expressions are value matches.
+    fn starts_grouped_arm_result(&self) -> bool {
+        *self.peek() == Tok::LParen
+            && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+    }
+
+    fn parse_return_arm_result(&mut self) -> R<Option<Type>> {
+        if self.starts_grouped_arm_result() {
+            self.expect(Tok::LParen, "'(' before arm result clause")?;
+            if !self.eat(&Tok::Colon) {
+                self.expect(Tok::FatArrow, "':' or '=>' in arm result clause")?;
+            }
+            let result = self.parse_type()?;
+            self.expect(Tok::RParen, "')' after arm result clause")?;
+            Ok(Some(result))
+        } else if self.eat(&Tok::Colon) {
+            Ok(Some(self.parse_type()?))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos, switch: bool) -> R<Stmt> {
         let keyword = if switch { "switch" } else { "match" };
         self.expect_word(keyword)?;
@@ -2270,21 +2294,22 @@ impl Parser {
             // matches. A guarded catch-all does not prove exhaustiveness.
             // The existing match type checker enforces these properties.
             let guard = if self.eat_word("when") {
-                Some(self.parse_expr()?)
+                let previous = self.arm_guard_depth.replace(self.depth + 1);
+                let parsed = self.parse_expr();
+                self.arm_guard_depth = previous;
+                Some(parsed?)
             } else {
                 None
             };
-            let annotated = if self.eat(&Tok::Colon) {
-                Some(self.parse_type()?)
-            } else { None };
-            if let (Some(outer), Some(inner)) = (match_type, annotated) {
-                if outer != inner {
-                    return Err(Diagnostic::new(apos, "E_TYPE",
-                        "match/switch<T> result type conflicts with this arm's ': Type' annotation"));
-                }
-            }
-            let result_type = annotated.or(match_type);
+            let mut annotated = self.parse_return_arm_result()?;
             self.expect(Tok::Arrow, "'->' in a return match/switch arm")?;
+            if self.eat(&Tok::Lt) {
+                if annotated.is_some() {
+                    return Err(Diagnostic::new(apos, "E_SYNTAX", "duplicate arm result annotation"));
+                }
+                annotated = Some(self.parse_type()?);
+                self.expect(Tok::Gt, "'>' after arm result annotation")?;
+            }
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
                 let body = self.parse_block()?;
@@ -2297,6 +2322,25 @@ impl Parser {
                 let value = self.parse_expr()?;
                 vec![Stmt::Return(Some(value), apos)]
             };
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                if annotated.is_some() {
+                    return Err(Diagnostic::new(apos, "E_SYNTAX", "duplicate arm result annotation"));
+                }
+                self.expect_word("as")?;
+                self.expect(Tok::Lt, "'<' before arm result ascription")?;
+                annotated = Some(self.parse_type()?);
+                self.expect(Tok::Gt, "'>' after arm result ascription")?;
+                if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                    return Err(Diagnostic::new(apos, "E_SYNTAX", "duplicate arm result annotation"));
+                }
+            }
+            if let (Some(outer), Some(inner)) = (match_type, annotated) {
+                if outer != inner {
+                    return Err(Diagnostic::new(apos, "E_TYPE",
+                        "match/switch<T> result type conflicts with arm annotation"));
+                }
+            }
+            let result_type = annotated.or(match_type);
             arms.push(MatchArm {
                 pattern,
                 guard,
@@ -2351,7 +2395,7 @@ impl Parser {
                 }
                 "None" => {
                     self.advance();
-                    if *self.peek() == Tok::LParen {
+                    if *self.peek() == Tok::LParen && !self.starts_grouped_arm_result() {
                         return Err(Diagnostic::new(self.pos(), "E_ARITY",
                             "None is a zero-payload variant; write 'on None'"));
                     }
@@ -2379,7 +2423,7 @@ impl Parser {
                         }
                         return Ok(Pattern::Variant(w, variant));
                     }
-                    if *self.peek() == Tok::LParen {
+                    if *self.peek() == Tok::LParen && !self.starts_grouped_arm_result() {
                         return Err(unsupported(pos, "constructor patterns"));
                     }
                     if let Tok::Ident(next) = self.peek() {
@@ -2872,6 +2916,9 @@ impl Parser {
         let pos = self.pos();
         let mut e = self.parse_primary()?;
         loop {
+            if self.arm_guard_depth == Some(self.depth) && self.starts_grouped_arm_result() {
+                break;
+            }
             match self.peek() {
                 Tok::LParen => {
                     let name = match &e.kind {
