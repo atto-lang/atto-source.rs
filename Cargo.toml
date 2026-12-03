@@ -13,6 +13,7 @@ description = "AttoLang subset compiler targeting browser WebAssembly, itself bu
 # the complete existing functionality. No release selection until parity proof.
 [features]
 browser-no-host-census = []
+browser-compact-diagnostics = []
 
 [lib]
 name = "atto_compiler"
