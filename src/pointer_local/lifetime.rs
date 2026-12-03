@@ -1,7 +1,7 @@
 //! Internal proof IR for one initialized int place, one readonly pointer and
 //! one copied int. This verifies a finite forward-only CFG before erasure.
 //! IDs are resolved by the caller; this is not general typed MIR, SSA or NLL.
-//! The current production source recognizer emits only a single block.
+//! The source recognizer emits a single block or one explicit release diamond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub(super) enum Event {
     Read(Handle, CopySlot),
     Release(Handle),
     UseCopy(CopySlot),
+    // Total, effect-free comparison of an already copied integer.
+    GuardCopy(CopySlot),
     Effect,
 }
 
@@ -66,6 +68,7 @@ pub(super) fn verify(
                 Event::Read(h,s) if h == handle && s == copy && state == State::Live => State::Read,
                 Event::Release(h) if h == handle && state == State::Read => State::Released,
                 Event::UseCopy(s) if s == copy && state == State::Released => State::Released,
+                Event::GuardCopy(s) if s == copy && state == State::Read => State::Read,
                 Event::Effect if state == State::Released => State::Released,
                 _ => return Err(Error::Lifetime),
             };
@@ -109,16 +112,29 @@ mod tests {
 
     #[test]
     fn diamond_requires_equal_incoming_state() {
-        let prefix = &FULL[..3];
+        let prefix = [FULL[0], FULL[1], FULL[2], Event::GuardCopy(C)];
         let release = &FULL[3..];
         assert_eq!(run(&[
-            block(prefix,Exit::Branch(1,2)),block(release,Exit::Jump(3)),
+            block(&prefix,Exit::Branch(1,2)),block(release,Exit::Jump(3)),
             block(release,Exit::Jump(3)),block(&[Event::UseCopy(C)],Exit::Return)
         ]),Ok(()));
         assert_eq!(run(&[
-            block(prefix,Exit::Branch(1,2)),block(release,Exit::Jump(3)),
+            block(&prefix,Exit::Branch(1,2)),block(release,Exit::Jump(3)),
             block(&[],Exit::Jump(3)),block(&[],Exit::Return)
         ]),Err(Error::Join));
+    }
+
+    #[test]
+    fn guard_requires_the_authenticated_copy_after_read() {
+        for n in 0..3 {
+            let mut events = FULL[..n].to_vec();
+            events.push(Event::GuardCopy(C));
+            events.extend_from_slice(&FULL[n..]);
+            assert_eq!(run(&[block(&events,Exit::Return)]),Err(Error::Lifetime));
+        }
+        let mut events = FULL[..3].to_vec();
+        events.extend([Event::GuardCopy(CopySlot(99)),FULL[3]]);
+        assert_eq!(run(&[block(&events,Exit::Return)]),Err(Error::Lifetime));
     }
 
     #[test]
