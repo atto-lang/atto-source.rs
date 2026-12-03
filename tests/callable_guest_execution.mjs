@@ -89,6 +89,48 @@ try {
     }
     console.log('PASS named argument guest', id);
   }
+  // Typed formals and return clauses must normalize without changing
+  // parameter binding or observable guest behavior.
+  for (const [a, b, expected] of [[4, 2, 42n], [2, 4, 24n], [-3, 5, -25n]]) {
+    let baseline;
+    for (const [id, clause] of [
+      ['colon', ': int ->'], ['group-colon', '(: int) ->'],
+      ['group-fat', '(=> int) ->'], ['angle', '-> <int>'],
+    ]) {
+      const source = join(work, 'typed-result-' + a + '-' + b + '-' + id + '.atto');
+      const out = source + '.wasm';
+      await writeFile(source, 'pub fnc main(): int { const fnc c = |int a, b: int| ' +
+        clause + ' a * 10 + b; return c(b: ' + b + ', a: ' + a + '); }');
+      const built = run(source, out);
+      assert.equal(built.error, undefined);
+      assert.equal(built.signal, null);
+      assert.equal(built.status, 0, built.stderr);
+      const bytes = await readFile(out);
+      if (baseline === undefined) baseline = bytes;
+      else assert.deepEqual(bytes, baseline, id + ': result annotation changed guest bytes');
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      const guest = new WebAssembly.Instance(module, {});
+      assert.equal(guest.exports.main(), expected);
+      assert.equal(guest.exports.panic_code.value, 0);
+    }
+  }
+  for (const [id, head, call, diagnostic] of [
+    ['wrong-return', '|int a| (: bool) -> a + 1', 'c(41)', 'E_TYPE'],
+    ['wrong-formal', '|bool a| (: int) -> a + 1', 'c(true)', 'E_TYPE'],
+    ['wrong-argument', '|int a| (=> int) -> a + 1', 'c(true)', 'E_TYPE'],
+    ['duplicate', '|int a| (: int) -> <int> a', 'c(42)', 'E_SYNTAX'],
+    ['malformed', '|int a| (=> int -> a', 'c(42)', 'E_SYNTAX'],
+  ]) {
+    const source = join(work, 'typed-result-reject-' + id + '.atto'), out = source + '.wasm';
+    await writeFile(source, 'pub fnc main(): int { const fnc c = ' + head + '; return ' + call + '; }');
+    const built = run(source, out);
+    assert.equal(built.error, undefined);
+    assert.equal(built.signal, null);
+    assert.equal(built.status, 1, id + ': expected rejection');
+    assert.ok(built.stderr.includes(diagnostic), id + ': ' + built.stderr);
+    await assert.rejects(stat(out), {code:'ENOENT'});
+  }
   // Observe both order and count of effects on an admitted in-order call.
   {
     const source = join(work, 'named-effects.atto'), out = source + '.wasm';
