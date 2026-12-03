@@ -265,7 +265,7 @@ mod tests{
             let end = start + clause.len();
             let bs = source.find(body).unwrap();
             let be = bs + body.len();
-            assert!(report.contains(&format!("\\\"declared_type_id\\\":null,\\\"resolved_type_id\\\":\\\"type:{ty}\\\",\\\"spelling\\\":\\\"{spelling}\\\",\\\"clause_span\\\":{{\\\"start\\\":{start},\\\"end\\\":{end}}},\\\"body_span\\\":{{\\\"start\\\":{bs},\\\"end\\\":{be}}}")));
+            assert!(report.contains(&format!("\"declared_type_id\":null,\"resolved_type_id\":\"type:{ty}\",\"spelling\":\"{spelling}\",\"clause_span\":{{\"start\":{start},\"end\":{end}}},\"body_span\":{{\"start\":{bs},\"end\":{be}}}")));
         }
         assert!(emit_return_clause_report(source, &"x".repeat(300), &"a".repeat(40),
             &"b".repeat(64), &"c".repeat(64)).is_err());
