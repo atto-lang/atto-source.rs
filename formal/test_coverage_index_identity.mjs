@@ -86,6 +86,31 @@ try{
       else {assert.ok(site.semantic_id.includes("/coverage/"));extra++;}
     }
     assert.ok(common>0);
+    // Preserve main's independent read-only function-entry pilot.
+    const fnWasm=join(root,"functions.wasm");
+    compile([path,"--coverage=functions","-o",fnWasm]);
+    const fnModule=new WebAssembly.Module(read(fnWasm));
+    assert.equal(WebAssembly.Module.customSections(fnModule,"atto.coverage.functions.v1").length,1);
+    assert.equal(WebAssembly.Module.customSections(fnModule,"atto.coverage.sites.v1").length,0);
+    const fnExports=new WebAssembly.Instance(fnModule).exports;
+    const fnNames=Object.keys(fnExports).filter(k=>k.startsWith("__atto_cov_"));
+    assert.ok(fnNames.length>0);
+    for(let i=0;i<fnNames.length;i++){
+      const getter=fnExports["__atto_cov_fn_"+i];
+      assert.equal(typeof getter,"function");
+      assert.equal(getter(),0);
+    }
+    assert.equal(String(fnExports.main()),expected);
+    assert.ok(fnNames.some(n=>fnExports[n]()!==0));
+    for(const flags of [
+      ["--coverage=functions","--coverage=full","--coverage-map",getterMap],
+      ["--coverage=full","--coverage=functions","--coverage-map",getterMap],
+      ["--coverage=functions","--coverage-site-getters"],
+      ["--coverage=functions","--coverage-map",getterMap],
+    ]){
+      const denied=spawnSync(compiler,[path,...flags,"-o",join(root,"mixed.wasm")],{timeout:30000});
+      assert.equal(denied.status,2,"mixed coverage profiles must reject");
+    }
     const a=guest(read(plain)), b=guest(read(covered)), c=guest(read(getterWasm),true);
     assert.deepEqual(c,b,"getter profile changed return value or counter census");
     assert.equal(a.ret,expected);assert.equal(b.ret,a.ret);assert.equal(a.counters.length,0);
