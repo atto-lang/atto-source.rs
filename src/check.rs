@@ -3156,10 +3156,11 @@ impl<'a> FnCx<'a> {
                 // A plain local read cannot throw, and the Result and absence
                 // identity have no other consumer. Do not bypass trap's gates.
                 if args.is_empty() && matches!(name.as_str(), "is_ok" | "is_err")
-                        && self.owner == Owner::TopLevel && self.cleanup_depth == 0 {
+                        && self.owner == Owner::TopLevel && self.cleanup_depth == 0 && self.finally_depth == 0 {
                     if let ExprKind::Trap(inner) = &base.kind {
                         if let ExprKind::Var(n) = &inner.kind {
-                            if self.lookup(n).is_some_and(|l| l.ty == Type::OptionInt && l.mail.is_none()) {
+                            if self.lookup(n).is_some_and(|l| l.ty == Type::OptionInt && l.mail.is_none()
+                                    && !self.loans.contains_key(&l.slot) && !self.moved.contains(&l.slot)) {
                                 let obj = self.value(inner)?;
                                 if obj.ty != Type::OptionInt || !matches!(&obj.e, TExpr::Local(_)) {
                                     return Err(type_err(e.pos, "unverified scalar Option trap projection"));
