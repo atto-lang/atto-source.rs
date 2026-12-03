@@ -673,8 +673,115 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
+// Closed, effect-free readonly forwarding pilot. The entire unit must fit
+// this grammar. Only inline the call chain after verifying all formals,
+// names, exact origins and backward-only edges; the real checker still
+// admits the actual caller-owned loan and checks every field/arithmetic op.
+// This is NOT an arbitrary borrow formal ABI or a general reborrow rule.
+fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
+    use std::collections::BTreeSet;
+    let w = |i:usize| tokens.get(i).and_then(word);
+    let at = |i:usize| tokens.get(i).map(|t| &t.tok);
+    let ident = |i:usize| -> Option<&str> {
+        let id=w(i)?;
+        (!crate::parser::is_reserved(id) && scalar(&tokens[i]).is_none()).then_some(id)
+    };
+    let bang = |i:usize| -> bool {
+        w(i)==Some("borrow") && at(i+1)==Some(&Tok::Bang)
+            && tokens[i].pos.line==tokens[i+1].pos.line
+            && tokens[i].pos.col.checked_add(6)==Some(tokens[i+1].pos.col)
+    };
+    let result = |i:usize| matches!(at(i),Some(Tok::Colon|Tok::Arrow)) && w(i+1)==Some("int");
+    let loan_name="atto_forward_loan_v1";
+    if tokens.len()>1024 || tokens.iter().any(|t|word(t)==Some(loan_name)) {return None;}
+    if w(0)!=Some("define") || w(1)!=Some("class") || w(3)!=Some("as"){return None;}
+    let class=ident(2)?;
+    let mut fields=BTreeSet::new();
+    let mut p=4;
+    while w(p)==Some("pub") {
+        if w(p+1)!=Some("let") || w(p+2)!=Some("int") || at(p+4)!=Some(&Tok::Assign)
+            || !matches!(at(p+5),Some(Tok::Int(Some(_)))) || at(p+6)!=Some(&Tok::Semi)
+            || fields.len()>=8 || !fields.insert(ident(p+3)?){return None;}
+        p+=7;
+    }
+    if fields.is_empty() || w(p)!=Some("end"){return None;}
+    p+=1;
+    let class_end=p;
+    // A helper maps to its already-proven leaf expression, with all
+    // receiver occurrences replaced by the eventual single loan binding.
+    let mut helpers=BTreeMap::<&str,Vec<Token>>::new();
+    while w(p)==Some("fnc") {
+        let name=ident(p+1)?;
+        if helpers.len()>=8 || name==class || name=="main" || helpers.contains_key(name)
+            || at(p+2)!=Some(&Tok::LParen) || !bang(p+3)
+            || w(p+5)!=Some(class) || at(p+7)!=Some(&Tok::RParen)
+            || !result(p+8) || at(p+10)!=Some(&Tok::LBrace) || w(p+11)!=Some("return"){return None;}
+        let formal=ident(p+6)?;
+        if formal==class || formal==name || helpers.contains_key(formal){return None;}
+        p+=12;
+        let leaf=if w(p)==Some(formal) {
+            let mut expr=Vec::new();
+            let mut count=0;
+            loop {
+                if w(p)!=Some(formal) || at(p+1)!=Some(&Tok::Dot) || !fields.contains(w(p+2)?)
+                    || count>=8 {return None;}
+                let mut receiver=tokens[p].clone();
+                receiver.tok=Tok::Ident(loan_name.into());
+                expr.push(receiver);expr.extend_from_slice(&tokens[p+1..p+3]);
+                p+=3;count+=1;
+                if !matches!(at(p),Some(Tok::Plus|Tok::Minus)){break;}
+                expr.push(tokens[p].clone());p+=1;
+            }
+            expr
+        } else {
+            let target=w(p)?;
+            let expr=helpers.get(target)?.clone(); // excludes forward refs and recursion
+            if at(p+1)!=Some(&Tok::LParen){return None;}
+            p+=2;
+            if bang(p){p+=2;}
+            if w(p)!=Some(formal) || at(p+1)!=Some(&Tok::RParen){return None;}
+            p+=2;expr
+        };
+        if at(p)!=Some(&Tok::Semi) || at(p+1)!=Some(&Tok::RBrace){return None;}
+        helpers.insert(name,leaf);p+=2;
+    }
+    if helpers.is_empty() || w(p)!=Some("pub") || w(p+1)!=Some("fnc") || w(p+2)!=Some("main")
+        || at(p+3)!=Some(&Tok::LParen) || at(p+4)!=Some(&Tok::RParen)
+        || !result(p+5) || at(p+7)!=Some(&Tok::LBrace){return None;}
+    let main_start=p;p+=8;
+    if w(p)!=Some("let") && w(p)!=Some("val"){return None;}
+    // Preserve the original root binding; do not synthesize an owner or
+    // turn a received alias into a fresh root.
+    let root_start=p;
+    p+=1;if w(p)==Some(class){p+=1;}
+    let owner=ident(p)?;
+    if owner==class || helpers.contains_key(owner) || at(p+1)!=Some(&Tok::Assign)
+        || w(p+2)!=Some("new") || w(p+3)!=Some(class) || at(p+4)!=Some(&Tok::LParen)
+        || at(p+5)!=Some(&Tok::RParen) || at(p+6)!=Some(&Tok::Semi){return None;}
+    p+=7;
+    let root_end=p;
+    if w(p)!=Some("return") || at(p+2)!=Some(&Tok::LParen) || !bang(p+3)
+        || w(p+5)!=Some(owner) || at(p+6)!=Some(&Tok::RParen)
+        || at(p+7)!=Some(&Tok::Semi) || at(p+8)!=Some(&Tok::RBrace)
+        || at(p+9)!=Some(&Tok::Eof) || p+10!=tokens.len(){return None;}
+    let expr=helpers.get(w(p+1)?)?;
+    let pos=tokens[p].pos;
+    let mut out=tokens[..class_end].to_vec();
+    out.extend_from_slice(&tokens[main_start..root_start]);
+    out.extend_from_slice(&tokens[root_start..root_end]);
+    out.extend([Token{tok:Tok::Ident("val".into()),pos},
+                Token{tok:Tok::Ident(loan_name.into()),pos},Token{tok:Tok::Assign,pos}]);
+    out.extend_from_slice(&tokens[p+3..p+6]); // exact attached bang + owner
+    out.push(tokens[p+7].clone());
+    out.push(tokens[p].clone());
+    out.extend(expr.iter().cloned());
+    out.extend_from_slice(&tokens[p+7..]);
+    Some(out)
+}
+
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     if let Some(lowered)=lower_shared_identity_guest(&tokens){return Ok(lowered);}
+    if let Some(lowered)=lower_readonly_forwarding_guest(&tokens){return Ok(lowered);}
     let mut templates = Vec::<Template>::new();
     let mut i = 0;
     let mut braces = 0usize;
@@ -1201,6 +1308,49 @@ mod shared_identity_guest_tests {
         ] {
             let s=source(body);
             assert!(crate::compile(&s).is_err(),"{s}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod readonly_forwarding_guest_tests {
+    use super::*;
+    use crate::lexer::lex;
+    const IMPLICIT:&str=include_str!("../tests/fixtures/canonical-formal-forwarding/canonical_formal_forward_implicit.atto");
+    const EXPLICIT:&str=include_str!("../tests/fixtures/canonical-formal-forwarding/canonical_formal_forward_explicit.atto");
+    #[test]
+    fn exact_shared_fixtures_checked_loan_and_equal_wasm() {
+        for source in [IMPLICIT,EXPLICIT] {
+            let lower=lower_readonly_forwarding_guest(&lex(source).unwrap()).expect("closed forwarding profile");
+            assert_eq!(lower.iter().filter(|t|word(t)==Some("borrow")).count(),1);
+            assert!(lower.iter().all(|t|word(t)!=Some("process")&&word(t)!=Some("calculate")));
+            let bytes=crate::compile(source).unwrap();
+            let (checked,loans)=crate::compile_with_loan_binding_census(source).unwrap();
+            assert_eq!(bytes,checked);
+            assert_eq!(loans.len(),1);
+            assert_eq!(loans[0].kind,crate::loan_binding_census::Kind::SharedClass);
+            assert!(loans[0].reads.len()>=2&&loans[0].end.is_some());
+        }
+        assert_eq!(crate::compile(IMPLICIT).unwrap(),crate::compile(EXPLICIT).unwrap());
+    }
+    #[test]
+    fn deny_unproven_origins_authority_and_effects() {
+        for (old,new) in [
+            ("process(borrow! data)","process(data)"),
+            ("borrow! Data","borrow ! Data"),
+            ("borrow! Data","borrow! mut Data"),
+            ("calculate(data)","calculate(borrow! mut data)"),
+            ("calculate(data)","process(data)"),
+            ("calculate(data)","calculate(other)"),
+            ("data.x + data.y","data.x + data.missing"),
+            ("return data.x","data.x = 7; return data.x"),
+            ("fnc calculate","pub fnc calculate"),
+            ("let Data data","let Data atto_forward_loan_v1"),
+        ] {
+            let source=IMPLICIT.replace(old,new);
+            assert_ne!(source,IMPLICIT);
+            assert!(lower_readonly_forwarding_guest(&lex(&source).unwrap()).is_none(),"{source}");
+            assert!(crate::compile(&source).is_err(),"{source}");
         }
     }
 }
