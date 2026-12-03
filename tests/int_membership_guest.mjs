@@ -110,6 +110,30 @@ fail.push(...[
   "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }",
   "fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }"
 ]);
+// Direct compile-time descriptors: element order and nested membership are distinct.
+pass.push(...[
+  'const Pattern[] ps = [on 5, on 7]; '+program('7','ps[0] -> 0, ps[1] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 7, on 5]; '+program('7','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+  'const Pattern p = on 5; '+program('5','p -> 42, _ -> 0'),
+  'const Pattern[] ps = [in [2,3], on 7]; '+program('3','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] when false -> 0, ps[0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5, is int]; '+program('7','ps[1] -> 42'),
+  'const Pattern[] ps = [on 5, on 7]; pub fnc main(): int { do match 7 over ps[0] -> { return 0; } ps[1] -> { return 42; } _ -> { return 0; } end; }'
+]);
+fail.push(...[
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[2] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[-1] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[9223372036854775808] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[0 + 0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[i] -> 42, _ -> 0'),
+  'const Pattern p = on 5; '+program('5','p[0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; pub fnc main(): int { const int ps = 5; return match 5 over ps[0] -> 42, _ -> 0 end; }',
+  'const Pattern[] ps = [on 5]; pub fnc main(): int { return ps[0]; }',
+  program('5','missing -> 42, _ -> 0'),
+  program('5','5 -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] -> 42, ps[0] -> 0, _ -> 0')
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
