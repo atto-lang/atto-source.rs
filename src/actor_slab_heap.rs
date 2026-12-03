@@ -177,6 +177,15 @@ fn class_for(bytes: usize, align: usize) -> Option<u8> {
         .map(|c| c as u8)
 }
 
+// Clamp the mathematical rounded extent before narrowing. If the product
+// overflows usize, it necessarily exceeds the representable reserve.
+fn rounded_commit_target(end: usize, granule: usize, reserve: usize) -> usize {
+    end.div_ceil(granule)
+        .checked_mul(granule)
+        .unwrap_or(reserve)
+        .min(reserve)
+}
+
 pub struct ActorSlabHeap {
     mem: Vec<u8>,
     reserve: usize,
@@ -255,8 +264,12 @@ impl ActorSlabHeap {
             }
             gen_bits = gen_bits_cfg;
         }
-        let table = capacity as usize * 8;
-        let count = (table + HEADER_BYTES).div_ceil(PAGE_BYTES) as u32;
+        // Compute table geometry before narrowing to the target's usize.
+        // On wasm32 a valid slot count need not have a representable table extent.
+        let table_bytes = usize::try_from(u64::from(capacity) * 8 + HEADER_BYTES as u64)
+            .map_err(|_| SlabError::OutOfMemory)?;
+        let count = u32::try_from(table_bytes.div_ceil(PAGE_BYTES))
+            .map_err(|_| SlabError::OutOfMemory)?;
         let first = self.take_pages(count)?;
         self.pages[first as usize] = Page {
             kind: Kind::Meta,
@@ -300,7 +313,7 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = (end.div_ceil(self.granule) * self.granule).min(self.reserve);
+        let mut target = rounded_commit_target(end, self.granule, self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -682,6 +695,22 @@ mod tests {
             assert!(bytes >= 17);
             assert_eq!(bytes.checked_rem(align), Some(0));
         }
+    }
+
+    #[test]
+    fn commit_rounding_clamps_before_target_width_overflow() {
+        let reserve = usize::MAX / PAGE_BYTES * PAGE_BYTES;
+        let granule = reserve - PAGE_BYTES;
+        assert_eq!(rounded_commit_target(reserve, granule, reserve), reserve);
+        assert_eq!(rounded_commit_target(PAGE_BYTES + 1, PAGE_BYTES, reserve), 2 * PAGE_BYTES);
+        assert_eq!(rounded_commit_target(PAGE_BYTES, PAGE_BYTES, reserve), PAGE_BYTES);
+    }
+
+    #[test]
+    fn oversized_handle_table_denied_without_backing_allocation() {
+        let mut config = Config::new(PAGE_BYTES, PAGE_BYTES);
+        config.handle_capacity = 1 << 29;
+        assert!(matches!(ActorSlabHeap::new(config), Err(SlabError::OutOfMemory)));
     }
 
     #[test]
