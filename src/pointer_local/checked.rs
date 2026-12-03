@@ -1,6 +1,7 @@
 //! Reconcile the source pointer proof with the actual production checker's
 //! scalar projection. This is not a pointer MIR or a general codegen proof.
 use crate::ast::{BinOp, Type};
+use super::expression::Atom;
 use crate::check::{Import, TE, TExpr, TProgram, TStmt};
 use crate::diag::{Diagnostic, Pos};
 
@@ -17,6 +18,7 @@ pub(crate) struct Receipt {
     pub(super) read_owners: Vec<usize>,
     // One nonzero mask per print and final return, in copied declaration order.
     pub(super) tail_copy_masks: Vec<u8>,
+    pub(super) tail_exprs: Vec<Vec<Atom>>,
     pub(super) prints: usize,
     pub(super) guard: Option<Guard>,
     pub(super) pos: Pos,
@@ -50,6 +52,7 @@ impl Receipt {
             || f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
             || f.locals.len() != 2 * count || f.locals.iter().any(|t| *t != Type::Int)
             || self.prints > 8 || self.tail_copy_masks.len() != self.prints + 1
+            || self.tail_exprs.len() != self.prints + 1
             || self.tail_copy_masks.iter().any(|&mask| mask == 0 || u16::from(mask) >= (1u16 << count))
             || f.body.len() != self.prints + 2 * count + 1 + usize::from(self.guard.is_some()) {
             return Err(self.deny("pointer scalar projection function shape mismatch"));
@@ -104,43 +107,51 @@ impl Receipt {
             }
             tail += 1;
         }
-        for (stmt, &mask) in f.body[tail..tail+self.prints].iter().zip(&self.tail_copy_masks) {
+        for (i, (stmt, &mask)) in f.body[tail..tail+self.prints].iter().zip(&self.tail_copy_masks).enumerate() {
             let TStmt::Expr(TE { ty: Type::Void, e: TExpr::Print {value, newline: true} }) = stmt else {
                 return Err(self.deny("post-release typed effect mismatch"));
             };
-            self.check_scalar(value, &copies, mask)?;
+            self.check_scalar(value, &copies, mask, &self.tail_exprs[i])?;
         }
         let TStmt::Return(Some(value)) = &f.body[tail+self.prints] else {
             return Err(self.deny("missing checked scalar return"));
         };
-        self.check_scalar(value, &copies, self.tail_copy_masks[self.prints])
+        self.check_scalar(value, &copies, self.tail_copy_masks[self.prints], &self.tail_exprs[self.prints])
     }
 
-    fn check_scalar(&self, root: &TE, copies: &[u32], expected_mask: u8) -> Result<(), Diagnostic> {
-        let mut pending = vec![root];
+    fn check_scalar(&self, root: &TE, copies: &[u32], expected_mask: u8, expected: &[Atom]) -> Result<(), Diagnostic> {
+        enum Work<'a> { Visit(&'a TE), Emit(Atom) }
+        let mut pending = vec![Work::Visit(root)];
+        let mut actual = Vec::new();
         let mut fuel = 128usize;
         let mut seen_mask = 0u8;
-        while let Some(v) = pending.pop() {
+        while let Some(work) = pending.pop() {
+            let v = match work {
+                Work::Emit(atom) => { actual.push(atom); continue; }
+                Work::Visit(v) => v,
+            };
             fuel = fuel.checked_sub(1).ok_or_else(|| self.deny("typed scalar expression budget"))?;
-            if v.ty != Type::Int {
-                return Err(self.deny("noninteger checked scalar expression"));
-            }
+            if v.ty != Type::Int { return Err(self.deny("noninteger checked scalar expression")); }
             match &v.e {
-                TExpr::I64(_) => {},
+                TExpr::I64(n) => actual.push(Atom::Literal(*n)),
                 TExpr::Local(s) => {
                     let index = copies.iter().position(|copy| copy == s)
                         .ok_or_else(|| self.deny("unproved typed scalar binding"))?;
                     seen_mask |= 1u8 << index;
-                },
-                TExpr::Neg(a) => pending.push(a.as_ref()),
-                TExpr::Bin(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) => {
-                    pending.push(b.as_ref());
-                    pending.push(a.as_ref());
-                },
+                    actual.push(Atom::Copy(index as u8));
+                }
+                TExpr::Neg(a) => { pending.push(Work::Emit(Atom::Neg)); pending.push(Work::Visit(a)); }
+                TExpr::Bin(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div), a, b) => {
+                    pending.push(Work::Emit(Atom::Binary(*op)));
+                    pending.push(Work::Visit(b));
+                    pending.push(Work::Visit(a));
+                }
                 _ => return Err(self.deny("unproved typed scalar operation or binding")),
             }
         }
-        if seen_mask != expected_mask { return Err(self.deny("typed expression changed copied binding provenance")); }
+        if seen_mask != expected_mask || actual.as_slice() != expected {
+            return Err(self.deny("typed expression changed copied binding or arithmetic provenance"));
+        }
         Ok(())
     }
 }
@@ -230,6 +241,35 @@ mod tests {
                 _ => unreachable!(),
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF");
+        }
+    }
+
+    #[test]
+    fn expression_receipt_rejects_same_mask_arithmetic_mutations() {
+        let src = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = ref! y; val a = deref! px; val b = deref! py; unref! px; unref! py; stdio.println(a + -2); return (a - b) + a; }";
+        let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof = proof.unwrap();
+        let typed = crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        for mutation in 0..4 {
+            let mut p=typed.clone();
+            let body=&mut p.funcs[0].body;
+            if mutation==0 {
+                let TStmt::Expr(TE{e:TExpr::Print{value,..},..})=&mut body[4] else {panic!("print")};
+                let TExpr::Bin(_,_,rhs)=&mut value.e else {panic!("literal")};
+                rhs.e=TExpr::I64(-3);
+            } else {
+                let TStmt::Return(Some(value))=&mut body[5] else {panic!("return")};
+                let TExpr::Bin(op,left,right)=&mut value.e else {panic!("binary")};
+                match mutation {
+                    1=>*op=BinOp::Sub,
+                    2=>std::mem::swap(left,right),
+                    3=>{value.e=left.e.clone();},
+                    _=>unreachable!(),
+                }
+            }
+            assert_eq!(proof.reconcile(&p).unwrap_err().code,"E_POINTER_TYPED_PROOF","mutation {mutation}");
         }
     }
 
