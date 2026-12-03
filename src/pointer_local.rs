@@ -3,7 +3,8 @@
 //! This is a compiler lowering, not a raw-pointer interpreter or an allocation
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
 //! one straight-line source-local scalar place, one readonly handle, one copy
-//! read, exactly one consuming release and the scalar return. It then erases
+//! read, exactly one consuming release, optional printing of the copied scalar
+//! after release, and the scalar return. It then erases
 //! the nonescaping handle and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
@@ -123,7 +124,7 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
 
     let mut c = Cursor { tokens: &tokens, at: 0 };
-    // No imports, source-local functions, callbacks, actors, effects, or
+    // No imports, source-local functions, callbacks, actors, live-handle effects, or
     // alternate entry points: the backend can prove *every* exit is release.
     c.word("pub", "E_POINTER_PROFILE")?;
     c.word("fnc", "E_POINTER_PROFILE")?;
@@ -191,9 +192,28 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
 
-    // The only control-flow exit occurs *after* the release. No other use
-    // or copy of either handle or referent is possible in this profile.
-    let return_start = c.at;
+    // Release is proven above, before admitting any host-visible effect.
+    // Only the already-copied integer may be printed in this bounded profile;
+    // preserve the original tokens so the ordinary parser/checker/emitter
+    // performs the real stdio operation. The erased handle is never passed.
+    let tail_start = c.at;
+    if is_word(&c.token().tok, "stdio") {
+        c.word("stdio", "E_POINTER_PROFILE")?;
+        c.eat(Tok::Dot, "E_POINTER_PROFILE")?;
+        c.word("println", "E_POINTER_PROFILE")?;
+        c.eat(Tok::LParen, "E_POINTER_PROFILE")?;
+        let printed = c.ident()?;
+        if Cursor::name_of(&printed) != Cursor::name_of(&result) {
+            return Err(failure(printed.pos, "E_POINTER_AUTHORITY",
+                "print only the copied integer after releasing the local pointer"));
+        }
+        c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
+        c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
+    }
+
+    // The only control-flow exit occurs after release and any admitted scalar
+    // print. No subsequent use or copy of the handle is possible.
+
     c.word("return", "E_POINTER_LIFETIME")?;
     let returned = c.ident()?;
     if Cursor::name_of(&returned) != Cursor::name_of(&result) {
@@ -216,6 +236,6 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     lowered.extend_from_slice(&tokens[answer_start..answer_start + 3]); // val result =
     lowered.push(Token { tok: Tok::Ident(Cursor::name_of(&place).to_string()), pos: rhs_pos });
     lowered.push(tokens[answer_end - 1].clone()); // ;
-    lowered.extend_from_slice(&tokens[return_start..]);
+    lowered.extend_from_slice(&tokens[tail_start..]);
     Ok(lowered)
 }
