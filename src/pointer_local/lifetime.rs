@@ -69,6 +69,31 @@ pub(super) fn verify(
 /// No recursion, unbounded allocation, graph path enumeration or backedges.
 /// All declared lanes must be released before host effects or terminal exits.
 pub(super) fn verify_many(lanes: &[Lane], blocks: &[Block<'_>]) -> Result<(), Error> {
+    validate_shape(lanes,blocks)?;
+    let mut incoming = [None; MAX_BLOCKS];
+    incoming[0] = Some([State::Empty; MAX_LANES]);
+    let mut fuel = MAX_EVENTS;
+    for (i, block) in blocks.iter().enumerate() {
+        let mut state = incoming[i].ok_or(Error::Unreachable)?;
+        transfer(lanes,block.events,&mut state,&mut fuel)?;
+        let mut propagate = |to: usize| -> Result<(), Error> {
+            if to <= i || to >= blocks.len() { return Err(Error::Edge); }
+            if incoming[to].is_some_and(|old| old != state) { return Err(Error::Join); }
+            incoming[to] = Some(state);
+            Ok(())
+        };
+        match block.exit {
+            Exit::Return | Exit::Unwind | Exit::Suspend => {
+                if !all_released(lanes,&state) { return Err(Error::Lifetime); }
+            }
+            Exit::Jump(to) => propagate(to)?,
+            Exit::Branch(a,b) => { propagate(a)?; propagate(b)?; }
+        }
+    }
+    Ok(())
+}
+
+fn validate_shape(lanes:&[Lane],blocks:&[Block<'_>])->Result<(),Error>{
     if lanes.is_empty() || lanes.len() > MAX_LANES
         || blocks.is_empty() || blocks.len() > MAX_BLOCKS {
         return Err(Error::Budget);
@@ -82,21 +107,22 @@ pub(super) fn verify_many(lanes: &[Lane], blocks: &[Block<'_>]) -> Result<(), Er
             used += 1;
         }
     }
-    let all_released = |state: &[State; MAX_LANES]| {
-        state[..lanes.len()].iter().all(|s| *s == State::Released)
-    };
-    let mut incoming = [None; MAX_BLOCKS];
-    incoming[0] = Some([State::Empty; MAX_LANES]);
-    let mut fuel = MAX_EVENTS;
-    for (i, block) in blocks.iter().enumerate() {
-        let mut state = incoming[i].ok_or(Error::Unreachable)?;
-        for &event in block.events {
-            fuel = fuel.checked_sub(1).ok_or(Error::Budget)?;
+
+    Ok(())
+}
+
+fn all_released(lanes:&[Lane],state:&[State;MAX_LANES])->bool {
+    state[..lanes.len()].iter().all(|s|*s==State::Released)
+}
+
+fn transfer(lanes:&[Lane],events:&[Event],state:&mut [State;MAX_LANES],fuel:&mut usize)->Result<(),Error>{
+        for &event in events {
+            *fuel = fuel.checked_sub(1).ok_or(Error::Budget)?;
             if event == Event::Effect {
-                if !all_released(&state) { return Err(Error::Lifetime); }
+                if !all_released(lanes,state) { return Err(Error::Lifetime); }
                 continue;
             }
-            if matches!(event, Event::UseCopy(_)) && !all_released(&state) {
+            if matches!(event, Event::UseCopy(_)) && !all_released(lanes,state) {
                 return Err(Error::Lifetime);
             }
             let (idx, required, next) = match event {
@@ -112,20 +138,62 @@ pub(super) fn verify_many(lanes: &[Lane], blocks: &[Block<'_>]) -> Result<(), Er
             if state[idx] != required { return Err(Error::Lifetime); }
             state[idx] = next;
         }
-        let mut propagate = |to: usize| -> Result<(), Error> {
-            if to <= i || to >= blocks.len() { return Err(Error::Edge); }
-            if incoming[to].is_some_and(|old| old != state) { return Err(Error::Join); }
-            incoming[to] = Some(state);
+    Ok(())
+}
+
+/// Experimental exact-state fixed point. Test-only until loop source lowering
+/// has an authenticated condition and an explicit termination/effect policy.
+/// This proves a lifetime invariant, not termination. Every reachable edge
+/// must agree with its target's unique incoming state, including backedges.
+/// A block is visited at most once; equal states do not re-enqueue it.
+#[cfg(test)]
+pub(super) fn verify_invariant_cycles(lanes:&[Lane],blocks:&[Block<'_>])->Result<(),Error>{
+    validate_shape(lanes,blocks)?;
+    let mut incoming=[None;MAX_BLOCKS];
+    incoming[0]=Some([State::Empty;MAX_LANES]);
+    let mut queue=[0usize;MAX_BLOCKS];
+    let (mut read,mut write)=(0usize,1usize);
+    let mut fuel=MAX_EVENTS;
+    let mut terminals=0u64;
+    // Reverse edges for a bounded structural exit-reachability check.
+    let mut predecessors=[0u64;MAX_BLOCKS];
+    while read<write {
+        let i=queue[read];read+=1;
+        let mut state=incoming[i].ok_or(Error::Unreachable)?;
+        transfer(lanes,blocks[i].events,&mut state,&mut fuel)?;
+        let mut propagate=|to:usize|->Result<(),Error>{
+            if to>=blocks.len(){return Err(Error::Edge);}
+            predecessors[to]|=1u64<<i;
+            if let Some(old)=incoming[to] {
+                if old!=state {return Err(Error::Join);}
+            } else {
+                if write>=MAX_BLOCKS {return Err(Error::Budget);}
+                incoming[to]=Some(state);
+                queue[write]=to;write+=1;
+            }
             Ok(())
         };
-        match block.exit {
-            Exit::Return | Exit::Unwind | Exit::Suspend => {
-                if !all_released(&state) { return Err(Error::Lifetime); }
+        match blocks[i].exit {
+            Exit::Return|Exit::Unwind|Exit::Suspend=>{
+                if !all_released(lanes,&state){return Err(Error::Lifetime);}
+                terminals|=1u64<<i;
             }
-            Exit::Jump(to) => propagate(to)?,
-            Exit::Branch(a,b) => { propagate(a)?; propagate(b)?; }
+            Exit::Jump(to)=>propagate(to)?,
+            Exit::Branch(a,b)=>{propagate(a)?;propagate(b)?;}
         }
     }
+    if write!=blocks.len(){return Err(Error::Unreachable);}
+    // Every block must have a structural path to a legal terminal.
+    // This rejects closed SCCs, but does not prove any path is taken.
+    let mut can_exit=terminals;
+    for _ in 0..MAX_BLOCKS {
+        let old=can_exit;
+        for (i,&pred) in predecessors[..blocks.len()].iter().enumerate(){
+            if old&(1u64<<i)!=0 {can_exit|=pred;}
+        }
+        if can_exit==old{break;}
+    }
+    if can_exit.count_ones() as usize!=blocks.len(){return Err(Error::Edge);}
     Ok(())
 }
 
@@ -138,6 +206,59 @@ mod tests {
     const FULL: [Event;4] = [Event::Init(P),Event::Acquire(P,H),Event::Read(H,C),Event::Release(H)];
     fn run(blocks: &[Block<'_>]) -> Result<(), Error> { verify(P,H,C,blocks) }
     fn block(events: &[Event], exit: Exit) -> Block<'_> { Block{events,exit} }
+
+    #[test]
+    fn fixed_point_requires_identical_loop_carried_state_and_legal_exit(){
+        let lanes=[Lane{place:P,handle:H,copy:C}];
+        let run=|blocks:&[Block<'_>]|verify_invariant_cycles(&lanes,blocks);
+        let prefix=&FULL[..3];
+        let guard=[Event::GuardCopy(C)];
+        let release=&FULL[3..];
+        assert_eq!(run(&[
+            block(prefix,Exit::Jump(1)),block(&guard,Exit::Branch(2,3)),
+            block(&[],Exit::Jump(1)),block(release,Exit::Return),
+        ]),Ok(()));
+        assert_eq!(run(&[
+            block(prefix,Exit::Jump(1)),block(&guard,Exit::Branch(2,3)),
+            block(release,Exit::Jump(1)),block(release,Exit::Return),
+        ]),Err(Error::Join));
+        assert_eq!(run(&[
+            block(prefix,Exit::Jump(1)),block(&guard,Exit::Branch(2,3)),
+            block(&[Event::Effect],Exit::Jump(1)),block(release,Exit::Return),
+        ]),Err(Error::Lifetime));
+        assert_eq!(run(&[
+            block(prefix,Exit::Jump(1)),block(&guard,Exit::Branch(2,3)),
+            block(&[],Exit::Jump(1)),block(&[],Exit::Return),
+        ]),Err(Error::Lifetime));
+        assert_eq!(run(&[block(&FULL,Exit::Jump(1)),block(&[],Exit::Jump(1))]),Err(Error::Edge));
+        assert_eq!(run(&[block(&FULL,Exit::Jump(9))]),Err(Error::Edge));
+        assert_eq!(run(&[block(&FULL,Exit::Return),block(&[],Exit::Return)]),Err(Error::Unreachable));
+    }
+
+    #[test]
+    fn fixed_point_topology_matches_independent_reachability_oracle(){
+        let lanes=[Lane{place:P,handle:H,copy:C}];
+        let choices=[Exit::Return,Exit::Jump(1),Exit::Jump(2),Exit::Jump(3),
+            Exit::Branch(1,2),Exit::Branch(1,3),Exit::Branch(2,3)];
+        let mut tested=0;
+        for &a in &choices {for &b in &choices {for &c in &choices {
+            let exits=[Exit::Jump(1),a,b,c];
+            let mut reach=[[false;4];4];
+            for (i,&e) in exits.iter().enumerate(){
+                reach[i][i]=true;
+                match e {Exit::Jump(j)=>reach[i][j]=true,
+                    Exit::Branch(j,k)=>{reach[i][j]=true;reach[i][k]=true;},_=>{}}
+            }
+            for k in 0..4 {for i in 0..4 {for j in 0..4 {
+                reach[i][j]=reach[i][j]||(reach[i][k]&&reach[k][j]);
+            }}}
+            let expected=(0..4).all(|i|reach[0][i]&&(0..4).any(|j|reach[i][j]&&exits[j]==Exit::Return));
+            let blocks=[block(&FULL,exits[0]),block(&[],a),block(&[],b),block(&[],c)];
+            assert_eq!(verify_invariant_cycles(&lanes,&blocks).is_ok(),expected,"{exits:?}");
+            tested+=1;
+        }}}
+        assert_eq!(tested,343);
+    }
 
     #[test]
     fn all_terminal_kinds_require_release() {

@@ -4,8 +4,9 @@
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
 //! one to eight independent source-local scalar places, each with one readonly
 //! handle, one copy read and exactly one consuming release, then bounded
-//! scalar expressions for printing and return. One total comparison may select
-//! between two complete release orders. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
+//! scalar expressions for printing and return. Bounded structured comparisons
+//! may select release orders and exact intermediate joins. It erases nonescaping
+//! handles and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
 //! Other Pointer<T> programs fail closed. In particular this does not borrow
@@ -20,6 +21,10 @@ mod lifetime;
 mod checked;
 mod multiple;
 mod expression;
+mod proof;
+mod typed;
+#[cfg(test)]
+mod generation;
 use checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
@@ -298,7 +303,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
             }
         }
         proof.push(Event::GuardCopy(copy_id));
-        Some(Guard { copy_index: 0, op, limit })
+        Some(Guard { copy_index: 0, op, limit, yes: None, no: None, next: None })
     } else {
         c.release_local(Cursor::name_of(&handle))?;
         proof.push(Event::Release(handle_id));
@@ -340,9 +345,10 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     }
 
     tail_proof.push(Event::UseCopy(copy_id));
+    let lanes = [lifetime::Lane { place: owner_id, handle: handle_id, copy: copy_id }];
     let verification = if guard.is_some() {
         let release = [Event::Release(handle_id)];
-        lifetime::verify(owner_id, handle_id, copy_id, &[
+        proof::Proof::new(&lanes, &[
             Block { events: &proof, exit: Exit::Branch(1, 2) },
             Block { events: &release, exit: Exit::Jump(3) },
             Block { events: &release, exit: Exit::Jump(3) },
@@ -350,9 +356,9 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
         ])
     } else {
         proof.extend(tail_proof);
-        lifetime::verify(owner_id, handle_id, copy_id, &[Block { events: &proof, exit: Exit::Return }])
+        proof::Proof::new(&lanes, &[Block { events: &proof, exit: Exit::Return }])
     };
-    verification.map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
+    let lifetime_proof = verification.map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
 
     // Nonallocating proven stack promotion: the pointer exists only as a
     // statically verified lexical access path and never as guest bytes.
@@ -365,5 +371,5 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend(branch_tokens);
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, lifetime_proof, pos: handle.pos })))
 }

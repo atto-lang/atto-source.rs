@@ -317,7 +317,7 @@ fn multiple_pointer_release_diamonds_require_complete_disjoint_arms() {
 }
 
 #[test]
-fn all_seventy_two_lane_source_interleavings_match_scalar_projection() {
+fn all_seventy_two_lane_interleavings_match_scalar_projection() {
     let statements = [
         ("let x: int = 20;", "let x: int = 20;"),
         ("val Pointer<int> px = ref! x;", ""),
@@ -378,4 +378,43 @@ fn interleaving_and_terminal_release_diamond_compose() {
     assert_eq!(compile_ok(source),compile_ok(scalar));
     reject(&source.replace("if b > 0","if a > 0"));
     reject(&source.replace("else { rt unref py; }","else { rt unref px; }"));
+}
+
+#[test]
+fn nested_release_tree_compiles_to_exact_scalar_projection() {
+    let prefix="pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val a = deref! px; val b = deref! py;";
+    let scalar="pub fnc main(): int { let x: int = 20; let y: int = 22; val a = x; val b = y;";
+    let left="unref! px; rt unref py;";
+    let right="unref! py; rt unref px;";
+    for a in [19,21] {
+        for b in [21,23] {
+            let source=format!("{prefix} if a < {a} {{ if b < {b} {{ {left} }} else {{ {right} }} }} else {{ {left} }} stdio.println(a+b); return a+b; }}");
+            let expected=format!("{scalar} if a < {a} {{ if b < {b} {{ }} else {{ }} }} else {{ }} stdio.println(a+b); return a+b; }}");
+            assert_eq!(compile_ok(&source),compile_ok(&expected));
+            reject(&source.replace(right,"unref! py;"));
+            reject(&source.replace("if b <","if py <"));
+            // Partial release is now supported; these original leaves still release px again.
+            reject(&source.replace("if b <","unref! px; if b <"));
+        }
+    }
+}
+
+#[test]
+fn partial_release_and_intermediate_joins_match_scalar_projection(){
+    let prefix="pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = ref! y; val a = deref! px; val b = deref! py;";
+    let scalar="pub fnc main(): int { let x: int = 20; let y: int = 22; val a = x; val b = y;";
+    let source=format!("{prefix} if a < 21 {{ unref! px; }} else {{ rt unref px; }} if b > 21 {{ unref! py; }} else {{ rt unref py; }} return a+b; }}");
+    let expected=format!("{scalar} if a < 21 {{ }} else {{ }} if b > 21 {{ }} else {{ }} return a+b; }}");
+    assert_eq!(compile_ok(&source),compile_ok(&expected));
+    reject(&source.replace("else { rt unref px; }","else { rt unref py; }"));
+    reject(&source.replace("if b > 21","if a > 21"));
+    reject(&source.replace("else { rt unref py; }","else { }"));
+    let nested=format!("{prefix} if a < 21 {{ unref! px; if b > 21 {{ unref! py; }} else {{ rt unref py; }} }} else {{ unref! py; unref! px; }} return a+b; }}");
+    let expected=format!("{scalar} if a < 21 {{ if b > 21 {{ }} else {{ }} }} else {{ }} return a+b; }}");
+    assert_eq!(compile_ok(&nested),compile_ok(&expected));
+    reject(&nested.replace("if b > 21","if a > 21"));
+    reject(&nested.replace("else { rt unref py; }","else { rt unref px; }"));
+    let after=format!("{prefix} if a < 21 {{ unref! px; }} else {{ rt unref px; }} unref! py; return a+b; }}");
+    let expected=format!("{scalar} if a < 21 {{ }} else {{ }} return a+b; }}");
+    assert_eq!(compile_ok(&after),compile_ok(&expected));
 }
