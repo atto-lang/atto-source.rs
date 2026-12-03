@@ -34,7 +34,7 @@ function inspect(path){
  const exports=WebAssembly.Module.exports(mod).sort((a,b)=>a.name.localeCompare(b.name));
  const e=new WebAssembly.Instance(mod,{}).exports;
  assert.equal(e.abi_version(),2);
- for(const name of ['compile','compile_strict_i64','compile_js','compile_index_facts_v1','input_ptr','input_capacity','result_ptr','result_length','error_ptr','error_line_number','error_column_number'])assert.equal(typeof e[name],'function',name);
+ for(const name of ['compile','compile_strict_i64','compile_js','compile_index_facts_v1','compile_project_v1','input_ptr','input_capacity','result_ptr','result_length','error_ptr','error_line_number','error_column_number'])assert.equal(typeof e[name],'function',name);
  assert.ok(e.memory instanceof WebAssembly.Memory);
  return {e,metrics:{path,bytes:bytes.length,sha256:sha(bytes),sections,codeBodies,codeBytes,exports,budget,withinBudget:bytes.length<=budget}};
 }
@@ -52,7 +52,22 @@ function call(e,mode,source,unit=''){
 }
 const scalar='pub fnc main(): int { return 40 + 2; }';
 const bad='pub fnc main(): int { return missing; }';
+function project(files,entry=0){
+ const header=Buffer.alloc(8);header.write('ATP1');header.writeUInt16LE(files.length,4);header.writeUInt16LE(entry,6);
+ return Buffer.concat([header,...files.flatMap(([name,src])=>{
+   const p=Buffer.from(name),b=Buffer.from(src),h=Buffer.alloc(6);
+   h.writeUInt16LE(p.length);h.writeUInt32LE(b.length,2);return [h,p,b];
+ })]);
+}
+const projectFiles=[
+ ['main.atto','use namespace demo; import * as math from "./math.atto"; pub fnc main(): int { return math.double(21); }'],
+ ['math.atto','use namespace math; pub fnc double(int x): int { return x+x; }'],
+];
 const cases=[
+ ['compile_project_v1',project(projectFiles),'',0],
+ ['compile_project_v1',project(projectFiles.slice(0,1)),'',1],
+ ['compile_project_v1',project([...projectFiles,projectFiles[0]]),'',1],
+ ['compile_project_v1',project(projectFiles),'',0],
  ['compile',scalar, '',0],
  ['compile',bad,'',1],
  ['compile',Buffer.from([0xff]),'',1],
@@ -78,8 +93,8 @@ for(const file of candidates){
    const a=call(full.e,mode,source,unit),b=call(other.e,mode,source,unit);
    if(expected!==null)assert.equal(a.status,expected,mode);
    assert.deepEqual(b,a,mode+' output/diagnostic changed');
-   if(a.status===0&&(mode==='compile'||mode==='compile_strict_i64'))assert.ok(WebAssembly.validate(a.bytes));
-   if(a.status===0&&mode==='compile_strict_i64'){
+   if(a.status===0&&(mode==='compile'||mode==='compile_strict_i64'||mode==='compile_project_v1'))assert.ok(WebAssembly.validate(a.bytes));
+   if(a.status===0&&(mode==='compile_strict_i64'||mode==='compile_project_v1')){
      for(const result of [a,b]){
        const guest=new WebAssembly.Instance(new WebAssembly.Module(result.bytes),{}).exports;
        assert.equal(guest.main(),42n);assert.equal(guest.panic_code.value,0);
