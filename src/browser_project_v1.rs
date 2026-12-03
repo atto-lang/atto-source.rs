@@ -3,7 +3,7 @@
 //! then count records of u16 path length, u32 source length, UTF-8 path,
 //! UTF-8 source. No trailing bytes. All lengths include bytes, not characters.
 //! Only the existing checked direct-import linker is executable.
-use crate::{compile_with_imports, Diagnostic, Pos, SOURCE_CAP};
+use crate::{compile_with_import_origin, Diagnostic, Pos, SOURCE_CAP};
 use std::{collections::BTreeMap, io, path::Path};
 
 const MAX_FILES: usize = 16;
@@ -42,36 +42,59 @@ fn valid_path(path: &str) -> bool {
 /// Parse and validate the entire request before invoking the compiler. Only
 /// exact canonical logical paths from the supplied file map may be loaded.
 /// Never use ambient filesystem, package registry, or network resolution.
-pub fn compile_request(mut input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
-    if input.len() > SOURCE_CAP {
-        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity"));
+pub fn compile_request(input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+    compile_request_located(input).map_err(|e| e.diagnostic)
+}
+
+/// Conservative pre-link file provenance. Ordinals are zero-based input
+/// record indices, not sorted map order. None is deliberately unattributed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectDiagnostic {
+    pub diagnostic: Diagnostic,
+    pub file_index: Option<u16>,
+}
+
+impl From<Diagnostic> for ProjectDiagnostic {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self { diagnostic, file_index: None }
     }
-    if take(&mut input, 4)? != b"ATP1" { return Err(malformed()); }
+}
+
+pub fn compile_request_located(mut input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    if input.len() > SOURCE_CAP {
+        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity").into());
+    }
+    if take(&mut input, 4)? != b"ATP1" { return Err(malformed().into()); }
     let count = u16le(&mut input)?;
     let entry = u16le(&mut input)?;
-    if count == 0 || count > MAX_FILES || entry >= count { return Err(malformed()); }
+    if count == 0 || count > MAX_FILES || entry >= count { return Err(malformed().into()); }
     let mut files = BTreeMap::new();
     let mut entry_file = "";
     for i in 0..count {
         let path_len = u16le(&mut input)?;
         let source_len = u32le(&mut input)?;
         if path_len == 0 || path_len > MAX_PATH {
-            return Err(error("E_IMPORT_PATH", "invalid project file path length"));
+            return Err(error("E_IMPORT_PATH", "invalid project file path length").into());
         }
         let path = utf8(take(&mut input, path_len)?)?;
         let source = utf8(take(&mut input, source_len)?)?;
         if !valid_path(path) {
-            return Err(error("E_IMPORT_PATH", "invalid canonical project file path"));
+            return Err(error("E_IMPORT_PATH", "invalid canonical project file path").into());
         }
-        if files.insert(path, source).is_some() {
-            return Err(error("E_DUPLICATE", "duplicate project file path"));
+        if files.insert(path, (source, i as u16)).is_some() {
+            return Err(error("E_DUPLICATE", "duplicate project file path").into());
         }
         if i == entry { entry_file = path; }
     }
-    if !input.is_empty() { return Err(malformed()); }
-    let source = files.get(entry_file).ok_or_else(malformed)?;
-    compile_with_imports(source, Path::new(entry_file), |path| {
-        path.to_str().and_then(|p| files.get(p)).map(|s| (*s).to_owned())
+    if !input.is_empty() { return Err(malformed().into()); }
+    let (source, _) = files.get(entry_file).ok_or_else(malformed)?;
+    let mut origin = None;
+    compile_with_import_origin(source, Path::new(entry_file), |path| {
+        path.to_str().and_then(|p| files.get(p)).map(|(s, _)| (*s).to_owned())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project file not supplied"))
+    }, &mut origin).map_err(|diagnostic| {
+        let file_index = origin.as_deref().and_then(Path::to_str)
+            .and_then(|p| files.get(p)).map(|(_, i)| *i);
+        ProjectDiagnostic { diagnostic, file_index }
     })
 }

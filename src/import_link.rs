@@ -240,8 +240,17 @@ fn reject_forged_names(tokens: &[Token]) -> R<()> {
 
 /// Resolves one hop of relative .atto function imports and returns real
 /// tokens for the normal module-lower, production parser, checker and emitter.
-pub fn lower<F>(source: &str, logical: &Path, mut load: F) -> R<Vec<Token>>
+pub fn lower<F>(source: &str, logical: &Path, load: F) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
+    lower_with_origin(source, logical, load, &mut None)
+}
+
+/// Tracks file identity only while processing a known original source unit.
+/// The combined stream has ambiguous positions; never infer its origin.
+pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, mut load: F,
+    origin: &mut Option<PathBuf>) -> R<Vec<Token>>
+where F: FnMut(&Path) -> std::io::Result<String> {
+    *origin = Some(logical.to_owned());
     if source.len() > crate::SOURCE_CAP {
         return Err(diagnostic(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
     }
@@ -282,10 +291,12 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             if text.len() > crate::SOURCE_CAP {
                 return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "imported file exceeds 64 KiB"));
             }
+            *origin = Some(imp.path.clone());
             let lexed = lexer::lex(&text)?;
             reject_forged_names(&lexed)?;
             let toks = imported_function_tokens(&lexed, &imp.path)?;
             let (funcs, heads) = functions(&toks)?;
+            *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
             let mut rewritten = Vec::new();
             for (i, t) in toks.iter().enumerate() {
@@ -371,6 +382,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         if t.tok != Tok::Eof { rewritten_root.push(t.clone()); }
     }
 
+    *origin = None;
     let mut all = Vec::new();
     // The internal synthetic modules are linker implementation detail.
     // Hoist the validated root namespace to the beginning of the linked

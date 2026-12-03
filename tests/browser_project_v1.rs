@@ -54,3 +54,32 @@ fn project_authority_is_closed_and_private_symbols_stay_private() {
     let escaped = MAIN.replace("./math.atto", "../math.atto");
     assert_eq!(compile_request(&pack(&[("main.atto", &escaped), ("math.atto", MATH)], 0)).unwrap_err().code, "E_IMPORT_PATH");
 }
+
+#[test]
+fn project_prelink_diagnostics_follow_original_record_identity() {
+    use atto_compiler::browser_project_v1::compile_request_located;
+    let invalid = "pub fnc double(int x): int { return @; }";
+    let first = compile_request_located(&pack(&[("main.atto", MAIN), ("math.atto", invalid)], 0)).unwrap_err();
+    let second = compile_request_located(&pack(&[("math.atto", invalid), ("main.atto", MAIN)], 1)).unwrap_err();
+    assert_eq!(first.file_index, Some(1));
+    assert_eq!(second.file_index, Some(0));
+    assert_eq!(first.diagnostic, second.diagnostic);
+    let missing = compile_request_located(&pack(&[("main.atto", MAIN)], 0)).unwrap_err();
+    assert_eq!(missing.diagnostic.code, "E_IMPORT");
+    assert_eq!(missing.file_index, Some(0));
+    let private = MAIN.replace("math.double", "math.twice");
+    let private = compile_request_located(&pack(&[("math.atto", MATH), ("main.atto", &private)], 1)).unwrap_err();
+    assert_eq!(private.diagnostic.code, "E_PRIVATE");
+    assert_eq!(private.file_index, Some(1));
+}
+
+#[test]
+fn malformed_and_combined_checker_errors_never_guess_a_file() {
+    use atto_compiler::browser_project_v1::compile_request_located;
+    assert_eq!(compile_request_located(b"ATP1").unwrap_err().file_index, None);
+    let bad_type = "pub fnc double(int x): int { return true; }";
+    let data = pack(&[("main.atto", MAIN), ("math.atto", bad_type)], 0);
+    let error = compile_request_located(&data).unwrap_err();
+    assert_eq!(error.file_index, None);
+    assert_eq!(error.diagnostic, compile_request(&data).unwrap_err());
+}

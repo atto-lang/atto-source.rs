@@ -295,14 +295,24 @@ pub fn compile_with_path(source: &str, logical_path: &std::path::Path)
 
 /// Compile a project entry with trusted caller-supplied relative source loading.
 pub fn compile_with_imports<F>(
-    source: &str, logical_path: &std::path::Path, mut load: F,
+    source: &str, logical_path: &std::path::Path, load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    compile_with_import_origin(source, logical_path, load, &mut None)
+}
+
+pub(crate) fn compile_with_import_origin<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    *origin = Some(logical_path.to_owned());
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    *origin = None;
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -325,14 +335,19 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         }
         Ok(loaded)
     };
-    let source = library::expand_for_file_linker(source)?;
+    let expanded = library::expand_for_file_linker(source)?;
+    let unchanged = expanded == source;
+    let source = expanded;
     // Bounded relative-file scalar `import const` can substitute only
     // verified literal values, before the existing checker and guest emitter.
     // Full package and environment-backed initialization still fail closed.
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
         return compile_prelexed(tokens, Some(logical_path));
     }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin);
+    if !unchanged { *origin = None; }
+    let tokens = lowered?;
+    *origin = None;
     compile_prelexed(tokens, Some(logical_path))
 }
 
@@ -854,10 +869,11 @@ mod abi {
         error: [u8; ERROR_CAP],
         line: u32,
         col: u32,
+        project_error_file: u32,
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -926,6 +942,13 @@ mod abi {
         compile_mode(length, 4, 0)
     }
 
+    /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
+    /// zero for unknown/unattributed. Reset by every compilation mode.
+    #[no_mangle]
+    pub extern "C" fn project_error_file_v1() -> u32 {
+        STATE.with(|s| s.borrow().project_error_file)
+    }
+
     fn valid_index_unit(unit: &str) -> bool {
         !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
             && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
@@ -965,6 +988,7 @@ mod abi {
             st.error = [0; ERROR_CAP];
             st.line = 0;
             st.col = 0;
+            st.project_error_file = 0;
             let fail = |st: &mut State, d: Diagnostic| {
                 let msg = d.render();
                 let mut n = msg.len().min(ERROR_CAP - 1);
@@ -992,9 +1016,12 @@ mod abi {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
             if mode == 4 {
-                return match super::browser_project_v1::compile_request(input) {
+                return match super::browser_project_v1::compile_request_located(input) {
                     Ok(bytes) => { st.bytes = bytes; 0 }
-                    Err(d) => fail(&mut st, d),
+                    Err(d) => {
+                        st.project_error_file = d.file_index.map_or(0, |i| u32::from(i) + 1);
+                        fail(&mut st, d.diagnostic)
+                    },
                 };
             }
             let source = match std::str::from_utf8(input) {
