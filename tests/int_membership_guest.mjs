@@ -166,6 +166,21 @@ fail.push(...[
   'fnc value(): Option<int> { return Some(); } '+program('value()','Some() -> 42, None -> 0'),
   opt+'pub fnc main(): int { match value() over Some(n) -> { val unused = n; } None -> { val unused = 0; } end return n; }'
 ]);
+// Typed return-position match: exact result ascription, no implicit conversions.
+pass.push(...[
+  'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }',
+  opt+'pub fnc main(): int { return match<int> value() over Some(n) -> n, None -> 0 end; }',
+  'fnc choose(): bool { return match<bool> 5 over on 5 -> true, _ -> false end; } pub fnc main(): int { if choose() then return 42; fi return 0; }',
+  'fnc choose(): float { return match<float> 5 over on 5 -> 42.0, _ -> 0.0 end; } pub fnc main(): int { if choose() eq 42.0 then return 42; fi return 0; }'
+]);
+fail.push(...[
+  'pub fnc main(): int { return match<int> 5 over on 5 -> true, _ -> 0 end; }',
+  'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }',
+  'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }',
+  'pub fnc main(): int { return match<float> 5 over on 5 -> 42, _ -> 0 end; }',
+  'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
+  'pub fnc main(): int { return match<void> 5 over _ -> 42 end; }'
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
