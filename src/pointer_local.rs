@@ -3,8 +3,8 @@
 //! This is a compiler lowering, not a raw-pointer interpreter or an allocation
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
 //! one straight-line source-local scalar place, one readonly handle, one copy
-//! read, exactly one consuming release, optional printing of the copied scalar
-//! after release, and the scalar return. It then erases
+//! read, exactly one consuming release, then bounded scalar expressions for
+//! printing and return. It then erases
 //! the nonescaping handle and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
@@ -69,7 +69,7 @@ impl Cursor<'_> {
                 "ref" | "deref" | "unref" | "Pointer" | "int" |
                 "pub" | "fnc" | "main" | "return" | "mut" |
                 "drop" | "copy" | "share");
-        if !valid {
+        if !valid || crate::parser::is_reserved(name) || matches!(name.as_str(), "null" | "to" | "empty" | "true" | "false") {
             return Err(failure(t.pos, "E_POINTER_PROFILE", "unsupported local identifier in bounded pointer profile"));
         }
         self.at += 1;
@@ -90,6 +90,43 @@ impl Cursor<'_> {
         } else {
             self.ident()
         }
+    }
+
+    // A capability-free expression over the copied int and integer literals.
+    // This is an iterative admission check only: original tokens are retained
+    // and precedence, integer ranges and checked arithmetic remain the job
+    // of the production parser/checker/emitter. No calls, names besides the
+    // copied scalar, casts, assignment, dereference or pointer syntax survive.
+    fn copied_scalar_expr(&mut self, result: &str, end: Tok, code: &'static str) -> R<()> {
+        let mut depth = 0usize;
+        let mut need_operand = true;
+        let mut saw_copy = false;
+        for _ in 0..=128 {
+            let token = self.token();
+            if token.tok == end && depth == 0 {
+                if !need_operand && saw_copy {
+                    return Ok(());
+                }
+                return Err(failure(token.pos, code, "expected expression using the copied integer"));
+            }
+            match &token.tok {
+                Tok::Ident(name) if need_operand && name == result => {
+                    saw_copy = true;
+                    need_operand = false;
+                }
+                Tok::Int(Some(_)) if need_operand => need_operand = false,
+                Tok::Minus if need_operand => {}
+                Tok::LParen if need_operand && depth < 16 => depth += 1,
+                Tok::RParen if !need_operand && depth > 0 => depth -= 1,
+                Tok::Plus | Tok::Minus | Tok::Star | Tok::Slash if !need_operand => {
+                    need_operand = true;
+                }
+                _ => return Err(failure(token.pos, code,
+                    "only checked arithmetic over the copied integer is admitted after release")),
+            }
+            self.at += 1;
+        }
+        Err(failure(self.token().pos, "E_POINTER_PROFILE", "copied scalar expression token limit"))
     }
 
     fn operation(&mut self, op: &str) -> R<Pos> {
@@ -192,33 +229,28 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
 
-    // Release is proven above, before admitting any host-visible effect.
-    // Only the already-copied integer may be printed in this bounded profile;
-    // preserve the original tokens so the ordinary parser/checker/emitter
-    // performs the real stdio operation. The erased handle is never passed.
+    // Release is proven before the scalar tail is admitted. No pointer
+    // operation or name lookup can be introduced by this bounded grammar.
     let tail_start = c.at;
-    if is_word(&c.token().tok, "stdio") {
+    let mut prints = 0;
+    while is_word(&c.token().tok, "stdio") {
+        if prints == 8 {
+            return Err(failure(c.token().pos, "E_POINTER_PROFILE", "post-release print limit"));
+        }
+        prints += 1;
         c.word("stdio", "E_POINTER_PROFILE")?;
         c.eat(Tok::Dot, "E_POINTER_PROFILE")?;
         c.word("println", "E_POINTER_PROFILE")?;
         c.eat(Tok::LParen, "E_POINTER_PROFILE")?;
-        let printed = c.ident()?;
-        if Cursor::name_of(&printed) != Cursor::name_of(&result) {
-            return Err(failure(printed.pos, "E_POINTER_AUTHORITY",
-                "print only the copied integer after releasing the local pointer"));
-        }
+        c.copied_scalar_expr(Cursor::name_of(&result), Tok::RParen, "E_POINTER_AUTHORITY")?;
         c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
         c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
     }
 
-    // The only control-flow exit occurs after release and any admitted scalar
-    // print. No subsequent use or copy of the handle is possible.
-
+    // The only exit follows release; only the copied integer may contribute
+    // to the scalar expression, never the original place or erased handle.
     c.word("return", "E_POINTER_LIFETIME")?;
-    let returned = c.ident()?;
-    if Cursor::name_of(&returned) != Cursor::name_of(&result) {
-        return Err(failure(returned.pos, "E_POINTER_ESCAPE", "return only the copied integer, never the handle"));
-    }
+    c.copied_scalar_expr(Cursor::name_of(&result), Tok::Semi, "E_POINTER_ESCAPE")?;
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
     c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?;
     c.eat(Tok::Eof, "E_POINTER_LIFETIME")?;
