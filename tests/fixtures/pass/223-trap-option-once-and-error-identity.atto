@@ -1,0 +1,35 @@
+// expect-exit: 42
+// expect-stdout: some once
+// expect-stdout: none once
+// expect-stdout: throw once
+fnc optional(bool present): Option<int> {
+  if present then
+    stdio.println("some once");
+    return Some(42);
+  else
+    stdio.println("none once");
+    return None;
+  fi
+}
+fnc thrown(Error original): Option<int> throws(Error) {
+  stdio.println("throw once");
+  throw original;
+}
+pub fnc main(): int {
+  val Error original = Error("trapped Option returned None");
+  val Result<int,Error> some = trap optional(true);
+  val Result<int,Error> none = trap optional(false);
+  val Result<int,Error> caught = trap thrown(original);
+  match some over
+    on Err(e) -> { return 1; }
+    on Ok(n) -> { if n != 42 then return 2; fi }
+  end
+  match none over
+    on Ok(n) -> { return 3; }
+    on Err(e) -> { if e.is_same_instance(original) then return 4; fi }
+  end
+  match caught over
+    on Ok(n) -> { return 5; }
+    on Err(e) -> { if e.is_same_instance(original) then return 42; else return 6; fi }
+  end
+}
