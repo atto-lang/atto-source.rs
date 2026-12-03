@@ -35,6 +35,63 @@ impl<const N:usize> Model<N> {
     }
 }
 
+// Symbolic names are local to one iteration. An acquisition site is used at
+// most once in the body; on the next iteration the whole binding environment
+// is fresh, not a reused concrete generation number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding { Unbound, Live(usize), Read(usize), Consumed }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopedOp {
+    Acquire { lane: usize, site: usize },
+    Read { site: usize },
+    Consume { site: usize },
+    Effect,
+    Escape { site: usize },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopeError { Budget, Identity, Lifetime, Escape }
+fn verify_iteration(lanes: usize, sites: usize, body: &[ScopedOp])->Result<(),ScopeError>{
+    if lanes==0 || lanes>8 || sites==0 || sites>16 || body.len()>128 {
+        return Err(ScopeError::Budget);
+    }
+    let mut slots=[Binding::Unbound;16];
+    let mut owners=[None;8];
+    for &op in body {
+        match op {
+            ScopedOp::Acquire{lane,site}=>{
+                if lane>=lanes || site>=sites {return Err(ScopeError::Identity);}
+                if slots[site]!=Binding::Unbound || owners[lane].is_some() {
+                    return Err(ScopeError::Lifetime);
+                }
+                slots[site]=Binding::Live(lane);
+                owners[lane]=Some(site);
+            }
+            ScopedOp::Read{site}=>{
+                if site>=sites{return Err(ScopeError::Identity);}
+                let Binding::Live(lane)=slots[site] else{return Err(ScopeError::Lifetime);};
+                if owners[lane]!=Some(site){return Err(ScopeError::Lifetime);}
+                slots[site]=Binding::Read(lane);
+            }
+            ScopedOp::Consume{site}=>{
+                if site>=sites{return Err(ScopeError::Identity);}
+                let Binding::Read(lane)=slots[site] else{return Err(ScopeError::Lifetime);};
+                if owners[lane]!=Some(site){return Err(ScopeError::Lifetime);}
+                slots[site]=Binding::Consumed;
+                owners[lane]=None;
+            }
+            ScopedOp::Effect=>{
+                if owners.iter().any(Option::is_some){return Err(ScopeError::Lifetime);}
+            }
+            ScopedOp::Escape{..}=>return Err(ScopeError::Escape),
+        }
+    }
+    if owners.iter().any(Option::is_some) || slots.iter().any(|s|matches!(s,Binding::Live(_)|Binding::Read(_))){
+        return Err(ScopeError::Lifetime);
+    }
+    // No handle-valued output is representable. All names die at the boundary.
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +133,71 @@ mod tests {
         }
         assert_eq!(traces,137257);
     }
+    #[test]
+    fn scoped_iteration_matches_independent_complete_word_oracle(){
+        use ScopedOp::*;
+        let x=[Acquire{lane:0,site:0},Read{site:0},Consume{site:0}];
+        let y=[Acquire{lane:0,site:1},Read{site:1},Consume{site:1}];
+        let alphabet=[x[0],x[1],x[2],y[0],y[1],y[2]];
+        let xy=[x,y].concat();let yx=[y,x].concat();
+        let mut count=0;let mut accepted=0;
+        for len in 0..=6 {
+            for mut i in 0..alphabet.len().pow(len as u32) {
+                let mut body=Vec::new();
+                for _ in 0..len {body.push(alphabet[i%alphabet.len()]);i/=alphabet.len();}
+                let expected=body.is_empty()||body.as_slice()==x.as_slice()||body.as_slice()==y.as_slice()
+                    ||body==xy||body==yx;
+                let actual=verify_iteration(1,2,&body).is_ok();
+                assert_eq!(actual,expected,"{body:?}");
+                count+=1;accepted+=usize::from(actual);
+            }
+        }
+        assert_eq!((count,accepted),(55_987,5));
+    }
+    #[test]
+    fn scoped_names_are_fresh_at_each_iteration_and_cannot_escape(){
+        use ScopedOp::*;
+        let body=[Acquire{lane:0,site:0},Read{site:0},Consume{site:0},
+            Acquire{lane:0,site:1},Read{site:1},Consume{site:1},Effect];
+        assert_eq!(verify_iteration(1,2,&body),Ok(()));
+        let mut concrete=Model::<1>::new();
+        let mut previous=None;
+        for _ in 0..1024 {
+            let mut slots=[None;2];
+            for op in body {
+                match op {
+                    Acquire{lane,site}=>{
+                        let h=concrete.acquire(lane).unwrap();
+                        if let Some(stale)=previous {
+                            let before=concrete;
+                            assert_eq!(concrete.read(stale),Err(Error::Identity));
+                            assert_eq!(concrete.consume(stale),Err(Error::Identity));
+                            assert_eq!(concrete,before);
+                        }
+                        slots[site]=Some(h);
+                    }
+                    Read{site}=>concrete.read(slots[site].unwrap()).unwrap(),
+                    Consume{site}=>{
+                        let h=slots[site].take().unwrap();
+                        concrete.consume(h).unwrap();previous=Some(h);
+                    }
+                    Effect=>concrete.boundary().unwrap(),
+                    Escape{..}=>unreachable!(),
+                }
+            }
+            assert_eq!(slots,[None;2]);
+            assert_eq!(concrete.boundary(),Ok(()));
+        }
+        assert_eq!(concrete.lanes[0].generation,2048);
+        for (index,op) in [(1,Read{site:1}),(4,Read{site:0}),(5,Consume{site:0}),
+            (1,Effect),(1,Escape{site:0}),(3,Acquire{lane:0,site:0}),
+            (0,Acquire{lane:1,site:0})] {
+            let mut bad=body;bad[index]=op;
+            assert!(verify_iteration(1,2,&bad).is_err(),"{bad:?}");
+        }
+        assert_eq!(verify_iteration(1,2,&body[..5]),Err(ScopeError::Lifetime));
+    }
+
     #[test]
     fn repeated_generations_are_distinct_and_never_wrap(){
         let mut m=Model::<1>::new();
