@@ -285,6 +285,19 @@ pub struct Parser {
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
     pattern_alias_uses: std::collections::BTreeSet<usize>,
+    // Opt-in host exporter provenance; never needed for guest lowering.
+    return_clause_sites: Option<Vec<ReturnClauseSite>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReturnClauseSite {
+    pub name: String,
+    pub spelling: &'static str,
+    pub clause_start: Pos,
+    pub type_start: Pos,
+    pub type_text: &'static str,
+    pub body_start: Pos,
+    pub body_close: Pos,
 }
 
 struct TypeFirstField {
@@ -429,7 +442,18 @@ impl Parser {
             pattern_type_spellings: Default::default(),
             pattern_type_aliases: Default::default(),
             pattern_alias_uses: Default::default(),
+            return_clause_sites: None,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn collect_return_clause_sites(&mut self) {
+        self.return_clause_sites = Some(Vec::new());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn return_clause_sites(&self) -> &[ReturnClauseSite] {
+        self.return_clause_sites.as_deref().unwrap_or(&[])
     }
 
     fn peek(&self) -> &Tok {
@@ -2291,7 +2315,23 @@ impl Parser {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a function name")?;
+        // The pilot captures only actual parser-consumed, literal scalar
+        // name-first clauses. Alias, inferred, typeof and prefix forms are
+        // intentionally not represented as if they had identical provenance.
+        let clause = if self.return_clause_sites.is_some() && !infer && !return_first
+            && self.i >= 2 && (arrow_type || colon_type) {
+            let marker = &self.toks[self.i - 2];
+            let ty = &self.toks[self.i - 1];
+            match (&marker.tok, &ty.tok, ret) {
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Int) if s == "int" =>
+                    Some((marker.pos, ty.pos, "int")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Bool) if s == "bool" =>
+                    Some((marker.pos, ty.pos, "bool")),
+                _ => None,
+            }
+        } else { None };
         let declared_effects = self.parse_effect_clauses()?;
+        let body_start = if *self.peek() == Tok::LBrace { Some(self.pos()) } else { None };
         if is_pure && is_generator {
             return Err(Diagnostic::new(pos, "E_PURE",
                 "pure generator effects require verified continuation semantics"));
@@ -2311,6 +2351,15 @@ impl Parser {
         self.in_generator = false;
         self.in_suspending = false;
         let body = body?;
+        if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
+            (clause, body_start, self.return_clause_sites.as_mut()) {
+            if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
+                sites.push(ReturnClauseSite { name: name.clone(),
+                    spelling: if colon_type { "colon" } else { "named-arrow" },
+                    clause_start, type_start, type_text, body_start,
+                    body_close: self.toks[self.i - 1].pos });
+            }
+        }
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         let _ = start;
         Ok(Func {
