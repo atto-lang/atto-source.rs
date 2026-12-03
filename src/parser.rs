@@ -6043,10 +6043,11 @@ impl Parser {
         if self.eat(&Tok::LBrace) {
             self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
             let body = LambdaBody::Block(self.parse_block_contents()?);
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None, body });
         }
         let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
+        let mut parameter_types = Vec::new();
         if !prefix_arrow {
             self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         }
@@ -6056,22 +6057,33 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
                 self.reject_unlowered_callable_pattern()?;
-                if leading_result.is_some() && (matches!(self.peek_at(1), Tok::Ident(_))
-                    || *self.peek_at(1) == Tok::Colon) {
-                    return Err(unsupported(self.pos(), "explicit ordinary lambda parameter types require retained AST and checker metadata"));
-                }
-                let (name, pos) = self.ident("a lambda parameter")?;
+                // Explicit typed formals in the leading-result profile.
+                // Preserve the original spelling; do not map widths to int.
+                let (name, pos, parameter_type) = if leading_result.is_some()
+                    && matches!(self.peek_at(1), Tok::Ident(_)) {
+                    let ty = self.parse_lambda_type()?;
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, Some(ty))
+                } else if leading_result.is_some() && *self.peek_at(1) == Tok::Colon {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' after lambda parameter name")?;
+                    (name, pos, Some(self.parse_lambda_type()?))
+                } else {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, None)
+                };
                 if params.contains(&name) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
                 }
                 params.push(name);
+                parameter_types.push(parameter_type);
                 if self.eat(&Tok::Pipe) { break; }
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
         if leading_result.is_none() && !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
             let body = LambdaBody::Block(self.parse_block()?);
-            return Ok(ExprKind::Lambda { params, return_type: None, body });
+            return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
         }
         let mut return_type = if leading_result.is_some() {
             if matches!(self.peek(), Tok::Colon | Tok::FatArrow) {
@@ -6145,7 +6157,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { params, parameter_types, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {

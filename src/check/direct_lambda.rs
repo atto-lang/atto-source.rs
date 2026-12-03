@@ -88,6 +88,7 @@ pub fn lower(input: &Program) -> R<Program> {
         for mut stmt in std::mem::take(&mut f.body) {
             if let Stmt::Bind { kind, name, ty, init, pos } = &stmt {
                 if let ExprKind::Lambda { params, .. } = &init.kind {
+                    let explicit = super::lambda_types::declared_parameter_types(init)?;
                     if direct.len() >= MAX_DIRECT_LAMBDAS_PER_FUNCTION {
                         return Err(error(*pos, "E_SOURCE_LIMIT", "too many direct lambdas in one function"));
                     }
@@ -105,9 +106,13 @@ pub fn lower(input: &Program) -> R<Program> {
                         }
                         Some(want)
                     } else {
-                        if *kind != BindKind::Val || ty.is_some() {
+                        // Leading explicit signatures may use canonical const.
+                        // Preserve legacy admission for other unannotated lambdas.
+                        let explicit_const = *kind == BindKind::Const
+                            && !explicit.is_empty() && explicit.iter().all(Option::is_some);
+                        if (*kind != BindKind::Val && !explicit_const) || ty.is_some() {
                             return Err(error(*pos, "E_UNSUPPORTED",
-                                "direct lambdas need an unannotated immutable val binding"));
+                                "direct lambdas need immutable val or fully typed const binding"));
                         }
                         None
                     };
@@ -203,7 +208,8 @@ pub fn lower(input: &Program) -> R<Program> {
                         source: name.clone(),
                         hidden,
                         lambda: init.clone(),
-                        params: params.clone(), inferred: declared.as_ref().map(|sig| sig.params.clone()),
+                        params: params.clone(), inferred: declared.as_ref().map(|sig| sig.params.clone())
+                            .or_else(|| explicit.into_iter().collect::<Option<Vec<_>>>()),
                         declared, captures, calls: 0,
                         expression_depth: 0, statement_depth: 0,
                     });
@@ -239,9 +245,12 @@ pub fn lower(input: &Program) -> R<Program> {
                 "lambda parameter types need a direct invocation"))?;
             let mut lifted = d.lambda.clone();
             let mut all_types = types.clone();
-            if let ExprKind::Lambda { params, .. } = &mut lifted.kind {
+            if let ExprKind::Lambda { params, parameter_types, .. } = &mut lifted.kind {
                 for c in &d.captures {
                     params.push(c.source.clone());
+                    // Hidden captures have already verified scalar types, supplied
+                    // by the synthetic callable context, not a source annotation.
+                    parameter_types.push(None);
                     all_types.push(c.ty);
                 }
             }
