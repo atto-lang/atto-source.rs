@@ -198,12 +198,64 @@ mod tests {
     #[test]
     fn exhausted_epoch_fails_without_releasing_handles() {
         let mut arena = OwnerArena::new(8).unwrap();
-        let handle = arena.allocate(4, 1).unwrap();
+        let old = arena.allocate(4, 1).unwrap();
         arena.epoch = u64::MAX;
+        let current = arena.allocate(4, 1).unwrap();
+        arena.write(current).unwrap().copy_from_slice(&[1, 2, 3, 4]);
         assert_eq!(arena.reset(), Err(ArenaError::EpochExhausted));
-        assert_eq!(arena.used_bytes(), 4);
-        // An old-generation handle still cannot read a new epoch.
-        assert_eq!(arena.read(handle), Err(ArenaError::StaleHandle));
+        assert_eq!(arena.used_bytes(), 8);
+        assert_eq!(arena.epoch, u64::MAX);
+        assert_eq!(arena.read(current).unwrap(), &[1, 2, 3, 4]);
+        assert_eq!(arena.read(old), Err(ArenaError::StaleHandle));
+        assert_eq!(arena.allocate(1, 1), Err(ArenaError::OutOfSpace));
+        assert_eq!(arena.read(current).unwrap(), &[1, 2, 3, 4]);
+        arena.retire();
+        assert_eq!(arena.read(current), Err(ArenaError::Retired));
+        assert!(arena.bytes.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn reset_reuse_preserves_identity_and_rejects_old_epoch() {
+        let mut first = OwnerArena::new(32).unwrap();
+        let mut second = OwnerArena::new(32).unwrap();
+        let old = first.allocate(4, 8).unwrap();
+        let foreign = second.allocate(4, 8).unwrap();
+        first.write(old).unwrap().fill(0x5a);
+        assert_eq!(first.read(foreign), Err(ArenaError::ForeignArena));
+        assert_eq!(second.read(old), Err(ArenaError::ForeignArena));
+        first.reset().unwrap();
+        let next = first.allocate(4, 8).unwrap();
+        assert_eq!(old.offset, next.offset);
+        assert_ne!(old.epoch, next.epoch);
+        assert_eq!(first.read(old), Err(ArenaError::StaleHandle));
+        assert_eq!(first.write(old), Err(ArenaError::StaleHandle));
+        assert_eq!(first.read(next).unwrap(), &[0, 0, 0, 0]);
+        assert_eq!(first.read(foreign), Err(ArenaError::ForeignArena));
+    }
+
+    #[test]
+    fn rejected_reservations_are_observationally_atomic() {
+        let mut arena = OwnerArena::new(16).unwrap();
+        let live = arena.allocate(3, 1).unwrap();
+        arena.write(live).unwrap().copy_from_slice(&[4, 5, 6]);
+        for (len, align, error) in [
+            (0, 1, ArenaError::InvalidAllocation),
+            (1, 0, ArenaError::InvalidAlignment),
+            (1, 3, ArenaError::InvalidAlignment),
+            (1, MAX_OFFSET_ALIGNMENT * 2, ArenaError::InvalidAlignment),
+            (usize::MAX, 8, ArenaError::ArithmeticOverflow),
+            (16, 8, ArenaError::OutOfSpace),
+        ] {
+            assert_eq!(arena.allocate(len, align), Err(error));
+            assert_eq!(arena.used_bytes(), 3);
+            assert_eq!(arena.remaining_bytes(), 13);
+            assert_eq!(arena.read(live).unwrap(), &[4, 5, 6]);
+        }
+        let next = arena.allocate(8, 8).unwrap();
+        assert_eq!(next.offset, 8);
+        assert_eq!(arena.used_bytes(), 16);
+        assert_eq!(arena.read(live).unwrap(), &[4, 5, 6]);
+        assert_eq!(arena.read(next).unwrap(), &[0; 8]);
     }
 
     #[test]
