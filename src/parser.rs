@@ -4119,6 +4119,12 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("switch")?;
         let subject = self.parse_expr()?;
+        // Recognize the legacy case/default form without admitting it into
+        // the newer checked colon-switch profile. Preserve its existing
+        // unsupported diagnostic; unrelated malformed syntax remains syntax.
+        if !self.is_word("over") && (self.is_word("case") || self.is_word("default")) {
+            return Err(unsupported(self.pos(), "legacy switch without 'over'"));
+        }
         self.expect_word("over")?;
         let braced = self.eat(&Tok::LBrace);
         if !procedural && !braced {
