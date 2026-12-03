@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { selectorCases } from './fixtures/conditional-return-selector-corpus.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const compilerPath = process.env.ATTO_RUST_WASM_COMPILER ??
@@ -131,7 +132,24 @@ const canonicalNegative=canonical.cases.filter(x=>x.expect==='reject');
 assert.equal(canonicalPositive.length,10);
 assert.equal(canonicalNegative.length,10);
 for(const item of canonicalPositive) positives.push(['canonical-'+item.id,item.source,item.expectedReturn,'']);
-const rejectSources=negatives.map(main).concat(canonicalNegative.map(item=>item.source));
+const shared=selectorCases();
+assert.equal(shared.length,318);
+assert.equal(new Set(shared.map(c=>c.id)).size,318);
+assert.equal(shared.filter(c=>c.expect==='accept').length,314);
+assert.equal(shared.filter(c=>c.expect==='reject').length,4);
+const sharedRaw=await readFile(new URL('./fixtures/conditional-return-selector-corpus.mjs',import.meta.url));
+assert.equal(createHash('sha1').update(Buffer.from('blob '+sharedRaw.length+'\0','ascii')).update(sharedRaw).digest('hex'),'f65c58970c2e23335c03660e8fe96a0bf2b94b58');
+const includeShared=process.env.ATTO_SHARED_SELECTOR_CORPUS==='1';
+if(includeShared) for(const c of shared.filter(c=>c.expect==='accept'))
+  positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
+const badCases=negatives.map((body,i)=>({id:'reject-'+i,source:main(body)}));
+for(const item of canonicalNegative) badCases.push({id:'canonical-reject-'+item.id,source:item.source});
+if(includeShared) for(const c of shared.filter(c=>c.expect==='reject'))
+  badCases.push({id:'shared-reject-'+c.id,source:c.source});
+const caseIds=positives.map(c=>c[0]).concat(badCases.map(c=>c.id));
+assert.equal(new Set(caseIds).size,caseIds.length);
+assert.equal(positives.length,includeShared?338:24);
+assert.equal(badCases.length,includeShared?27:23);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));
@@ -151,12 +169,14 @@ test('conditional return native and browser compiler differential (non-release)'
       executeGuest(bytes,value,trace,id+' native');
       assert.equal(hash(bytes),hash(browser.bytes),id+' byte parity');
     });
-    for (const [i,source] of rejectSources.entries()) await t.test('reject-'+i,async()=>{
-      const input=join(scratch,'bad-'+i+'.atto'),output=join(scratch,'bad-'+i+'.wasm');
+    for (const {id,source} of badCases) await t.test(id,async()=>{
+      const input=join(scratch,id+'.atto'),output=join(scratch,id+'.wasm');
       await writeFile(input,source);
-      assert.equal(compileViaBrowserAbi(source).ok,false,source);
+      assert.equal(compileViaBrowserAbi(source).ok,false,id);
       const native=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
-      assert.ok(Number.isInteger(native.status)&&native.status!==0,source);
+      assert.ifError(native.error);
+      assert.ok(Number.isInteger(native.status)&&native.status!==0,id);
+      assert.match(native.stderr,/E_[A-Z0-9_]+/,id+' requires a compiler diagnostic');
       await assert.rejects(stat(output),{code:'ENOENT'});
       const recovered=compileViaBrowserAbi(main('return? 42; return 1;'));
       assert.equal(recovered.ok,true,recovered.message);
