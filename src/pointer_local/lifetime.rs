@@ -20,6 +20,7 @@ pub(super) enum Event {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Multi-block and non-return exits are proof-IR tests only for now.
 pub(super) enum Exit {
     Return,
     Jump(usize),
@@ -128,7 +129,7 @@ mod tests {
         assert_eq!(run(&[block(&FULL,Exit::Return),block(&[],Exit::Return)]),Err(Error::Unreachable));
         assert_eq!(run(&[]),Err(Error::Budget));
         let mut many = FULL.to_vec();
-        many.extend(std::iter::repeat(Event::Effect).take(509));
+        many.extend(std::iter::repeat_n(Event::Effect, 509));
         assert_eq!(run(&[block(&many,Exit::Return)]),Err(Error::Budget));
     }
 
