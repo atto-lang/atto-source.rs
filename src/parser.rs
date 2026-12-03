@@ -3689,7 +3689,23 @@ impl Parser {
             ));
         }
         self.advance();
-        let init = self.parse_expr()?;
+        // The prefix-result forms have a fully typed scalar signature.
+        // Normalize it to the existing checked direct-call binding contract.
+        // Only select this grammar at the initializer boundary; infix '<'
+        // and ordinary expressions continue through parse_expr.
+        let (ty, init) = if *self.peek() == Tok::Lt
+            || (matches!(self.peek(), Tok::Ident(_))
+                && *self.peek_at(1) == Tok::SignatureBullet)
+        {
+            let (signature, init) = self.parse_leading_scalar_lambda()?;
+            if ty.is_some_and(|declared| declared != signature) {
+                return Err(Diagnostic::new(pos, "E_TYPE",
+                    "leading lambda signature differs from binding type"));
+            }
+            (Some(signature), init)
+        } else {
+            (ty, self.parse_expr()?)
+        };
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
@@ -5886,6 +5902,84 @@ impl Parser {
         false
     }
 
+    // Restricted local direct-call profile for spec #458. Do not admit
+    // generic/owned results or erased parameter annotations in this slice.
+    fn parse_leading_scalar_lambda(&mut self) -> R<(Type, Expr)> {
+        let pos = self.pos();
+        if self.lambda_nesting >= MAX_LAMBDA_NESTING {
+            return Err(Diagnostic::new(pos, "E_NESTING", "nested lambda limit"));
+        }
+        self.lambda_nesting += 1;
+        let result = self.parse_leading_scalar_lambda_inner(pos);
+        self.lambda_nesting -= 1;
+        result
+    }
+
+    fn parse_leading_scalar_lambda_inner(&mut self, pos: Pos) -> R<(Type, Expr)> {
+        let angle = self.eat(&Tok::Lt);
+        let result = self.parse_leading_lambda_scalar(true)?;
+        if angle {
+            self.expect(Tok::Gt, "'>' after leading lambda result")?;
+        } else {
+            self.expect(Tok::SignatureBullet, "'•' after leading lambda result")?;
+        }
+        self.expect(Tok::Pipe, "'|' before lambda parameters")?;
+        let mut params = Vec::new();
+        let mut types = Vec::new();
+        if !self.eat(&Tok::Pipe) {
+            loop {
+                if params.len() >= MAX_PARAMS {
+                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
+                }
+                let (name, at, ty) = if matches!(self.peek(), Tok::Ident(_))
+                    && *self.peek_at(1) == Tok::Colon
+                {
+                    let (name, at) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' after lambda parameter")?;
+                    (name, at, self.parse_leading_lambda_scalar(false)?)
+                } else {
+                    let ty = self.parse_leading_lambda_scalar(false)?;
+                    let (name, at) = self.ident("a lambda parameter")?;
+                    (name, at, ty)
+                };
+                if params.contains(&name) {
+                    return Err(Diagnostic::new(at, "E_DUPLICATE", "duplicate lambda parameter"));
+                }
+                params.push(name);
+                types.push(ty);
+                if self.eat(&Tok::Pipe) { break; }
+                self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
+            }
+        }
+        self.expect(Tok::Arrow, "'->' after leading-result lambda parameters")?;
+        if *self.peek() == Tok::Lt || self.grouped_lambda_result_before_body() {
+            return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda return type annotation"));
+        }
+        let kind = self.parse_lambda_body(params, Some(result.name().to_owned()))?;
+        let spelling = format!("fnc({})->{}",
+            types.iter().map(|t| t.name()).collect::<Vec<_>>().join(","), result.name());
+        let id = match self.type_names.iter().position(|(n, _)| *n == spelling) {
+            Some(existing) => existing as u32,
+            None => self.type_name(spelling, pos),
+        };
+        Ok((Type::Callable(id), Expr { kind, pos }))
+    }
+
+    fn parse_leading_lambda_scalar(&mut self, allow_void: bool) -> R<Type> {
+        let pos = self.pos();
+        let ty = match self.word_at(0) {
+            Some("int") => Type::Int,
+            Some("bool" | "boolean") => Type::Bool,
+            Some("float" | "f64") => Type::Float,
+            Some("string" | "String") => Type::Str,
+            Some("void") if allow_void => Type::Void,
+            _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                "leading lambda signature requires an explicit scalar type")),
+        };
+        self.advance();
+        Ok(ty)
+    }
+
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         // All shorthand paths enter through parse_lambda's nesting budget.
         if self.eat(&Tok::LBrace) {
@@ -5988,6 +6082,10 @@ impl Parser {
                 }
             }
         }
+        self.parse_lambda_body(params, return_type)
+    }
+
+    fn parse_lambda_body(&mut self, params: Vec<String>, mut return_type: Option<String>) -> R<ExprKind> {
         let body = if *self.peek() == Tok::LBrace {
             LambdaBody::Block(self.parse_block()?)
         } else if self.is_word("return") {
