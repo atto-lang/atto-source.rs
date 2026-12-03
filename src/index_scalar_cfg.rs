@@ -1,0 +1,212 @@
+//! Host-only projection of the actual checked guest TProgram at emission.
+use crate::{ast::{BinOp,Type},check::{TProgram,TFunc,TStmt,TExpr,TE},Diagnostic,Pos};
+use std::collections::{HashMap,HashSet};
+use std::fmt::Write;
+use crate::gradual_scalar_audit as audit;
+
+pub(crate) fn denied(message: &str) -> Diagnostic {
+    Diagnostic::new(Pos { line: 1, col: 1 }, "E_INDEX_CFG_UNSUPPORTED", message)
+}
+type R<T> = Result<T, Diagnostic>;
+fn name(s:&str)->bool {
+    !s.is_empty() && s.len()<=128 && s.bytes().enumerate().all(|(i,c)|c.is_ascii_alphabetic()||c==b'_'||(i>0&&c.is_ascii_digit()))
+}
+fn ty(t:Type)->R<&'static str> {
+    match t {Type::Int=>Ok("int"),Type::Bool=>Ok("bool"),_=>Err(denied("non-scalar type"))}
+}
+pub(crate) fn valid_unit(s:&str)->bool {
+    !s.is_empty() && !s.contains(':') && !s.contains('\\') && !s.chars().any(char::is_control)
+        && s.split('/').all(|p|!p.is_empty()&&p!="."&&p!="..")
+}
+fn quote(s:&str)->String {
+    let mut out=String::from("\"");
+    for c in s.chars(){match c {'"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),c if c.is_control()=>{write!(out,"\\u{:04x}",c as u32).unwrap();},_=>out.push(c)}}
+    out.push('"');out
+}
+fn ids(values:&[u32])->String { format!("[{}]",values.iter().map(u32::to_string).collect::<Vec<_>>().join(",")) }
+fn edge_args(target:usize,args:&[u32])->String {format!(r#"{{"target":"b{target}","args":{}}}"#,ids(args))}
+fn edge(target:usize)->String {edge_args(target,&[])}
+struct Block { params:Vec<String>, ops:Vec<String>, term:Option<String>, audit:audit::Block }
+struct Builder<'a> { p:&'a TProgram, f:&'a TFunc, blocks:Vec<Block>, next:u32, fuel:&'a mut usize }
+impl Builder<'_> {
+    fn tick(&mut self)->R<()> { if *self.fuel==0 {return Err(denied("CFG work budget"));} *self.fuel-=1; Ok(()) }
+    fn block(&mut self)->R<usize> { if self.blocks.len()>=128{return Err(denied("block budget"));} let i=self.blocks.len();self.blocks.push(Block{params:vec![],ops:vec![],term:None,audit:audit::Block::default()});Ok(i) }
+    fn op(&mut self,b:usize,t:Type,op:&str,extra:String,audit_op:audit::Op)->R<u32> {
+        self.tick()?;if self.next>=65536{return Err(denied("definition budget"));}
+        let id=self.next;self.next+=1;
+        self.blocks[b].ops.push(format!(r#"{{"id":{id},"type":"{}","op":"{op}"{extra}}}"#,ty(t)?));self.blocks[b].audit.ops.push((id,audit_op));Ok(id)
+    }
+    fn expr(&mut self,b:usize,e:&TE,env:&HashMap<u32,u32>,depth:usize)->R<u32> {
+        self.tick()?;if depth>=128{return Err(denied("expression depth"));}
+        ty(e.ty)?;
+        match &e.e {
+            TExpr::I64(n) if e.ty==Type::Int=>self.op(b,e.ty,"ConstantI64",format!(r#","integer":"{n}""#),audit::Op::Int(*n)),
+            TExpr::Bool(n) if e.ty==Type::Bool=>self.op(b,e.ty,"ConstantBool",format!(r#","boolean":{n}"#),audit::Op::Bool),
+            TExpr::Local(slot)=>{
+                if self.f.params.iter().chain(&self.f.locals).nth(*slot as usize)!=Some(&e.ty){return Err(denied("local type"));}
+                env.get(slot).copied().ok_or_else(||denied("uninitialized local"))
+            },
+            TExpr::Neg(v) if e.ty==Type::Int&&v.ty==Type::Int=>{
+                let right=self.expr(b,v,env,depth+1)?;
+                let left=self.op(b,Type::Int,"ConstantI64",r#","integer":"0""#.into(),audit::Op::Int(0))?;
+                self.op(b,e.ty,"CheckedSubtract",format!(r#","left":{left},"right":{right}"#),audit::Op::Arithmetic(audit::Arith::Subtract,left,right))
+            },
+            TExpr::Not(v) if e.ty==Type::Bool&&v.ty==Type::Bool=>{
+                let left=self.expr(b,v,env,depth+1)?;
+                self.op(b,e.ty,"BoolNot",format!(r#","left":{left}"#),audit::Op::Bool)
+            },
+            TExpr::Bin(op,l,r)=>{
+                if l.ty!=r.ty{return Err(denied("operand types"));}
+                let opcode=match (op,l.ty,e.ty){
+                    (BinOp::Add,Type::Int,Type::Int)=>"CheckedAdd",
+                    (BinOp::Sub,Type::Int,Type::Int)=>"CheckedSubtract",
+                    (BinOp::Mul,Type::Int,Type::Int)=>"CheckedMultiply",
+                    (BinOp::Div,Type::Int,Type::Int)=>"CheckedDivide",
+                    (BinOp::Eq,Type::Int,Type::Bool)=>"EqualI64",
+                    (BinOp::Ne,Type::Int,Type::Bool)=>"NotEqualI64",
+                    (BinOp::Lt,Type::Int,Type::Bool)=>"LessThanI64",
+                    (BinOp::Le,Type::Int,Type::Bool)=>"LessThanOrEqualI64",
+                    (BinOp::Gt,Type::Int,Type::Bool)=>"GreaterThanI64",
+                    (BinOp::Ge,Type::Int,Type::Bool)=>"GreaterThanOrEqualI64",
+                    (BinOp::Eq,Type::Bool,Type::Bool)=>"EqualBool",
+                    (BinOp::Ne,Type::Bool,Type::Bool)=>"NotEqualBool",
+                    _=>return Err(denied("unsupported binary operator")),
+                };
+                let left=self.expr(b,l,env,depth+1)?;let right=self.expr(b,r,env,depth+1)?;
+                let audit_op=match opcode {
+                    "CheckedAdd"=>audit::Op::Arithmetic(audit::Arith::Add,left,right),
+                    "CheckedSubtract"=>audit::Op::Arithmetic(audit::Arith::Subtract,left,right),
+                    "CheckedMultiply"=>audit::Op::Arithmetic(audit::Arith::Multiply,left,right),
+                    "CheckedDivide"=>audit::Op::Arithmetic(audit::Arith::Divide,left,right),
+                    "EqualI64"=>audit::Op::Compare(audit::Cmp::Eq,left,right),
+                    "NotEqualI64"=>audit::Op::Compare(audit::Cmp::Ne,left,right),
+                    "LessThanI64"=>audit::Op::Compare(audit::Cmp::Lt,left,right),
+                    "LessThanOrEqualI64"=>audit::Op::Compare(audit::Cmp::Le,left,right),
+                    "GreaterThanI64"=>audit::Op::Compare(audit::Cmp::Gt,left,right),
+                    "GreaterThanOrEqualI64"=>audit::Op::Compare(audit::Cmp::Ge,left,right),
+                    _=>audit::Op::Bool,
+                };
+                self.op(b,e.ty,opcode,format!(r#","left":{left},"right":{right}"#),audit_op)
+            },
+            TExpr::Call(index,args)=>{
+                let target=self.p.funcs.get(*index as usize).ok_or_else(||denied("unknown call target"))?;
+                if target.ret!=e.ty||args.len()!=target.params.len()||args.iter().zip(&target.params).any(|(a,t)|a.ty!=*t){return Err(denied("call signature"));}
+                let target=quote(&target.name);
+                let mut values=Vec::new();for arg in args{values.push(self.expr(b,arg,env,depth+1)?);}
+                self.op(b,e.ty,"Call",format!(r#","target":{target},"args":{}"#,ids(&values)),audit::Op::Call)
+            },
+            _=>Err(denied("unsupported typed expression")),
+        }
+    }
+    fn slot_type(&self,slot:u32)->R<Type>{
+        self.f.params.iter().chain(&self.f.locals).nth(slot as usize).copied().ok_or_else(||denied("invalid local slot"))
+    }
+    fn parameter(&mut self,b:usize,t:Type)->R<u32>{
+        self.tick()?;if self.next>=65536{return Err(denied("definition budget"));}
+        let id=self.next;self.next+=1;
+        self.blocks[b].params.push(format!(r#"{{"id":{id},"type":"{}"}}"#,ty(t)?));self.blocks[b].audit.has_params=true;Ok(id)
+    }
+    fn jump(&mut self,b:usize,target:usize,args:&[u32]){
+        self.blocks[b].term=Some(format!(r#"{{"op":"jump","edge":{}}}"#,edge_args(target,args)));self.blocks[b].audit.term=Some(audit::Term::Jump);
+    }
+    // Loop bodies admit only normal-fallthrough scalar statements. Explicit
+    // control transfers, nested loops and exceptional effects fail closed.
+    fn loop_steps(&mut self,b:usize,body:&[TStmt],env:&mut HashMap<u32,u32>,depth:usize)->R<()>{
+        if depth>=128{return Err(denied("loop body depth"));}
+        for stmt in body{
+            self.tick()?;
+            match stmt{
+                TStmt::Set(slot,value)=>{
+                    if self.slot_type(*slot)?!=value.ty{return Err(denied("assignment type"));}
+                    let id=self.expr(b,value,env,0)?;env.insert(*slot,id);
+                },
+                TStmt::Expr(value)=>{self.expr(b,value,env,0)?;},
+                TStmt::Block(inner)=>self.loop_steps(b,inner,env,depth+1)?,
+                _=>return Err(denied("unsupported loop body control transfer")),
+            }
+        }Ok(())
+    }
+    // Carry all definitely initialized incoming slots in numeric slot order.
+    // Loop-only locals never escape a zero-trip loop. Backedge arguments
+    // are read simultaneously by the independent SSA evaluator.
+    fn body(&mut self,mut b:usize,body:&[TStmt],mut env:HashMap<u32,u32>,depth:usize)->R<()> {
+        if depth>=128{return Err(denied("statement depth"));}
+        for (i,stmt) in body.iter().enumerate(){
+            self.tick()?;let last=i+1==body.len();
+            match stmt {
+                TStmt::Set(slot,value)=>{
+                    if self.f.params.iter().chain(&self.f.locals).nth(*slot as usize)!=Some(&value.ty){return Err(denied("assignment type"));}
+                    let id=self.expr(b,value,&env,0)?;env.insert(*slot,id);
+                },
+                TStmt::Expr(value)=>{self.expr(b,value,&env,0)?;},
+                TStmt::Loop{cond:Some(cond),body:steps,update} if !last=>{
+                    if cond.ty!=Type::Bool{return Err(denied("loop condition type"));}
+                    let mut slots=env.keys().copied().collect::<Vec<_>>();slots.sort_unstable();
+                    let header=self.block()?;let work=self.block()?;let done=self.block()?;
+                    let incoming=slots.iter().map(|slot|env[slot]).collect::<Vec<_>>();
+                    self.jump(b,header,&incoming);
+                    let mut carried=HashMap::new();
+                    for slot in &slots{let t=self.slot_type(*slot)?;let id=self.parameter(header,t)?;carried.insert(*slot,id);}
+                    let id=self.expr(header,cond,&carried,0)?;
+                    self.blocks[header].term=Some(format!(r#"{{"op":"branch","condition":{id},"yes":{},"no":{}}}"#,edge(work),edge(done)));self.blocks[header].audit.term=Some(audit::Term::Branch(id,work,done));
+                    let mut after=carried.clone();self.loop_steps(work,steps,&mut after,0)?;self.loop_steps(work,update,&mut after,0)?;
+                    let back=slots.iter().map(|slot|after[slot]).collect::<Vec<_>>();
+                    self.jump(work,header,&back);
+                    b=done;env=carried;
+                },
+                TStmt::Return(Some(value)) if last&&value.ty==self.f.ret=>{
+                    let id=self.expr(b,value,&env,0)?;self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));self.blocks[b].audit.term=Some(audit::Term::Return);return Ok(());
+                },
+                TStmt::If(arms,Some(other)) if last&&arms.len()==1=>{
+                    let (cond,yes)=&arms[0];if cond.ty!=Type::Bool{return Err(denied("branch type"));}
+                    let id=self.expr(b,cond,&env,0)?;let y=self.block()?;let n=self.block()?;
+                    self.blocks[b].term=Some(format!(r#"{{"op":"branch","condition":{id},"yes":{},"no":{}}}"#,edge(y),edge(n)));self.blocks[b].audit.term=Some(audit::Term::Branch(id,y,n));
+                    self.body(y,yes,env.clone(),depth+1)?;self.body(n,other,env,depth+1)?;return Ok(());
+                },
+                TStmt::Block(inner) if last=>return self.body(b,inner,env,depth+1),
+                _=>return Err(denied("unsupported statement or nonterminal branch")),
+            }
+        }
+        Err(denied("missing explicit terminal return"))
+    }
+}
+fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(String,Option<String>)>{
+    if !valid_unit(unit)||p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||!p.imports.is_empty()||
+        !p.actors.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth||
+        p.funcs.is_empty()||p.funcs.len()>65{return Err(denied("outside closed scalar CFG profile"));}
+    let main=p.funcs.get(p.main as usize).ok_or_else(||denied("missing entry"))?;
+    if main.name!="main"||main.ret!=Type::Int||!main.params.is_empty(){return Err(denied("main signature"));}
+    let mut seen=HashSet::new();
+    for f in &p.funcs {
+        if !name(&f.name)||!seen.insert(f.name.as_str())||f.params.len()>16||f.locals.len()>4096{return Err(denied("function identity or budget"));}
+        ty(f.ret)?;for t in f.params.iter().chain(&f.locals){ty(*t)?;}
+    }
+    let mut functions=Vec::new();let mut fuel=16384;let mut report=None;
+    for f in &p.funcs{
+        let mut b=Builder{p,f,blocks:vec![],next:0,fuel:&mut fuel};let entry=b.block()?;let mut env=HashMap::new();
+        for (i,t) in f.params.iter().enumerate(){let id=b.op(entry,*t,"Argument",format!(r#","integer":"{i}""#),if *t==Type::Int {audit::Op::IntArgument} else {audit::Op::Bool})?;env.insert(i as u32,id);}
+        b.body(entry,&f.body,env,0)?;
+        if selected==Some(f.name.as_str()) {
+            let blocks=b.blocks.iter_mut().map(|block|std::mem::take(&mut block.audit)).collect::<Vec<_>>();
+            report=Some(audit::render(&blocks));
+        }
+        let params=f.params.iter().map(|t|ty(*t).map(quote)).collect::<R<Vec<_>>>()?.join(",");
+        let blocks=b.blocks.into_iter().enumerate().map(|(i,block)|Ok(format!(r#"{{"id":"b{i}","params":[{}],"ops":[{}],"term":{}}}"#,block.params.join(","),block.ops.join(","),block.term.ok_or_else(||denied("unterminated block"))?))).collect::<R<Vec<_>>>()?.join(",");
+        functions.push(format!(r#"{{"name":{},"ret":"{}","entry":"b0","params":[{params}],"blocks":[{blocks}]}}"#,quote(&f.name),ty(f.ret)?));
+    }
+    let out=format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":[{}]}}"#,quote(unit),crate::sha256::hex_digest(source.as_bytes()),functions.join(","));
+    if out.len()>1_048_576{return Err(denied("receipt byte budget"));}Ok((out,report))
+}
+
+pub(crate) fn emit(p:&TProgram,source:&str,unit:&str)->R<String>{
+    emit_inner(p,source,unit,None).map(|(cfg,_)|cfg)
+}
+
+/// A diagnostic, not an admission or check-elision API.
+pub(crate) fn emit_audit(p:&TProgram,source:&str,unit:&str,selected:&str,guest:&[u8])->R<String>{
+    if !name(selected) { return Err(denied("invalid selected callable")); }
+    let (cfg,report)=emit_inner(p,source,unit,Some(selected))?;
+    let report=report.ok_or_else(||denied("selected callable not found"))?;
+    Ok(format!(r#"{{"schema":"atto-gradual-scalar-audit-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","cfg_sha256":"{}","guest_sha256":"{}","callable":{},"policy":"audit_only","evidence":"model_only","analysis":{}}}"#,
+        quote(unit),crate::sha256::hex_digest(source.as_bytes()),crate::sha256::hex_digest(cfg.as_bytes()),crate::sha256::hex_digest(guest),quote(selected),report))
+}

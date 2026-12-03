@@ -30,7 +30,11 @@ pub enum PointKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Point {
     pub kind: PointKind,
+    /// Sorted unique may-read set used by liveness.
     pub reads: Vec<u32>,
+    /// Syntactic typed local occurrences in traversal order (including duplicates).
+    /// For conditional expressions this is a may-read inventory, not a trace.
+    pub read_occurrences: Vec<u32>,
     pub successors: Vec<usize>,
 }
 
@@ -60,7 +64,7 @@ impl Builder<'_> {
             .ok_or_else(|| denied("non-scalar or unknown local slot"))
     }
 
-    fn expr(&mut self, e: &TE, depth: usize, reads: &mut BTreeSet<u32>)
+    fn expr(&mut self, e: &TE, depth: usize, reads: &mut Vec<u32>)
         -> Result<(), Diagnostic>
     {
         if depth >= MAX_DEPTH || *self.remaining_visits == 0 {
@@ -76,7 +80,7 @@ impl Builder<'_> {
                 if self.slot(*slot)? != e.ty {
                     return Err(denied("local expression type mismatch"));
                 }
-                reads.insert(*slot);
+                reads.push(*slot);
             }
             TExpr::Neg(v) | TExpr::Not(v) | TExpr::FNeg(v)
             | TExpr::IntToFloat(v) | TExpr::RefinementCheck(v, _, _, _) => {
@@ -104,12 +108,13 @@ impl Builder<'_> {
             return Err(denied("point census budget exhausted"));
         }
         *self.remaining_points -= 1;
-        let mut reads = BTreeSet::new();
+        let mut read_occurrences = Vec::new();
         if let Some(expr) = expr {
-            self.expr(expr, 0, &mut reads)?;
+            self.expr(expr, 0, &mut read_occurrences)?;
         }
+        let reads = read_occurrences.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
         let id = self.points.len();
-        self.points.push(Point { kind, reads: reads.into_iter().collect(), successors });
+        self.points.push(Point { kind, reads, read_occurrences, successors });
         Ok(id)
     }
 
@@ -203,6 +208,7 @@ pub fn from_checked_program(program: &TProgram) -> Result<Vec<FunctionCensus>, D
     if program.funcs.len() > MAX_FUNCTIONS || program.heap || program.strings
         || !program.actors.is_empty() || !program.generators.is_empty()
         || !program.globals.is_empty() || !program.imports.is_empty()
+        || !program.tasks.is_empty() || program.task_main || !program.data.is_empty()
         || program.guest_eh || program.raise_tag || program.catch_depth
     {
         return Err(denied("program outside scalar census profile"));
@@ -368,7 +374,7 @@ mod liveness_budget_tests {
         let mut graph = FunctionCensus {
             name: "test".into(), entry: 0,
             points: vec![Point {
-                kind: PointKind::LoopHead, reads: vec![0], successors: vec![0],
+                kind: PointKind::LoopHead, reads: vec![0], read_occurrences: vec![0], successors: vec![0],
             }],
         };
         assert_eq!(solve(&graph, &mut 0).unwrap_err().code, "E_TYPED_CENSUS");

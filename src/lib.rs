@@ -7,6 +7,8 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Fixed AOT numeric performance probe registry and no-allocation counter reference.
+pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
@@ -23,6 +25,10 @@ pub mod collection_layout_plan;
 pub mod collection_layout_storage;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
+/// Bounded source-compiled immutable List<int> pattern guest.
+pub mod list_pattern_guest;
+/// Compile-time typed pattern fragment reference; not general guest lowering.
+pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
@@ -35,6 +41,10 @@ pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
 pub mod coverage_export;
+mod index_scalar_cfg;
+mod gradual_scalar_audit;
+pub mod allocation_census;
+pub mod loan_binding_census;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -111,6 +121,8 @@ pub mod visibility_lower;
 pub mod routine_lower;
 /// Bounded reference scheduler gate; not yet wired to guest Wasm execution.
 pub mod state_admission;
+/// Owner-thread-only bounded stdio admission; not a guest transport.
+pub mod buffered_stdio;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
@@ -142,6 +154,86 @@ pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
+}
+
+/// Ordinary closed guest compile plus a bounded projection of its final checked IR.
+/// Specialized emission paths that do not reach the capture hook fail closed.
+pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let receipt = index_scalar_cfg::emit(&program, source, unit)?;
+    Ok((bytes, receipt))
+}
+
+
+/// Opt-in diagnostic only. Uses the same checked guest capture and SSA
+/// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
+/// neither the returned model results nor this API enable strict admission.
+pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let report = index_scalar_cfg::emit_audit(&program, source, unit, selected, &bytes)?;
+    Ok((bytes, report))
+}
+
+/// Diagnostic census from the same checked program used for ordinary Wasm.
+/// Only a closed acyclic straight-line normal-completion profile is admitted.
+pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_census::Census),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","specialized emission unavailable"))?;
+    let census=allocation_census::from_checked(&p)?;
+    Ok((bytes,census))
+}
+
+
+/// Diagnostic provenance for actual checked straight-line main loan bindings.
+/// Normal compile semantics and guest bytes are unchanged.
+pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    Ok((bytes,bindings))
+}
+
+/// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
+/// admission/lowering pipeline and select instrumentation at the final typed
+/// emission boundary. Specialized emission paths fail closed.
+pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    compile_inner_mode(&source, None, false, true, None)
+}
+
+/// Full coverage candidate: exact closed source only; no linked or expanded inputs.
+/// The CLI owns the recorder lifecycle and validates the emitted map before publication.
+pub fn compile_full_coverage(source: &str, logical_path: &std::path::Path) -> Result<Vec<u8>, Diagnostic> {
+    if !coverage_export::enabled() || library::expand(source)? != source {
+        return Err(coverage_unsupported());
+    }
+    compile_inner_mode(source, Some(logical_path), false, false, None)
+}
+
+fn coverage_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
+        "function coverage is limited to the checked synchronous scalar Wasm profile")
 }
 
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
@@ -289,6 +381,11 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
 
 fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode(source, logical_path, javascript, false, None)
+}
+
+fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -297,6 +394,13 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
         ));
     }
     let tokens = lexer::lex(source)?;
+    if (coverage || coverage_export::enabled()) && (contextual_specialization::present(&tokens)
+        || raw_pointer_slot::present(&tokens)
+        || allocation_guarantees::present(&tokens)
+        || verified_quantities::scalar_contract_header(&tokens)
+        || typed_quantity_header(&tokens)) {
+        return Err(coverage_unsupported());
+    }
     if contextual_specialization::present(&tokens) {
         return compile_prelexed_target(tokens, logical_path, javascript);
     }
@@ -326,7 +430,7 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_target(tokens, logical_path, javascript)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -364,6 +468,11 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 }
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
+    -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode(tokens, logical_path, javascript, false, None)
+}
+
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -431,6 +540,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
                             if javascript {
                                 return js_scalar::emit(&typed).map(String::into_bytes);
                             }
+                            if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
                             let bytes = wasm::emit(&typed);
                             if bytes.len() > wasm::MAX_OUTPUT {
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
@@ -462,6 +572,19 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
+                "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
+    // Bounded List matching uses checked typed heap IR, not an alternate emitter.
+    if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -604,6 +727,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks) {
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -703,7 +827,22 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = wasm::emit(&typed);
+    // Initial full-site qualification is deliberately scalar-only. The full
+    // candidate's counters are the only permitted globals; richer profiles
+    // require a separate runtime/actor/cleanup qualification.
+    if coverage_export::enabled() && (coverage || javascript || typed.heap || typed.strings
+        || !typed.data.is_empty() || typed.globals.len() != coverage_export::count() as usize
+        || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty()
+        || typed.task_main || typed.guest_eh || typed.raise_tag || typed.catch_depth
+        || !typed.imports.is_empty() || coverage_export::emission_plan(typed.globals.len()).is_none()) {
+        return Err(coverage_unsupported());
+    }
+    let mut bytes = if coverage {
+        wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
+            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
+    } else {
+        wasm::emit(&typed)
+    };
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
         return Err(Diagnostic::new(
@@ -712,6 +851,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
             "generated module exceeds 1 MiB",
         ));
     }
+    if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
 
@@ -772,20 +912,61 @@ mod abi {
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
-        compile_mode(length, 0)
+        compile_mode(length, 0, 0)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
-        compile_mode(length, 1)
+        compile_mode(length, 1, 0)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
-        compile_mode(length, 2)
+        compile_mode(length, 2, 0)
     }
 
-    fn compile_mode(length: i32, mode: u8) -> i32 {
+    /// Optional additive compiler-host ABI: source bytes followed by logical
+    /// unit bytes in INPUT. The combined length is bounded by input_capacity().
+    /// Status 0 => accepted JSONL; status 1 => diagnostic and empty result.
+    /// No guest ABI change.
+    #[no_mangle]
+    pub extern "C" fn compile_index_facts_v1(length: i32, unit_length: i32) -> i32 {
+        compile_mode(length, 3, unit_length)
+    }
+
+    fn valid_index_unit(unit: &str) -> bool {
+        !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
+            && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+    }
+
+    fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
+        use crate::index_export::{self, FactsContext};
+        let pos = Pos { line: 1, col: 1 };
+        if !valid_index_unit(unit) {
+            return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
+        }
+        // Root-only source identity: builtin library expansion may append
+        // declarations whose spans do not belong to this source unit.
+        if super::library::expand(source)? != source {
+            return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "library-expanded units require dependency manifests"));
+        }
+        // Same checked compiler path as the ordinary browser export, with
+        // the already-validated unchanged expansion and no external loader.
+        index_export::begin();
+        let result = super::compile_inner(source, None);
+        let records = index_export::finish();
+        result?;
+        if records.is_empty() {
+            return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "compiler path has no recorded checked functions"));
+        }
+        let digest = crate::sha256::hex_digest(source.as_bytes());
+        let ctx = FactsContext { unit, source, source_sha256: &digest,
+            compiler: "atto-source.rs", compiler_version: super::COMPILER_VERSION,
+            compiler_git_sha: None, rejected: None };
+        Ok(index_export::facts_lines(&records, &ctx).into_bytes())
+    }
+
+    fn compile_mode(length: i32, mode: u8, unit_length: i32) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.bytes = Vec::new();
@@ -803,7 +984,8 @@ mod abi {
                 st.col = d.pos.col;
                 1
             };
-            if length < 0 || length as usize > SOURCE_CAP {
+            if length < 0 || unit_length < 0 || length as usize > SOURCE_CAP
+                || unit_length as usize > SOURCE_CAP - length as usize {
                 return fail(
                     &mut st,
                     Diagnostic::new(
@@ -826,7 +1008,17 @@ mod abi {
                     )
                 }
             };
+            let unit = if mode == 3 {
+                // SAFETY: length + unit_length was bounded above; synchronous host call.
+                let raw = unsafe { std::slice::from_raw_parts(
+                    std::ptr::addr_of!(INPUT).cast::<u8>().add(length as usize), unit_length as usize) };
+                match std::str::from_utf8(raw) {
+                    Ok(value) => value,
+                    Err(_) => return fail(&mut st, Diagnostic::new(Pos {line:1,col:1}, "E_INDEX_UNIT_ID", "logical unit is not UTF-8")),
+                }
+            } else { "" };
             let result = match mode {
+                3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),
                 2 => super::compile_js(source).map(String::into_bytes),
                 _ => super::compile(source),
