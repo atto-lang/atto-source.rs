@@ -809,11 +809,16 @@ impl Emit<'_> {
             TExpr::ErrorNew { message, tmp } => {
                 // Allocate one immutable guest Error, keep the pointer as an
                 // opaque i64 identity in the EH payload and Result.Err.
-                // Object layout: reserved 8-byte header, i64 message at +8.
+                // Private Error layout: kind i32 at +0, reserved i32 at +4,
+                // i64 message at +8. Kind 0 denotes ordinary base Error.
                 self.i32c(16);
                 self.call(self.l.helper(H_ALLOC));
                 self.op(0xAD); // i64.extend_i32_u
                 self.set(*tmp);
+                self.get(*tmp);
+                self.op(0xA7);
+                self.i32c(0); // base Error; never infer kind from message
+                field_op(&mut self.code, Type::Bool, 0, true);
                 self.get(*tmp);
                 self.op(0xA7); // i32.wrap_i64
                 self.expr(message);
@@ -830,7 +835,7 @@ impl Emit<'_> {
                 self.expr(b);
                 self.op(0x51); // i64.eq: compare *handles*, never messages
             }
-            TExpr::Trap { value, value_tmp, some_tmp, none_tmp, error_tmp } => {
+            TExpr::Trap { value, value_tmp, some_tmp, none_tmp, error_tmp, option_absence } => {
                 // Only the private ordinary-throw tag 0 is catchable.
                 // raise (tag 1), panic, cancellation and host faults bypass.
                 self.depth_add(1); // outrank callee recover in two-phase dispatch
@@ -842,6 +847,59 @@ impl Emit<'_> {
                     Type::ResultOptionIntError | Type::ResultVoidError) {
                     // Already Result: retain the ORIGINAL tagged pointer,
                     // including any Err(Error) with its exact identity.
+                } else if let Some((tag, offset, len)) = option_absence {
+                    assert_eq!(value.ty, Type::OptionInt);
+                    let slot = value_tmp.expect("checked Option trap local");
+                    self.set(slot);
+                    self.get(slot);
+                    field_op(&mut self.code, Type::Bool, 0, false);
+                    self.set(*tag); // read the original discriminant once
+                    self.get(*tag);
+                    self.i32c(1); // Some
+                    self.op(0x46); // i32.eq
+                    self.open(0x04, I32, Frame::Other);
+                    self.i32c(16);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.set(*some_tmp);
+                    self.get(*some_tmp);
+                    self.i32c(0); // Ok
+                    field_op(&mut self.code, Type::Bool, 0, true);
+                    self.get(*some_tmp);
+                    self.get(slot);
+                    field_op(&mut self.code, Type::Int, 8, false);
+                    field_op(&mut self.code, Type::Int, 8, true);
+                    self.get(*some_tmp);
+                    self.op(0x05); // None path
+                    self.get(*tag);
+                    self.op(0x04); self.op(0x40); // invalid nonzero tag
+                    self.op(0x00); // terminal invariant failure; never catch as Error
+                    self.op(0x0B);
+                    // One capacity check for both escaping records. No partial
+                    // Result allocation on failure and no ordinary EH signal.
+                    self.i32c(32);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.set(*none_tmp);
+                    self.get(*none_tmp);
+                    self.i32c(16);
+                    self.op(0x6A); // within the checked 32-byte reservation
+                    self.op(0xAD);
+                    self.set(*error_tmp);
+                    self.get(*error_tmp);
+                    self.op(0xA7);
+                    self.i32c(1); // private absence discriminator, not a wire ABI code
+                    field_op(&mut self.code, Type::Bool, 0, true);
+                    self.get(*error_tmp);
+                    self.op(0xA7);
+                    self.i64c(((*offset as i64) << 32) | *len as i64);
+                    field_op(&mut self.code, Type::Str, 8, true);
+                    self.get(*none_tmp);
+                    self.i32c(1); // Err
+                    field_op(&mut self.code, Type::Bool, 0, true);
+                    self.get(*none_tmp);
+                    self.get(*error_tmp);
+                    field_op(&mut self.code, Type::Error, 8, true);
+                    self.get(*none_tmp);
+                    self.close();
                 } else {
                     if let Some(slot) = value_tmp {
                         self.set(*slot);
