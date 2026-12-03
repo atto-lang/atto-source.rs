@@ -1,0 +1,56 @@
+use atto_compiler::{browser_project_v1::compile_request, compile_with_imports, SOURCE_CAP};
+use std::{io, path::Path};
+
+fn pack(files: &[(&str, &str)], entry: u16) -> Vec<u8> {
+    let mut out = b"ATP1".to_vec();
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&entry.to_le_bytes());
+    for (path, source) in files {
+        out.extend_from_slice(&(path.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(source.len() as u32).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(source.as_bytes());
+    }
+    out
+}
+const MAIN: &str = "use namespace demo; import * as math from \"./math.atto\"; pub fnc main(): int { return math.double(21); }";
+const MATH: &str = "use namespace helpers; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }";
+
+#[test]
+fn project_transport_reuses_checked_linker_and_is_order_independent() {
+    let data = pack(&[("main.atto", MAIN), ("math.atto", MATH)], 0);
+    let actual = compile_request(&data).unwrap();
+    assert!(actual.starts_with(b"\0asm\x01\0\0\0"));
+    let expected = compile_with_imports(MAIN, Path::new("main.atto"), |p| {
+        if p == Path::new("math.atto") { Ok(MATH.to_owned()) }
+        else { Err(io::Error::from(io::ErrorKind::NotFound)) }
+    }).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(actual, compile_request(&pack(&[("math.atto", MATH), ("main.atto", MAIN)], 1)).unwrap());
+}
+
+#[test]
+fn rejects_every_truncation_and_invalid_envelopes() {
+    let data = pack(&[("main.atto", MAIN), ("math.atto", MATH)], 0);
+    for n in 0..data.len() { assert!(compile_request(&data[..n]).is_err(), "prefix {n}"); }
+    let mut trailing = data.clone(); trailing.push(0);
+    assert_eq!(compile_request(&trailing).unwrap_err().code, "E_PROJECT_FORMAT");
+    assert_eq!(compile_request(&pack(&[("main.atto", MAIN)], 1)).unwrap_err().code, "E_PROJECT_FORMAT");
+    assert_eq!(compile_request(&vec![0; SOURCE_CAP+1]).unwrap_err().code, "E_SOURCE_LIMIT");
+    let mut invalid = pack(&[("main.atto", "x")], 0);
+    *invalid.last_mut().unwrap() = 255;
+    assert_eq!(compile_request(&invalid).unwrap_err().code, "E_UTF8");
+}
+
+#[test]
+fn project_authority_is_closed_and_private_symbols_stay_private() {
+    for path in ["../math.atto", "/math.atto", "a//math.atto", "a/./math.atto", "a/../math.atto", "a\\math.atto", "http:math.atto", "math.txt"] {
+        assert_eq!(compile_request(&pack(&[("main.atto", MAIN), (path, MATH)], 0)).unwrap_err().code, "E_IMPORT_PATH", "{path}");
+    }
+    assert_eq!(compile_request(&pack(&[("main.atto", MAIN), ("main.atto", MATH)], 0)).unwrap_err().code, "E_DUPLICATE");
+    assert!(compile_request(&pack(&[("main.atto", MAIN)], 0)).is_err());
+    let private = MAIN.replace("math.double", "math.twice");
+    assert_eq!(compile_request(&pack(&[("main.atto", &private), ("math.atto", MATH)], 0)).unwrap_err().code, "E_PRIVATE");
+    let escaped = MAIN.replace("./math.atto", "../math.atto");
+    assert_eq!(compile_request(&pack(&[("main.atto", &escaped), ("math.atto", MATH)], 0)).unwrap_err().code, "E_IMPORT_PATH");
+}
