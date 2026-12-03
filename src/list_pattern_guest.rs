@@ -72,37 +72,135 @@ impl<'a> Cursor<'a> {
         }
     }
 }
+#[derive(Clone,Copy,Debug)]
+enum Scalar { Int(i64), Bool(bool) }
+impl Scalar {
+    fn ty(self)->Type { match self { Self::Int(_)=>Type::Int,Self::Bool(_)=>Type::Bool } }
+    fn expr(self)->TE { match self { Self::Int(v)=>num(v),Self::Bool(v)=>truth(v) } }
+}
 #[derive(Clone,Debug)]
-enum Fixed { Any, Literal(i64), Capture(String) }
+enum Fixed { Any, Literal(i64), Capture(String), Typed(Type), BoolLiteral(bool), BoolCapture(String) }
+impl Fixed {
+    fn capture(&self)->Option<(&str,Type)> {
+        match self {
+            Self::Capture(name)=>Some((name,Type::Int)),
+            Self::BoolCapture(name)=>Some((name,Type::Bool)),
+            _=>None,
+        }
+    }
+    fn required_type(&self)->Option<Type> {
+        match self {
+            Self::Any=>None,
+            Self::Literal(_) | Self::Capture(_)=>Some(Type::Int),
+            Self::BoolLiteral(_) | Self::BoolCapture(_)=>Some(Type::Bool),
+            Self::Typed(ty)=>Some(*ty),
+        }
+    }
+}
+fn scalar_literal(p:&mut Cursor<'_>,tuple:bool)->R<Scalar> {
+    if tuple && p.word("true") { return Ok(Scalar::Bool(true)); }
+    if tuple && p.word("false") { return Ok(Scalar::Bool(false)); }
+    Ok(Scalar::Int(p.i64_literal()?))
+}
+fn pattern_type(p:&mut Cursor<'_>,tuple:bool)->R<Type> {
+    if p.word("int") {return Ok(Type::Int);}
+    if tuple && p.word("bool") {return Ok(Type::Bool);}
+    Err(unsupported(p.pos()))
+}
+fn type_atom(ty:Type,tuple:bool)->Fixed {
+    if tuple {Fixed::Typed(ty)} else {Fixed::Any}
+}
 #[derive(Clone,Debug)]
 enum Term { Capture(String), Literal(i64) }
 #[derive(Clone)]
 struct Arm {
     leading: bool, trailing: bool, items: Vec<Fixed>,
-    terms: Vec<Term>, guard: Option<(String,BinOp,i64)>, fallback: i64,
+    sequence: Vec<Option<Fixed>>,
+    terms: Vec<Term>, guard: Option<(String,BinOp,Scalar)>, fallback: i64,
 }
-fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>)> {
-    p.expect_word("List")?;
+type Sequence = Vec<Option<Fixed>>;
+fn match_pattern(p: &mut Cursor<'_>, tuple: bool) -> R<(bool,bool,Vec<Fixed>,Sequence)> {
+    p.expect_word(if tuple { "Tuple" } else { "List" })?;
     p.expect(Tok::Dot)?;
     p.expect_word("of")?;
     p.expect(Tok::LParen)?;
-    let mut seq = Vec::new();
+    let mut seq: Vec<Option<Fixed>> = Vec::new();
+    let mut source_items = 0usize;
     if !p.eat(Tok::RParen) {
         loop {
-            if seq.len() >= MAX_FIXED + 2 {
+            source_items += 1;
+            if source_items > MAX_FIXED + 2 || seq.len() >= MAX_FIXED + 2 {
                 return Err(err(p.pos(),"E_PATTERN_BUDGET","too many pattern items"));
             }
             let token = if p.eat(Tok::Ellipsis) {
-                if p.eat(Tok::LParen) { return Err(unsupported(p.pos())); }
+                if p.eat(Tok::LParen) {
+                    // Expand only closed scalar atoms; zero counts still
+                    // validate the complete atom. The ordinary fixed-width
+                    // lowering remains responsible for anchoring and loads.
+                    let mut segments = 0usize;
+                    loop {
+                        segments += 1;
+                        if segments > MAX_FIXED {
+                            return Err(err(p.pos(),"E_PATTERN_BUDGET","too many counted segments"));
+                        }
+                        let count = match p.peek().clone() {
+                            Tok::Int(Some(value)) if value <= MAX_FIXED as u64 => {
+                                p.at += 1;
+                                value as usize
+                            }
+                            Tok::Int(_) => return Err(err(p.pos(),"E_PATTERN_BUDGET","count exceeds fixed atom budget")),
+                            _ => return Err(err(p.pos(),"E_PATTERN_SOURCE","expected nonnegative repeat count")),
+                        };
+                        p.expect_word("of")?;
+                        let atom = if p.word("_") {
+                            Fixed::Any
+                        } else if p.word("int") {
+                            type_atom(Type::Int,tuple)
+                        } else if tuple && p.word("bool") {
+                            Fixed::Typed(Type::Bool)
+                        } else if p.word("is") {
+                            type_atom(pattern_type(p,tuple)?,tuple)
+                        } else if tuple && p.word("true") {
+                            Fixed::BoolLiteral(true)
+                        } else if tuple && p.word("false") {
+                            Fixed::BoolLiteral(false)
+                        } else if matches!(p.peek(), Tok::Int(_) | Tok::Minus) {
+                            Fixed::Literal(p.i64_literal()?)
+                        } else {
+                            return Err(unsupported(p.pos()));
+                        };
+                        if p.word("as") {
+                            return Err(err(p.pos(),"E_PATTERN_BINDING","repetition cannot capture a name"));
+                        }
+                        let fixed_count = seq.iter().filter(|item| item.is_some()).count();
+                        if count > MAX_FIXED.saturating_sub(fixed_count) {
+                            return Err(err(p.pos(),"E_PATTERN_BUDGET","expanded repeat exceeds fixed atom budget"));
+                        }
+                        for _ in 0..count { seq.push(Some(atom.clone())); }
+                        if p.eat(Tok::RParen) { break; }
+                        p.expect(Tok::Comma)?;
+                    }
+                    if p.eat(Tok::RParen) { break; }
+                    p.expect(Tok::Comma)?;
+                    if p.peek() == &Tok::RParen {
+                        return Err(err(p.pos(),"E_PATTERN_SOURCE","trailing pattern comma"));
+                    }
+                    continue;
+                }
                 None
             } else if p.word("_") {
                 Some(Fixed::Any)
             } else if p.word("is") {
-                p.expect_word("int")?;
+                let ty=pattern_type(p,tuple)?;
                 if p.word("as") {
                     p.expect_word("val")?;
-                    Some(Fixed::Capture(p.ident()?))
-                } else { Some(Fixed::Any) }
+                    let name=p.ident()?;
+                    Some(if ty==Type::Bool {Fixed::BoolCapture(name)} else {Fixed::Capture(name)})
+                } else { Some(type_atom(ty,tuple)) }
+            } else if tuple && p.word("true") {
+                Some(Fixed::BoolLiteral(true))
+            } else if tuple && p.word("false") {
+                Some(Fixed::BoolLiteral(false))
             } else if matches!(p.peek(),Tok::Int(_) | Tok::Minus) {
                 Some(Fixed::Literal(p.i64_literal()?))
             } else { return Err(unsupported(p.pos())); };
@@ -114,6 +212,9 @@ fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>)> {
             }
         }
     }
+    if tuple && seq.iter().any(Option::is_none) {
+        return Err(err(p.pos(),"E_PATTERN_SOURCE","Tuple.of requires exact arity; unbounded rest forbidden"));
+    }
     let leading = seq.first().is_some_and(Option::is_none);
     // A lone rest spans the entire input, including an empty List.
     // It is both an unanchored prefix and an unanchored suffix.
@@ -124,23 +225,22 @@ fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>)> {
     if seq.windows(2).any(|pair| pair[0].is_none() && pair[1].is_none()) {
         return Err(err(p.pos(), "E_PATTERN_SOURCE", "adjacent sequence rests"));
     }
-    let rests = seq.iter().filter(|x| x.is_none()).count();
-    if rests > usize::from(leading) + usize::from(trailing) {
-        return Err(unsupported(p.pos()));
+    if seq.len() > MAX_FIXED + 2 {
+        return Err(err(p.pos(), "E_PATTERN_BUDGET", "expanded sequence exceeds item budget"));
     }
-    let items: Vec<Fixed> = seq.into_iter().flatten().collect();
+    let items: Vec<Fixed> = seq.iter().flatten().cloned().collect();
     if items.len() > MAX_FIXED {
         return Err(err(p.pos(), "E_PATTERN_BUDGET", "too many fixed sequence atoms"));
     }
     let mut names = BTreeSet::new();
     for item in &items {
-        if let Fixed::Capture(name) = item {
-            if !names.insert(name.clone()) {
+        if let Some((name,_)) = item.capture() {
+            if !names.insert(name) {
                 return Err(err(p.pos(),"E_PATTERN_BINDING","duplicate pattern capture"));
             }
         }
     }
-    Ok((leading,trailing,items))
+    Ok((leading,trailing,items,seq))
 }
 fn terms(p: &mut Cursor<'_>, allowed: &BTreeSet<String>) -> R<Vec<Term>> {
     let mut result = Vec::new();
@@ -162,7 +262,7 @@ fn terms(p: &mut Cursor<'_>, allowed: &BTreeSet<String>) -> R<Vec<Term>> {
     }
     Ok(result)
 }
-fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
+fn parse(p: &mut Cursor<'_>, tuple: bool) -> R<(Vec<Scalar>,Arm)> {
     p.word("pub");
     p.expect_word("fnc")?;
     p.expect_word("main")?;
@@ -174,27 +274,58 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
     p.expect_word("val")?;
     let name = p.ident()?;
     p.expect(Tok::Colon)?;
-    p.expect_word("List")?;
-    p.expect(Tok::Lt)?;
-    p.expect_word("int")?;
-    p.expect(Tok::Gt)?;
+    let declared_types = if tuple {
+        p.expect_word("Tuple")?;
+        p.expect(Tok::Lt)?;
+        let mut types=Vec::new();
+        if !p.eat(Tok::Gt) {
+            loop {
+                types.push(pattern_type(p,true)?);
+                if types.len() > MAX_FIXED {
+                    return Err(err(p.pos(),"E_PATTERN_BUDGET","tuple arity exceeds restricted profile"));
+                }
+                if p.eat(Tok::Gt) { break; }
+                p.expect(Tok::Comma)?;
+            }
+        }
+        Some(types)
+    } else {
+        p.expect_word("List")?;
+        p.expect(Tok::Lt)?;
+        p.expect_word("int")?;
+        p.expect(Tok::Gt)?;
+        None
+    };
     p.expect(Tok::Assign)?;
-    p.expect_word("List")?;
-    p.expect(Tok::Dot)?;
-    p.expect_word("of")?;
+    if !tuple {
+        p.expect_word("List")?;
+        p.expect(Tok::Dot)?;
+        p.expect_word("of")?;
+    }
     p.expect(Tok::LParen)?;
     let mut values=Vec::new();
+    let mut tuple_comma = false;
     if !p.eat(Tok::RParen) {
         loop {
             if values.len() >= MAX_VALUES {
                 return Err(err(p.pos(),"E_PATTERN_BUDGET","too many List elements"));
             }
-            values.push(p.i64_literal()?);
+            values.push(scalar_literal(p,tuple)?);
             if p.eat(Tok::RParen) { break; }
             p.expect(Tok::Comma)?;
+            tuple_comma = true;
             if p.peek() == &Tok::RParen {
+                if tuple { p.expect(Tok::RParen)?; break; }
                 return Err(err(p.pos(),"E_PATTERN_SOURCE","trailing constructor comma"));
             }
+        }
+    }
+    if let Some(types) = declared_types {
+        if types.len() != values.len() || (types.len() == 1 && !tuple_comma) {
+            return Err(err(p.pos(),"E_PATTERN_SOURCE","tuple constructor must match declared arity and singleton comma"));
+        }
+        if types.iter().zip(&values).any(|(ty,value)|*ty!=value.ty()) {
+            return Err(err(p.pos(),"E_TYPE","tuple literal element does not match its declared type"));
         }
     }
     p.expect(Tok::Semi)?;
@@ -206,26 +337,43 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
     p.expect_word(&name)?;
     p.expect_word("over")?;
     p.expect_word("on")?;
-    let (leading,trailing,items) = match_pattern(p)?;
-    let names: BTreeSet<String> = items.iter().filter_map(|item|
-        if let Fixed::Capture(name) = item {Some(name.clone())} else {None}
-    ).collect();
+    let (leading,trailing,items,sequence) = match_pattern(p,tuple)?;
+    let capture_types:std::collections::BTreeMap<String,Type>=items.iter()
+        .filter_map(|item|item.capture().map(|(name,ty)|(name.to_owned(),ty))).collect();
+    let names:BTreeSet<String>=capture_types.keys().cloned().collect();
     let guard=if p.word("when") {
         let variable=p.ident()?;
         if !names.contains(&variable) {
             return Err(err(p.pos(),"E_PATTERN_BINDING","guard capture not bound"));
         }
-        let op=match p.peek() {
-            Tok::Gt => BinOp::Gt, Tok::Ge => BinOp::Ge,
-            Tok::Lt => BinOp::Lt, Tok::Le => BinOp::Le,
-            Tok::EqEq => BinOp::Eq, Tok::NotEq => BinOp::Ne,
-            _ => return Err(unsupported(p.pos()))
+        let op=if tuple && p.word("eq") {BinOp::Eq}
+        else if tuple && p.word("neq") {BinOp::Ne}
+        else {
+            let op=match p.peek() {
+                Tok::Gt => BinOp::Gt, Tok::Ge => BinOp::Ge,
+                Tok::Lt => BinOp::Lt, Tok::Le => BinOp::Le,
+                Tok::EqEq => BinOp::Eq, Tok::NotEq => BinOp::Ne,
+                _ => return Err(unsupported(p.pos()))
+            };
+            p.at+=1;
+            op
         };
-        p.at+=1;
-        Some((variable,op,p.i64_literal()?))
+        let value=scalar_literal(p,tuple)?;
+        let ty=capture_types[&variable];
+        if ty!=value.ty() || (ty==Type::Bool && !matches!(op,BinOp::Eq|BinOp::Ne)) {
+            return Err(err(p.pos(),"E_TYPE","guard requires matching scalar types and Boolean equality"));
+        }
+        Some((variable,op,value))
     } else {None};
     p.expect(Tok::Arrow)?;
     let terms=terms(p,&names)?;
+    for term in &terms {
+        if let Term::Capture(name)=term {
+            if capture_types[name]!=Type::Int {
+                return Err(err(p.pos(),"E_TYPE","int result cannot consume a Boolean capture"));
+            }
+        }
+    }
     p.expect(Tok::Comma)?;
     p.expect_word("on")?;
     p.expect_word("_")?;
@@ -243,7 +391,7 @@ fn parse(p: &mut Cursor<'_>) -> R<(Vec<i64>,Arm)> {
     p.expect(Tok::Semi)?;
     p.expect(Tok::RBrace)?;
     p.expect(Tok::Eof)?;
-    Ok((values,Arm {leading,trailing,items,terms,guard,fallback}))
+    Ok((values,Arm {leading,trailing,items,sequence,terms,guard,fallback}))
 }
 fn num(v: i64) -> TE { TE {e:TExpr::I64(v),ty:Type::Int} }
 fn truth(v:bool) -> TE { TE {e:TExpr::Bool(v),ty:Type::Bool} }
@@ -267,6 +415,156 @@ fn captured(term:&Term, items:&[Fixed],start:usize)->TE{
         }
     }
 }
+
+fn local(slot:u32,ty:Type)->TE { TE{e:TExpr::Local(slot),ty} }
+fn scratch(locals:&mut Vec<Type>,ty:Type)->u32 {
+    let slot=locals.len() as u32;
+    locals.push(ty);
+    slot
+}
+/// Build a guest-executed suffix-feasibility table and reconstruct exactly
+/// one witness. Subject length and pattern width are statically bounded,
+/// but literal comparisons read the owned guest List at runtime.
+/// No compile-time evaluation of the subject values or host matcher.
+fn interior_dp(n:usize,arm:&Arm,body:&mut Vec<TStmt>,locals:&mut Vec<Type>)->R<()> {
+    let m=arm.sequence.len();
+    let width=n+1;
+    let cells=(m+1)*width;
+    // One bool per suffix state, plus cursor/found and at most MAX_FIXED
+    // capture slots. Check against the ordinary compiler local bound.
+    if locals.len()+cells+2+MAX_FIXED>crate::check::MAX_LOCALS {
+        return Err(err(Pos::default(),"E_PATTERN_BUDGET","matcher local budget exceeded"));
+    }
+    let base=locals.len() as u32;
+    locals.resize(locals.len()+cells,Type::Bool);
+    let slot=|i:usize,j:usize|base+(i*width+j) as u32;
+    let dp=|i:usize,j:usize|local(slot(i,j),Type::Bool);
+    for j in 0..=n {
+        body.push(TStmt::Set(slot(m,j),truth(j==n)));
+    }
+    for i in (0..m).rev() {
+        for j in (0..=n).rev() {
+            let feasible=match &arm.sequence[i] {
+                None if j<n=>binary(BinOp::Or,dp(i+1,j),dp(i,j+1),Type::Bool),
+                None=>dp(i+1,j),
+                Some(_) if j==n=>truth(false),
+                Some(Fixed::Literal(value))=>binary(BinOp::And,
+                    binary(BinOp::Eq,cell(j),num(*value),Type::Bool),
+                    dp(i+1,j+1),Type::Bool),
+                Some(_)=>dp(i+1,j+1),
+            };
+            body.push(TStmt::Set(slot(i,j),feasible));
+        }
+    }
+    let cursor=scratch(locals,Type::Int);
+    let found=scratch(locals,Type::Bool);
+    let mut captures=std::collections::BTreeMap::new();
+    let mut selected=vec![TStmt::Set(cursor,num(0))];
+    for (i,atom) in arm.sequence.iter().enumerate() {
+        match atom {
+            None=>{
+                selected.push(TStmt::Set(found,truth(false)));
+                // Scan left-to-right; only the first feasible suffix at
+                // or after the current cursor is admitted. A later match
+                // cannot overwrite the chosen index.
+                for j in 0..=n {
+                    let not_found=TE{e:TExpr::Not(Box::new(local(found,Type::Bool))),ty:Type::Bool};
+                    let after=binary(BinOp::Le,local(cursor,Type::Int),num(j as i64),Type::Bool);
+                    let feasible=binary(BinOp::And,after,dp(i+1,j),Type::Bool);
+                    let condition=binary(BinOp::And,not_found,feasible,Type::Bool);
+                    selected.push(TStmt::If(vec![(condition,vec![
+                        TStmt::Set(cursor,num(j as i64)),TStmt::Set(found,truth(true))
+                    ])],None));
+                }
+            },
+            Some(fixed)=>{
+                if let Fixed::Capture(name)=fixed {
+                    let capture=scratch(locals,Type::Int);
+                    captures.insert(name.clone(),capture);
+                    // Every emitted load has a static in-bounds offset.
+                    // Only the selected cursor branch reads its value.
+                    for j in 0..n {
+                        let condition=binary(BinOp::Eq,local(cursor,Type::Int),num(j as i64),Type::Bool);
+                        selected.push(TStmt::If(vec![(condition,vec![TStmt::Set(capture,cell(j))])],None));
+                    }
+                }
+                selected.push(TStmt::Set(cursor,binary(BinOp::Add,local(cursor,Type::Int),num(1),Type::Int)));
+            }
+        }
+    }
+    let load_term=|term:&Term|match term {
+        Term::Literal(value)=>num(*value),
+        Term::Capture(name)=>local(captures[name],Type::Int),
+    };
+    let mut sum=None;
+    for term in &arm.terms {
+        let value=load_term(term);
+        sum=Some(match sum {
+            Some(previous)=>binary(BinOp::Add,previous,value,Type::Int),
+            None=>value,
+        });
+    }
+    let success=vec![TStmt::Return(Some(sum.unwrap_or_else(||num(0))))];
+    let default=||vec![TStmt::Return(Some(num(arm.fallback)))];
+    if let Some((name,op,value))=&arm.guard {
+        let condition=binary(*op,local(captures[name],Type::Int),value.expr(),Type::Bool);
+        selected.push(TStmt::If(vec![(condition,success)],Some(default())));
+    } else {
+        selected.extend(success);
+    }
+    body.push(TStmt::If(vec![(dp(0,0),selected)],Some(default())));
+    Ok(())
+}
+
+
+ // Exact-width scalar tuple values need no collection heap. The checked
+ // declaration determines each local's Wasm type; never reinterpret bool as
+ // int or manufacture a typed read of a statically mismatching subject.
+fn build_tuple(values:&[Scalar],arm:&Arm)->R<TProgram> {
+    let locals=values.iter().map(|v|v.ty()).collect::<Vec<_>>();
+    let mut body=values.iter().enumerate().map(|(i,v)|TStmt::Set(i as u32,v.expr())).collect::<Vec<_>>();
+    let fallback=||vec![TStmt::Return(Some(num(arm.fallback)))];
+    let compatible=arm.items.len()==values.len() && arm.items.iter().zip(values)
+        .all(|(atom,value)|atom.required_type().is_none_or(|ty|ty==value.ty()));
+    if compatible {
+        let mut matched=truth(true);
+        let mut captures=std::collections::BTreeMap::new();
+        for (i,atom) in arm.items.iter().enumerate() {
+            let ty=locals[i];
+            if let Some((name,_))=atom.capture() { captures.insert(name,i as u32); }
+            let literal=match atom {
+                Fixed::Literal(v)=>Some(num(*v)),
+                Fixed::BoolLiteral(v)=>Some(truth(*v)),
+                _=>None,
+            };
+            if let Some(value)=literal {
+                matched=binary(BinOp::And,matched,binary(BinOp::Eq,local(i as u32,ty),value,Type::Bool),Type::Bool);
+            }
+        }
+        let read=|name:&str| {
+            let slot=captures[name];
+            local(slot,locals[slot as usize])
+        };
+        let mut sum=None;
+        for term in &arm.terms {
+            let value=match term {Term::Literal(v)=>num(*v),Term::Capture(name)=>read(name)};
+            sum=Some(match sum {Some(previous)=>binary(BinOp::Add,previous,value,Type::Int),None=>value});
+        }
+        let success=vec![TStmt::Return(Some(sum.unwrap_or_else(||num(0))))];
+        let selected=if let Some((name,op,value))=&arm.guard {
+            vec![TStmt::If(vec![(binary(*op,read(name),value.expr(),Type::Bool),success)],Some(fallback()))]
+        } else { success };
+        body.push(TStmt::If(vec![(matched,selected)],Some(fallback())));
+    } else {
+        body.extend(fallback());
+    }
+    Ok(TProgram {
+        funcs:vec![TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals,body}],
+        generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
+        heap:false,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false
+    })
+}
+
 fn build(values:&[i64],arm:&Arm)->R<TProgram>{
     let n=values.len();
     let mut body=vec![TStmt::Set(0,TE{
@@ -278,6 +576,12 @@ fn build(values:&[i64],arm:&Arm)->R<TProgram>{
             array:owner(),offset:((i+1)*8) as u32,value:num(*v)
         });
     }
+    let mut locals=vec![Type::Array(0)];
+    let interior=arm.sequence.iter().enumerate().any(|(i,atom)|
+        i>0 && i+1<arm.sequence.len() && atom.is_none());
+    if interior {
+        interior_dp(n,arm,&mut body,&mut locals)?;
+    } else {
     let m=arm.items.len();
     let mut starts=Vec::new();
     if m<=n {
@@ -321,15 +625,16 @@ fn build(values:&[i64],arm:&Arm)->R<TProgram>{
         let success=vec![TStmt::Return(Some(sum.unwrap_or_else(||num(0))))];
         let selected=if let Some((name,op,value))=&arm.guard{
             let condition=binary(*op,captured(&Term::Capture(name.clone()),
-                &arm.items,start),num(*value),Type::Bool);
+                &arm.items,start),value.expr(),Type::Bool);
             vec![TStmt::If(vec![(condition,success)],Some(default()))]
         } else {success};
         next=vec![TStmt::If(vec![(matched,selected)],Some(next))];
     }
     body.extend(next);
+    }
     Ok(TProgram {
         funcs:vec![TFunc{name:"main".into(),params:vec![],ret:Type::Int,
-            locals:vec![Type::Array(0)],body}],
+            locals,body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
         heap:true,globals:vec![],actors:vec![],
         strings:false,guest_eh:false,raise_tag:false,catch_depth:false
@@ -347,7 +652,23 @@ pub fn try_lower(tokens:&[Token])->R<Option<TProgram>>{
         (&v[0].tok,&v[1].tok,&v[2].tok),
         (Tok::Ident(a),Tok::Dot,Tok::Ident(b))
         if a=="List" && b=="of"));
-    if !typed||!ctor{return Ok(None);}
-    let (values,arm)=parse(&mut Cursor::new(tokens))?;
-    build(&values,&arm).map(Some)
+    // Narrow dispatch: require an actual on Tuple.of arm as well as
+    // an explicit tuple type. Ordinary tuple construction/destructuring
+    // remains on the existing independent compiler path.
+    let tuple_pattern=tokens.windows(4).any(|v|matches!(
+        (&v[0].tok,&v[1].tok,&v[2].tok,&v[3].tok),
+        (Tok::Ident(on),Tok::Ident(ty),Tok::Dot,Tok::Ident(of))
+        if on=="on" && ty=="Tuple" && of=="of"));
+    let tuple_type=tokens.windows(2).any(|v|matches!(
+        (&v[0].tok,&v[1].tok),
+        (Tok::Ident(ty),Tok::Lt) if ty=="Tuple"));
+    let tuple=tuple_type && tuple_pattern;
+    if !tuple && (!typed||!ctor) {return Ok(None);}
+    let (values,arm)=parse(&mut Cursor::new(tokens),tuple)?;
+    if tuple {return build_tuple(&values,&arm).map(Some);}
+    let ints=values.into_iter().map(|v|match v {
+        Scalar::Int(n)=>Ok(n),
+        Scalar::Bool(_)=>Err(unsupported(Pos::default())),
+    }).collect::<R<Vec<_>>>()?;
+    build(&ints,&arm).map(Some)
 }

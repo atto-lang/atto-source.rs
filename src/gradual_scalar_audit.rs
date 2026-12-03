@@ -107,9 +107,12 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
                                 Compare::Eq => Compare::Eq,
                                 Compare::Ne => Compare::Ne,
                             };
-                            facts.branch(ValueId(a),cmp,ValueId(b),taken)
-                                .and_then(|f| f.branch(ValueId(b),swapped,ValueId(a),taken))
-                                .map_err(|_| "unvalidated_contradiction")?
+                            facts.relational_branch(ValueId(a), cmp, ValueId(b), taken)
+                                .and_then(|f| f.branch(ValueId(b), swapped, ValueId(a), taken))
+                                .map_err(|error| match error {
+                                    reference::scalar_path::FactError::Budget => "relational_fact_budget",
+                                    _ => "unvalidated_contradiction",
+                                })?
                         },
                         None => facts.clone(),
                     };
