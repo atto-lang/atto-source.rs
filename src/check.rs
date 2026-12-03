@@ -150,6 +150,8 @@ pub enum TExpr {
     ErrorNew { message: Box<TE>, tmp: u32 },
     /// Immutable Error.message; heap object holds the i64 string view.
     ErrorMessage(Box<TE>),
+    /// Immutable compiler-owned guest error kind code (not a host exception code).
+    ErrorCode(Box<TE>),
     /// Exact guest Error handle identity (not string/message equality).
     ErrorSameIdentity(Box<TE>, Box<TE>),
     /// One-layer Result-aware ordinary-throw handler. Existing Result
@@ -160,6 +162,8 @@ pub enum TExpr {
         some_tmp: u32,
         none_tmp: u32,
         error_tmp: u32,
+        // Static Option projection plan: local Option handle, message data offset/length.
+        normalize: Option<(u32, u32, u32)>,
     },
     /// Compare the discriminant with a known variant tag.
     AdtIs { obj: Box<TE>, tag: u32 },
@@ -1377,7 +1381,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::StateFieldRead { obj: v, .. }
         | TExpr::PrintObj { obj: v, .. }
-        | TExpr::ErrorMessage(v)
+        | TExpr::ErrorMessage(v) | TExpr::ErrorCode(v)
         | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
         TExpr::Trap { value: v, .. } =>
@@ -1699,7 +1703,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) |
         TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::EnumVal(_) => true,
         TExpr::IntToFloat(a) | TExpr::FNeg(a) |
-        TExpr::Neg(a) | TExpr::Not(a) | TExpr::ErrorMessage(a) |
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::ErrorMessage(a) | TExpr::ErrorCode(a) |
         TExpr::AdtIs { obj: a, .. } | TExpr::AdtPayload(a) =>
             pure_expr(a, pure_indices),
         TExpr::ErrorSameIdentity(a, b) =>
@@ -1808,7 +1812,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     match &e.e {
         TExpr::Trap { value, .. } => any_in(value, f),
         TExpr::ErrorNew { message, .. } => any_in(message, f),
-        TExpr::ErrorMessage(obj) => any_in(obj, f),
+        TExpr::ErrorMessage(obj) | TExpr::ErrorCode(obj) => any_in(obj, f),
         TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) |
         TExpr::ErrorSameIdentity(a, b) => any_in(a, f) || any_in(b, f),
@@ -3073,13 +3077,9 @@ impl<'a> FnCx<'a> {
         }
         // Evaluate/typecheck exactly once; do not recursively flatten Result.
         let value = self.expr(inner)?;
-        // This candidate has Error identity but no registered nominal NoneError ABI.
-        // Never emit historical Ok(None) for the new default normalization.
-        if !preserve && matches!(value.ty, Type::OptionInt | Type::ResultOptionIntError) {
-            return Err(Diagnostic::new(pos, "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED",
-                "default trap Option normalization requires the nominal NoneError ABI; use trap!? to preserve optional success"));
-        }
+        let flatten = !preserve && matches!(value.ty, Type::OptionInt | Type::ResultOptionIntError);
         let result_ty = match value.ty {
+            Type::OptionInt | Type::ResultOptionIntError if flatten => Type::ResultIntError,
             Type::Int => Type::ResultIntError,
             Type::OptionInt => Type::ResultOptionIntError,
             Type::Void => Type::ResultVoidError,
@@ -3091,15 +3091,24 @@ impl<'a> FnCx<'a> {
             _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                 format!("trap of {} needs a verified Result error representation", self.tn(value.ty)))),
         };
-        let value_tmp = match value.ty {
-            Type::Void | Type::ResultIntError | Type::ResultOptionIntError | Type::ResultVoidError => None,
-            t => Some(self.temp(t, pos)?),
+        let value_tmp = if flatten {
+            Some(self.temp(value.ty, pos)?)
+        } else {
+            match value.ty {
+                Type::Void | Type::ResultIntError | Type::ResultOptionIntError | Type::ResultVoidError => None,
+                t => Some(self.temp(t, pos)?),
+            }
         };
+        let normalize = if flatten {
+            let option_tmp = self.temp(Type::OptionInt, pos)?;
+            let (offset, len) = self.string("optional success is absent", pos)?;
+            Some((option_tmp, offset, len))
+        } else { None };
         let some_tmp = self.temp(result_ty, pos)?;
         let none_tmp = self.temp(result_ty, pos)?;
         let error_tmp = self.temp(Type::Error, pos)?;
         Ok(TE { e: TExpr::Trap { value: Box::new(value),
-            value_tmp, some_tmp, none_tmp, error_tmp }, ty: result_ty })
+            value_tmp, some_tmp, none_tmp, error_tmp, normalize }, ty: result_ty })
     }
 
     #[inline(never)]
@@ -3901,6 +3910,10 @@ impl<'a> FnCx<'a> {
         }
         match recv.ty {
             Type::Error => {
+                if name == "code" {
+                    self.arity("Error.code", 0, args.len(), pos)?;
+                    return Ok(TE { e: TExpr::ErrorCode(Box::new(recv)), ty: Type::Int });
+                }
                 if name != "is_same_instance" {
                     return Err(type_err(pos, format!("Error has no method '{name}'")));
                 }

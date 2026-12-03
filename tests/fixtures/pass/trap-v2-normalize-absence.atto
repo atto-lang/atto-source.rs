@@ -1,0 +1,22 @@
+// expect-exit: 42
+// expect-stdout: once
+// expect-stdout: once
+fnc absent(): Option<int> { stdio.println("once"); return None; }
+pub fnc main(): int {
+  val Result<int,Error> a = trap! absent();
+  val Result<int,Error> b = trap absent();
+  match a over
+    on Ok(v) -> { return 1; }
+    on Err(e) -> {
+      if e.code() neq 131073 then return 2; fi
+      match b over
+        on Ok(v2) -> { return 3; }
+        on Err(e2) -> {
+          if e2.code() neq 131073 then return 4; fi
+          if e.is_same_instance(e2) then return 5; fi
+          return 42;
+        }
+      end
+    }
+  end
+}
