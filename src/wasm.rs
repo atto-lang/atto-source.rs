@@ -1855,6 +1855,24 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
         }
     }
 
+    // Append getter functions after all original functions and runtime helpers.
+    // The canonical counter cells already exist in p.globals; no new cells.
+    let cov = layout.coverage_rank.as_ref().map(|(base, ranks)| (*base, ranks.len() as u32));
+    let site_getters = crate::coverage_export::site_getters();
+    let site_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    if site_getters {
+        if let Some((base, n)) = cov {
+            let sig = types.idx(Sig(vec![], vec![I64]));
+            for i in 0..n {
+                func_types.push(sig);
+                let mut code = vec![0, 0x23]; // no locals; global.get
+                uleb(&mut code, (layout.state_base + base + i) as u64);
+                code.push(0x0b);
+                bodies.push(code);
+            }
+        }
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -1943,14 +1961,19 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
 
     let mut exp = Vec::new();
     // Coverage counters (coverage_export): exported only in --coverage builds.
-    let cov = layout.coverage_rank.as_ref().map(|(base, ranks)| (*base, ranks.len() as u32));
     uleb(&mut exp, if p.task_main { 6 } else { 2 } + u64::from(has_memory) + if has_actors { 2 } else { 0 }
         + cov.map_or(0, |(_, n)| n as u64));
     if let Some((base, n)) = cov {
         for i in 0..n {
-            name(&mut exp, &format!("__atto_cov_{i}"));
-            exp.push(0x03);
-            uleb(&mut exp, 1 + u64::from(p.heap) + (base + i) as u64);
+            if site_getters {
+                name(&mut exp, &format!("__atto_cov_site_{i}"));
+                exp.push(0x00);
+                uleb(&mut exp, (site_getter_base + i) as u64);
+            } else {
+                name(&mut exp, &format!("__atto_cov_{i}"));
+                exp.push(0x03);
+                uleb(&mut exp, 1 + u64::from(p.heap) + (base + i) as u64);
+            }
         }
     }
     if p.task_main {
@@ -2036,6 +2059,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
     if has_tasks {
         all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
     }
+    if site_getters {
+        if let Some((_, n)) = cov {
+            all.extend((0..n).map(|i| format!("atto.coverage.site.{i}")));
+        }
+    }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {
@@ -2047,6 +2075,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool) -> Vec<u8> {
     uleb(&mut names, sub.len() as u64);
     names.extend(sub);
     section(&mut out, 0, names);
+
+    if site_getters {
+        if let Some((_, n)) = cov {
+            let mut metadata = Vec::new();
+            name(&mut metadata, "atto.coverage.sites.v1");
+            uleb(&mut metadata, n as u64);
+            section(&mut out, 0, metadata);
+        }
+    }
 
     if has_actors {
         // custom "atto.actors": vec(name) indexed by actor type

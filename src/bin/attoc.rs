@@ -12,6 +12,8 @@
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
+//!   Experimental --coverage-site-getters instead exports read-only () -> i64
+//!   __atto_cov_site_<n> functions and atto.coverage.sites.v1 metadata.
 //! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
 //!   --index-unit. This is an operator-declared tree, not Git membership proof.
 use std::io::Read;
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut coverage_site_getters = false;
     let mut coverage_map: Option<String> = None;
     let mut coverage_git_tree: Option<String> = None;
     let mut static_manifest: Option<String> = None;
@@ -60,6 +63,11 @@ fn main() -> ExitCode {
         if a == "--coverage=full" || a == "--coverage" {
             if coverage { return usage(); }
             coverage = true;
+            continue;
+        }
+        if a == "--coverage-site-getters" {
+            if coverage_site_getters { return usage(); }
+            coverage_site_getters = true;
             continue;
         }
         if a == "--coverage-map" {
@@ -127,6 +135,10 @@ fn main() -> ExitCode {
             Some(v) => *slot = Some(v),
             None => return usage(),
         }
+    }
+    if coverage_site_getters && !coverage {
+        eprintln!("--coverage-site-getters requires --coverage=full");
+        return ExitCode::from(2);
     }
     if coverage_git_tree.is_some() && (!coverage || coverage_map.is_none() || index_path.is_none()
         || !index_unit.as_deref().is_some_and(valid_pr_unit)) {
@@ -207,7 +219,7 @@ fn main() -> ExitCode {
             eprintln!("combined coverage and index require a canonical relative --index-unit");
             return ExitCode::from(2);
         }
-        atto_compiler::coverage_export::begin(&unit);
+        atto_compiler::coverage_export::begin_with_site_getters(&unit, coverage_site_getters);
     }
     if static_manifest.is_some() && !coverage {
         eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
@@ -318,7 +330,12 @@ fn main() -> ExitCode {
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
         };
-        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1";
+        // Distinct evidence configuration: never reuse a legacy map for getters.
+        let config = if coverage_site_getters {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1;counter-abi=site-getters-v1"
+        } else {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1"
+        };
         // In standalone mode retain the explicitly namespaced source-file digest.
         // In PR mode retain the caller-declared Git tree; the single-unit static
         // manifest still binds the exact compiled source bytes. No attestation.

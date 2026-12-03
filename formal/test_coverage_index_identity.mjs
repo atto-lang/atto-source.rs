@@ -1,7 +1,7 @@
 // Real compiler identity and disabled-artifact checks for the scalar Wasm profile.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {execFileSync} from "node:child_process";
+import {execFileSync,spawnSync} from "node:child_process";
 import {mkdtempSync, readFileSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
@@ -11,13 +11,30 @@ const digest=x=>sha(JSON.stringify(x));
 const root=mkdtempSync(join(tmpdir(),"atto-identity-"));
 function compile(args){execFileSync(compiler,args,{timeout:30000,stdio:"inherit"});}
 const read=p=>readFileSync(p);
-function guest(bytes){
+function guest(bytes, getters=false){
   const module=new WebAssembly.Module(bytes);
   assert.equal(WebAssembly.Module.imports(module).length,0,"fixture requires host imports");
   const x=new WebAssembly.Instance(module).exports;
-  const ret=String(x.main());
-  const counters=Object.keys(x).filter(k=>k.startsWith("__atto_cov_"));
-  return {ret,counters:counters.map((_,i)=>{const g=x["__atto_cov_"+i];assert.ok(g instanceof WebAssembly.Global);return Number(g.value);})};
+  const exports=WebAssembly.Module.exports(module).filter(e=>e.name.startsWith("__atto_cov_"));
+  const metadata=WebAssembly.Module.customSections(module,"atto.coverage.sites.v1");
+  assert.equal(metadata.length,getters?1:0);
+  const prefix=getters?"__atto_cov_site_":"__atto_cov_";
+  const names=Array.from({length:exports.length},(_,i)=>prefix+i);
+  assert.deepEqual(exports.map(e=>e.name).sort(),[...names].sort());
+  assert.ok(exports.every(e=>e.kind===(getters?"function":"global")));
+  // Import-only module with a () -> i64 function type, to check getter types.
+  const signature=new WebAssembly.Module(Uint8Array.from([0,97,115,109,1,0,0,0,1,5,1,96,0,1,126,2,7,1,1,109,1,102,0,0]));
+  if(getters) {
+    for(const n of names) new WebAssembly.Instance(signature,{m:{f:x[n]}});
+    let v=names.length, encoded=[];
+    do { const b=v&127;v>>>=7;encoded.push(b|(v?128:0)); }while(v);
+    assert.deepEqual([...new Uint8Array(metadata[0])],encoded);
+  }
+  const snapshot=()=>names.map(n=>{const g=x[n];const v=getters?g():g.value;assert.equal(typeof v,"bigint");return Number(v);});
+  assert.ok(snapshot().every(v=>v===0));
+  const ret=String(x.main()), counters=snapshot();
+  assert.deepEqual(snapshot(),counters,"observation changed counters");
+  return {ret,counters};
 }
 try{
   // Identical source bytes and expected site traversal are also tested by Java.
@@ -36,6 +53,11 @@ try{
     assert.deepEqual(read(plain),read(indexed),"indexing changed disabled artifact");
     compile([path,"--coverage=full","--coverage-map",map,"--index",facts,"--index-unit",unit,"-o",covered]);
     compile([path,"--coverage=full","--coverage-map",mapOnly,"--index-unit",unit,"-o",covOnly]);
+    const getterWasm=join(root,"getter.wasm"), getterMap=join(root,"getter.json");
+    const denied=spawnSync(compiler,[path,"--coverage-site-getters","-o",join(root,"denied.wasm")],{timeout:30000});
+    assert.equal(denied.status,2,"getter flag without coverage must reject");
+    compile([path,"--coverage=full","--coverage-site-getters","--coverage-map",getterMap,"--index-unit",unit,"-o",getterWasm]);
+    const readOnly=JSON.parse(read(getterMap));
     const rows=read(facts).toString().trim().split("\n").map(JSON.parse);
     const h=rows.shift(), m=JSON.parse(read(map)), only=JSON.parse(read(mapOnly));
     assert.equal(h.outcome,"accepted");assert.equal(h.unit,unit);assert.equal(h.source_sha256,sha(read(path)));
@@ -44,6 +66,9 @@ try{
     const fingerprint=digest([h.source_sha256,h.compiler,h.compiler_version,h.compiler_git_sha,h.schema,h.outcome]);
     assert.equal(m.build.static_manifest_sha256,digest({config:"atto-index-facts-v1",units:[[unit,fingerprint]]}));
     assert.deepEqual(m.sites,only.sites,"index flag changed coverage identity");
+    assert.deepEqual(readOnly.sites,m.sites,"getter profile changed coverage identity");
+    assert.equal(readOnly.build.artifact_sha256,sha(read(getterWasm)));
+    assert.notEqual(readOnly.build.config_sha256,m.build.config_sha256,"getter ABI must use distinct configuration");
     assert.deepEqual(read(covered),read(covOnly),"index flag changed instrumented artifact");
     const keys=new Map(rows.filter(r=>r.kind==="function"||r.kind==="site").map(r=>[unit+"::"+r.id,r]));
     const ids=m.sites.map(s=>s.semantic_id);
@@ -61,7 +86,8 @@ try{
       else {assert.ok(site.semantic_id.includes("/coverage/"));extra++;}
     }
     assert.ok(common>0);
-    const a=guest(read(plain)), b=guest(read(covered));
+    const a=guest(read(plain)), b=guest(read(covered)), c=guest(read(getterWasm),true);
+    assert.deepEqual(c,b,"getter profile changed return value or counter census");
     assert.equal(a.ret,expected);assert.equal(b.ret,a.ret);assert.equal(a.counters.length,0);
     assert.equal(b.counters.length,ids.length);
     assert.ok(b.counters.some(x=>x>0));

@@ -52,6 +52,7 @@ pub struct Site {
 #[derive(Default)]
 struct State {
     unit: String,
+    site_getters: bool,
     base: u32,
     sites: Vec<Site>,
     emitted: Option<Vec<usize>>,
@@ -65,7 +66,16 @@ thread_local! {
 }
 
 pub fn begin(unit: &str) {
-    STATE.with(|s| *s.borrow_mut() = Some(State { unit: unit.to_string(), ..State::default() }));
+    begin_with_site_getters(unit, false);
+}
+
+/// Experimental distinct read-only full-site profile; legacy is the default.
+pub fn begin_with_site_getters(unit: &str, site_getters: bool) {
+    STATE.with(|s| *s.borrow_mut() = Some(State { unit: unit.to_string(), site_getters, ..State::default() }));
+}
+
+pub(crate) fn site_getters() -> bool {
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.site_getters))
 }
 
 pub fn enabled() -> bool { STATE.with(|s| s.borrow().is_some()) }
@@ -316,6 +326,18 @@ pub fn single_unit_manifest_sha256(unit: &str, source: &str, version: &str, git:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn getter_mode_does_not_leak_across_builds() {
+        begin_with_site_getters("src/test.atto", true);
+        assert!(site_getters());
+        set_base(0);
+        assert!(site_getters());
+        finish();
+        assert!(!site_getters());
+        begin("src/test.atto");
+        assert!(!site_getters());
+        finish();
+    }
     #[test]
     fn canonical_rank_and_map_order_agree() {
         begin("src/test.atto");
