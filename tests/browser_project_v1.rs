@@ -225,3 +225,34 @@ fn graph_plan_nested_relative_paths_preserve_original_ordinals() {
     let plan = plan_request(&pack(&[("src/shared.atto","pub fnc value(): int { return 42; }"),("src/sub/a.atto",a),("src/main.atto",root)],2)).unwrap();
     assert_eq!(plan.postorder,vec![0,1,2]);
 }
+
+
+#[test]
+fn transitive_token_linker_executes_diamond_deterministically() {
+    use atto_compiler::browser_project_v1::compile_request_transitive_located as compile;
+    let root = "import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let b = "import * as shared from './shared.atto'; pub fnc b(): int { return shared.value(); }";
+    let shared = "pub fnc value(): int { return 21; }";
+    let files = [("shared.atto",shared),("main.atto",root),("b.atto",b),("a.atto",a)];
+    let bytes=compile(&pack(&files,1)).unwrap();
+    assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert_eq!(bytes,compile(&pack(&[("a.atto",a),("b.atto",b),("main.atto",root),("shared.atto",shared)],2)).unwrap());
+    assert!(compile_request(&pack(&files,1)).is_err());
+}
+
+#[test]
+fn transitive_linker_attributes_caller_errors_and_denies_ambient_authority() {
+    use atto_compiler::browser_project_v1::compile_request_transitive_located as compile;
+    let root = "import a from './a.atto'; pub fnc hidden(): int { return 9; } pub fnc main(): int { return a(); }";
+    let dep = "import * as s from './shared.atto'; pub fnc a(): int { return s.value(true); }";
+    let shared = "pub fnc value(int x): int { return x; }";
+    let err=compile(&pack(&[("shared.atto",shared),("main.atto",root),("a.atto",dep)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_TYPE"));
+    let private = "fnc value(int x): int { return x; }";
+    let err=compile(&pack(&[("shared.atto",private),("main.atto",root),("a.atto",dep)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_PRIVATE"));
+    let ambient = "pub fnc a(): int { return hidden(); }";
+    let err=compile(&pack(&[("main.atto",root),("a.atto",ambient)],0)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(1),"E_UNBOUND"));
+}

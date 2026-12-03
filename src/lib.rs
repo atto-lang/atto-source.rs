@@ -960,6 +960,12 @@ mod abi {
         compile_mode(length, 4, 0)
     }
 
+    /// Optional opt-in transitive direct-function project profile.
+    #[no_mangle]
+    pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
+        compile_mode(length, 5, 0)
+    }
+
     /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
     /// zero for unknown/unattributed. Reset by every compilation mode.
     #[no_mangle]
@@ -1033,8 +1039,11 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if mode == 4 {
-                return match super::browser_project_v1::compile_request_located(input) {
+            if mode == 4 || mode == 5 {
+                let result = if mode == 5 {
+                    super::browser_project_v1::compile_request_transitive_located(input)
+                } else { super::browser_project_v1::compile_request_located(input) };
+                return match result {
                     Ok(bytes) => { st.bytes = bytes; 0 }
                     Err(d) => {
                         st.project_error_file = d.file_index.map_or(0, |i| u32::from(i) + 1);

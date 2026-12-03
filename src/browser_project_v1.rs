@@ -131,3 +131,23 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
         ProjectDiagnostic { diagnostic, file_index }
     })
 }
+
+
+/// Opt-in transitive direct-function profile; existing compile_request keeps
+/// the one-hop contract. The same ATP1 frame and diagnostic ordinals apply.
+pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let (entry, files) = decode_request(input)?;
+    let linked = crate::import_link::link_project_graph(entry,&files)?;
+    let mut checked_origin = None;
+    let result = crate::compile_prelexed_mode(linked.tokens,Some(Path::new(entry)),false,false,None,
+        Some((&linked.bodies,&mut checked_origin)));
+    result.map_err(|diagnostic| {
+        let file_index = match checked_origin {
+            Some((name,pos,true)) if pos == diagnostic.pos => linked.bodies.get(&name)
+                .and_then(|(path,_,_)| path.to_str())
+                .and_then(|path| files.get(path)).map(|(_,i)| *i),
+            _ => None,
+        };
+        ProjectDiagnostic { diagnostic,file_index }
+    })
+}

@@ -520,15 +520,35 @@ pub(crate) fn registry_function_exports(source: &str, logical: &Path)
 
 /// Graph planning for the closed ATP1 snapshot, separate from the legacy
 /// caller-supplied one-hop loader. No file contents are reconstructed.
+pub(crate) struct LinkedProject {
+    pub tokens: Vec<Token>,
+    pub bodies: crate::project_body_origin::Bodies,
+}
+
 pub(crate) fn plan_project_graph(
     entry: &str, files: &BTreeMap<&str, (&str, u16)>,
 ) -> Result<crate::browser_project_v1::ProjectGraphPlan, crate::browser_project_v1::ProjectDiagnostic> {
+    build_project_graph(entry, files, false).map(|(plan,_)| plan)
+}
+
+pub(crate) fn link_project_graph(
+    entry: &str, files: &BTreeMap<&str, (&str, u16)>,
+) -> Result<LinkedProject, crate::browser_project_v1::ProjectDiagnostic> {
+    build_project_graph(entry, files, true).map(|(_,linked)| linked.expect("requested linked graph"))
+}
+
+fn build_project_graph(
+    entry: &str, files: &BTreeMap<&str, (&str, u16)>, link: bool,
+) -> Result<(crate::browser_project_v1::ProjectGraphPlan, Option<LinkedProject>), crate::browser_project_v1::ProjectDiagnostic> {
     use crate::browser_project_v1::{ProjectDiagnostic, ProjectEdge, ProjectGraphPlan};
     type G<T> = Result<T, ProjectDiagnostic>;
     const MAX_EDGES: usize = MAX_FILES * MAX_BINDINGS;
     struct Unit {
         imports: Vec<Import>,
         funcs: BTreeMap<String, bool>,
+        tokens: Vec<Token>,
+        heads: BTreeSet<usize>,
+        path: PathBuf,
     }
     struct Planner<'a> {
         files: &'a BTreeMap<&'a str, (&'a str, u16)>,
@@ -548,7 +568,13 @@ pub(crate) fn plan_project_graph(
                 reject_forged_names(&tokens)?;
                 let (edges, body) = imports(&tokens, Path::new(path))?;
                 let body = imported_function_tokens(&body, Path::new(path))?;
-                let (funcs, _) = functions(&body)?;
+                // This opt-in direct-function graph cannot grant cross-file
+                // annotation or library expansion authority.
+                if crate::allocation_guarantees::present(&body) {
+                    return Err(diagnostic(Pos::default(),"E_ANNOTATION_LINK_UNVERIFIED",
+                        "annotated project source requires verified linked effects"));
+                }
+                let (funcs, heads) = functions(&body)?;
                 // Every immediate import must bind within this file only.
                 for imp in &edges {
                     for local in imp.namespace.iter().chain(imp.names.iter().map(|(_, local)| local)) {
@@ -558,7 +584,7 @@ pub(crate) fn plan_project_graph(
                         }
                     }
                 }
-                Ok(Unit { imports: edges, funcs })
+                Ok(Unit { imports: edges, funcs, tokens:body, heads, path:PathBuf::from(path) })
             })().map_err(|d| located(id,d))?;
             self.units.insert(id, parsed);
             Ok(())
@@ -614,5 +640,119 @@ pub(crate) fn plan_project_graph(
         diagnostic(Pos::default(),"E_PROJECT_FORMAT","entry not supplied")))?;
     let mut plan = Planner { files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
     plan.visit(entry,source,id)?;
-    Ok(ProjectGraphPlan { entry:id,postorder:plan.postorder,edges:plan.edges })
+    let linked = if link {
+        // Assign synthetic identities by graph order, not ATP1 record order.
+        // Distinct paths remain distinct even when their function names match.
+        let modules: BTreeMap<_,_> = plan.postorder.iter().enumerate()
+            .filter(|(_,file)| **file != id)
+            .map(|(n,file)| (*file,format!("{RESERVED}{n}"))).collect();
+        let mut combined = Vec::new();
+        let mut bodies = crate::project_body_origin::Bodies::new();
+        let entry_names = &plan.units[&id].funcs;
+        for file in &plan.postorder {
+            let unit = &plan.units[file];
+            let own_module = modules.get(file);
+            let mut bound = BTreeMap::<String, Binding>::new();
+            let mut calls = crate::project_body_origin::CallBindings::default();
+            for name in unit.funcs.keys() {
+                let symbol = own_module.map_or_else(|| name.clone(),
+                    |m| crate::module_lower::member_name(m,name));
+                calls.direct.insert(name.clone(), symbol);
+            }
+            // Resolve only the imports declared by this immediate consumer.
+            // The planner has already checked every named export and cycle.
+            for imp in &unit.imports {
+                let target = imp.path.components().map(|c| c.as_os_str().to_str())
+                    .collect::<Option<Vec<_>>>().map(|parts| parts.join("/"));
+                let dep = target.as_deref().and_then(|p| files.get(p)).map(|(_,i)| *i)
+                    .ok_or_else(|| located(*file,diagnostic(imp.pos,"E_IMPORT","project file not supplied")))?;
+                let module = modules.get(&dep)
+                    .ok_or_else(|| located(*file,diagnostic(imp.pos,"E_IMPORT_CYCLE","entry cannot be imported")))?;
+                if let Some(alias) = &imp.namespace {
+                    bound.insert(alias.clone(),Binding { module:module.clone(),export:None });
+                    for (member,public) in &plan.units[&dep].funcs {
+                        if *public {
+                            calls.qualified.insert((alias.clone(),member.clone()),
+                                crate::module_lower::member_name(module,member));
+                        }
+                    }
+                }
+                for (export,local) in &imp.names {
+                    bound.insert(local.clone(),Binding { module:module.clone(),export:Some(export.clone()) });
+                    calls.direct.insert(local.clone(),crate::module_lower::member_name(module,export));
+                }
+            }
+            let calls = std::sync::Arc::new(calls);
+            let original = Parser::new(unit.tokens.clone()).parse_program()
+                .map_err(|d| located(*file,d))?;
+            for f in original.funcs {
+                let symbol = own_module.map_or_else(|| f.name.clone(),
+                    |m| crate::module_lower::member_name(m,&f.name));
+                bodies.insert(symbol,(unit.path.clone(),f,calls.clone()));
+            }
+            let pos = unit.tokens.first().map_or(Pos::default(), |t| t.pos);
+            if let Some(module) = own_module {
+                combined.extend([ident("define",pos),ident("module",pos),ident(module,pos),ident("as",pos)]);
+            }
+            let mut i = 0;
+            while i < unit.tokens.len() {
+                let t = &unit.tokens[i];
+                if t.tok == Tok::Eof { i+=1; continue; }
+                if let Tok::Ident(name) = &t.tok {
+                    let after_dot = i > 0 && unit.tokens[i-1].tok == Tok::Dot;
+                    let next_call = unit.tokens.get(i+1).is_some_and(|t| t.tok == Tok::LParen);
+                    if let Some(binding) = bound.get(name) {
+                        if after_dot || unit.heads.contains(&i) {
+                            return Err(located(*file,diagnostic(t.pos,"E_UNSUPPORTED","import binding cannot be a member or declaration")));
+                        }
+                        if let Some(export) = &binding.export {
+                            if !next_call {
+                                return Err(located(*file,diagnostic(t.pos,"E_UNSUPPORTED","imported function supports direct calls only")));
+                            }
+                            combined.extend([ident(&binding.module,t.pos),token(Tok::Dot,t.pos),ident(export,t.pos)]);
+                            i+=1; continue;
+                        }
+                        let member = match (unit.tokens.get(i+1),unit.tokens.get(i+2),unit.tokens.get(i+3)) {
+                            (Some(dot),Some(Token{tok:Tok::Ident(member),..}),Some(open))
+                                if dot.tok==Tok::Dot && open.tok==Tok::LParen => member,
+                            _ => return Err(located(*file,diagnostic(t.pos,"E_UNSUPPORTED","namespace import supports qualified direct calls only"))),
+                        };
+                        let dep = modules.iter().find(|(_,m)| **m == binding.module)
+                            .map(|(id,_)| *id).expect("validated module");
+                        match plan.units[&dep].funcs.get(member) {
+                            Some(true) => {}
+                            Some(false) => return Err(located(*file,diagnostic(t.pos,"E_PRIVATE","private imported namespace function"))),
+                            None => return Err(located(*file,diagnostic(t.pos,"E_UNBOUND","unknown imported namespace function"))),
+                        }
+                        combined.push(ident(&binding.module,t.pos));
+                        combined.extend_from_slice(&unit.tokens[i+1..i+3]);
+                        i+=3; continue;
+                    }
+                    if !after_dot && next_call && !unit.heads.contains(&i) {
+                        if let Some(module) = own_module {
+                            if unit.funcs.contains_key(name) {
+                                combined.extend([ident(module,t.pos),token(Tok::Dot,t.pos)]);
+                            } else if entry_names.contains_key(name) {
+                                // Flattening cannot expose entry-owned callables
+                                // to a dependency that never imported them.
+                                return Err(located(*file,diagnostic(t.pos,"E_UNBOUND","entry function is outside this file's import scope")));
+                            }
+                        }
+                    }
+                }
+                combined.push(t.clone());
+                i+=1;
+            }
+            if own_module.is_some() { combined.push(ident("end",pos)); }
+            if combined.len() > MAX_TOKENS {
+                return Err(ProjectDiagnostic::from(diagnostic(Pos::default(),"E_SOURCE_LIMIT","linked project token budget exceeded")));
+            }
+        }
+        combined.push(token(Tok::Eof,Pos::default()));
+        if combined.len() > MAX_TOKENS {
+            return Err(ProjectDiagnostic::from(diagnostic(Pos::default(),"E_SOURCE_LIMIT","linked project token budget exceeded")));
+        }
+        Some(LinkedProject { tokens:combined,bodies })
+    } else { None };
+    Ok((ProjectGraphPlan { entry:id,postorder:plan.postorder,edges:plan.edges },linked))
 }
