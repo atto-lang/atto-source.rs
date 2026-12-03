@@ -4920,6 +4920,12 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
+        self.parse_expr_with_result_boundary(false)
+    }
+
+    // A lambda's outer expression stops before its result clause. Nested
+    // expressions still parse normally, so parentheses do not escape scope.
+    fn parse_expr_with_result_boundary(&mut self, result_boundary: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
@@ -4928,14 +4934,18 @@ impl Parser {
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
+                let angle_ascription = self.is_word("as") && *self.peek_at(1) == Tok::Lt;
+                if result_boundary && angle_ascription { break; }
                 let is_cast = if self.eat_word("as") {
-                    true
+                    !angle_ascription
                 } else if self.ascription_colon && self.eat(&Tok::Colon) {
                     false
                 } else {
                     break;
                 };
+                if angle_ascription { self.expect(Tok::Lt, "'<' before ascription type")?; }
                 let want = self.parse_type()?;
+                if angle_ascription { self.expect(Tok::Gt, "'>' after ascription type")?; }
                 if want == Type::Void {
                     return Err(Diagnostic::new(pos, "E_TYPE", "a value expression cannot be ascribed void"));
                 }
@@ -5997,8 +6007,24 @@ impl Parser {
             }
             LambdaBody::Statement(Box::new(Stmt::Return(value, pos)))
         } else {
-            LambdaBody::Expression(Box::new(self.parse_expr()?))
+            LambdaBody::Expression(Box::new(self.parse_expr_with_result_boundary(true)?))
         };
+        if !matches!(&body, LambdaBody::Statement(_))
+            && self.is_word("as") && *self.peek_at(1) == Tok::Lt
+        {
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+            self.expect_word("as")?;
+            self.expect(Tok::Lt, "'<' before lambda result ascription")?;
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::Gt, "'>' after lambda result ascription")?;
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+        }
         Ok(ExprKind::Lambda { params, return_type, body })
     }
 
