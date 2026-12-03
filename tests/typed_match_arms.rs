@@ -203,3 +203,14 @@ fn grouped_clause_is_scoped_to_value_return_dispatch() {
         return 0;
     }"#, "E_SYNTAX");
 }
+
+
+#[test]
+fn whole_arm_postfix_preserves_outer_join_and_ternary_scope() {
+    let plain = "pub fnc main(): int { return match<int> 7 over on n when n > 0 -> n > 5 ? n + 35 : 0, on _ -> 17, end; }";
+    let typed = "pub fnc main(): int { return match<int> 7 over on n when n > 0 -> n > 5 ? n + 35 : 0 as <int>, on _ -> 17 as <int>, end; }";
+    assert_eq!(compile(plain).unwrap(), compile(typed).unwrap());
+    rejected("pub fnc main(): int { return match<int> 7 over on _ -> 42 as <bool>, end; }", "E_TYPE");
+    rejected("pub fnc main(): int { return match<int> 7 over on _ -> (42 as <int>), end; }", "E_UNSUPPORTED");
+    rejected("pub fnc main(): int { return match<int> 7 over on _ -> 42 as <int> as <int>, end; }", "E_SYNTAX");
+}
