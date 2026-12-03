@@ -19,6 +19,7 @@ test('named inventory retains exact function body digests',()=>{
  const a=attribute(Uint8Array.from([...header,...core])),b=attribute(named([[0,'small'],[1,'larger']]));
  assert.equal(b.namedFunctions,2);
  assert.deepEqual(b.bodyDigests,a.bodyDigests);
+ assert.equal(b.standardSectionsSha256,a.standardSectionsSha256);
  assert.deepEqual(b.largest.map(x=>x.name),['larger','small']);
 });
 test('same length modified valid body changes digest',()=>{
@@ -32,4 +33,12 @@ test('ambiguous names and out-of-range index rejected',()=>{
 });
 test('truncated module rejected',()=>{
  assert.throws(()=>attribute(Uint8Array.from([...header,...core.slice(0,-1)])),/invalid Wasm module/);
+});
+test('identical function bodies do not establish identical standard sections',()=>{
+ const baseline=Uint8Array.from([...header,...core]);
+ // Same two bodies; first type now has an unused i32 parameter.
+ const changed=Uint8Array.from([...header,1,5,1,96,1,127,0,...core.slice(6)]);
+ const a=attribute(baseline),b=attribute(changed);
+ assert.deepEqual(b.bodyDigests,a.bodyDigests);
+ assert.notEqual(b.standardSectionsSha256,a.standardSectionsSha256);
 });
