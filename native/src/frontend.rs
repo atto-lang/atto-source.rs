@@ -368,16 +368,20 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
 }
 
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false)
+    parse_scalar(source, false, false)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true)
+    parse_scalar(source, true, false)
 }
 
-fn parse_scalar(source: &str, unsigned: bool) -> Result<Program, ParseError> {
+pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, true)
+}
+
+fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Program, ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
             offset: MAX_SOURCE_BYTES,
@@ -450,6 +454,7 @@ fn parse_scalar(source: &str, unsigned: bool) -> Result<Program, ParseError> {
         primary_depth: 0,
         infix_operators: 0,
         unsigned,
+        narrow_i32,
     };
     let mut functions = Vec::new();
     let mut directives = Vec::new();
@@ -510,6 +515,7 @@ struct Parser {
     primary_depth: usize,
     infix_operators: usize,
     unsigned: bool,
+    narrow_i32: bool,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -578,7 +584,9 @@ impl Parser {
     }
 
     fn scalar_type_ahead(&self) -> bool {
-        if self.unsigned {
+        if self.narrow_i32 {
+            self.tokens.get(self.cursor).is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
+        } else if self.unsigned {
             self.tokens.get(self.cursor).is_some_and(|t| {
                 t.kind == Kind::Identifier && matches!(t.text.as_str(), "u64" | "uint")
             })
@@ -587,7 +595,12 @@ impl Parser {
         }
     }
     fn scalar_type(&mut self) -> Result<(), ParseError> {
-        if !self.unsigned {
+        if self.narrow_i32 {
+            if !self.scalar_type_ahead() {
+                return Err(ParseError { offset: self.pos(), class: "i32_type_required", message: "explicit i32 required".into() });
+            }
+            self.expect(Kind::Identifier)?;
+        } else if !self.unsigned {
             self.expect(Kind::Int)?;
         } else if self.scalar_type_ahead() {
             self.expect(Kind::Identifier)?;
@@ -652,7 +665,7 @@ impl Parser {
                 self.expect(Kind::LBrace)?;
                 false
             }
-            Some(Kind::As) if !self.unsigned => {
+            Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
                 self.expect(Kind::As)?;
                 true
             }
@@ -809,6 +822,9 @@ impl Parser {
                             class: "integer_overflow",
                             message: "i64 integer literal overflow".into(),
                         })?;
+                if self.narrow_i32 && i32::try_from(integer).is_err() {
+                    return Err(ParseError { offset: t.start, class: "integer_overflow", message: "i32 integer literal overflow".into() });
+                }
                 Ok(Expr::Integer(integer))
             }
             Some(Kind::Identifier) => {
@@ -845,13 +861,20 @@ impl Parser {
                 if self.peek() == Some(Kind::Number) {
                     let token = self.tokens[self.cursor].clone();
                     let magnitude = normalized_integer_digits(&token)?;
-                    if magnitude == "9223372036854775808" {
+                    if self.narrow_i32 && magnitude == "2147483648" {
+                        self.expect(Kind::Number)?;
+                        return Ok(Expr::Integer(i64::from(i32::MIN)));
+                    }
+                    if !self.narrow_i32 && magnitude == "9223372036854775808" {
                         self.expect(Kind::Number)?;
                         return Ok(Expr::Integer(i64::MIN));
                     }
                 }
                 let expr = self.primary()?;
                 if let Expr::Integer(value) = expr {
+                    if self.narrow_i32 && value == i64::from(i32::MIN) {
+                        return Err(ParseError { offset: minus.start, class: "integer_overflow", message: "negated literal cannot fit in i32".into() });
+                    }
                     return value.checked_neg().map(Expr::Integer).ok_or(ParseError {
                         offset: minus.start,
                         class: "integer_overflow",
