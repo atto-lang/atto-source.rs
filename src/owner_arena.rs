@@ -28,6 +28,19 @@ pub enum ArenaError {
     Retired,
 }
 
+// Preserve the existing issuer ceiling and relaxed atomic uniqueness semantics
+// without relying on the deprecated fetch_update spelling or a newer MSRV.
+fn reserve_id(counter: &AtomicUsize) -> Result<usize, ArenaError> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(ArenaError::IdExhausted)?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(previous) => return Ok(previous),
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 /// An offset/length lease, not a native pointer or transferable actor token.
 /// The fields are private: only the owning arena can mint handles using safe
 /// Rust. Copying a handle does not grant a simultaneous mutable borrow.
@@ -67,9 +80,7 @@ impl OwnerArena {
         bytes.resize(capacity, 0);
         // Never wrap the ID. A surviving handle cannot be mistaken for a
         // handle from a newly constructed arena even if memory is reused.
-        let id = NEXT_ARENA_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .map_err(|_| ArenaError::IdExhausted)?;
+        let id = reserve_id(&NEXT_ARENA_ID)?;
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             used: 0,
@@ -184,6 +195,31 @@ impl OwnerArena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issuer_ceiling_is_sticky() {
+        let counter = AtomicUsize::new(usize::MAX - 1);
+        assert_eq!(reserve_id(&counter), Ok(usize::MAX - 1));
+        for _ in 0..16 {
+            assert_eq!(reserve_id(&counter), Err(ArenaError::IdExhausted));
+            assert_eq!(counter.load(Ordering::Relaxed), usize::MAX);
+        }
+    }
+
+    #[test]
+    fn concurrent_issuer_reservations_are_unique() {
+        let counter = AtomicUsize::new(1);
+        let mut ids = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| {
+                (0..1024).map(|_| reserve_id(&counter).unwrap()).collect::<Vec<_>>()
+            })).collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect::<Vec<_>>()
+        });
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=8192).collect::<Vec<_>>());
+        assert_eq!(counter.load(Ordering::Relaxed), 8193);
+        println!("OWNER_ARENA_ISSUER_PASS reservations=8192");
+    }
 
     #[test]
     fn exhausted_epoch_fails_without_releasing_handles() {
