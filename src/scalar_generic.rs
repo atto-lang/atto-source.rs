@@ -296,6 +296,79 @@ fn channel_formal_slots(template: &Template) -> Option<Vec<usize>> {
     Some(slots)
 }
 
+// An intentionally narrow lexical prefix: only straight-line immutable local
+// declarations in the current braced callable. Never carry evidence across
+// control flow, nested scopes, unknown statements, or mutable bindings.
+fn constructor_width(actual: &[Token]) -> Option<crate::channel_width::PayloadWidth> {
+    use crate::channel_width::PayloadWidth;
+    let [channel,dot,new,lt,ty,gt,lp,capacity,rp] = actual else { return None; };
+    if word(channel) != Some("Channel") || dot.tok != Tok::Dot || word(new) != Some("new")
+        || lt.tok != Tok::Lt || gt.tok != Tok::Gt || lp.tok != Tok::LParen || rp.tok != Tok::RParen
+        || !matches!(capacity.tok, Tok::Int(Some(n)) if n > 0 && n <= i64::MAX as u64) {
+        return None;
+    }
+    word(ty).and_then(PayloadWidth::from_source)
+}
+
+fn local_channel_witnesses(base: &[Token], at: usize) -> BTreeMap<String, crate::channel_width::PayloadWidth> {
+    use crate::channel_width::PayloadWidth;
+    let mut empty = BTreeMap::new();
+    // Locate the outer callable body, not the most recent nested block.
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i,t) in base[..at].iter().enumerate() {
+        match t.tok {
+            Tok::LBrace => { if depth == 0 { start = Some(i+1); } depth += 1; }
+            Tok::RBrace => { if depth == 0 { return empty; } depth -= 1; if depth == 0 { start = None; } }
+            _ => {}
+        }
+    }
+    if depth != 1 { return empty; }
+    let Some(start) = start else { return empty; };
+    let prefix = &base[start..at];
+    let mut statements = prefix.split(|t| t.tok == Tok::Semi).peekable();
+    let mut witnesses = BTreeMap::new();
+    while let Some(stmt) = statements.next() {
+        if statements.peek().is_none() {
+            // Current call must be the complete RHS of a val declaration.
+            let valid = match stmt {
+                [v,name,eq] => word(v)==Some("val") && word(name).is_some() && eq.tok==Tok::Assign,
+                [v,ch,lt,ty,gt,name,eq] => word(v)==Some("val") && word(ch)==Some("Channel")
+                    && lt.tok==Tok::Lt && gt.tok==Tok::Gt && word(ty).and_then(PayloadWidth::from_source).is_some()
+                    && word(name).is_some() && eq.tok==Tok::Assign,
+                _ => false,
+            };
+            if !valid { return empty; }
+            break;
+        }
+        let (name,declared,rhs) = match stmt {
+            [v,name,eq,rhs @ ..] if word(v)==Some("val") && eq.tok==Tok::Assign => (word(name),None,rhs),
+            [v,ch,lt,ty,gt,name,eq,rhs @ ..] if word(v)==Some("val") && word(ch)==Some("Channel")
+                && lt.tok==Tok::Lt && gt.tok==Tok::Gt && eq.tok==Tok::Assign => {
+                let Some(width)=word(ty).and_then(PayloadWidth::from_source) else { return empty; };
+                (word(name),Some(width),rhs)
+            }
+            _ => return empty,
+        };
+        let Some(name)=name else { return empty; };
+        if crate::parser::is_reserved(name) || witnesses.contains_key(name) { return empty; }
+        let width=constructor_width(rhs).or_else(|| match rhs {
+            [alias] => word(alias).and_then(|n| witnesses.get(n).copied()),
+            _ => None,
+        });
+        let Some(width)=width else { return empty; };
+        if declared.is_some_and(|d| d!=width) { return empty; }
+        witnesses.insert(name.to_owned(),width);
+    }
+    // Do not let a name introduced in the current declaration authenticate
+    // its own RHS. Any duplicate local binder invalidates the prefix.
+    if prefix.split(|t| t.tok==Tok::Semi).last().and_then(|stmt| {
+        stmt.iter().rev().nth(1).and_then(word)
+    }).is_some_and(|n| witnesses.contains_key(n)) { return empty; }
+    empty.append(&mut witnesses);
+    empty
+}
+
 fn check_direct_channel_call(template: &Template, slots: &[usize], base: &[Token], at: usize) -> Diagnostic {
     use crate::channel_width::{PayloadWidth, WidthSlots};
     let pos = base[at].pos;
@@ -318,21 +391,17 @@ fn check_direct_channel_call(template: &Template, slots: &[usize], base: &[Token
         }
     }
     let Some(end) = pair(base,cursor,Tok::LParen,Tok::RParen) else { return unknown(); };
-    // Only direct Channel.new<W>(integer literal) arguments. Do not infer
-    // from arbitrary names, mutable bindings, expressions or nested calls.
+    // Direct constructor or authenticated straight-line immutable local.
+    let locals = local_channel_witnesses(base, at);
     let actuals: Vec<_> = base[cursor + 1..end].split(|t| t.tok == Tok::Comma).collect();
     if actuals.len() != slots.len() { return error(pos,"E_TYPE","Channel generic call argument arity mismatch"); }
     for (slot, actual) in slots.iter().zip(actuals) {
-        let [channel,dot,new,lt,ty,gt,lp,capacity,rp] = actual else { return unknown(); };
-        if word(channel) != Some("Channel") || dot.tok != Tok::Dot || word(new) != Some("new")
-            || lt.tok != Tok::Lt || gt.tok != Tok::Gt || lp.tok != Tok::LParen || rp.tok != Tok::RParen
-            || !matches!(capacity.tok, Tok::Int(Some(n)) if n > 0 && n <= i64::MAX as u64) {
-            return unknown();
-        }
-        let Some(width) = word(ty).and_then(PayloadWidth::from_source) else {
-            return error(ty.pos,"E_UNSUPPORTED_TYPE","Channel constructor payload needs a concrete signed source width");
-        };
-        if let Err(e) = ledger.observe(*slot,width,ty.pos) { return e; }
+        let width = constructor_width(actual).or_else(|| match actual {
+            [name] => word(name).and_then(|n| locals.get(n).copied()),
+            _ => None,
+        });
+        let Some(width) = width else { return unknown(); };
+        if let Err(e) = ledger.observe(*slot,width,actual[0].pos) { return e; }
     }
     if (0..template.parameters.len()).any(|slot| ledger.get(slot).is_none()) { return unknown(); }
     error(pos,"E_CHANNEL_GUEST_UNSUPPORTED","Channel generic width witnesses agree; checked transport, ownership and guest ABI are not implemented")
@@ -850,6 +919,27 @@ mod tests {
             assert_eq!(e.code,code,"{source}: {e}");
             let e=crate::compile(&source).expect_err(&source);
             assert_eq!(e.code,code,"{source}: {e}");
+        }
+    }
+
+    #[test]
+    fn channel_immutable_local_witnesses_fail_closed_at_scope_boundaries() {
+        let decl="fnc carry<T>(Channel<T> x): Channel<T> { return x; } ";
+        for (body,code) in [
+            ("val original = Channel.new<i8>(1); val output = carry<i8>(original);","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val Channel<i8> original = Channel.new<i8>(1); val output = carry<int>(original);","E_CHANNEL_WIDTH"),
+            ("val original = Channel.new<i8>(1); val alias = original; val output = carry(alias);","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val alias = original; val output = carry<i64>(alias);","E_CHANNEL_WIDTH"),
+            ("let original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); val original = Channel.new<int>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val Channel<int> original = Channel.new<i8>(1); val output = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); val original = carry<i8>(original);","E_INFER"),
+            ("val original = Channel.new<i8>(1); if true then val output = carry<i8>(original); fi","E_INFER"),
+        ] {
+            let src=format!("{decl} pub fnc main(): int {{ {body} return 42; }}");
+            assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
+            assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
         }
     }
 
