@@ -217,7 +217,7 @@ impl ActorSlabHeap {
             mem: Vec::new(),
             reserve,
             budget: config.budget_bytes,
-            granule: (config.commit_granule.max(PAGE_BYTES)) / PAGE_BYTES * PAGE_BYTES,
+            granule: ((config.commit_granule.max(PAGE_BYTES)) / PAGE_BYTES * PAGE_BYTES).min(reserve),
             retired: false,
             pages: Vec::new(),
             tracks_handle_ownership: config.handle_capacity != 0,
@@ -260,8 +260,10 @@ impl ActorSlabHeap {
             }
             gen_bits = gen_bits_cfg;
         }
-        let table = capacity as usize * 8;
-        let count = (table + HEADER_BYTES).div_ceil(PAGE_BYTES) as u32;
+        // Widen before multiplication; especially important on wasm32.
+        let table = u64::from(capacity) * 8 + HEADER_BYTES as u64;
+        if table > self.reserve as u64 { return Err(SlabError::InvalidConfig); }
+        let count = table.div_ceil(PAGE_BYTES as u64) as u32;
         let first = self.take_pages(count)?;
         self.pages[first as usize] = Page {
             kind: Kind::Meta,
@@ -305,7 +307,8 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = (end.div_ceil(self.granule) * self.granule).min(self.reserve);
+        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
+            .min(self.reserve as u64) as usize;
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -471,7 +474,7 @@ impl ActorSlabHeap {
     }
 
     fn allocate_large(&mut self, bytes: usize) -> Result<Ref32, SlabError> {
-        if bytes > self.reserve {
+        if self.reserve < HEADER_BYTES || bytes > self.reserve - HEADER_BYTES {
             return Err(SlabError::OutOfMemory);
         }
         let count = (bytes + HEADER_BYTES).div_ceil(PAGE_BYTES) as u32;
@@ -734,6 +737,23 @@ mod tests {
                 assert_eq!(h.stats().live_objects, 0);
             }
         }
+    }
+
+    #[test]
+    fn width_safe_extent_preflight() {
+        let reserve = 0xffff_f000usize;
+        let mut config = Config::new(reserve, 64 * 1024);
+        config.commit_granule = usize::MAX;
+        let mut heap = ActorSlabHeap::new(config).unwrap();
+        assert_eq!(heap.allocate(reserve, 8), Err(SlabError::OutOfMemory));
+        assert_eq!(heap.allocate(reserve - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
+        assert_eq!(heap.stats().committed_bytes, 0);
+        let raw = heap.allocate(16, 8).unwrap();
+        assert_eq!(heap.stats().committed_bytes, 64 * 1024);
+        heap.free(raw).unwrap();
+        config.handle_capacity = 1 << 29;
+        assert!(matches!(ActorSlabHeap::new(config), Err(SlabError::InvalidConfig)));
+        assert!(matches!(ActorSlabHeap::new(Config { handle_capacity: (1 << 29) + 1, ..config }), Err(SlabError::InvalidConfig)));
     }
 
     #[test]
