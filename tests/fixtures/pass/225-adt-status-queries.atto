@@ -1,0 +1,15 @@
+// expect-exit: 42
+pub fnc main(): int {
+  val Option<int> present = Some(42);
+  val Option<int> absent = None;
+  val Result<int,Error> ok = trap 42;
+  val Result<int,Error> err = trap absent;
+  if present.is_some() then
+    if absent.is_none() then
+      if ok.is_ok() then
+        if err.is_err() then return 42; fi
+      fi
+    fi
+  fi
+  return 1;
+}
