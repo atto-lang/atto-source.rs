@@ -100,3 +100,12 @@ test('nested verified scalar control flow keeps diagnostic file identity',()=>{
     assert.equal(api.project_error_file_v1(),1);
   }
 });
+
+test('qualified and sibling argument failures retain caller file identity',()=>{
+  const root=files.map(([p,s])=>[p,p==='main.atto'?s.replace('math.double(20)','math.double(true)'):s]);
+  assert.equal(compile(pack(root)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  const sibling=files.map(([p,s])=>[p,p==='math.atto'?s.replace('return twice(x)','return twice(true)'):s]);
+  assert.equal(compile(pack(sibling)),null);
+  assert.equal(api.project_error_file_v1(),2);
+});

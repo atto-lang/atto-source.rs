@@ -356,7 +356,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
         if d.pos == pos {
             if verified_body {
-                if let Some((path, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
+                if let Some((path, _, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
             } else if d.code == "E_TYPE" {
                 if let Some((path, sites)) = return_origins.get(&name) {
                     if sites.contains(&pos) { *origin = Some(path.clone()); }

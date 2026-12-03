@@ -300,7 +300,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     for f in &program.funcs { *counts.entry(f.name.as_str()).or_default() += 1; }
     for f in &program.funcs {
         if counts.get(f.name.as_str()) != Some(&1) { continue; }
-        body_origins.insert(f.name.clone(), (logical.to_owned(), f.clone()));
+        body_origins.insert(f.name.clone(), (logical.to_owned(), f.clone(), Default::default()));
         let positions: Vec<_> = f.body.iter().filter_map(|stmt| {
             if let crate::ast::Stmt::Return(Some(e), _) = stmt {
                 if root_sites.contains(&e.pos) { return Some(e.pos); }
@@ -333,9 +333,13 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
             let original = Parser::new(toks.clone()).parse_program()?;
+            let calls = std::sync::Arc::new(crate::project_body_origin::CallBindings {
+                direct: funcs.keys().map(|name| (name.clone(), crate::module_lower::member_name(&module,name))).collect(),
+                qualified: BTreeMap::new(),
+            });
             for f in original.funcs {
                 let symbol = crate::module_lower::member_name(&module, &f.name);
-                body_origins.insert(symbol, (imp.path.clone(), f));
+                body_origins.insert(symbol, (imp.path.clone(), f, calls.clone()));
             }
             // Bind only exact parsed function heads to their original file.
             // Preserve original scalar return literal sites before rewriting.
@@ -393,6 +397,25 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                 Some(true) => add(local.clone(), Some(export.clone()))?,
             }
         }
+    }
+    // Derive permitted call rewrites from the same validated binding table
+    // that authorizes token rewriting. Never infer a target from a name prefix.
+    let mut root_calls = crate::project_body_origin::CallBindings::default();
+    for name in &root_names { root_calls.direct.insert(name.clone(), name.clone()); }
+    for (alias,binding) in &bound {
+        if let Some(export) = &binding.export {
+            root_calls.direct.insert(alias.clone(), crate::module_lower::member_name(&binding.module, export));
+        } else if let Some(unit) = units.iter().find(|u| u.module == binding.module) {
+            for (member,public) in &unit.funcs {
+                if *public {
+                    root_calls.qualified.insert((alias.clone(),member.clone()), crate::module_lower::member_name(&binding.module, member));
+                }
+            }
+        }
+    }
+    let root_calls = std::sync::Arc::new(root_calls);
+    for name in &root_names {
+        if let Some((_,_,calls)) = body_origins.get_mut(name) { *calls = root_calls.clone(); }
     }
     let mut rewritten_root = Vec::new();
     // The root header is identity metadata, never an imported binding use.

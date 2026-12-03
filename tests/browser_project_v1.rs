@@ -155,3 +155,24 @@ fn structurally_verified_nested_scalar_control_flow_keeps_file_identity() {
         assert_eq!(d.diagnostic, compile_request(&data).unwrap_err());
     }
 }
+
+#[test]
+fn verified_call_bindings_attribute_argument_errors_to_callers() {
+    use atto_compiler::browser_project_v1::compile_request_located;
+    let math = "pub fnc double(int x): int { return x+x; }";
+    let qualified = MAIN.replace("math.double(21)", "math.double(true)");
+    let named = "import double as twice from \"./math.atto\"; pub fnc main(): int { return twice(true); }";
+    for root in [&qualified[..], named] {
+        let data = pack(&[("math.atto", math), ("main.atto", root)], 1);
+        let d = compile_request_located(&data).unwrap_err();
+        assert_eq!(d.diagnostic.code, "E_TYPE", "{root}: {:?}", d);
+        assert_eq!(d.file_index, Some(1), "{root}: {:?}", d);
+        assert_eq!(d.diagnostic.pos.col, root.find("true").unwrap() as u32 + 1);
+        assert_eq!(d.diagnostic, compile_request(&data).unwrap_err());
+    }
+    let sibling = "fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(true); }";
+    let d = compile_request_located(&pack(&[("main.atto", MAIN), ("math.atto", sibling)], 0)).unwrap_err();
+    assert_eq!(d.diagnostic.code, "E_TYPE");
+    assert_eq!(d.file_index, Some(1));
+    assert_eq!(d.diagnostic.pos.col, sibling.find("true").unwrap() as u32 + 1);
+}
