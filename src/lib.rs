@@ -31,6 +31,7 @@ pub mod list_pattern_guest;
 pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
+pub mod channel_width;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
 /// Upstream candidate commit 8b4d90f6b31b6c11483b9025a5055d91079ce220.
 /// Source Git blob c167fe483abed0d38d5c8a25777e529d705ba48c.
@@ -75,6 +76,8 @@ pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
 pub mod const_import_link;
 pub mod import_link;
+/// Bounded in-memory project compiler transport; no filesystem or network access.
+pub mod browser_project_v1;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
@@ -943,6 +946,13 @@ mod abi {
         compile_mode(length, 3, unit_length)
     }
 
+    /// Additive optional ABI: compile one length-framed project request in INPUT.
+    /// Existing single-source ABI and guest imports are unchanged.
+    #[no_mangle]
+    pub extern "C" fn compile_project_v1(length: i32) -> i32 {
+        compile_mode(length, 4, 0)
+    }
+
     fn valid_index_unit(unit: &str) -> bool {
         !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
             && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
@@ -1008,6 +1018,12 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
+            if mode == 4 {
+                return match super::browser_project_v1::compile_request(input) {
+                    Ok(bytes) => { st.bytes = bytes; 0 }
+                    Err(d) => fail(&mut st, d),
+                };
+            }
             let source = match std::str::from_utf8(input) {
                 Ok(s) => s,
                 Err(_) => {
