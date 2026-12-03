@@ -38,6 +38,13 @@ fn is_reserved_collection_or_loan_name(name: &str) -> bool {
     crate::prelude::protected_identity(name)
 }
 
+/// Canonical declaration-name admission shared with bounded typed guest profiles.
+/// An early specialized lowerer must not bypass builtin identity reservation.
+pub(crate) fn reserved_top_level_function_name(name: &str) -> bool {
+    matches!(name, "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
+        || is_reserved_collection_or_loan_name(name)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
     And,
@@ -1071,8 +1078,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
     let mut overloads: OverloadTable = BTreeMap::new();
     let mut names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        if matches!(f.name.as_str(), "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
-            || is_reserved_collection_or_loan_name(&f.name) {
+        if reserved_top_level_function_name(&f.name) {
             return Err(Diagnostic::new(
                 f.pos,
                 "E_DUPLICATE",
@@ -4680,6 +4686,16 @@ impl<'a> FnCx<'a> {
                 // hint. Ordinary guest locals/handles cannot promise it yet.
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
+            }
+            OwnershipOp::BindingTransfer => {
+                // Phase one: checked intrinsic by-value scalars only. Do not
+                // infer owner retirement or move permission from this spelling.
+                let value = self.value(inner)?;
+                if !matches!(value.ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                        "binding transfer requires an intrinsic int/bool value in this profile"));
+                }
+                Ok(value)
             }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
