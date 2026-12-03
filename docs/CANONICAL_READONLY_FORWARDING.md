@@ -1,0 +1,3 @@
+# Closed readonly forwarding pilot
+
+The whole-unit preflight recognizes one private, acyclic, single-loan class forwarding chain with a fresh named owner explicitly borrowed at entry. Only public scalar field arithmetic and direct identity forwarding are admitted. It inlines the checked source structure into one ordinary lexical shared loan and existing typed parser/checker/emitter; it does not turn class formals into owners. Every unsupported form is left to existing fail-closed admission. This is call elimination, not a general callable ABI, multi-loan or mutable forwarding implementation. Exact shared guest execution and loan census required.
