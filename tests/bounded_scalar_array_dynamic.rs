@@ -22,3 +22,16 @@ fn dynamic_profile_rejects_unproven_names_and_calls() {
         assert!(compile(&src).is_err(),"{src}");
     }
 }
+
+#[test]
+fn bounded_selector_cannot_redefine_protected_builtin_identity() {
+    use atto_compiler::{compile,lexer,collection_layout_guest};
+    for name in ["Array","List","Vector","Slice","Map","Set","Option","Result",
+                 "ReadLoan","WriteLoan","And","Or","Xor","stdio","Ok","Err","Some","None"] {
+        let source=format!("fnc {name}(): int {{ return 0; }} pub fnc main(): int {{ val Array<int> slots = [42]; val int i = {name}(); return slots[i]; }}");
+        let tokens=lexer::lex(&source).expect("valid tokens");
+        let err=collection_layout_guest::try_lower(&tokens).expect_err("specialized admission must reject protected names");
+        assert_eq!(err.code,"E_DUPLICATE","{source}");
+        assert!(compile(&source).is_err(),"{source}");
+    }
+}

@@ -487,6 +487,9 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         if name == "_" || crate::parser::is_reserved(&name) {
             return Err(error(pos,"E_RESERVED","invalid scalar selector"));
         }
+        if crate::check::reserved_top_level_function_name(&name) {
+            return Err(error(pos,"E_DUPLICATE",format!("'{name}' is a builtin and cannot be redefined")));
+        }
         p.expect(Tok::LParen,"'('")?; p.expect(Tok::RParen,"')'")?;
         if !p.eat(Tok::Colon) { p.expect(Tok::Arrow,"return type")?; }
         p.word("int")?; p.expect(Tok::LBrace,"'{'")?;
