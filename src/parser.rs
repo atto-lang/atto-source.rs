@@ -214,6 +214,8 @@ pub struct Parser {
     state_binder: Option<String>,
     // Only the outer return-arm guard expression may stop at a grouped result clause.
     arm_guard_depth: Option<u32>,
+    // The outer value-arm expression owns its trailing static result clause.
+    arm_result_depth: Option<u32>,
 }
 
 struct TypeFirstField {
@@ -272,6 +274,7 @@ impl Parser {
             state_method: false,
             state_binder: None,
             arm_guard_depth: None,
+            arm_result_depth: None,
         }
     }
 
@@ -2319,8 +2322,10 @@ impl Parser {
                 }
                 body
             } else {
-                let value = self.parse_expr()?;
-                vec![Stmt::Return(Some(value), apos)]
+                let previous = self.arm_result_depth.replace(self.depth + 1);
+                let parsed = self.parse_expr();
+                self.arm_result_depth = previous;
+                vec![Stmt::Return(Some(parsed?), apos)]
             };
             if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
                 if annotated.is_some() {
@@ -2631,8 +2636,13 @@ impl Parser {
                 self.advance();
                 let a = self.parse_expr()?;
                 self.expect(Tok::Colon, "':'")?;
+                let previous = self.arm_result_depth;
                 self.enter()?;
+                if previous == Some(self.depth - 1) {
+                    self.arm_result_depth = Some(self.depth);
+                }
                 let b = self.parse_ternary();
+                self.arm_result_depth = previous;
                 self.leave();
                 return Ok(Expr {
                     kind: ExprKind::Ternary(Box::new(c), Box::new(a), Box::new(b?)),
@@ -2737,6 +2747,8 @@ impl Parser {
                 Tok::Le => BinOp::Le,
                 Tok::Gt => BinOp::Gt,
                 Tok::Ge => BinOp::Ge,
+                Tok::Ident(s) if s == "as" && self.arm_result_depth == Some(self.depth)
+                    && *self.peek_at(1) == Tok::Lt => break,
                 Tok::Ident(s) if s == "as" || s == "matches" => return Err(unsupported(pos, &format!("'{s}'"))),
                 _ => break,
             };
