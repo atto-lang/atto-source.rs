@@ -736,6 +736,11 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
         return Ok(source.to_string());
     }
     crate::import_v2::preflight_with_local(source, allow_local)?;
+    // Preserve only the checked closed named-export coroutine profile.
+    // No filesystem, external package, or ordinary builtin lookup bypass.
+    if !allow_local && alias_pos.is_none() && crate::scoped_span_guest(&lexer::lex(source)?)? {
+        return Ok(source.to_string());
+    }
     let imports = library_imports(source)?;
     if imports.is_empty() {
         if let Some(pos) = alias_pos {

@@ -446,7 +446,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+fn scoped_span_body_profile(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -470,6 +470,67 @@ fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
             Tok::Ident(s) => BANNED.contains(&s.as_str()),
             _ => false,
         })
+}
+
+/// Closed runtime import admission, not a general package resolver.
+/// Check only two leading named package clauses and the existing explicit
+/// coroutine profile; preserve normal package resolution for every other input.
+pub(crate) fn scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
+    use lexer::Tok;
+    if !scoped_span_body_profile(tokens) { return Ok(false); }
+    fn ident(tokens: &[lexer::Token], at: usize) -> Option<&str> {
+        match &tokens.get(at)?.tok { Tok::Ident(s) => Some(s), _ => None }
+    }
+    let mut i = 0;
+    let mut imports = Vec::new();
+    for _ in 0..2 {
+        if ident(tokens, i) != Some("import") { return Ok(false); }
+        let pos = tokens[i].pos;
+        i += 1;
+        let start = imports.len();
+        loop {
+            let Some(export) = ident(tokens, i) else { return Ok(false); };
+            if parser::is_reserved(export) { return Ok(false); }
+            i += 1;
+            let local = if ident(tokens, i) == Some("as") {
+                i += 1;
+                let Some(alias) = ident(tokens, i) else { return Ok(false); };
+                if parser::is_reserved(alias) { return Ok(false); }
+                i += 1;
+                alias
+            } else { export };
+            if imports.len() >= 8 { return Ok(false); }
+            imports.push((export, local, "", pos));
+            if tokens.get(i).is_some_and(|t| t.tok == Tok::Comma) { i += 1; } else { break; }
+        }
+        if ident(tokens, i) != Some("from") || ident(tokens, i + 1) != Some("pkg") {
+            return Ok(false);
+        }
+        let Some(Tok::Str(module)) = tokens.get(i + 2).map(|t| &t.tok) else { return Ok(false); };
+        if tokens.get(i + 3).is_none_or(|t| t.tok != Tok::Semi) { return Ok(false); }
+        for item in &mut imports[start..] { item.2 = module.as_str(); }
+        i += 4;
+    }
+    if ["pub", "suspends", "fnc", "main"].iter().enumerate().any(|(n, word)| ident(tokens, i+n) != Some(*word))
+        || tokens[i..].iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "import" || s == "use")) {
+        return Ok(false);
+    }
+    // A pair of unrelated external package imports must not enter this lane.
+    if !imports.iter().any(|(_, _, module, _)| matches!(*module, "core.telemetry" | "std.time")) {
+        return Ok(false);
+    }
+    let mut locals = std::collections::BTreeSet::new();
+    let mut exports = std::collections::BTreeSet::new();
+    for (export, local, module, pos) in imports {
+        if !matches!((module, export), ("core.telemetry", "span") | ("std.time", "sleep")) {
+            return Err(Diagnostic::new(pos, "E_MODULE", "unsupported scoped resource package export"));
+        }
+        if local.starts_with("__") || matches!(local, "stdio" | "time" | "telemetry" | "timeout" | "main")
+            || !locals.insert(local) || !exports.insert((module, export)) {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate or reserved scoped resource import"));
+        }
+    }
+    Ok(exports.len() == 2)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
@@ -751,8 +812,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
-    if is_scoped_span_guest(&toks) {
-        if coverage { return Err(coverage_unsupported()); }
+    if scoped_span_guest(&toks)? {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
