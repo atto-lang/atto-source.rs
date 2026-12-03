@@ -164,6 +164,13 @@ pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
+}
+
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
