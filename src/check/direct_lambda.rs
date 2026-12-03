@@ -84,6 +84,7 @@ pub fn lower(input: &Program) -> R<Program> {
             .filter(|p| !p.mutable && matches!(p.ty, Type::Int | Type::Bool | Type::Float))
             .map(|p| (p.name.clone(), p.ty))
             .collect::<BTreeMap<String, Type>>();
+        let mut const_int_literals = BTreeSet::<String>::new();
         let mut body = Vec::new();
         for mut stmt in std::mem::take(&mut f.body) {
             if let Stmt::Bind { kind, name, ty, init, pos } = &stmt {
@@ -109,7 +110,8 @@ pub fn lower(input: &Program) -> R<Program> {
                         // Leading explicit signatures may use canonical const.
                         // Preserve legacy admission for other unannotated lambdas.
                         let explicit_const = *kind == BindKind::Const
-                            && !explicit.is_empty() && explicit.iter().all(Option::is_some);
+                            && explicit.iter().all(Option::is_some)
+                            && matches!(&init.kind, ExprKind::Lambda { return_type: Some(_), .. });
                         if (*kind != BindKind::Val && !explicit_const) || ty.is_some() {
                             return Err(error(*pos, "E_UNSUPPORTED",
                                 "direct lambdas need immutable val or fully typed const binding"));
@@ -194,6 +196,11 @@ pub fn lower(input: &Program) -> R<Program> {
                     if declared.is_some() && !captures.is_empty() {
                         return Err(error(*pos, "E_CAPTURE", "typed closed callable cannot capture enclosing state"));
                     }
+                    if *kind == BindKind::Const && captures.iter().any(|c|
+                        c.ty != Type::Int || !const_int_literals.contains(&c.source)) {
+                        return Err(error(*pos, "E_CAPTURE",
+                            "plain const direct lambda may capture only preceding const int literals"));
+                    }
                     // Snapshot at the lexical definition point, not at a call
                     // inside a shadowing block. Values are immutable scalars.
                     for c in &captures {
@@ -220,12 +227,22 @@ pub fn lower(input: &Program) -> R<Program> {
             for d in &mut direct { rewrite_stmt(&mut stmt, d)?; }
             if let Stmt::Bind { kind, name, init, .. } = &stmt {
                 bindings_before_lambda.insert(name.clone());
+                // Replace stale ledger entries on a redeclaration; the
+                // ordinary checker remains responsible for binding validity.
+                const_int_literals.remove(name);
+                let prior_scalar = scalar_immutables.remove(name);
+                if *kind == BindKind::Const && literal_type(init) == Some(Type::Int)
+                    && matches!(&init.kind, ExprKind::Int(_) | ExprKind::Unary(UnOp::Plus | UnOp::Neg, _)) {
+                    const_int_literals.insert(name.clone());
+                    scalar_immutables.insert(name.clone(), Type::Int);
+                }
                 if *kind == BindKind::Val {
                     // A copied immutable scalar remains immutable even when
                     // its initializer is a parameter rather than a literal.
                     // Record only verified source types, never guessed types
                     // for calls, heap objects, mutable locals or ownership ops.
                     let scalar_ty = literal_type(init).or_else(|| match &init.kind {
+                        ExprKind::Var(source) if source == name => prior_scalar,
                         ExprKind::Var(source) => scalar_immutables.get(source).copied(),
                         _ => None,
                     });
