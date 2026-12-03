@@ -148,6 +148,7 @@ const STRING_HELPERS: u32 = 8;
 struct Layout {
     imports: Vec<Import>,
     helpers: u32,
+    named_remainder: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
     /// helper index of `S_BYTES_EQ`
@@ -898,11 +899,15 @@ impl Emit<'_> {
             TExpr::Builtin(b, x, y) => {
                 self.expr(x);
                 self.expr(y);
-                self.op(match b {
-                    Builtin::And => 0x71,
-                    Builtin::Or => 0x72,
-                    Builtin::Xor => 0x73,
-                });
+                match b {
+                    Builtin::And => self.op(0x71),
+                    Builtin::Or => self.op(0x72),
+                    Builtin::Xor => self.op(0x73),
+                    Builtin::IntRem | Builtin::IntMod => {
+                        let h = self.l.named_remainder.expect("named remainder helper planned");
+                        self.call(self.l.helper(h + u32::from(*b == Builtin::IntMod)));
+                    }
+                }
             }
             TExpr::Print { value, newline } => {
                 self.expr(value);
@@ -1599,6 +1604,22 @@ fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64, I64], vec![I64]), vec![0], c)
 }
 
+// Wasm rem_s is defined for MIN/-1; only zero is a fault.
+// Euclidean correction uses r+b or r-b, never abs(MIN).
+fn named_remainder_body(modulo: bool) -> (Sig, Vec<u8>, Vec<u8>) {
+    let mut c = vec![0x20, 1, 0x50, 0x04, 0x40]; // if divisor == 0
+    panic(&mut c, PANIC_DIV_ZERO);
+    c.extend_from_slice(&[0x0b, 0x20, 0, 0x20, 1, 0x81]); // i64.rem_s
+    if modulo {
+        c.extend_from_slice(&[0x21, 2, 0x20, 2, 0x42, 0, 0x53, 0x04, I64]); // r < 0
+        c.extend_from_slice(&[0x20, 1, 0x42, 0, 0x53, 0x04, I64]); // b < 0
+        c.extend_from_slice(&[0x20, 2, 0x20, 1, 0x7d, 0x05, 0x20, 2, 0x20, 1, 0x7c, 0x0b]);
+        c.extend_from_slice(&[0x05, 0x20, 2, 0x0b]);
+    }
+    c.push(0x0b);
+    (Sig(vec![I64, I64], vec![I64]), if modulo { vec![1, 1, I64] } else { vec![0] }, c)
+}
+
 fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // local 0: value; 1: minimum; 2: maximum. Signed comparisons.
     let mut c = vec![0x20,0,0x20,1,0x53,0x20,0,0x20,2,0x55,0x72,0x04,0x40];
@@ -1614,9 +1635,28 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
+    // Preserve the exact old helper/function indices when neither operation is used.
+    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
+    let in_expr = |e: &TE| crate::check::any_in(e, &named);
+    let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
+    let uses_named = p.funcs.iter().any(|f| in_stmts(&f.body))
+        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
+        || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
+            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
+            _ => false,
+        }))
+        || p.tasks.iter().any(|t| t.steps.iter().any(|s| match s {
+            crate::check::TTaskStep::Run(body) => in_stmts(body),
+            crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
+            crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
+            crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
+            _ => false,
+        }));
+    let after_quantity = base_helpers + 2 * u32::from(quantity_division);
     let layout = Layout {
         imports: p.imports.clone(),
-        helpers: base_helpers + 2 * u32::from(quantity_division),
+        helpers: after_quantity + 2 * u32::from(uses_named),
+        named_remainder: uses_named.then_some(after_quantity),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
         str_base,
@@ -1675,6 +1715,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
         helpers.extend(string_helpers(layout.str_helper(S_BYTES_EQ), alloc));
     }
     if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
+    if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
     for (sig, locals, code) in helpers {
         func_types.push(types.idx(sig));
         let mut b = locals;
