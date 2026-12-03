@@ -1102,15 +1102,23 @@ fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
 
 /// `alloc(size: i32) -> i32`: bump-allocate from `heap_ptr`; panic 3 when the
 /// fixed memory is exhausted. Objects are never freed (no GC in this subset).
+///
+/// Check size against the *remaining* capacity before computing `p + size`.
+/// A wrapped i32 sum could otherwise pass the old upper-bound comparison and
+/// rewind the bump pointer. Unsigned checks also reject negative i32 sizes.
 fn alloc_body(heap_global: u32) -> (Sig, Vec<u8>, Vec<u8>) {
     let limit = (HEAP_PAGES * 65536) as i64;
     let mut c = vec![0x23];
     uleb(&mut c, heap_global as u64);
-    c.extend_from_slice(&[0x21, 1, 0x20, 1, 0x20, 0, 0x6A, 0x41]); // p = heap; p + size
+    c.extend_from_slice(&[0x21, 1, 0x20, 1, 0x41]); // p = heap; p
     sleb(&mut c, limit);
-    c.extend_from_slice(&[0x4B, 0x04, 0x40]); // if (p + size) >u limit
+    c.extend_from_slice(&[0x4B, 0x04, 0x40]); // if p >u limit: fail closed
     panic(&mut c, PANIC_HEAP);
-    c.extend_from_slice(&[0x0B, 0x20, 1, 0x20, 0, 0x6A, 0x24]); // heap = p + size
+    c.extend_from_slice(&[0x0B, 0x20, 0x00, 0x41]); // size
+    sleb(&mut c, limit);
+    c.extend_from_slice(&[0x20, 0x01, 0x6B, 0x4B, 0x04, 0x40]); // if size >u (limit - p)
+    panic(&mut c, PANIC_HEAP);
+    c.extend_from_slice(&[0x0B, 0x20, 1, 0x20, 0, 0x6A, 0x24]); // heap = p + size (now safe)
     uleb(&mut c, heap_global as u64);
     c.extend_from_slice(&[0x20, 1, 0x0B]); // return p
     (Sig(vec![I32], vec![I32]), vec![1u8, 1, I32], c)
