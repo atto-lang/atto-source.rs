@@ -228,6 +228,42 @@ mod tests{
         assert!(facts.contains("\"name\":\"renamed\""));
         assert!(facts.contains("unit:6d61696e2e6174746f/fn/6d61696e"));
     }
+    #[test]
+    fn checked_return_report_captures_original_utf8_ranges_and_type_ids() {
+        let source = "/* é */ fnc identity(int x) : int { return x; }\r\npub fnc main() -> int { return identity(42); }";
+        let report = emit_return_clause_report(source, "main.atto", &"a".repeat(40),
+            &"b".repeat(64), &"c".repeat(64)).unwrap();
+        assert_eq!(report, emit_return_clause_report(source, "main.atto", &"a".repeat(40),
+            &"b".repeat(64), &"c".repeat(64)).unwrap());
+        for (clause, body, spelling) in [
+            (": int", "{ return x; }", "colon"),
+            ("-> int", "{ return identity(42); }", "named-arrow"),
+        ] {
+            let start = source.find(clause).unwrap();
+            let end = start + clause.len();
+            let bs = source.find(body).unwrap();
+            let be = bs + body.len();
+            assert!(report.contains(&format!("\"spelling\":\"{spelling}\",\"clause_span\":{{\"start\":{start},\"end\":{end}}},\"body_span\":{{\"start\":{bs},\"end\":{be}}}")));
+        }
+        assert_eq!(report.matches("\"resolved_type_id\":\"type:int\"").count(), 2);
+        assert!(report.contains(&crate::sha256::hex_digest(source.as_bytes())));
+    }
+
+    #[test]
+    fn return_report_does_not_publish_unchecked_or_unlocated_facts() {
+        for source in [
+            "pub fnc main(): int { return true; }",
+            "pub fnc main(): int { return missing; }",
+            "pub fnc main(): infer { return 42; }",
+            "pub fnc main(): int { if true { return 42; } return 0; }",
+        ] {
+            assert!(emit_return_clause_report(source, "main.atto", &"a".repeat(40),
+                &"b".repeat(64), &"c".repeat(64)).is_err(), "{source}");
+        }
+        assert!(emit_return_clause_report("pub fnc main(): int { return 42; }", "../main.atto",
+            &"a".repeat(40), &"b".repeat(64), &"c".repeat(64)).is_err());
+    }
+
     #[test] fn invalid_or_unmodeled_programs_are_rejected(){
         assert!(emit("pub fnc main() -> int { return missing; }","main.atto").is_err());
         assert!(emit("pub fnc main() -> int { if true { return 1; } return 2; }","main.atto").is_err());
