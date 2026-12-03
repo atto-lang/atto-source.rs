@@ -7,6 +7,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/original_fixture_recovery.rs'
+      - 'tests/borrow_export_l3.rs'
       - 'tests/scoped_using_timeout_gate.rs'
       - 'tests/fixtures/fail/1000-class-type-as-generic-value.atto'
       - 'tests/fixtures/pass/205-play-scoped-span.atto'
@@ -15,6 +16,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/original_fixture_recovery.rs'
+      - 'tests/borrow_export_l3.rs'
       - 'tests/scoped_using_timeout_gate.rs'
       - 'tests/fixtures/fail/1000-class-type-as-generic-value.atto'
       - 'tests/fixtures/pass/205-play-scoped-span.atto'
@@ -43,7 +45,10 @@ jobs:
           printf 'ATTO_FIXTURE_EXACT_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
       - name: Install pinned Rust
         run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Execute ownership export regressions without changing compile verdict
+        run: cargo +1.85.1 test --locked --test borrow_export_l3
       - name: Test both original fixtures independently of broad regression ordering
+        if: always() && steps.identity.outcome == 'success'
         run: cargo +1.85.1 test --locked --test original_fixture_recovery
       - name: Test scoped resource import admission and rejection controls
         if: always() && steps.identity.outcome == 'success'
