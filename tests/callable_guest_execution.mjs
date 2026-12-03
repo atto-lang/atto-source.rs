@@ -59,6 +59,321 @@ try {
     assert.equal(guest.exports.panic_code.value, 0, name + ': unexpected panic');
     console.log('PASS guest execution', name, String(actual));
   }
+  // Five result annotations, with one inferred scalar parameter, must
+  // lower to identical Wasm and execute with no host imports.
+  for (const [arity, heads, args] of [
+    [0, ['|| : int -> 42','|| => int -> 42','|| (: int) -> 42','|| (=> int) -> 42','-> <int> 42','-> (int) 42','|| -> 42 as <int>','|| -> { return 42; } as <int>',
+         '-> int { return 42; }','-> (int) { return 42; }'], ''],
+    [1, ['|x| : int -> x+1','|x| => int -> x+1','|x| (: int) -> x+1','|x| (=> int) -> x+1','|x| -> <int> x+1',
+         '|x| -> (int) x+1','|x| -> int { return x+1; }','|x| -> x+1 as <int>','|x| -> { return x+1; } as <int>'], '41'],
+  ]) {
+    let baseline;
+    for (const [index, head] of heads.entries()) {
+      const source = join(work, 'result-annotation-'+arity+'-'+index+'.atto');
+      const out = source+'.wasm';
+      await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f('+args+'); }');
+      const built = run(source,out);
+      assert.equal(built.status,0,head+': '+built.stderr);
+      const bytes = await readFile(out);
+      assert.ok(WebAssembly.validate(bytes),head);
+      if (baseline) assert.deepEqual(bytes,baseline,head+': byte drift');
+      else baseline=bytes;
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module), [], head);
+      const guest = new WebAssembly.Instance(module,{});
+      assert.equal(guest.exports.main(),42n,head);
+      assert.equal(guest.exports.panic_code.value,0,head);
+      console.log('PASS result annotation guest',arity,head);
+    }
+  }
+  // Shared scalar callable witnesses with LLVM #1198. Vary result values
+  // so a hardcoded successful return cannot satisfy the qualification.
+  for (const [id, body, expected] of [
+    ['zero','42 - 42',0n],
+    ['seventeen','20 - 3',17n],
+    ['twenty-nine','3 + 2 * 13',29n],
+    ['grouped-precedence','(3 + 2) * 13',65n],
+    ['signed-negation','-(-19)',19n],
+    ['nested-subtraction','100 - (70 - 1)',31n],
+    ['maximum-subtraction','9223372036854775807 - 9223372036854775796',11n],
+  ]) {
+    const source = join(work,'shared-closed-scalar-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f = -> '+body+'; return f(); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // Native OS process status and Wasm guest i64 are different boundaries.
+  // The guest must preserve the full value, not apply the native status map.
+  for (const [id, body, expected] of [
+    ['255','255',255n],
+    ['256','256',256n],
+    ['negative','-1',-1n],
+    ['high32','4294967296',4294967296n],
+    ['maximum','9223372036854775807',9223372036854775807n],
+    ['minimum','-9223372036854775807 - 1',-9223372036854775808n],
+  ]) {
+    const source = join(work,'raw-i64-boundary-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f = -> '+body+'; return f(); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // Shared checked multiply boundary matrix. The checked callable body has
+  // parameters, so overflow is a runtime event, not an explicit constexpr.
+  const mulMin = -(1n << 63n), mulMax = -mulMin - 1n;
+  const mulPairs = [
+    [0n,mulMin], [mulMin,0n], [-1n,mulMin], [mulMin,-1n],
+    [mulMin,1n], [1n,mulMin], [mulMax,-1n], [mulMax,2n],
+    [3037000499n,3037000499n], [3037000500n,3037000500n],
+    [-3037000500n,3037000500n], [-3037000499n,3037000499n],
+    [4294967296n,4294967296n], [-4294967296n,4294967296n],
+    [7n,-6n], [-7n,-6n],
+  ];
+  const mulSourceInt = n => n === mulMin ? '(-9223372036854775807 - 1)' : String(n);
+  for (const [id,[a,b]] of mulPairs.entries()) {
+    const source = join(work,'quotient-mul-boundary-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int)->int = |x,y| : int -> x*y; return f('+mulSourceInt(a)+','+mulSourceInt(b)+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),String(id));
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],String(id));
+    const guest = new WebAssembly.Instance(module,{}).exports;
+    const expected = a*b;
+    if (expected < mulMin || expected > mulMax) {
+      assert.throws(() => guest.main(), WebAssembly.RuntimeError, String(id));
+      assert.equal(guest.panic_code.value,1,String(id));
+    } else {
+      assert.equal(guest.main(),expected,String(id));
+      assert.equal(guest.panic_code.value,0,String(id));
+    }
+  }
+  // Dynamic callable parameters: check arithmetic result and overflow channel.
+  // Literal source expressions inside the callable are deliberately avoided
+  // for the overflowing operation, so constant-fold rejection is not a pass.
+  for (const [id, body, args, expected] of [
+    ['add-ok','x + y','40,2',42n],
+    ['sub-order','x - y','20,3',17n],
+    ['sub-reverse','x - y','3,20',-17n],
+    ['mul-ok','x * y','7,6',42n],
+    ['add-overflow','x + y','9223372036854775807,1',null],
+    ['sub-underflow','x - y','(-9223372036854775807-1),1',null],
+    ['mul-overflow','x * y','9223372036854775807,2',null],
+    ['mul-min-zero','x * y','(-9223372036854775807-1),0',0n],
+  ]) {
+    const source = join(work,'callable-dynamic-checked-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int)->int = |x,y| -> '+body+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null,id+': compiler terminated by signal');
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.panic_code.value,0,id);
+    if (expected === null) {
+      assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError,id);
+      assert.equal(guest.exports.panic_code.value,1,id+': overflow panic identity');
+    } else {
+      assert.equal(guest.exports.main(),expected,id);
+      assert.equal(guest.exports.panic_code.value,0,id);
+    }
+    console.log('PASS dynamic checked callable guest',id);
+  }
+  // Eight-parameter witness shared with native LLVM #1203. The last
+  // two positions carry full-width values, not narrowed process statuses.
+  {
+    const source = join(work,'callable-eight-parameter.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc(int,int,int,int,int,int,int,int)->int = |a,b,c,d,e,k,g,h| -> g-h; return f(1,2,3,4,5,6,9223372036854775807,9223372036854775796); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes));
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),11n);
+    assert.equal(guest.exports.panic_code.value,0);
+  }
+  // Shared computed scalar argument witnesses; no host result substitution.
+  for (const [id, body, args, expected] of [
+    ['single','x','40+2',42n],
+    ['ordered','x-y','3*7,1+3',17n],
+    ['reverse','y-x','1+3,3*7',17n],
+    ['nested','x-y','(3+2)*13,2*17',31n],
+    ['minzero','x*y','-9223372036854775807-1,0',0n],
+    ['signed','-x','-(10+9)',19n],
+  ]) {
+    const unary = id === 'single' || id === 'signed';
+    const source = join(work,'computed-callable-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { val f: fnc('+ (unary?'int':'int,int') +')->int = |'+(unary?'x':'x,y')+'| -> '+body+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // Recover the unique nullary coverage from #890 on the current parser.
+  for (const [id, head] of [
+    ['prefix','-> 42'],
+    ['prefix-block','-> { return 42; }'],
+    ['rust','|| { return 42; }'],
+    ['rust-trivia','|| /* comment */ { return 42; }'],
+    ['kotlin','{ -> return 42; }'],
+    ['explicit','|| -> 42'],
+  ]) {
+    const source = join(work, 'nullary-recovery-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f(); }');
+    const built = run(source,out);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const module = new WebAssembly.Module(await readFile(out));
+    assert.deepEqual(WebAssembly.Module.imports(module), [], id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),42n,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  for (const [id, head, args] of [
+    ['wrong-arity','-> 42','1'],
+    ['spaced-pipes','| | { return 42; }',''],
+    ['no-arrow-expression','|| 42',''],
+    ['no-arrow-parameter','|x| { return x; }','42'],
+  ]) {
+    const source = join(work, 'nullary-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f('+args+'); }');
+    const built = run(source,out);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.match(built.stderr,/E_[A-Z_]+/);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
+  // A grouped operand must retain its infix continuation rather than be
+  // reclassified as a parenthesized result annotation.
+  for (const [id, body, arg] of [
+    ['group-add','(x) + 1','41'],
+    ['group-subtract','(x) - 1','43'],
+    ['group-product','(x) * 2','21'],
+    ['group-whole','(x + 1)','41'],
+    ['typed-whole','<int> (x + 1)','41'],
+  ]) {
+    const source = join(work, 'lambda-group-boundary-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f: fnc(int)->int = |x| -> '+body+'; return f('+arg+'); }');
+    const built = run(source,out);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const module = new WebAssembly.Module(await readFile(out));
+    assert.deepEqual(WebAssembly.Module.imports(module), [], id);
+    const guest = new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),42n,id);
+    assert.equal(guest.exports.panic_code.value,0,id);
+  }
+  // Reject an invalid result annotation rather than dropping it and
+  // lowering only the body. No artifact may survive rejection.
+  for (const [id, head] of [
+    ['bad-grouped-type','-> (1 + 2) 42'],
+    ['missing-angle-close','-> <int 42'],
+    ['wrong-angle-result','-> <bool> 42'],
+    ['wrong-grouped-result','-> (bool) 42'],
+    ['missing-angle-body','-> <int>'],
+    ['group-colon-empty','|| (: ) -> 42'],
+    ['group-fat-empty','|| (=> ) -> 42'],
+    ['group-fat-unclosed','|| (=> int -> 42'],
+    ['group-colon-duplicate','|| : int (: int) -> 42'],
+    ['group-fat-duplicate','|| (=> int) => int -> 42'],
+    ['group-colon-mismatch','|| (: bool) -> 42'],
+    ['group-fat-mismatch','|| (=> int) -> true'],
+    ['postfix-wrong-type','|| -> true as <int>'],
+    ['postfix-missing-close','|| -> 42 as <int'],
+    ['postfix-duplicate-head','|| (: int) -> 42 as <int>'],
+    ['postfix-duplicate-tail','|| -> 42 as <int> as <int>'],
+    ['postfix-block-fallthrough','|| -> {} as <int>'],
+  ]) {
+    const source = join(work, 'lambda-annotation-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source, 'pub fnc main():int { val f = '+head+'; return f(); }');
+    const built = run(source,out);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.match(built.stderr,/E_[A-Z_]+/,id+': missing compiler diagnostic');
+    await assert.rejects(stat(out),{code:'ENOENT'},id+': rejected source emitted an artifact');
+  }
+  // Captureless inferred const callables share the same static lowering as
+  // val. No callable object, table dispatch, or runtime capture is needed.
+  for (const [id, head, args] of [
+    ['nullary','-> 42',''],
+    ['block','-> (int) { return 42; }',''],
+    ['unary','|x| -> <int> x + 1','41'],
+    ['ordered','|x,y| -> (int) x*10+y','4,2'],
+  ]) {
+    let baseline;
+    for (const binding of ['val','const']) {
+      const source = join(work,'inferred-closed-'+id+'-'+binding+'.atto');
+      const out = source+'.wasm';
+      await writeFile(source,'pub fnc main():int { '+binding+' f = '+head+'; return f('+args+'); }');
+      const built = run(source,out);
+      assert.ifError(built.error);
+      assert.equal(built.status,0,id+': '+built.stderr);
+      const bytes = await readFile(out);
+      if (baseline) assert.deepEqual(bytes,baseline,id+': const/val artifact drift');
+      else baseline = bytes;
+      const module = new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+      const guest = new WebAssembly.Instance(module,{});
+      assert.equal(guest.exports.main(),42n,id);
+      assert.equal(guest.exports.panic_code.value,0,id);
+    }
+  }
+  for (const [id, body, diagnostic] of [
+    ['const-capture','val offset = 2; const f = |x| -> x+offset; return f(40);','E_CAPTURE'],
+    // Immutable capture lowering is not yet admitted by this closed
+    // compiler profile. Preserve the explicit capture rejection until
+    // the scalar-lifting implementation is qualified (LLVM #1207).
+    ['immutable-capture','const offset = 10; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
+    ['capture-repeat','const offset = 10; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
+    ['capture-two','const a = 20; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
+    ['mutable-binding','let f = -> 42; return f();','E_UNSUPPORTED'],
+    ['escaping-const','const f = -> 42; val g = f; return 0;','E_UNSUPPORTED'],
+  ]) {
+    const source = join(work,'inferred-closed-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+body+' }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.ok(built.stderr.includes(diagnostic),id+': '+built.stderr);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
   // Separately compile and execute each current-main intrinsic spelling.
   for (const [index,sig,lambda,args,tuple] of [
     [0,'fnc(int,int)->int','|a,b| : int -> a+b','20,22','(20,22)'],

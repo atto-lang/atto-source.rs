@@ -101,3 +101,85 @@ fn passing_callable_as_value_remains_fail_closed() {
     let source = "pub fnc main(): int { val double = |n| -> n * 2; val alias = double; return 0; }";
     assert_eq!(atto_compiler::compile(source).unwrap_err().code, "E_UNSUPPORTED");
 }
+
+
+#[test]
+fn checked_ir_boundary_revalidates_public_signature_fields() {
+    let p = Pos { line: 1, col: 1 };
+    let target = CallableTarget::Direct { function_index: 0 };
+    for (params, result, code) in [
+        (vec![Type::Void], Type::Int, "E_UNSUPPORTED_TYPE"),
+        (vec![Type::Class(0)], Type::Int, "E_UNSUPPORTED_TYPE"),
+        (vec![], Type::GeneratorInt, "E_UNSUPPORTED_TYPE"),
+        (vec![Type::Int; 33], Type::Int, "E_SOURCE_LIMIT"),
+    ] {
+        let descriptor = CallableSignature { params, result };
+        assert_eq!(TypedCallable::checked(descriptor, target, p).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn checked_ir_preserves_all_bounded_scalar_signature_shapes() {
+    let p = Pos { line: 1, col: 1 };
+    let scalar = [Type::Int, Type::Bool, Type::Float, Type::Str];
+    let results = [Type::Int, Type::Bool, Type::Float, Type::Str, Type::Void];
+    let mut tested = 0;
+    for arity in 0..=4u32 {
+        for ordinal in 0..4usize.pow(arity) {
+            let params = (0..arity).map(|i| scalar[(ordinal / 4usize.pow(i)) % 4])
+                .collect::<Vec<_>>();
+            for result in results {
+                let descriptor = CallableSignature::scalar(params.clone(), result, p).unwrap();
+                let typed = TypedCallable::checked(descriptor.clone(),
+                    CallableTarget::Direct { function_index: 0 }, p).unwrap();
+                assert_eq!(typed.signature(), &descriptor);
+                assert_eq!(typed.check_arguments(&params, p).unwrap(), result);
+                for i in 0..params.len() {
+                    let mut altered = params.clone();
+                    altered[i] = scalar.iter().copied().find(|t| *t != params[i]).unwrap();
+                    assert_eq!(typed.check_arguments(&altered, p).unwrap_err().code, "E_TYPE");
+                }
+                let mut extra = params.clone();
+                extra.push(Type::Int);
+                assert_eq!(typed.check_arguments(&extra, p).unwrap_err().code, "E_ARITY");
+                tested += 1;
+            }
+        }
+    }
+    assert_eq!(tested, 1705);
+}
+
+
+#[test]
+fn inferred_const_direct_callable_has_no_environment_in_checked_ir() {
+    for binding in ["val", "const"] {
+        for (head, args, params) in [
+            ("-> 42", "", vec![]),
+            ("|x| -> <int> x+1", "41", vec![Type::Int]),
+            ("|x,y| -> (int) x*10+y", "4,2", vec![Type::Int, Type::Int]),
+        ] {
+            let source = format!("pub fnc main(): int {{ {binding} f = {head}; return f({args}); }}");
+            let ast = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+            let ir = check::check(&ast).unwrap_or_else(|d| panic!("{source}: {d}"));
+            assert_eq!(ir.funcs.len(), 2, "{source}");
+            assert_eq!(ir.funcs[1].name, "$lambda_0", "{source}");
+            assert_eq!(ir.funcs[1].params, params, "{source}");
+            assert_eq!(ir.funcs[1].ret, Type::Int, "{source}");
+            assert!(!ir.heap && !ir.strings, "{source}: unexpected heap or string runtime");
+            assert!(ir.imports.is_empty() && ir.tasks.is_empty(), "{source}");
+            assert!(ir.actors.is_empty() && ir.generators.is_empty(), "{source}");
+        }
+    }
+}
+
+#[test]
+fn immutable_scalar_capture_is_lifted_not_heap_allocated() {
+    let source = "pub fnc main(): int { val offset = 2; val f = |x| -> x+offset; return f(40); }";
+    let ast = Parser::new(lexer::lex(source).unwrap()).parse_program().unwrap();
+    let ir = check::check(&ast).unwrap();
+    assert_eq!(ir.funcs.len(), 2);
+    assert_eq!(ir.funcs[1].params, [Type::Int, Type::Int]);
+    assert_eq!(ir.funcs[1].ret, Type::Int);
+    assert!(!ir.heap && !ir.strings);
+    assert!(ir.imports.is_empty());
+}

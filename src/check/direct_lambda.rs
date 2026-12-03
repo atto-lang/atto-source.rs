@@ -105,9 +105,9 @@ pub fn lower(input: &Program) -> R<Program> {
                         }
                         Some(want)
                     } else {
-                        if *kind != BindKind::Val || ty.is_some() {
+                        if !matches!(kind, BindKind::Val | BindKind::Const) || ty.is_some() {
                             return Err(error(*pos, "E_UNSUPPORTED",
-                                "direct lambdas need an unannotated immutable val binding"));
+                                "direct lambdas need an immutable val or captureless const binding"));
                         }
                         None
                     };
@@ -186,8 +186,8 @@ pub fn lower(input: &Program) -> R<Program> {
                             });
                         }
                     }
-                    if declared.is_some() && !captures.is_empty() {
-                        return Err(error(*pos, "E_CAPTURE", "typed closed callable cannot capture enclosing state"));
+                    if (declared.is_some() || *kind == BindKind::Const) && !captures.is_empty() {
+                        return Err(error(*pos, "E_CAPTURE", "closed callable cannot capture enclosing state"));
                     }
                     // Snapshot at the lexical definition point, not at a call
                     // inside a shadowing block. Values are immutable scalars.

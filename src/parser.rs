@@ -5108,6 +5108,12 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
+        self.parse_expr_with_result_boundary(false)
+    }
+
+    // A lambda's outer expression stops before its result clause. Nested
+    // expressions still parse normally, so parentheses do not escape scope.
+    fn parse_expr_with_result_boundary(&mut self, result_boundary: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
@@ -5116,14 +5122,18 @@ impl Parser {
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
+                let angle_ascription = self.is_word("as") && *self.peek_at(1) == Tok::Lt;
+                if result_boundary && angle_ascription { break; }
                 let is_cast = if self.eat_word("as") {
-                    true
+                    !angle_ascription
                 } else if self.ascription_colon && self.eat(&Tok::Colon) {
                     false
                 } else {
                     break;
                 };
+                if angle_ascription { self.expect(Tok::Lt, "'<' before ascription type")?; }
                 let want = self.parse_type()?;
+                if angle_ascription { self.expect(Tok::Gt, "'>' after ascription type")?; }
                 if want == Type::Void {
                     return Err(Diagnostic::new(pos, "E_TYPE", "a value expression cannot be ascribed void"));
                 }
@@ -6030,6 +6040,40 @@ impl Parser {
         parsed
     }
 
+    // Only an unambiguous next body token selects a grouped annotation.
+    // Do not reinterpret a grouped operand's call, index, member access,
+    // operator, arm delimiter, or implicit newline terminator as a type.
+    fn grouped_lambda_result_before_body(&self) -> bool {
+        if *self.peek() != Tok::LParen { return false; }
+        let mut depth = 0usize;
+        for (i, token) in self.toks.iter().enumerate().skip(self.i) {
+            match &token.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth != 0 { continue; }
+                    let Some(next) = self.toks.get(i + 1) else { return false; };
+                    if token.pos.line != next.pos.line { return false; }
+                    return match &next.tok {
+                        Tok::LBrace | Tok::Int(_) | Tok::Float(_) |
+                        Tok::Str(_) | Tok::Duration(_) => true,
+                        Tok::Ident(name) => {
+                            matches!(name.as_str(), "if" | "match" | "switch" |
+                                "true" | "false" | "task" | "spawn" | "await" | "self" | "new")
+                                || (!is_reserved(name) && !matches!(name.as_str(),
+                                    "on" | "case" | "when" | "over" | "in" | "as" |
+                                    "eq" | "neq" | "and" | "or" | "ashr" |
+                                    "pipe" | "rpipe" | "with" | "do"))
+                        }
+                        _ => false,
+                    };
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         // All shorthand paths enter through parse_lambda's nesting budget.
         if self.eat(&Tok::LBrace) {
@@ -6037,6 +6081,10 @@ impl Parser {
             let body = LambdaBody::Block(self.parse_block_contents()?);
             return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
         }
+        // Preserve the contiguous Rust-style double-pipe token for omitted
+        // arrows; an ordinary explicit empty parameter list is unchanged.
+        let contiguous_empty_head = *self.peek() == Tok::Pipe
+            && *self.peek_at(1) == Tok::Pipe && self.joined_at(0);
         let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
         if !prefix_arrow {
@@ -6058,12 +6106,32 @@ impl Parser {
             }
         }
         if !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+            if !contiguous_empty_head {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "omitted lambda arrow requires a contiguous '||' head"));
+            }
             let body = LambdaBody::Block(self.parse_block()?);
             return Ok(ExprKind::Lambda { params, return_type: None, body });
         }
         let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
+        if !prefix_arrow && *self.peek() == Tok::LParen
+            && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+        {
+            // Grouped return clauses are recognized only after a complete pipe head.
+            // Once selected, malformed clauses fail rather than falling back to a record.
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+            self.expect(Tok::LParen, "'(' before lambda return clause")?;
+            if !self.eat(&Tok::Colon) {
+                self.expect(Tok::FatArrow, "':' or '=>' in lambda return clause")?;
+            }
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::RParen, "')' after lambda return clause")?;
+        }
         if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
@@ -6078,6 +6146,10 @@ impl Parser {
             if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
                 self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && self.grouped_lambda_result_before_body() {
+                self.expect(Tok::LParen, "'(' before grouped lambda result")?;
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::RParen, "')' after grouped lambda result")?;
             } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
@@ -6123,8 +6195,24 @@ impl Parser {
             }
             LambdaBody::Statement(Box::new(Stmt::Return(value, pos)))
         } else {
-            LambdaBody::Expression(Box::new(self.parse_expr()?))
+            LambdaBody::Expression(Box::new(self.parse_expr_with_result_boundary(true)?))
         };
+        if !matches!(&body, LambdaBody::Statement(_))
+            && self.is_word("as") && *self.peek_at(1) == Tok::Lt
+        {
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+            self.expect_word("as")?;
+            self.expect(Tok::Lt, "'<' before lambda result ascription")?;
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::Gt, "'>' after lambda result ascription")?;
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+        }
         Ok(ExprKind::Lambda { params, return_type, body })
     }
 
