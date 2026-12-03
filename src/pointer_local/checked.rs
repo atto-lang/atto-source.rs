@@ -176,6 +176,32 @@ mod tests {
     }
 
     #[test]
+    fn multi_lane_receipt_rejects_cross_owner_and_duplicate_slots() {
+        let src = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val b = deref! py; val a = deref! px; unref! py; unref! px; return a + b; }";
+        let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof = proof.unwrap();
+        let typed = crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        for mutation in 0..6 {
+            let mut p = typed.clone();
+            let body = &mut p.funcs[0].body;
+            let owner0 = match &body[0] { TStmt::Set(s, _) => *s, _ => panic!("owner") };
+            let copy0 = match &body[2] { TStmt::Set(s, _) => *s, _ => panic!("copy") };
+            match mutation {
+                0 => if let TStmt::Set(_, value) = &mut body[2] { value.e = TExpr::Local(owner0); },
+                1 => if let TStmt::Set(slot, _) = &mut body[3] { *slot = copy0; },
+                2 => if let TStmt::Set(slot, _) = &mut body[3] { *slot = owner0; },
+                3 => body.swap(2,3),
+                4 => if let TStmt::Return(Some(v)) = &mut body[4] { v.e = TExpr::Local(owner0); },
+                5 => if let TStmt::Set(_, v) = &mut body[1] { v.e = TExpr::I64(99); },
+                _ => unreachable!(),
+            }
+            assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF", "mutation {mutation}");
+        }
+    }
+
+    #[test]
     fn checked_projection_rejects_mutated_typed_ir() {
         for mutation in 0..12 {
             let (proof, mut p) = fixture();
