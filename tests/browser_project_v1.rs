@@ -74,12 +74,21 @@ fn project_prelink_diagnostics_follow_original_record_identity() {
 }
 
 #[test]
-fn malformed_and_combined_checker_errors_never_guess_a_file() {
+fn malformed_and_unattributed_checker_errors_never_guess_a_file() {
     use atto_compiler::browser_project_v1::compile_request_located;
     assert_eq!(compile_request_located(b"ATP1").unwrap_err().file_index, None);
     let bad_type = "pub fnc double(int x): int { return true; }";
     let data = pack(&[("main.atto", MAIN), ("math.atto", bad_type)], 0);
     let error = compile_request_located(&data).unwrap_err();
-    assert_eq!(error.file_index, None);
+    assert_eq!(error.file_index, Some(1));
+    assert_eq!(error.diagnostic.code, "E_TYPE");
+    assert_eq!(error.diagnostic.pos.col, bad_type.find("true").unwrap() as u32 + 1);
     assert_eq!(error.diagnostic, compile_request(&data).unwrap_err());
+    let reordered = compile_request_located(&pack(&[("math.atto", bad_type), ("main.atto", MAIN)], 1)).unwrap_err();
+    assert_eq!(reordered.file_index, Some(0));
+    assert_eq!(reordered.diagnostic, error.diagnostic);
+    // Other combined checker errors are not certified by this narrow hook.
+    let unknown = "pub fnc double(int x): int { return missing; }";
+    let error = compile_request_located(&pack(&[("main.atto", MAIN), ("math.atto", unknown)], 0)).unwrap_err();
+    assert_eq!(error.file_index, None);
 }

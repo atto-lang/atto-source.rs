@@ -242,15 +242,18 @@ fn reject_forged_names(tokens: &[Token]) -> R<()> {
 /// tokens for the normal module-lower, production parser, checker and emitter.
 pub fn lower<F>(source: &str, logical: &Path, load: F) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
-    lower_with_origin(source, logical, load, &mut None)
+    lower_with_origin(source, logical, load, &mut None, &mut BTreeMap::new())
 }
 
 /// Tracks file identity only while processing a known original source unit.
 /// The combined stream has ambiguous positions; never infer its origin.
+pub(crate) type ReturnOrigins = BTreeMap<String, (PathBuf, Vec<Pos>)>;
+
 pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, mut load: F,
-    origin: &mut Option<PathBuf>) -> R<Vec<Token>>
+    origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
     *origin = Some(logical.to_owned());
+    return_origins.clear();
     if source.len() > crate::SOURCE_CAP {
         return Err(diagnostic(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
     }
@@ -298,6 +301,21 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             let (funcs, heads) = functions(&toks)?;
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
+            // Bind only exact parsed function heads to their original file.
+            // Preserve original boolean return literal sites before rewriting.
+            let heads_order: Vec<_> = heads.iter().copied().collect();
+            for (k, &head) in heads_order.iter().enumerate() {
+                let Tok::Ident(name) = &toks[head].tok else { unreachable!("validated function head") };
+                let end = heads_order.get(k + 1).copied().unwrap_or(toks.len());
+                let positions: Vec<_> = toks[head..end].windows(2).filter_map(|w| {
+                    (word(w.first(), "return") && (word(w.get(1), "true") || word(w.get(1), "false")))
+                        .then_some(w[1].pos)
+                }).collect();
+                if !positions.is_empty() {
+                    return_origins.insert(crate::module_lower::member_name(&module, name),
+                        (imp.path.clone(), positions));
+                }
+            }
             let mut rewritten = Vec::new();
             for (i, t) in toks.iter().enumerate() {
                 if !heads.contains(&i) && toks.get(i + 1).is_some_and(|t| t.tok == Tok::LParen)

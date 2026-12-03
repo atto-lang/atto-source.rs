@@ -47,6 +47,11 @@ test('optional diagnostic ordinal is request-local and resets across modes',()=>
   assert.equal(api.project_error_file_v1(),1);
   assert.equal(compile(pack(files.slice(0,4))),null);
   assert.equal(api.project_error_file_v1(),1);
+  const mismatch=files.map(([p,s])=>[p,p==='math.atto'?'pub fnc double(int x): int { return true; }':s]);
+  assert.equal(compile(pack(mismatch)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(compile(pack([mismatch[1],mismatch[0],...mismatch.slice(2)],1)),null);
+  assert.equal(api.project_error_file_v1(),1);
   assert.equal(compile(Buffer.from('ATP1')),null);
   assert.equal(api.project_error_file_v1(),0);
   assert.equal(compile(pack(broken)),null);

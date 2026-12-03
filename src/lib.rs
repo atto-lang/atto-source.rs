@@ -344,11 +344,21 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
         return compile_prelexed(tokens, Some(logical_path));
     }
-    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin);
-    if !unchanged { *origin = None; }
+    let mut return_origins = import_link::ReturnOrigins::new();
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins);
+    if !unchanged { *origin = None; return_origins.clear(); }
     let tokens = lowered?;
     *origin = None;
-    compile_prelexed(tokens, Some(logical_path))
+    let mut checked_origin = None;
+    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some(&mut checked_origin));
+    if let (Err(d), Some((name, pos))) = (&result, checked_origin) {
+        if d.pos == pos && d.code == "E_TYPE" {
+            if let Some((path, sites)) = return_origins.get(&name) {
+                if sites.contains(&pos) { *origin = Some(path.clone()); }
+            }
+        }
+    }
+    result
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
@@ -440,7 +450,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -479,10 +489,10 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode(tokens, logical_path, javascript, false, None)
+    compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<&mut Option<(String, Pos)>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -831,7 +841,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = check::check(&program)?;
+    let typed = if let Some(origin) = return_origin {
+        check::check_with_return_origin(&program, origin)?
+    } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
