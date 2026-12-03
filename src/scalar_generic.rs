@@ -396,7 +396,7 @@ fn check_direct_channel_call(template: &Template, slots: &[usize], base: &[Token
     let actuals: Vec<_> = base[cursor + 1..end].split(|t| t.tok == Tok::Comma).collect();
     if actuals.len() != slots.len() { return error(pos,"E_TYPE","Channel generic call argument arity mismatch"); }
     for (slot, actual) in slots.iter().zip(actuals) {
-        let width = constructor_width(actual).or_else(|| match *actual {
+        let width = constructor_width(actual).or_else(|| match actual {
             [name] => word(name).and_then(|n| locals.get(n).copied()),
             _ => None,
         });
