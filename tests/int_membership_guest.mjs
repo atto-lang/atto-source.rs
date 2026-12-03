@@ -147,11 +147,14 @@ pass.push(...[
   ok+program('value()','Ok(n) -> n, Err() -> 0'),
   err+program('value()','Ok(_) -> 0, Err(n) -> n'),
   opt+program('value()','Some(n) when n > 100 -> 0, Some(n) when n eq 42 -> n, Some() -> 1, None -> 0'),
-  none+program('value()','Some(n) when (1 / n) eq 1 -> 0, Some() -> 1, None -> 42'),
+  none+program('value()','Some(n) when n eq 0 -> 0, Some() -> 1, None -> 42'),
+  none+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 0; } '+program('value()','Some(n) when observe(n) -> 0, Some() -> 1, None -> 42'),
+  opt+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 42; } '+program('value()','Some(n) when n eq 42 -> n, Some(n) when observe(n) -> 1, Some() -> 0, None -> 0'),
   opt+program('value()','on Some() -> 42, on None -> 0'),
   opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { result = n; } Some(n) when n > 0 -> { result = 99; } Some() -> { result = 1; } None -> { result = 2; } end return result; }'
 ]);
 fail.push(...[
+  none+program('value()','Some(n) when (1 / n) eq 1 -> 0, Some() -> 1, None -> 42'),
   opt+program('value()','Some() -> n, None -> 0'),
   opt+program('value()','Some(_) -> _ , None -> 0'),
   opt+program('value()','Some(n) when n > 0 -> n, None -> 0'),
