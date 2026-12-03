@@ -176,7 +176,7 @@ pub(crate) fn export_shared_class_wire(p:&TProgram,bindings:&[Binding])->R<Strin
  for (i,stmt) in f.body.iter().enumerate(){
   let mut reads=vec![];let mut direct=vec![];
   match stmt{
-   TStmt::Set(slot,v) if aliases.get(slot).is_some_and(|b|b.issue==i)=>{
+   TStmt::Set(slot,_) if aliases.get(slot).is_some_and(|b|b.issue==i)=>{
     let b=aliases[slot];
     if !owners.contains(&b.owner){return Err(deny("wire missing owner initialization"))}
     rows.push(('I',slot_id(*slot)?,slot_id(b.owner)?,vec![],vec![]));
