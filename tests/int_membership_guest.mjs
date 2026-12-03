@@ -181,6 +181,19 @@ fail.push(...[
   'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
   'pub fnc main(): int { return match<void> 5 over _ -> 42 end; }'
 ]);
+
+pass.push(...[
+  'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 4294967301 over p -> 42, _ -> 0 end; }',
+  'const Pattern p = match |x| -> x eq 5 || x eq 4294967301; pub fnc main(): int { return match<int> 6 over p -> 0, _ -> 42 end; }',
+  'const Pattern[] ps = [on 1,match |x| -> x eq -9223372036854775808 || x eq 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }'
+]);
+fail.push(...[
+  'const Pattern p = match |x| -> y eq 5; pub fnc main(): int { return 42; }',
+  'const Pattern p = match |x| -> x eq y; pub fnc main(): int { return 42; }',
+  'const Pattern p = match |x| -> x eq 5 || x eq 5; pub fnc main(): int { return 42; }',
+  'const Pattern p = match |x| -> x eq true; pub fnc main(): int { return 42; }',
+  'const Pattern p = match |x| -> call(x); pub fnc main(): int { return 42; }'
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
