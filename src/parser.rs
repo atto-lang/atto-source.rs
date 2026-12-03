@@ -561,6 +561,12 @@ impl Parser {
         reject_intrinsic_type_name(&name, pos)?;
         let ty = match name.as_str() {
             "int" => Type::Int,
+            "Channel" if *self.peek() == Tok::Lt => {
+                let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
+                self.i = next;
+                return Err(Diagnostic::new(pos, "E_CHANNEL_GUEST_UNSUPPORTED",
+                    "numeric Channel type recognized; checked transport, ownership and guest ABI are not implemented"));
+            }
             "Array" => {
                 // Reuse the exact same generic binder used by the already
                 // executable, bounded scalar-collection guest profile.
