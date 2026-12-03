@@ -2315,17 +2315,18 @@ impl Parser {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a function name")?;
-        // The pilot captures only actual parser-consumed, literal scalar
-        // name-first clauses. Alias, inferred, typeof and prefix forms are
-        // intentionally not represented as if they had identical provenance.
-        let clause = if self.return_clause_sites.is_some() && !infer && !return_first
+        // Record literal scalar or explicit infer name-first clauses, never
+        // aliases, typeof or prefix forms. Inference is not a missing clause.
+        let clause = if self.return_clause_sites.is_some() && !return_first
             && self.i >= 2 && (arrow_type || colon_type) {
             let marker = &self.toks[self.i - 2];
             let ty = &self.toks[self.i - 1];
             match (&marker.tok, &ty.tok, ret) {
-                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Int) if s == "int" =>
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), _) if infer && s == "infer" =>
+                    Some((marker.pos, ty.pos, "infer")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Int) if !infer && s == "int" =>
                     Some((marker.pos, ty.pos, "int")),
-                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Bool) if s == "bool" =>
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Bool) if !infer && s == "bool" =>
                     Some((marker.pos, ty.pos, "bool")),
                 _ => None,
             }
@@ -2355,7 +2356,9 @@ impl Parser {
             (clause, body_start, self.return_clause_sites.as_mut()) {
             if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
                 sites.push(ReturnClauseSite { name: name.clone(),
-                    spelling: if colon_type { "colon" } else { "named-arrow" },
+                    spelling: if infer {
+                        if colon_type { "named-infer-colon" } else { "named-infer-arrow" }
+                    } else if colon_type { "colon" } else { "named-arrow" },
                     clause_start, type_start, type_text, body_start,
                     body_close: self.toks[self.i - 1].pos });
             }
