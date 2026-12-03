@@ -43,6 +43,32 @@ fn literal_type(e: &Expr) -> Option<Type> {
         _ => None,
     }
 }
+// Capture eligibility is type staging, not constant evaluation. The normal
+// checker still owns literal range, const evaluation, arithmetic overflow and
+// ownership admission. This walk cannot execute or fold an initializer.
+fn capture_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
+                       budget: &mut usize, depth: usize) -> Option<Type> {
+    if depth >= 32 || *budget == 0 { return None; }
+    *budget -= 1;
+    match &e.kind {
+        ExprKind::Int(_) => Some(Type::Int),
+        ExprKind::Bool(_) => Some(Type::Bool),
+        ExprKind::Float(_) => Some(Type::Float),
+        ExprKind::Var(name) => initialized.get(name).copied(),
+        ExprKind::Ascribe(inner, ty, _) =>
+            capture_source_type(inner, initialized, budget, depth + 1)
+                .filter(|actual| actual == ty),
+        ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) =>
+            capture_source_type(inner, initialized, budget, depth + 1)
+                .filter(|ty| matches!(ty, Type::Int | Type::Float)),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
+            let lhs = capture_source_type(left, initialized, budget, depth + 1)?;
+            let rhs = capture_source_type(right, initialized, budget, depth + 1)?;
+            if lhs == Type::Int && rhs == Type::Int { Some(Type::Int) } else { None }
+        }
+        _ => None,
+    }
+}
 pub fn lower(input: &Program) -> R<Program> {
     // A hand-built AST cannot introduce an executable declaration for the
     // temporary apply operand marker. Source identifiers cannot spell it.
@@ -212,20 +238,21 @@ pub fn lower(input: &Program) -> R<Program> {
                 }
             }
             for d in &mut direct { rewrite_stmt(&mut stmt, d)?; }
-            if let Stmt::Bind { kind, name, init, .. } = &stmt {
-                bindings_before_lambda.insert(name.clone());
-                if *kind == BindKind::Val {
-                    // A copied immutable scalar remains immutable even when
-                    // its initializer is a parameter rather than a literal.
-                    // Record only verified source types, never guessed types
-                    // for calls, heap objects, mutable locals or ownership ops.
-                    let scalar_ty = literal_type(init).or_else(|| match &init.kind {
-                        ExprKind::Var(source) => scalar_immutables.get(source).copied(),
-                        _ => None,
-                    });
+            if let Stmt::Bind { kind, name, ty, init, .. } = &stmt {
+                // Do not let a duplicate or mutable declaration inherit
+                // earlier immutable provenance. The ordinary checker still
+                // reports invalid duplicate bindings.
+                let fresh = bindings_before_lambda.insert(name.clone())
+                    && !f.params.iter().any(|p| p.name == *name);
+                if fresh && matches!(kind, BindKind::Val | BindKind::Const) {
+                    let mut budget = 256;
+                    let scalar_ty = capture_source_type(init, &scalar_immutables, &mut budget, 0)
+                        .filter(|actual| ty.as_ref().map_or(true, |declared| declared == actual));
                     if let Some(ty @ (Type::Int | Type::Bool | Type::Float)) = scalar_ty {
                         scalar_immutables.insert(name.clone(), ty);
                     }
+                } else {
+                    scalar_immutables.remove(name);
                 }
             }
             body.push(stmt);
@@ -520,9 +547,22 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                         d.params.len(), args.len())));
                 }
                 if d.inferred.is_none() {
-                    let types = args.iter().map(literal_type).collect::<Option<Vec<_>>>()
+                    // For a capturing val, infer from bounded closed scalar
+                    // arithmetic without evaluating it. Preserve the existing
+                    // literal-only inference contract for capture-free calls;
+                    // normal checking/lowering owns overflow and effects.
+                    let mut budget = 128;
+                    let empty = BTreeMap::new();
+                    let types = args.iter().map(|arg| {
+                        literal_type(arg).or_else(|| {
+                            if d.captures.is_empty() { None } else {
+                                capture_source_type(arg, &empty, &mut budget, 0)
+                                    .filter(|ty| *ty == Type::Int)
+                            }
+                        })
+                    }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
-                            "first direct call must have scalar literal arguments"))?;
+                            "first direct call must have scalar literals or admitted closed integer arguments"))?;
                     d.inferred = Some(types);
                 }
                 *name = d.hidden.clone();
