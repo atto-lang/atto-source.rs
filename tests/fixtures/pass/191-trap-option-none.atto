@@ -2,7 +2,7 @@
 // None is retained inside Ok(None), never converted into Err.
 fnc maybe(): Option<int> { return None; }
 pub fnc main(): int {
-  val Result<Option<int>,Error> result = trap maybe();
+  val Result<Option<int>,Error> result = trap!? maybe();
   match result over
     on Err(e) -> { return 0; }
     on Ok(choice) -> {

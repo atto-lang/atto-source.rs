@@ -91,6 +91,8 @@ const RESERVED: &[&str] = &[
     "panic",
     "recover",
     "trap",
+    "trap!",
+    "trap!?",
     "defer",
     "actor",
     "isoactor",
@@ -1874,7 +1876,7 @@ impl Parser {
                     pos,
                 }))
             }
-            Some("trap") => {
+            Some("trap" | "trap!" | "trap!?") => {
                 // Caller-side trap also works in expression-statement position.
                 let e = self.parse_expr()?;
                 self.terminator()?;
@@ -2868,10 +2870,11 @@ impl Parser {
                 let inner = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Ownership(action, mutable, Box::new(inner)), pos });
             },
-            Tok::Ident(s) if s == "trap" => {
+            Tok::Ident(s) if matches!(s.as_str(), "trap" | "trap!" | "trap!?") => {
+                let preserve = s == "trap!?";
                 self.advance();
                 let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
+                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner), preserve), pos });
             }
             _ => return self.parse_postfix(),
         };

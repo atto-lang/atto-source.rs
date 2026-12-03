@@ -129,7 +129,24 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             // Generator delegation is a single contiguous lexical spelling.
             // Do not consume a separated star: `yield *value` is not `yield*`.
-            let tok = if s == "yield" && chars.get(i) == Some(&'*') {
+            // Exact keyword-only bang forms. Store as reserved word tokens so
+            // the existing token passes retain the complete spelling. Never
+            // consume the bang of != or !eq comparisons.
+            let tok = if s == "trap" && chars.get(i) == Some(&'!')
+                && chars.get(i + 1) != Some(&'=')
+                && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q'))
+            {
+                bump!();
+                s.push('!');
+                if chars.get(i) == Some(&'?') {
+                    bump!();
+                    s.push('?');
+                }
+                if !chars.get(i).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c')) {
+                    return Err(Diagnostic::new(pos, "E_SYNTAX", "trap bang suffix requires immediate whitespace"));
+                }
+                Tok::Ident(s)
+            } else if s == "yield" && chars.get(i) == Some(&'*') {
                 bump!();
                 Tok::YieldStar
             } else {
