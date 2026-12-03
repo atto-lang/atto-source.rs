@@ -1,0 +1,6 @@
+// expect-error: E_TYPE
+pub fnc main(): int {
+  val Option<int> present = Some(42);
+  val bool invalid = present.is_ok();
+  return 42;
+}
