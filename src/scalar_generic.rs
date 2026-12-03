@@ -662,7 +662,7 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
                 || !matches!(at(p+4),Some(Tok::Int(Some(_)))) || at(p+5)!=Some(&Tok::Semi) {return None;}
             out.extend_from_slice(&tokens[p..p+6]);p+=6;continue;
         }
-        if w(p)!=Some("val"){break;}
+        if w(p)!=Some("val") && !(selector && w(p)==Some("let") && w(p+3)==Some("new")){break;}
         let local=identifier(p+1)?;
         if local==name || classes.contains_key(local) || !locals.insert(local)
             || locals.len()>64 || at(p+2)!=Some(&Tok::Assign) { return None; }
@@ -1256,12 +1256,11 @@ mod shared_identity_guest_tests {
 
 #[cfg(test)]
 mod shared_selector_guest_tests {
-    use super::*;
     const DECL:&str="define class C as pub let int value = 21; end define class D as pub let int value = 22; end fnc choose<T, lt! a>(bool first, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> { if first { return x; } return y; }";
     fn source(body:&str)->String{format!("{DECL} pub fnc main(): int {{ {body} }}")}
     #[test]
     fn literal_selector_both_origins_and_census() {
-        let src=source("val x = new C(); val y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
+        let src=source("val x = new C(); let y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
         let (bytes,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
         assert_eq!(bytes,crate::compile(&src).unwrap());
         assert_eq!(loans.len(),2);
@@ -1275,7 +1274,7 @@ mod shared_selector_guest_tests {
         for body in [
             "val x = new C(); val y = new D(); val a = choose(true, x, y); return a.value;",
             "val x = new C(); val y = new C(); val a = choose(x.value == 21, x, y); return a.value;",
-            "val x = new C(); val y = new C(); val a = choose(true, x, y); y.value = 22; return a.value;",
+            "val x = new C(); let y = new C(); val a = choose(true, x, y); y.value = 22; return a.value;",
             "val x = new C(); val y = new C(); val a = choose(true, x, y); val b = choose(false, x, a); return b.value;",
             "val x = new C(); val y = new C(); val a = choose(true, x, y); return a;",
         ] {assert!(crate::compile(&source(body)).is_err(),"{body}");}
