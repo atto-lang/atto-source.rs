@@ -203,6 +203,16 @@ pub struct ActorSlabHeap {
 
 impl ActorSlabHeap {
     pub fn new(config: Config) -> Result<Self, SlabError> {
+        Self::new_with_ownership_metadata_budget(config, usize::MAX)
+    }
+
+    /// Separate conservative cap for ownership bitmap payload only.
+    pub fn new_with_ownership_metadata_budget(config: Config, cap: usize) -> Result<Self, SlabError> {
+        Self::new_with_ownership_metadata_profile(config, cap, false)
+    }
+
+    /// Fixed mode reserves the entire sidecar once, with no replacement payload peak.
+    pub fn new_with_ownership_metadata_profile(config: Config, cap: usize, fixed: bool) -> Result<Self, SlabError> {
         let reserve = config.reserve_bytes / PAGE_BYTES * PAGE_BYTES;
         if reserve == 0
             || config.budget_bytes == 0
@@ -213,6 +223,9 @@ impl ActorSlabHeap {
             return Err(SlabError::InvalidConfig);
         }
         let max_pages = (reserve / PAGE_BYTES) as u32;
+        if config.handle_capacity != 0 && max_pages as usize * (BITMAP_BITS / 8) > cap {
+            return Err(SlabError::BudgetExceeded);
+        }
         let mut heap = ActorSlabHeap {
             mem: Vec::new(),
             reserve,
@@ -239,6 +252,10 @@ impl ActorSlabHeap {
                 ..Stats::default()
             },
         };
+        if fixed && config.handle_capacity != 0 {
+            heap.handle_owned.try_reserve_exact(max_pages as usize).map_err(|_| SlabError::OutOfMemory)?;
+            if heap.handle_owned.capacity() != max_pages as usize { return Err(SlabError::OutOfMemory); }
+        }
         if config.handle_capacity != 0 {
             heap.init_handles(config.handle_capacity, config.handle_generation_bits)?;
         }
@@ -291,6 +308,15 @@ impl ActorSlabHeap {
     pub fn stats(&self) -> Stats {
         self.stats
     }
+    /// Reserved worst-case sidecar payload, excluding allocator overhead.
+    pub fn ownership_metadata_reservation_bytes(&self) -> usize {
+        if self.retired || !self.tracks_handle_ownership { 0 }
+        else { self.max_pages as usize * (BITMAP_BITS / 8) }
+    }
+    /// Capacity of the current backing vector, excluding allocator overhead.
+    pub fn ownership_metadata_bytes(&self) -> usize {
+        self.handle_owned.capacity() * (BITMAP_BITS / 8)
+    }
     pub fn handle_slot_bits(&self) -> u32 {
         self.slot_bits
     }
@@ -342,12 +368,29 @@ impl ActorSlabHeap {
             return Err(SlabError::OutOfMemory);
         }
         let first = self.high_water;
-        self.commit_through((first + count) as usize * PAGE_BYTES)?;
+        let needed = (first + count) as usize;
+        if needed * PAGE_BYTES > self.budget { return Err(SlabError::BudgetExceeded); }
+        // Reserve fallibly before publishing any new live page. Grow the sidecar
+        // geometrically, capped at max_pages; check actual capacity before use.
+        let mut replacement = None;
+        if self.tracks_handle_ownership && needed > self.handle_owned.capacity() {
+            let slots = needed.max(self.handle_owned.capacity().saturating_mul(2)).min(self.max_pages as usize);
+            let mut next = Vec::new();
+            next.try_reserve_exact(slots).map_err(|_| SlabError::OutOfMemory)?;
+            if next.capacity() > self.max_pages as usize { return Err(SlabError::OutOfMemory); }
+            next.extend_from_slice(&self.handle_owned);
+            replacement = Some(next);
+        }
+        if needed > self.pages.len() {
+            self.pages.try_reserve(needed - self.pages.len()).map_err(|_| SlabError::OutOfMemory)?;
+        }
+        self.commit_through(needed * PAGE_BYTES)?;
+        if let Some(next) = replacement { self.handle_owned = next; }
         self.high_water += count;
-        if self.pages.len() < self.high_water as usize {
-            self.pages.resize(self.high_water as usize, Page::EMPTY);
+        if self.pages.len() < needed {
+            self.pages.resize(needed, Page::EMPTY);
             if self.tracks_handle_ownership {
-                self.handle_owned.resize(self.high_water as usize, [0; BITMAP_BITS / 64]);
+                self.handle_owned.resize(needed, [0; BITMAP_BITS / 64]);
             }
         }
         Ok(first)
@@ -737,6 +780,49 @@ mod tests {
                 assert_eq!(h.stats().live_objects, 0);
             }
         }
+    }
+
+    #[test]
+    fn fixed_ownership_metadata() {
+        let reserve = 1 << 20;
+        let charge = reserve / 4096 * 48;
+        let c = Config::new(reserve, reserve);
+        let raw = ActorSlabHeap::new_with_ownership_metadata_profile(c, 0, true).unwrap();
+        assert_eq!(raw.ownership_metadata_bytes(), 0);
+        let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
+        assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_profile(c, charge-1, true), Err(SlabError::BudgetExceeded)));
+        let mut h = ActorSlabHeap::new_with_ownership_metadata_profile(c, charge, true).unwrap();
+        assert_eq!(h.ownership_metadata_bytes(), charge);
+        let mut handles = Vec::new();
+        for i in 1..=4 {
+            handles.push(h.allocate_handle(8192*i, 8).unwrap());
+            assert_eq!(h.ownership_metadata_bytes(), charge);
+        }
+        for x in handles { h.free_handle(x).unwrap(); }
+        assert_eq!(h.ownership_metadata_bytes(), charge);
+        h.retire();
+        assert_eq!(h.ownership_metadata_bytes(), 0);
+    }
+
+    #[test]
+    fn ownership_metadata_budget() {
+        let reserve = 1 << 20;
+        let charge = reserve / PAGE_BYTES * 48;
+        let c = Config::new(reserve, reserve);
+        let raw = ActorSlabHeap::new_with_ownership_metadata_budget(c, 0).unwrap();
+        assert_eq!(raw.ownership_metadata_bytes(), 0);
+        assert_eq!(raw.ownership_metadata_reservation_bytes(), 0);
+        let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
+        assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_budget(c, charge-1), Err(SlabError::BudgetExceeded)));
+        let mut h = ActorSlabHeap::new_with_ownership_metadata_budget(c, charge).unwrap();
+        assert_eq!(h.ownership_metadata_reservation_bytes(), charge);
+        assert_eq!(h.ownership_metadata_bytes(), 48);
+        let x = h.allocate_handle(8192,8).unwrap();
+        assert!(h.ownership_metadata_bytes() > 48 && h.ownership_metadata_bytes() <= charge);
+        h.free_handle(x).unwrap();
+        h.retire();
+        assert_eq!(h.ownership_metadata_bytes(), 0);
+        assert_eq!(h.ownership_metadata_reservation_bytes(), 0);
     }
 
     #[test]
