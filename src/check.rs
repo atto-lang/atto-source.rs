@@ -43,6 +43,9 @@ pub enum Builtin {
     And,
     Or,
     Xor,
+    /// Named checked signed i64 remainder and Euclidean modulus.
+    IntRem,
+    IntMod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2618,7 +2621,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor => true,
+                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -2736,6 +2739,25 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         _ => false,
     }
+}
+
+/// Scan all executable typed roots, including planned continuations.
+pub(crate) fn has_named_remainder(p: &TProgram) -> bool {
+    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
+    p.funcs.iter().any(|f| any_in_stmts(&f.body, &named))
+        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &named)))
+        || p.generators.iter().any(|g| g.steps.iter().any(|step| match step {
+            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } |
+            TGenStep::Guard { condition: e, .. } => any_in(e, &named),
+            _ => false,
+        }))
+        || p.tasks.iter().any(|t| t.steps.iter().any(|step| match step {
+            TTaskStep::Run(stmts) => any_in_stmts(stmts, &named),
+            TTaskStep::Guard { condition, .. } => any_in(condition, &named),
+            TTaskStep::Suspend(op) => suspend_operands(op).into_iter().any(|e| any_in(e, &named)),
+            TTaskStep::Return(Some(e)) => any_in(e, &named),
+            _ => false,
+        }))
 }
 
 /// An actual ordinary throw, including one nested in a conditional or loop.
@@ -5857,6 +5879,28 @@ impl<'a> FnCx<'a> {
                 }
                 if self.g.enum_(n).is_some() || self.g.actor(n).is_some() {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!("'{n}' has no callable members")));
+                }
+                // Named scalar intrinsics resolve only after lexical and nominal
+                // receivers; a shadow must never acquire compiler authority.
+                if n == "Integer" && !self.g.names.contains_key(n) {
+                    let op = match name {
+                        "rem" => Builtin::IntRem,
+                        "mod" => Builtin::IntMod,
+                        _ => return Err(Diagnostic::new(pos, "E_UNBOUND",
+                            format!("Integer has no named operation '{name}'"))),
+                    };
+                    if matches!(self.owner, Owner::FieldInit { .. }) {
+                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+                    }
+                    let label = format!("Integer.{name}");
+                    self.arity(&label, 2, args.len(), pos)?;
+                    let mut typed = self.args(&label, args, &[Type::Int, Type::Int])?.into_iter();
+                    let x = typed.next().expect("checked binary arity");
+                    let y = typed.next().expect("checked binary arity");
+                    if let Some(tr) = self.trace.as_mut() {
+                        tr.unavailable("named checked integer arithmetic is not modeled by the ownership trace");
+                    }
+                    return Ok(TE { e: TExpr::Builtin(op, Box::new(x), Box::new(y)), ty: Type::Int });
                 }
                 // Local and nominal resolution takes precedence over the
                 // compiler-owned factory. Validate int operands with the

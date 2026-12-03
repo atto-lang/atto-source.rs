@@ -1,0 +1,32 @@
+name: Named Integer remainder actual guest parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/named_integer_remainder_guest.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/named-integer-remainder-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-source actual guest test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          node --version
+          cargo test --locked --offline --test named_integer_remainder_guest -- --nocapture
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
