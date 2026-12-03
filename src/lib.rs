@@ -340,6 +340,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // A closed scoped runtime profile has no external file dependencies.
+    // Run the same library preflight and checked pipeline as the in-memory API,
+    // never invoke the caller's file loader for these named runtime exports.
+    if is_scoped_span_guest(&lexical) {
+        let preserved=library::expand(source)?;
+        return compile_inner(&preserved,Some(logical_path));
+    }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
@@ -470,28 +477,27 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    // This is a closed, compiler-owned guest-runtime profile, not a general
-    // package resolver. Require precisely the two named imports at the start
-    // of the file, in either order; no alias, wildcard or additional import.
-    let import_kind = |w: &[lexer::Token]| -> Option<u8> {
-        if w.len() != 6 || !word(&w[0], "import") || !word(&w[2], "from")
-            || !word(&w[3], "pkg") || w[5].tok != Tok::Semi {
-            return None;
+    // Route exactly two leading named-package declarations to the existing
+    // closed runtime checker. It owns export/alias semantics and diagnostics.
+    // This gate recognizes syntax only: it never resolves a filesystem package.
+    let mut at = 0;
+    let mut leading = true;
+    for _ in 0..2 {
+        let Some(tail) = tokens.get(at..) else { leading=false; break };
+        if !tail.first().is_some_and(|t|word(t,"import")) { leading=false; break; }
+        let Some(stop) = tail.iter().take(32).position(|t|t.tok==Tok::Semi) else { leading=false; break };
+        let Some(header) = tail.get(..stop) else { leading=false; break };
+        if header.len()<5 || !word(&header[header.len()-3],"from")
+            || !word(&header[header.len()-2],"pkg")
+            || !matches!(header.last().map(|t|&t.tok),Some(Tok::Str(_)))
+            || !header[1..header.len()-3].iter().all(|t|
+                matches!(&t.tok,Tok::Ident(_) | Tok::Comma)) {
+            leading=false; break;
         }
-        match (&w[1].tok, &w[4].tok) {
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "span" && package == "core.telemetry" => Some(1),
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "sleep" && package == "std.time" => Some(2),
-            _ => None,
-        }
-    };
-    let exact_imports = match (tokens.get(..6).and_then(import_kind),
-                               tokens.get(6..12).and_then(import_kind)) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    } && tokens.get(12..).is_some_and(|body| !body.iter().any(|t|
-        word(t, "import") || word(t, "use")));
+        at+=stop+1;
+    }
+    let exact_imports=leading && tokens.get(at..).is_some_and(|body| !body.iter().any(|t|
+        word(t,"import") || word(t,"use")));
     exact_imports && has_main && has_package && has_timeout
         && tokens.iter().any(|t| word(t, "using"))
         && tokens.iter().any(|t| word(t, "await"))
