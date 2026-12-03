@@ -270,6 +270,74 @@ fn specialize(template: &Template, types: &[String], private_name: &str) -> Resu
     Ok(result)
 }
 
+// Diagnostic-only Channel signature path. Only simple type-first formals
+// Channel<T> name and a direct Channel<T> result are recognized. This path
+// never emits a specialization or grants a capability: the runtime ABI does
+// not exist yet. Ordinary scalar specialization is not changed.
+fn channel_formal_slots(template: &Template) -> Option<Vec<usize>> {
+    let end = pair(&template.source, template.binder_end, Tok::LParen, Tok::RParen)?;
+    let result = template.source.get(end + 1..end + 6)?;
+    if result[0].tok != Tok::Colon || word(&result[1]) != Some("Channel")
+        || result[2].tok != Tok::Lt || result[4].tok != Tok::Gt
+        || template.source.get(end + 6)?.tok != Tok::LBrace
+        || !template.parameters.iter().any(|p| Some(p.as_str()) == word(&result[3])) {
+        return None;
+    }
+    let mut slots = Vec::new();
+    let mut names = Vec::new();
+    for formal in template.source[template.binder_end + 1..end].split(|t| t.tok == Tok::Comma) {
+        let [channel, lt, ty, gt, name] = formal else { return None; };
+        if word(channel) != Some("Channel") || lt.tok != Tok::Lt || gt.tok != Tok::Gt { return None; }
+        let name = word(name)?;
+        if crate::parser::is_reserved(name) || names.contains(&name) || template.parameters.iter().any(|p| p == name) { return None; }
+        names.push(name);
+        slots.push(template.parameters.iter().position(|p| Some(p.as_str()) == word(ty))?);
+    }
+    Some(slots)
+}
+
+fn check_direct_channel_call(template: &Template, slots: &[usize], base: &[Token], at: usize) -> Diagnostic {
+    use crate::channel_width::{PayloadWidth, WidthSlots};
+    let pos = base[at].pos;
+    let unknown = || error(pos, "E_INFER", "Channel generic call needs complete direct constructor width witnesses");
+    let mut ledger = WidthSlots::default();
+    let mut cursor = at + 1;
+    if base.get(cursor).map(|t| &t.tok) == Some(&Tok::Lt) {
+        cursor += 1;
+        for slot in 0..template.parameters.len() {
+            let Some(width) = base.get(cursor).and_then(word).and_then(PayloadWidth::from_source) else {
+                return error(pos,"E_UNSUPPORTED_TYPE","Channel generic argument needs a concrete signed source width");
+            };
+            if let Err(e) = ledger.observe(slot,width,pos) { return e; }
+            cursor += 1;
+            let expected = if slot + 1 == template.parameters.len() { Tok::Gt } else { Tok::Comma };
+            if base.get(cursor).map(|t| &t.tok) != Some(&expected) {
+                return error(pos,"E_TYPE","Channel generic type argument arity mismatch");
+            }
+            cursor += 1;
+        }
+    }
+    let Some(end) = pair(base,cursor,Tok::LParen,Tok::RParen) else { return unknown(); };
+    // Only direct Channel.new<W>(integer literal) arguments. Do not infer
+    // from arbitrary names, mutable bindings, expressions or nested calls.
+    let actuals: Vec<_> = base[cursor + 1..end].split(|t| t.tok == Tok::Comma).collect();
+    if actuals.len() != slots.len() { return error(pos,"E_TYPE","Channel generic call argument arity mismatch"); }
+    for (slot, actual) in slots.iter().zip(actuals) {
+        let [channel,dot,new,lt,ty,gt,lp,capacity,rp] = actual else { return unknown(); };
+        if word(channel) != Some("Channel") || dot.tok != Tok::Dot || word(new) != Some("new")
+            || lt.tok != Tok::Lt || gt.tok != Tok::Gt || lp.tok != Tok::LParen || rp.tok != Tok::RParen
+            || !matches!(capacity.tok, Tok::Int(Some(n)) if n > 0 && n <= i64::MAX as u64) {
+            return unknown();
+        }
+        let Some(width) = word(ty).and_then(PayloadWidth::from_source) else {
+            return error(ty.pos,"E_UNSUPPORTED_TYPE","Channel constructor payload needs a concrete signed source width");
+        };
+        if let Err(e) = ledger.observe(*slot,width,ty.pos) { return e; }
+    }
+    if (0..template.parameters.len()).any(|slot| ledger.get(slot).is_none()) { return unknown(); }
+    error(pos,"E_CHANNEL_GUEST_UNSUPPORTED","Channel generic width witnesses agree; checked transport, ownership and guest ABI are not implemented")
+}
+
 // Diagnostic-only projection for a deliberately limited mixed-nominal profile.
 // The normal checker owns lexical lookup and type-versus-value classification.
 // Never use a successful projection as evidence that generic execution is valid.
@@ -453,6 +521,9 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 "E_GENERIC_SCOPE",
                 "generic function name cannot be rebound through member or namespace access",
             ));
+        }
+        if let Some(slots) = channel_formal_slots(&templates[tid]) {
+            return Err(check_direct_channel_call(&templates[tid], &slots, &base, at));
         }
         let mut args_at = at + 1;
         let explicit = if base.get(args_at).map(|t| &t.tok) == Some(&Tok::Lt) {
@@ -725,6 +796,33 @@ mod tests {
         let tokens = lex(&source).unwrap();
         assert!(tokens.len() < MAX_TOKENS);
         assert_eq!(lower(tokens).unwrap_err().code, "E_SOURCE_LIMIT");
+    }
+
+    #[test]
+    fn channel_generic_direct_witnesses_remain_non_executable() {
+        let first = "fnc carry<T>(Channel<T> x): Channel<T> { return x; } ";
+        let choose = "fnc choose<T,U>(Channel<T> x,Channel<U> y): Channel<T> { return x; } ";
+        let same = "fnc choose<T>(Channel<T> x,Channel<T> y): Channel<T> { return x; } ";
+        for (decl,call,code) in [
+            (first,"carry<i8>(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry(Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry<int>(Channel.new<i8>(1))","E_CHANNEL_WIDTH"),
+            (first,"carry<i64>(Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (choose,"choose<i8,int>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (choose,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (choose,"choose<i8,i8>(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (same,"choose(Channel.new<i8>(1),Channel.new<int>(1))","E_CHANNEL_WIDTH"),
+            (same,"choose(Channel.new<i8>(1),Channel.new<i8>(1))","E_CHANNEL_GUEST_UNSUPPORTED"),
+            (first,"carry<i8>(unknown)","E_INFER"),
+            (first,"carry<i8,int>(Channel.new<i8>(1))","E_TYPE"),
+            (first,"carry<i8>(Channel.new<i8>(0))","E_INFER"),
+        ] {
+            let source=format!("{decl} pub fnc main(): int {{ val x = {call}; return 42; }}");
+            let e=lower(lex(&source).unwrap()).unwrap_err();
+            assert_eq!(e.code,code,"{source}: {e}");
+            let e=crate::compile(&source).expect_err(&source);
+            assert_eq!(e.code,code,"{source}: {e}");
+        }
     }
 
     #[test]
