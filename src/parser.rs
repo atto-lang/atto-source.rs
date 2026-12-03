@@ -5918,6 +5918,22 @@ impl Parser {
         let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
+        if !prefix_arrow && *self.peek() == Tok::LParen
+            && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+        {
+            // Grouped return clauses are recognized only after a complete pipe head.
+            // Once selected, malformed clauses fail rather than falling back to a record.
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "duplicate lambda return type annotation"));
+            }
+            self.expect(Tok::LParen, "'(' before lambda return clause")?;
+            if !self.eat(&Tok::Colon) {
+                self.expect(Tok::FatArrow, "':' or '=>' in lambda return clause")?;
+            }
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::RParen, "')' after lambda return clause")?;
+        }
         if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
