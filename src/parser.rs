@@ -237,6 +237,8 @@ pub struct Parser {
     /// Nonzero while parsing an if/while condition head, where `,` and `|` are
     /// boolean AND / OR (spec chapter 16).
     cond: u32,
+    // Only a complete lambda body may stop before its trailing result clause.
+    lambda_result_depth: Option<u32>,
     /// Spellings of user type references, see `Type::Named`.
     type_names: Vec<(String, Pos)>,
     /// Canonically interned nominal Array<T, layout=...> type parameters.
@@ -311,6 +313,7 @@ impl Parser {
             depth: 0,
             height: 0,
             cond: 0,
+            lambda_result_depth: None,
             type_names: Vec::new(),
             array_types: Vec::new(),
             in_generator: false,
@@ -3204,8 +3207,15 @@ impl Parser {
                 self.advance();
                 let a = self.parse_expr()?;
                 self.expect(Tok::Colon, "':'")?;
+                // The false arm extends to the same outer result boundary;
+                // the true arm and grouped expressions remain independent.
+                let saved_boundary = self.lambda_result_depth;
                 self.enter()?;
+                if saved_boundary == Some(self.depth - 1) {
+                    self.lambda_result_depth = Some(self.depth);
+                }
                 let b = self.parse_ternary();
+                self.lambda_result_depth = saved_boundary;
                 self.leave();
                 return Ok(Expr {
                     kind: ExprKind::Ternary(Box::new(c), Box::new(a), Box::new(b?)),
@@ -3360,6 +3370,8 @@ impl Parser {
                 Tok::Le => BinOp::Le,
                 Tok::Gt => BinOp::Gt,
                 Tok::Ge => BinOp::Ge,
+                Tok::Ident(s) if s == "as" && self.lambda_result_depth == Some(self.depth)
+                    && *self.peek_at(1) == Tok::Lt => break,
                 Tok::Ident(s) if s == "as" || s == "matches" => return Err(unsupported(pos, &format!("'{s}'"))),
                 _ => break,
             };
@@ -3886,8 +3898,25 @@ impl Parser {
             }
             LambdaBody::Statement(Box::new(Stmt::Return(value, pos)))
         } else {
-            LambdaBody::Expression(Box::new(self.parse_expr()?))
+            let previous = self.lambda_result_depth.replace(self.depth + 1);
+            let parsed = self.parse_expr();
+            self.lambda_result_depth = previous;
+            LambdaBody::Expression(Box::new(parsed?))
         };
+        if !matches!(&body, LambdaBody::Statement(_))
+            && self.is_word("as") && *self.peek_at(1) == Tok::Lt
+        {
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda return type annotation"));
+            }
+            self.expect_word("as")?;
+            self.expect(Tok::Lt, "'<' before lambda result ascription")?;
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::Gt, "'>' after lambda result ascription")?;
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda return type annotation"));
+            }
+        }
         Ok(ExprKind::Lambda { params, param_types, return_type, body })
     }
 
