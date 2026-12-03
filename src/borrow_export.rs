@@ -700,6 +700,8 @@ thread_local! {
 }
 
 /// Start collecting records on this thread.
+// The experimental browser cdylib has no host trace collection entrypoint.
+#[cfg(not(all(target_arch = "wasm32", feature = "browser-no-host-census")))]
 pub fn begin() {
     SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
 }
@@ -709,8 +711,12 @@ pub fn finish() -> Vec<Record> {
     SINK.with(|s| s.borrow_mut().take()).unwrap_or_default()
 }
 
+#[inline]
 pub fn enabled() -> bool {
-    SINK.with(|s| s.borrow().is_some())
+    #[cfg(all(target_arch = "wasm32", feature = "browser-no-host-census"))]
+    { false }
+    #[cfg(not(all(target_arch = "wasm32", feature = "browser-no-host-census")))]
+    { SINK.with(|s| s.borrow().is_some()) }
 }
 
 /// Called by the checker once per checked body.
