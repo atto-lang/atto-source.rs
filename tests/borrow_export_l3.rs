@@ -128,6 +128,27 @@ fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
 }
 
 #[test]
+fn whole_owner_conflict_records_attempt_without_evaluating_rhs_or_changing_verdict() {
+    for binding in ["let", "val"] {
+        let body = format!(
+            "pub fnc main(): int {{ {binding} c = new C(); val view = borrow! c; val n = 42; c.x = n; return view.x; }}"
+        );
+        let source = format!("{CLASS}{body}");
+        // Ordinary compilation still rejects; the exporter must not turn
+        // the attempted operation into admission or simulate an RHS read.
+        let original = atto_compiler::compile(&source).unwrap_err();
+        assert_eq!(original.code, "E_BORROW");
+        let record = main_record(&body);
+        assert_eq!(code(&record), Some(original.code));
+        assert!(record.prefix_at_error);
+        assert_eq!(ops(&record), [
+            "Init(1)", "Borrow(1,2,shared)", "Init(3,copy)",
+            "Write(1)", "EndBorrow(2)", "Return",
+        ]);
+    }
+}
+
+#[test]
 fn disjoint_scalar_field_store_with_projected_loan_remains_unavailable() {
     let record = main_record(concat!(
         "define class D as pub let int x = 1; pub let int y = 0; end ",
