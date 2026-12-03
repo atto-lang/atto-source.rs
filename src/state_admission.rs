@@ -139,6 +139,26 @@ impl<const N: usize> Gate<N> {
         Ok(())
     }
 
+    /// Validate access at a scheduler-authenticated synchronous boundary.
+    /// A lifetime pin is NOT permission to access retired storage. The
+    /// caller must keep the gate exclusively borrowed through the actual
+    /// access, authenticate the current continuation, and enforce field
+    /// type and mutability separately from this loan-mode check.
+    pub fn authorize_access(&self, ticket: Ticket, current_continuation: u64,
+                            requested: Mode) -> Result<(), Error> {
+        if self.retired { return Err(Error::Retired); }
+        if ticket.continuation != current_continuation {
+            return Err(Error::StaleTicket);
+        }
+        let idx = self.find(ticket)?;
+        let entry = self.slots[idx].unwrap();
+        if entry.phase != Phase::Running { return Err(Error::NotGranted); }
+        if requested == Mode::Write && entry.ticket.mode != Mode::Write {
+            return Err(Error::ReadToWriteUpgrade);
+        }
+        Ok(())
+    }
+
     /// Queue cancellation and granted-but-not-yet-running cancellation
     /// revoke authority. A running physical turn MUST finish itself.
     pub fn cancel(&mut self, ticket: Ticket) -> Result<(), Error> {
@@ -347,4 +367,69 @@ mod tests {
         }
         assert_eq!(g.snapshot().running, 0);
     }
+
+    #[test]
+    fn access_authority_requires_running_ticket_and_exact_mode() {
+        let mut g = Gate::<4>::with_identity(1, 7, 42);
+        let r = ticket(g.request(10, Mode::Read).unwrap());
+        let w = ticket(g.request(20, Mode::Write).unwrap());
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Err(Error::NotGranted));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::NotGranted));
+        g.start(r).unwrap();
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Ok(()));
+        assert_eq!(g.authorize_access(r, 10, Mode::Write), Err(Error::ReadToWriteUpgrade));
+        assert_eq!(g.authorize_access(r, 11, Mode::Read), Err(Error::StaleTicket));
+        for forged in [
+            Ticket { container: 2, ..r },
+            Ticket { actor_incarnation: 8, ..r },
+            Ticket { epoch: 43, ..r },
+            Ticket { invocation: 99, ..r },
+            Ticket { continuation: 11, ..r },
+            Ticket { mode: Mode::Write, ..r },
+        ] {
+            assert_eq!(g.authorize_access(forged, forged.continuation, Mode::Read),
+                       Err(Error::StaleTicket));
+        }
+        g.finish(r).unwrap();
+        assert_eq!(g.authorize_access(r, 10, Mode::Read), Err(Error::StaleTicket));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::NotGranted));
+        g.start(w).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Read), Ok(()));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Ok(()));
+        g.finish(w).unwrap();
+        let next = ticket(g.request(20, Mode::Write).unwrap());
+        g.start(next).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::StaleTicket));
+        assert_eq!(g.authorize_access(next, 20, Mode::Write), Ok(()));
+    }
+
+    #[test]
+    fn stop_revokes_access_but_not_running_lifetime_pin() {
+        let mut g = Gate::<4>::with_identity(1, 7, 42);
+        let w = ticket(g.request(20, Mode::Write).unwrap());
+        g.start(w).unwrap();
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Ok(()));
+        g.begin_retire();
+        assert_eq!(g.authorize_access(w, 20, Mode::Read), Err(Error::Retired));
+        assert_eq!(g.authorize_access(w, 20, Mode::Write), Err(Error::Retired));
+        assert_eq!(g.cancel(w), Err(Error::RunningNeedsCompletion));
+        assert!(!g.quiescent());
+        g.finish(w).unwrap();
+        assert!(g.quiescent());
+    }
+
+    #[test]
+    fn final_invocation_remains_valid_without_wraparound_or_replay() {
+        let mut g = Gate::<2>::with_identity(1, 7, 42);
+        g.next = u64::MAX - 1;
+        let final_ticket = ticket(g.request(20, Mode::Write).unwrap());
+        assert_eq!(final_ticket.invocation, u64::MAX);
+        assert_eq!(g.request(21, Mode::Read), Err(Error::Exhausted));
+        g.start(final_ticket).unwrap();
+        assert_eq!(g.authorize_access(final_ticket, 20, Mode::Write), Ok(()));
+        g.finish(final_ticket).unwrap();
+        assert_eq!(g.request(20, Mode::Write), Err(Error::Exhausted));
+        assert_eq!(g.authorize_access(final_ticket, 20, Mode::Write), Err(Error::StaleTicket));
+    }
+
 }
