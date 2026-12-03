@@ -1,6 +1,6 @@
 // Actual attoc -> guest Wasm. Tests use the immutable shared corpus, not replacements.
 import assert from 'node:assert/strict';
-import {readFileSync,existsSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -37,6 +37,16 @@ try{
     }
     console.log(JSON.stringify({id:c.id,wasm_sha256:createHash('sha256').update(wasm).digest('hex'),stdout,panic:instance.exports.panic_code.value}));
   }
+  const valid=readFileSync(join(root,'array-write-frame.atto'),'utf8');
+  assert.match(valid,/fnc selector\(/);
+  for(const name of ['And','Or','Xor','stdio','Ok','Err','Some','None']){
+    const file=join(dir,'reserved-'+name+'.atto'),out=file+'.wasm';
+    writeFileSync(file,valid.replaceAll(/\bselector\b/g,name));
+    const built=spawnSync(compiler,[file,'-o',out],{encoding:'utf8',timeout:30000});
+    assert.ifError(built.error);assert.equal(built.signal,null);
+    assert.notEqual(built.status,0,name);assert.ok(!existsSync(out),name);
+  }
+  console.log('RESERVED_SEQUENCE_SELECTOR_DENIALS=8');
   assert.equal(positives,2);assert.equal(negatives,10);
   console.log('BOUNDED_SEQUENCE_GUEST_PASS positive=2 index_denial=10 profile_local_code=10');
 }finally{rmSync(dir,{recursive:true,force:true});}
