@@ -1553,6 +1553,12 @@ pub fn emit(p: &TProgram) -> Vec<u8> {
     emit_inner(p, false, false)
 }
 
+/// Closed sequence profile uses the existing signed refinement helper.
+/// The typed source lane admits no division, heap, or unchecked addressing.
+pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
+    emit_inner(p, true, false)
+}
+
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
     emit_inner(p, true, false)
