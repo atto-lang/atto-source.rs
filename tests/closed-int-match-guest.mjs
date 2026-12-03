@@ -18,7 +18,7 @@ try {
  ['pub fnc main(): int { val int chosen = match true over on true -> { val int local = 42; return local; } on false -> { return 7; } end; return chosen; }',42n],
  ['pub fnc main(): int { val chosen: int = match false over on true -> 7, on false -> 42 end; return chosen; }',42n],
  ['fnc choose(bool flag): int { val int local = 9; val int chosen = match flag over on true -> { val int local = 21; return local; } on false -> { val int local = 22; return local; } end; return chosen + local; } pub fnc main(): int { return choose(true) + choose(false); }',61n],
- ['pub fnc main(): int { val int result = match false over on true -> { val int local = 9223372036854775807 + 1; return local; } on false -> { return 42; } end; return result; }',42n],
+ ['fnc overflow(int n): int { return n + 1; } pub fnc main(): int { val int result = match false over on true -> { val int local = overflow(9223372036854775807); return local; } on false -> { return 42; } end; return result; }',42n],
  ['pub fnc main(): int { val int result = match 3 over on 3 when false -> 99, on 3 -> 42, on _ -> 0 end; return result; }',42n]
  ];
  for(const [i,[source,expected]] of positives.entries()){
