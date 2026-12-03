@@ -15,6 +15,7 @@ function guest(bytes, getters=false){
   const module=new WebAssembly.Module(bytes);
   assert.equal(WebAssembly.Module.imports(module).length,0,"fixture requires host imports");
   const x=new WebAssembly.Instance(module).exports;
+  assert.ok(!WebAssembly.Module.exports(module).some(e=>e.kind==="memory"),"scalar fixture must not export memory");
   const exports=WebAssembly.Module.exports(module).filter(e=>e.name.startsWith("__atto_cov_"));
   const metadata=WebAssembly.Module.customSections(module,"atto.coverage.sites.v1");
   assert.equal(metadata.length,getters?1:0);
@@ -34,6 +35,10 @@ function guest(bytes, getters=false){
   assert.ok(snapshot().every(v=>v===0));
   const ret=String(x.main()), counters=snapshot();
   assert.deepEqual(snapshot(),counters,"observation changed counters");
+  assert.equal(String(x.main()),ret,"repeat execution changed result");
+  assert.deepEqual(snapshot(),counters.map(v=>v*2),"repeat execution did not accumulate counters");
+  const fresh=new WebAssembly.Instance(module).exports;
+  assert.ok(names.every(n=>Number(getters?fresh[n]():fresh[n].value)===0),"fresh instance inherited counts");
   return {ret,counters};
 }
 try{
@@ -46,7 +51,7 @@ try{
   assert.equal(nestedRows[0].source_sha256,"f9d145a590d15f56d4eb2fa150c3958b097a414b0453c99388b4671db4204d62");
   assert.deepEqual(nestedRows.filter(r=>r.kind==="site").map(r=>[r.id,r.guard]),[["clamp/3/site/0",null],["clamp/3/site/1","clamp/3/g0"],["clamp/3/site/2","clamp/3/g1"],["clamp/3/site/3","clamp/3/g2"],["clamp/3/site/4","clamp/3/g1"],["clamp/3/site/5","clamp/3/g3"],["clamp/3/site/6","clamp/3/g3"],["main/0/site/0",null],["main/0/site/1",null]]);
   console.log("PASS shared nested statement ordinal and guard inventory (9)");
-  for(const [path,expected] of [["tests/fixtures/pass/04-binding-forms.atto","52"],["tests/fixtures/pass/14-for-c-style.atto","10"]]){
+  for(const [path,expected] of [["tests/fixtures/pass/04-binding-forms.atto","52"],["tests/fixtures/pass/14-for-c-style.atto","10"],["formal/fixtures/index-nested.atto","10"]]){
     const unit="src/fixture.atto", plain=join(root,"plain.wasm"), indexed=join(root,"index.wasm"), covered=join(root,"covered.wasm"), covOnly=join(root,"cover-only.wasm"), facts=join(root,"facts.jsonl"), map=join(root,"map.json"), mapOnly=join(root,"map-only.json");
     compile([path,"-o",plain]);
     compile([path,"--index",facts,"--index-unit",unit,"-o",indexed]);
@@ -116,6 +121,14 @@ try{
     assert.equal(a.ret,expected);assert.equal(b.ret,a.ret);assert.equal(a.counters.length,0);
     assert.equal(b.counters.length,ids.length);
     assert.ok(b.counters.some(x=>x>0));
+    if(path==="formal/fixtures/index-nested.atto"){
+      const branchHits=m.sites.flatMap((site,i)=>site.kind==="branch"?[b.counters[i]]:[]);
+      assert.ok(branchHits.length>=3,"nested branch inventory absent");
+      assert.ok(branchHits.includes(0),"untaken branches must remain unhit");
+      assert.ok(branchHits.includes(1),"taken branches must be hit");
+      const fnHits=m.sites.flatMap((site,i)=>site.kind==="function"?[b.counters[i]]:[]);
+      assert.deepEqual(fnHits,[1,1],"main and clamp each entered once");
+    }
     assert.ok(b.counters.every(x=>Number.isInteger(x)&&x>=0&&x<4294967295));
     console.log("PASS real compiler identity",path,JSON.stringify({common,extra,ret:b.ret,counters:b.counters.length}));
   }
