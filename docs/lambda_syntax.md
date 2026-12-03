@@ -298,3 +298,7 @@ considering this profile verified. In particular, the full website
 separate owned first-class callable and typed Wasm indirect-dispatch ABI is
 implemented, reviewed and published. Compiler bytes and release receipts
 must not be silently updated by this draft.
+
+### Restricted scalar replacement of factory-returned captures
+
+After the original heap-backed factory program passes the production checker, the compiler may replace a tiny whole-program shape (exactly one pure immutable-int factory and main; one to eight unannotated val factory results; closed scalar argument expressions; direct invocations in a scalar return) with distinct caller-owned scalar locals and a statically typed helper. All factory arguments, including unused ones, execute once in source order. No callable object or guest linear memory is needed for this shape. The original checked heap path remains for wider accepted programs. This is not a generalized caller result-place ABI or per-actor heap reclamation implementation. Do not claim actual stack bytes: Wasm locals may be registers or spill slots. Exact native/wasm compiler parity, absence of memory export, fallback and unused-argument overflow are required execution gates.

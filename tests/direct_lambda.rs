@@ -60,8 +60,8 @@ fn mutable_and_nonscalar_captures_still_fail_closed() {
     assert!(atto_compiler::compile(non_scalar).is_err());
 }
 #[test]
-fn escaped_int_closure_uses_owned_guest_class_environment() {
-    let src = "fnc make_adder(int offset): fnc(int)=>int { return |n| : int -> n + offset; } pub fnc main(): int { val add_one = make_adder(1); return add_one(41); }";
+fn wider_escaped_int_closure_uses_owned_guest_class_environment() {
+    let src = "fnc make_adder(int offset): fnc(int)=>int { return |n| : int -> n + offset; } pub fnc main(): int { val value = 41; val add_one = make_adder(1); return add_one(value); }";
     let program = checked(src);
     assert!(program.heap, "each escaping closure must own a bounded guest heap environment");
     assert!(program.funcs.iter().any(|f| f.name == "$atto_escaping_closure_0.call"
@@ -104,4 +104,18 @@ fn nested_shadow_does_not_rebind_captured_lexical_value() {
     let d = atto_compiler::compile(src).expect_err("shadow must not retarget capture");
     assert_eq!(d.code, "E_CAPTURE", "{d}");
     assert!(d.message.contains("shadow"), "{d}");
+}
+
+#[test]
+fn restricted_factory_returns_scalar_replace_into_independent_caller_locals() {
+    let source = include_str!("fixtures/pass/closure-escape-independent-factories.atto");
+    let p = checked(source);
+    assert!(!p.heap, "restricted factory results must not allocate a guest heap");
+    assert_eq!(p.funcs.len(), 2);
+    assert!(p.funcs.iter().any(|f| f.name == "$atto_inline_return_call" &&
+        f.params == [Type::Int, Type::Int] && f.ret == Type::Int));
+    for source in [include_str!("fixtures/pass/closure-escape-two-captures.atto"),
+                   include_str!("fixtures/pass/closure-escape-reuse-instance.atto")] {
+        assert!(!checked(source).heap, "restricted capture snapshot should be scalar replaced");
+    }
 }

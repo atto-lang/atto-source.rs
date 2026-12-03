@@ -655,7 +655,15 @@ pub fn check(p: &Program) -> R<TProgram> {
     // fail closed in resolve() before any Wasm bytes are emitted.
     let escaping = escaping_closure::lower(p)?;
     let lowered = direct_lambda::lower(&escaping)?;
-    check_lowered(&lowered)
+    let verified = check_lowered(&lowered)?;
+    // Never make an invalid original program valid by optimizing it away.
+    // The optional restricted scalar replacement has its own typed check.
+    if let Some(inline) = escaping_closure::inline_scalar_returns(p) {
+        if let Ok(candidate) = check_lowered(&inline) {
+            if !candidate.heap { return Ok(candidate); }
+        }
+    }
+    Ok(verified)
 }
 
 fn check_lowered(p: &Program) -> R<TProgram> {

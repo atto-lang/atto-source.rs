@@ -54,6 +54,10 @@ for (const name of passes) {
   const guestModule = new WebAssembly.Module(got.guest);
   assert.deepEqual(WebAssembly.Module.imports(guestModule), [], 'no guest host imports');
   assert.equal(new WebAssembly.Instance(guestModule, {}).exports.main(), 42n, name);
+  if (name.startsWith('closure-escape-')) {
+    assert.ok(!WebAssembly.Module.exports(guestModule).some(x => x.kind === 'memory'),
+      name + ': scalar-replaced returned closure must have no guest linear-memory export');
+  }
   console.log('PASS ' + name + ' actual guest 42, native/wasm artifact SHA ' + hash(got.guest));
 }
 for (const [name, code] of [
@@ -81,3 +85,18 @@ for (const [name, code] of [
   assert.equal(recovered.ok, true, name + ': compiler state recovery');
 }
 console.log('PASS bounded factory-escaped closure and direct callable guest native/wasm parity; unsupported profiles fail closed');
+
+const fallbackSource = 'fnc make_adder(int offset): fnc(int)=>int { return |n| : int -> n+offset; } pub fnc main():int { val value=41; val f=make_adder(1); return f(value); }';
+const fallback = compile(fallbackSource);
+assert.equal(fallback.ok,true);
+const fallbackModule = new WebAssembly.Module(fallback.guest);
+assert.ok(WebAssembly.Module.exports(fallbackModule).some(x=>x.kind==='memory'));
+assert.equal(new WebAssembly.Instance(fallbackModule,{}).exports.main(),42n);
+console.log('PASS heap-backed fallback preserved');
+const unusedOverflow = compile('fnc make_adder(int offset,int unused): fnc(int)=>int { return |n| : int -> n+offset; } pub fnc main():int { val f=make_adder(1,9223372036854775807+1); return f(41); }');
+assert.equal(unusedOverflow.ok,true);
+const overflowModule = new WebAssembly.Module(unusedOverflow.guest);
+assert.ok(!WebAssembly.Module.exports(overflowModule).some(x=>x.kind==='memory'));
+const overflowInstance = new WebAssembly.Instance(overflowModule,{}).exports;
+assert.throws(()=>overflowInstance.main(),WebAssembly.RuntimeError,'unused argument must still evaluate and trap');
+console.log('PASS unused argument evaluation preserved');
