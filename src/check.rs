@@ -3066,13 +3066,19 @@ impl<'a> FnCx<'a> {
     // These non-inlined helpers keep the per-level stack frame of the
     // recursively invoked expression checker bounded on the browser runner.
     #[inline(never)]
-    fn trap_value(&mut self, inner: &Expr, pos: Pos) -> R<TE> {
+    fn trap_value(&mut self, inner: &Expr, preserve: bool, pos: Pos) -> R<TE> {
         if self.owner != Owner::TopLevel || self.cleanup_depth > 0 {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "trap in actor/class or cleanup needs validated unwind integration"));
         }
         // Evaluate/typecheck exactly once; do not recursively flatten Result.
         let value = self.expr(inner)?;
+        // This candidate has Error identity but no registered nominal NoneError ABI.
+        // Never emit historical Ok(None) for the new default normalization.
+        if !preserve && matches!(value.ty, Type::OptionInt | Type::ResultOptionIntError) {
+            return Err(Diagnostic::new(pos, "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED",
+                "default trap Option normalization requires the nominal NoneError ABI; use trap!? to preserve optional success"));
+        }
         let result_ty = match value.ty {
             Type::Int => Type::ResultIntError,
             Type::OptionInt => Type::ResultOptionIntError,
@@ -3108,7 +3114,7 @@ impl<'a> FnCx<'a> {
                 ty: Type::Int,
             }),
             ExprKind::Unary(op, inner) => self.unary(*op, inner, e.pos),
-            ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
+            ExprKind::Trap(inner, preserve) => self.trap_value(inner, *preserve, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.pos),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),

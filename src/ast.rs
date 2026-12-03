@@ -446,7 +446,8 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     /// Unary call-site trap: evaluates its operand once and wraps only
     /// an ordinary guest throw into None, preserving all successful values.
-    Trap(Box<Expr>),
+    /// The flag selects explicit optional-success preservation (trap!?).
+    Trap(Box<Expr>, bool),
     /// Prefix ownership: borrow! x, borrow! mut x, copy! x, take! x,
     /// share! x. Parentheses are optional grouping, not call arguments.
     Ownership(OwnershipOp, bool, Box<Expr>),

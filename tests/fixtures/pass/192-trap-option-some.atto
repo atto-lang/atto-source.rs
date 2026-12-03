@@ -1,7 +1,7 @@
 // expect-exit: 21
 fnc maybe(): Option<int> { return Some(21); }
 pub fnc main(): int {
-  val Result<Option<int>,Error> result = trap maybe();
+  val Result<Option<int>,Error> result = trap!? maybe();
   match result over
     on Err(e) -> { return 0; }
     on Ok(choice) -> {
