@@ -18,6 +18,7 @@
 
 mod lifetime;
 mod checked;
+mod multiple;
 use checked::{Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
@@ -73,7 +74,7 @@ impl Cursor<'_> {
             && !matches!(name.as_str(), "val" | "let" | "const" | "rt" |
                 "ref" | "deref" | "unref" | "Pointer" | "int" |
                 "pub" | "fnc" | "main" | "return" | "mut" |
-                "drop" | "copy" | "share");
+                "drop" | "copy" | "share" | "stdio");
         if !valid || crate::parser::is_reserved(name) || matches!(name.as_str(), "null" | "to" | "empty" | "true" | "false") {
             return Err(failure(t.pos, "E_POINTER_PROFILE", "unsupported local identifier in bounded pointer profile"));
         }
@@ -103,20 +104,25 @@ impl Cursor<'_> {
     // of the production parser/checker/emitter. No calls, names besides the
     // copied scalar, casts, assignment, dereference or pointer syntax survive.
     fn copied_scalar_expr(&mut self, result: &str, end: Tok, code: &'static str) -> R<()> {
+        self.copied_scalars_expr(&[result], end, code).map(|_| ())
+    }
+
+    fn copied_scalars_expr(&mut self, results: &[&str], end: Tok, code: &'static str) -> R<u8> {
         let mut depth = 0usize;
         let mut need_operand = true;
-        let mut saw_copy = false;
+        let mut used = 0u8;
         for _ in 0..=128 {
             let token = self.token();
             if token.tok == end && depth == 0 {
-                if !need_operand && saw_copy {
-                    return Ok(());
+                if !need_operand && used != 0 {
+                    return Ok(used);
                 }
                 return Err(failure(token.pos, code, "expected expression using the copied integer"));
             }
             match &token.tok {
-                Tok::Ident(name) if need_operand && name == result => {
-                    saw_copy = true;
+                Tok::Ident(name) if need_operand && results.contains(&name.as_str()) => {
+                    let index = results.iter().position(|n| *n == name.as_str()).unwrap();
+                    used |= 1 << index;
                     need_operand = false;
                 }
                 Tok::Int(Some(_)) if need_operand => need_operand = false,
@@ -172,13 +178,16 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     if tokens.len() < 2 {
         return Ok((tokens, None));
     }
-    let requests = tokens.windows(3).any(|w| {
+    let requests = tokens.windows(3).filter(|w| {
         is_word(&w[0].tok, "val") && is_word(&w[1].tok, "Pointer") && w[2].tok == Tok::Lt
-    });
-    if !requests {
+    }).count();
+    if requests == 0 {
         return Ok((tokens, None));
     }
 
+    if requests > 1 {
+        return multiple::lower(&tokens, requests);
+    }
     let mut c = Cursor { tokens: &tokens, at: 0 };
     // No imports, source-local functions, callbacks, actors, live-handle effects, or
     // alternate entry points: the backend can prove *every* exit is release.
@@ -351,5 +360,5 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend(branch_tokens);
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok((lowered, Some(Receipt { owner_literal, prints, guard, pos: handle.pos })))
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], prints, guard, pos: handle.pos })))
 }
