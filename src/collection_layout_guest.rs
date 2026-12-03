@@ -300,7 +300,58 @@ fn scalar_cell_offset(p: &mut Parser<'_>, len: usize) -> Result<u32, Diagnostic>
     Ok(((index as u32) + 1) * 8)
 }
 
+// Exactly one leading, zero-argument scalar selector returning a signed
+// literal is admitted. It is emitted as a real function, not folded into
+// a static offset. Broader expressions/calls remain on the normal pipeline.
+fn scalar_selector_prefix(toks: &[Token]) -> Option<usize> {
+    let w = |i: usize, want: &str| matches!(toks.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if s == want);
+    let t = |i: usize, want: Tok| toks.get(i).is_some_and(|t| t.tok == want);
+    if !w(0,"fnc") || !matches!(toks.get(1).map(|t| &t.tok), Some(Tok::Ident(n)) if n != "main")
+        || !t(2,Tok::LParen) || !t(3,Tok::RParen)
+        || !(t(4,Tok::Colon) || t(4,Tok::Arrow)) || !w(5,"int")
+        || !t(6,Tok::LBrace) || !w(7,"return") { return None; }
+    let literal = 8 + usize::from(t(8,Tok::Minus));
+    if !matches!(toks.get(literal).map(|t| &t.tok), Some(Tok::Int(_)))
+        || !t(literal+1,Tok::Semi) || !t(literal+2,Tok::RBrace) { return None; }
+    Some(literal+3)
+}
+
+enum ScalarCell { Static(u32), Dynamic }
+fn scalar_cell(p: &mut Parser<'_>, len: usize, index_name: Option<&str>) -> Result<ScalarCell, Diagnostic> {
+    if matches!(p.tokens.get(p.at+1).map(|t| &t.tok), Some(Tok::Ident(n)) if Some(n.as_str()) == index_name)
+        && *p.peek() == Tok::LBracket {
+        p.expect(Tok::LBracket,"'['")?;
+        p.word(index_name.expect("matched index binding"))?;
+        p.expect(Tok::RBracket,"']'")?;
+        return Ok(ScalarCell::Dynamic);
+    }
+    scalar_cell_offset(p,len).map(ScalarCell::Static)
+}
+const SCALAR_BOUNDS_MESSAGE: &str = "array index outside logical length";
+fn scalar_bounds_throw() -> TStmt {
+    TStmt::Throw(TE { e: TExpr::StrConst(0,SCALAR_BOUNDS_MESSAGE.len() as u32), ty: Type::Str })
+}
+fn scalar_dispatch(len: usize, store: Option<i64>) -> TStmt {
+    // Compare the original i64 local directly against every admitted cell.
+    // Only the matching branch contains a load/store at a proven constant
+    // offset. No dynamic pointer arithmetic, narrowing, or speculative write.
+    if len == 0 { return scalar_bounds_throw(); }
+    let arms = (0..len).map(|index| {
+        let test = TE { e: TExpr::Bin(BinOp::Eq,
+            Box::new(TE { e: TExpr::Local(1), ty: Type::Int }),
+            Box::new(i64_const(index as i64))), ty: Type::Bool };
+        let offset = ((index+1)*8) as u32;
+        let action = match store {
+            Some(value) => write(offset,i64_const(value)),
+            None => TStmt::Return(Some(cell(offset))),
+        };
+        (test, vec![action])
+    }).collect();
+    TStmt::If(arms,Some(vec![scalar_bounds_throw()]))
+}
+
 fn scalar_array_candidate(toks: &[Token]) -> bool {
+    let toks = &toks[scalar_selector_prefix(toks).unwrap_or(0)..];
     // Do not hijack other collection profiles, overloaded or generic calls,
     // or functions with arbitrary declarations. Match the narrow prefix.
     let start = usize::from(matches!(toks.first().map(|t| &t.tok),
@@ -319,6 +370,22 @@ fn scalar_array_candidate(toks: &[Token]) -> bool {
 }
 
 fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
+    let selector = if let Some(end) = scalar_selector_prefix(p.tokens) {
+        p.word("fnc")?;
+        let pos = p.pos();
+        let name = p.ident()?;
+        if name == "_" || crate::parser::is_reserved(&name) {
+            return Err(error(pos,"E_RESERVED","invalid scalar selector"));
+        }
+        p.expect(Tok::LParen,"'('")?; p.expect(Tok::RParen,"')'")?;
+        if !p.eat(Tok::Colon) { p.expect(Tok::Arrow,"return type")?; }
+        p.word("int")?; p.expect(Tok::LBrace,"'{'")?;
+        p.word("return")?;
+        let value = scalar_literal(p)?;
+        p.expect(Tok::Semi,"';'")?; p.expect(Tok::RBrace,"'}'")?;
+        debug_assert_eq!(p.at,end);
+        Some((name,value))
+    } else { None };
     if matches!(p.peek(), Tok::Ident(w) if w == "pub") { p.word("pub")?; }
     p.word("fnc")?;
     p.word("main")?;
@@ -361,6 +428,23 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     for (index, value) in values.into_iter().enumerate() {
         body.push(write(((index + 1) * 8) as u32, i64_const(value)));
     }
+    let mut locals = vec![Type::Array(0)];
+    let mut index_name = None;
+    if let Some((name,_)) = &selector {
+        p.word("val")?; p.word("int")?;
+        let pos=p.pos();
+        let index=p.ident()?;
+        if index == "_" || index == owner || index == *name || crate::parser::is_reserved(&index) || owner == *name {
+            return Err(error(pos,"E_RESERVED","scalar selector and local owners must be distinct"));
+        }
+        p.expect(Tok::Assign,"'='")?; p.word(name)?;
+        p.expect(Tok::LParen,"'('")?; p.expect(Tok::RParen,"')'")?;
+        p.expect(Tok::Semi,"';'")?;
+        locals.push(Type::Int);
+        body.push(TStmt::Set(1, TE { e: TExpr::Call(0,vec![]), ty:Type::Int }));
+        index_name=Some(index);
+    }
+    let mut dynamic = false;
     let mut writes = 0;
     while !matches!(p.peek(), Tok::Ident(w) if w == "return") {
         if writes == MAX_SCALAR_WRITES {
@@ -370,32 +454,49 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         if p.ident()? != owner {
             return Err(error(pos, "E_UNSUPPORTED", "scalar Array mutation requires its exact local owner"));
         }
-        let offset = scalar_cell_offset(p, len)?;
+        let target = scalar_cell(p,len,index_name.as_deref())?;
         p.expect(Tok::Assign, "'=' in scalar cell write")?;
         let replacement = scalar_literal(p)?;
         p.expect(Tok::Semi, "';'")?;
-        body.push(write(offset, i64_const(replacement)));
+        match target {
+            ScalarCell::Static(offset) => body.push(write(offset,i64_const(replacement))),
+            ScalarCell::Dynamic => { dynamic=true; body.push(scalar_dispatch(len,Some(replacement))); }
+        }
         writes += 1;
     }
     p.word("return")?;
-    let result = if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
+    if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
         p.word(&owner)?;
-        cell(scalar_cell_offset(p, len)?)
+        match scalar_cell(p,len,index_name.as_deref())? {
+            ScalarCell::Static(offset) => body.push(TStmt::Return(Some(cell(offset)))),
+            ScalarCell::Dynamic => {
+                dynamic=true;
+                body.push(scalar_dispatch(len,None));
+                // All admitted arms return; the fallback throws. Explicit
+                // unreachable satisfies the emitter's result typing.
+                body.push(TStmt::Unreachable);
+            }
+        }
     } else {
-        i64_const(scalar_literal(p)?)
-    };
+        body.push(TStmt::Return(Some(i64_const(scalar_literal(p)?))));
+    }
     p.expect(Tok::Semi, "';' after return")?;
     p.expect(Tok::RBrace, "'}' after main")?;
     if *p.peek() != Tok::Eof {
         return Err(unsupported(p.pos(), "additional source in bounded scalar Array profile"));
     }
-    body.push(TStmt::Return(Some(result)));
+    let mut funcs=Vec::new();
+    if let Some((name,value))=selector {
+        funcs.push(TFunc {name,params:vec![],ret:Type::Int,locals:vec![],
+            body:vec![TStmt::Return(Some(i64_const(value)))]});
+    }
+    let main=funcs.len() as u32;
+    funcs.push(TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals,body});
     Ok(TProgram {
-        funcs: vec![TFunc { name: "main".into(), params: vec![], ret: Type::Int,
-            locals: vec![Type::Array(0)], body }],
-        generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
+        funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
+        data: if dynamic {SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec()} else {vec![]},
         heap: true, globals: vec![], actors: vec![],
-        strings: false, guest_eh: false, raise_tag: false, catch_depth: false,
+        strings: dynamic, guest_eh: dynamic, raise_tag: false, catch_depth: false,
     })
 }
 
