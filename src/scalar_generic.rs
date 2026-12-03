@@ -596,25 +596,53 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     let name=identifier(p+1)?;
     let type_name=identifier(p+3)?;
     let lifetime=identifier(p+7)?;
-    let param=identifier(p+18)?;
-    // Exactly one universally quantified type and lifetime; both borrow types
-    // name the same slots and the body returns its sole parameter unchanged.
     if w(p)!=Some("fnc") || at(p+2)!=Some(&Tok::Lt) || at(p+4)!=Some(&Tok::Comma)
         || !matches!(w(p+5),Some("lt"|"lifetime")) || at(p+6)!=Some(&Tok::Bang)
         || at(p+8)!=Some(&Tok::Gt) || at(p+9)!=Some(&Tok::LParen)
-        || w(p+10)!=Some("Borrow") || at(p+11)!=Some(&Tok::Lt) || w(p+12)!=Some(type_name)
-        || at(p+13)!=Some(&Tok::Comma) || w(p+14)!=Some("lt") || at(p+15)!=Some(&Tok::Assign)
-        || w(p+16)!=Some(lifetime) || at(p+17)!=Some(&Tok::Gt) || at(p+19)!=Some(&Tok::RParen)
-        || !matches!(at(p+20),Some(Tok::Colon|Tok::Arrow)) || w(p+21)!=Some("Borrow")
-        || at(p+22)!=Some(&Tok::Lt) || w(p+23)!=Some(type_name) || at(p+24)!=Some(&Tok::Comma)
-        || w(p+25)!=Some("lt") || at(p+26)!=Some(&Tok::Assign) || w(p+27)!=Some(lifetime)
-        || at(p+28)!=Some(&Tok::Gt) || at(p+29)!=Some(&Tok::LBrace) || w(p+30)!=Some("return")
-        || w(p+31)!=Some(param) || at(p+32)!=Some(&Tok::Semi) || at(p+33)!=Some(&Tok::RBrace)
-        || name=="main" || lifetime=="static" || classes.contains_key(name)
-        || type_name==name || param==name || param==type_name { return None; }
-    // Run the same signature verifier as the general fail-closed path.
-    if explicit_lifetime_signature(tokens,p+3,p+8).code!="E_LIFETIME_GUEST_UNSUPPORTED" { return None; }
-    p+=34;
+        || name=="main" || lifetime=="static" || classes.contains_key(name) || type_name==name {
+        return None;
+    }
+    let bang=tokens.get(p+6)?.pos;
+    let marker=tokens.get(p+5)?.pos;
+    let id_pos=tokens.get(p+7)?.pos;
+    if bang.line!=marker.line || bang.col!=marker.col+w(p+5)?.len() as u32
+        || (id_pos.line==bang.line && id_pos.col<=bang.col+1) {return None;}
+    let is_borrow=|j:usize| w(j)==Some("Borrow") && at(j+1)==Some(&Tok::Lt)
+        && w(j+2)==Some(type_name) && at(j+3)==Some(&Tok::Comma)
+        && w(j+4)==Some("lt") && at(j+5)==Some(&Tok::Assign)
+        && w(j+6)==Some(lifetime) && at(j+7)==Some(&Tok::Gt);
+    // Only literal-Boolean calls to the closed selector are supported. The
+    // whole unit has no moving/rebinding owners and all roots remain live.
+    // Both possible body origins must pass the same universal region bound.
+    let selector=w(p+10)==Some("bool");
+    if selector {
+        let flag=identifier(p+11)?;
+        let left=identifier(p+21)?;
+        let right=identifier(p+31)?;
+        if [flag,left,right].iter().any(|x|*x==name||*x==type_name)
+            || flag==left||flag==right||left==right
+            || at(p+12)!=Some(&Tok::Comma) || !is_borrow(p+13)
+            || at(p+22)!=Some(&Tok::Comma) || !is_borrow(p+23)
+            || at(p+32)!=Some(&Tok::RParen)
+            || !matches!(at(p+33),Some(Tok::Colon|Tok::Arrow))
+            || !is_borrow(p+34) || at(p+42)!=Some(&Tok::LBrace)
+            || w(p+43)!=Some("if") || w(p+44)!=Some(flag)
+            || at(p+45)!=Some(&Tok::LBrace) || w(p+46)!=Some("return")
+            || w(p+47)!=Some(left) || at(p+48)!=Some(&Tok::Semi)
+            || at(p+49)!=Some(&Tok::RBrace) || w(p+50)!=Some("return")
+            || w(p+51)!=Some(right) || at(p+52)!=Some(&Tok::Semi)
+            || at(p+53)!=Some(&Tok::RBrace) {return None;}
+        p+=54;
+    } else {
+        let param=identifier(p+18)?;
+        if !is_borrow(p+10) || at(p+19)!=Some(&Tok::RParen)
+            || !matches!(at(p+20),Some(Tok::Colon|Tok::Arrow)) || !is_borrow(p+21)
+            || at(p+29)!=Some(&Tok::LBrace) || w(p+30)!=Some("return")
+            || w(p+31)!=Some(param) || at(p+32)!=Some(&Tok::Semi) || at(p+33)!=Some(&Tok::RBrace)
+            || param==name || param==type_name {return None;}
+        if explicit_lifetime_signature(tokens,p+3,p+8).code!="E_LIFETIME_GUEST_UNSUPPORTED" {return None;}
+        p+=34;
+    }
     if w(p)!=Some("pub") || w(p+1)!=Some("fnc") || w(p+2)!=Some("main")
         || at(p+3)!=Some(&Tok::LParen) || at(p+4)!=Some(&Tok::RParen)
         || !matches!(at(p+5),Some(Tok::Colon|Tok::Arrow)) || w(p+6)!=Some("int")
@@ -624,7 +652,17 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     let mut owners=BTreeMap::<&str,&str>::new();
     let mut locals=BTreeSet::<&str>::new();
     let mut calls=0;
-    while w(p)==Some("val") {
+    loop {
+        // Optional initialization writes before any loan exists; no later
+        // mutation, shadowing, moves or observable side-effectful argument.
+        if selector && calls==0 && at(p+1)==Some(&Tok::Dot) {
+            let owner=w(p)?;
+            let class=owners.get(owner)?;
+            if w(p+2)!=classes.get(class).copied() || at(p+3)!=Some(&Tok::Assign)
+                || !matches!(at(p+4),Some(Tok::Int(Some(_)))) || at(p+5)!=Some(&Tok::Semi) {return None;}
+            out.extend_from_slice(&tokens[p..p+6]);p+=6;continue;
+        }
+        if w(p)!=Some("val") && !(selector && w(p)==Some("let") && w(p+3)==Some("new")){break;}
         let local=identifier(p+1)?;
         if local==name || classes.contains_key(local) || !locals.insert(local)
             || locals.len()>64 || at(p+2)!=Some(&Tok::Assign) { return None; }
@@ -635,22 +673,33 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
             owners.insert(local,class);
             out.extend_from_slice(&tokens[p..p+8]); p+=8;
         } else {
-            if w(p+3)!=Some(name) || at(p+4)!=Some(&Tok::LParen)
-                || at(p+6)!=Some(&Tok::RParen) || at(p+7)!=Some(&Tok::Semi) { return None; }
-            let owner=w(p+5)?;
-            let _class=owners.get(owner)?;
-            // The sole return origin is the caller's actual named owner.
-            // Fresh substitution; this is a shared loan, not an owned alias.
+            if w(p+3)!=Some(name) || at(p+4)!=Some(&Tok::LParen) { return None; }
             use crate::lifetime_regions_v1::{instantiate_shared_return,InputLoanRegion,SharedReturnSignature};
-            let sig=SharedReturnSignature{binders:1,input_binders:&[0],result_binder:0,result_origins:&[0],outlives:&[]};
-            if instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1}],1).is_err(){return None;}
+            let (owner_at,semi)=if selector {
+                let selected=match w(p+5)? {"true"=>0,"false"=>1,_=>return None};
+                if at(p+6)!=Some(&Tok::Comma)||at(p+8)!=Some(&Tok::Comma)
+                    ||at(p+10)!=Some(&Tok::RParen)||at(p+11)!=Some(&Tok::Semi){return None;}
+                let a=owners.get(w(p+7)?)?;
+                let b=owners.get(w(p+9)?)?;
+                if a!=b{return None;}
+                let sig=SharedReturnSignature{binders:1,input_binders:&[0,0],result_binder:0,result_origins:&[0,1],outlives:&[]};
+                let proof=instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1};2],1).ok()?;
+                if proof.original_parameter_slots!=3{return None;}
+                (p+7+2*selected,p+11)
+            }else{
+                if at(p+6)!=Some(&Tok::RParen)||at(p+7)!=Some(&Tok::Semi){return None;}
+                owners.get(w(p+5)?)?;
+                let sig=SharedReturnSignature{binders:1,input_binders:&[0],result_binder:0,result_origins:&[0],outlives:&[]};
+                instantiate_shared_return(1,&sig,&[InputLoanRegion{required:1,allowed:1}],1).ok()?;
+                (p+5,p+7)
+            };
             out.extend_from_slice(&tokens[p..p+3]);
             let pos=tokens[p+3].pos;
             out.push(Token{tok:Tok::Ident("borrow".into()),pos});
             out.push(Token{tok:Tok::Bang,pos:Pos{line:pos.line,col:pos.col+6}});
-            out.push(tokens[p+5].clone());
-            out.push(tokens[p+7].clone());
-            calls+=1;p+=8;
+            out.push(tokens[owner_at].clone());
+            out.push(tokens[semi].clone());
+            calls+=1;p=semi+1;
         }
     }
     if calls==0 || w(p)!=Some("return") { return None; }
@@ -1352,5 +1401,34 @@ mod readonly_forwarding_guest_tests {
             assert!(lower_readonly_forwarding_guest(&lex(&source).unwrap()).is_none(),"{source}");
             assert!(crate::compile(&source).is_err(),"{source}");
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_selector_guest_tests {
+    const DECL:&str="define class C as pub let int value = 21; end define class D as pub let int value = 22; end fnc choose<T, lt! a>(bool first, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> { if first { return x; } return y; }";
+    fn source(body:&str)->String{format!("{DECL} pub fnc main(): int {{ {body} }}")}
+    #[test]
+    fn literal_selector_both_origins_and_census() {
+        let src=source("val x = new C(); let y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
+        let (bytes,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
+        assert_eq!(bytes,crate::compile(&src).unwrap());
+        assert_eq!(loans.len(),2);
+        assert_ne!(loans[0].owner,loans[1].owner);
+        assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass&&l.end.is_some()));
+        let same=source("val x = new C(); val a = choose(false, x, x); return a.value + x.value;");
+        assert!(crate::compile(&same).is_ok());
+    }
+    #[test]
+    fn dynamic_or_unproved_selector_fails_closed() {
+        for body in [
+            "val x = new C(); val y = new D(); val a = choose(true, x, y); return a.value;",
+            "val x = new C(); val y = new C(); val a = choose(x.value == 21, x, y); return a.value;",
+            "val x = new C(); let y = new C(); val a = choose(true, x, y); y.value = 22; return a.value;",
+            "val x = new C(); val y = new C(); val a = choose(true, x, y); val b = choose(false, x, a); return b.value;",
+            "val x = new C(); val y = new C(); val a = choose(true, x, y); return a;",
+        ] {assert!(crate::compile(&source(body)).is_err(),"{body}");}
+        let good=source("val x = new C(); val y = new C(); val a = choose(true, x, y); return a.value;");
+        assert!(crate::compile(&good.replace("if first { return x; }","if first { return y; }")).is_err());
     }
 }
