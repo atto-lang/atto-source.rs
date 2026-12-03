@@ -63,7 +63,8 @@ const cases=[
  ['compile_index_facts_v1',scalar,'src/main.atto',0],
  ['compile_index_facts_v1',scalar,'../main.atto',1],
  ['compile_strict_i64',scalar,'',1],
- ['compile_strict_i64',readFileSync(new URL('./fixtures/typed-quantity-cli.atto',import.meta.url)),'',null],
+ ['compile_strict_i64','type Bounded = int where self >= 1 and self <= 42; pub fnc main() -> int { let Bounded x=1; while x<42 { x=x+1; } return x; }','',0],
+ ['compile_strict_i64','type Bounded = int where self >= 1 and self <= 42; pub fnc main() -> int { let int x=1; x=0; return 42/x; }','',1],
  ['compile',scalar,'',0],
 ];
 const full=inspect(baseline);
@@ -77,7 +78,13 @@ for(const file of candidates){
    const a=call(full.e,mode,source,unit),b=call(other.e,mode,source,unit);
    if(expected!==null)assert.equal(a.status,expected,mode);
    assert.deepEqual(b,a,mode+' output/diagnostic changed');
-   if(a.status===0&&mode==='compile')assert.ok(WebAssembly.validate(a.bytes));
+   if(a.status===0&&(mode==='compile'||mode==='compile_strict_i64'))assert.ok(WebAssembly.validate(a.bytes));
+   if(a.status===0&&mode==='compile_strict_i64'){
+     for(const result of [a,b]){
+       const guest=new WebAssembly.Instance(new WebAssembly.Module(result.bytes),{}).exports;
+       assert.equal(guest.main(),42n);assert.equal(guest.panic_code.value,0);
+     }
+   }
    seen[mode]=(seen[mode]||0)+1;
  }
  console.log(JSON.stringify({...other.metrics,deltaBytes:other.metrics.bytes-full.metrics.bytes,comparisons:seen}));
