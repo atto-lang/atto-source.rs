@@ -35,6 +35,16 @@ fn valid_index_unit(path: &str) -> bool {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s| s == "--scalar-call-footprint-v1") {
+        if raw.len()!=4{return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::compile_with_scalar_call_footprint(&source,&raw[2],&raw[3]){
+            Ok((_,report))=>{use std::io::Write;let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}else{ExitCode::SUCCESS}}
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
+        };
+    }
     if raw.first().is_some_and(|s| s == "--scalar-rewrite-compare-v1") {
         if raw.len() != 5 { return usage(); }
         let read = |path: &str| -> std::io::Result<String> {

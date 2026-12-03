@@ -1,6 +1,6 @@
 //! Host-only projection of the actual checked guest TProgram at emission.
 use crate::{ast::{BinOp,Type},check::{TProgram,TFunc,TStmt,TExpr,TE},Diagnostic,Pos};
-use std::collections::{HashMap,HashSet};
+use std::collections::{HashMap,HashSet,BTreeSet,BTreeMap};
 use std::fmt::Write;
 use crate::gradual_scalar_audit as audit;
 
@@ -27,13 +27,14 @@ fn ids(values:&[u32])->String { format!("[{}]",values.iter().map(u32::to_string)
 fn edge_args(target:usize,args:&[u32])->String {format!(r#"{{"target":"b{target}","args":{}}}"#,ids(args))}
 fn edge(target:usize)->String {edge_args(target,&[])}
 struct Block { params:Vec<String>, ops:Vec<String>, term:Option<String>, audit:audit::Block }
-struct Builder<'a> { p:&'a TProgram, f:&'a TFunc, blocks:Vec<Block>, next:u32, fuel:&'a mut usize }
+struct Builder<'a> { p:&'a TProgram, f:&'a TFunc, blocks:Vec<Block>, next:u32, fuel:&'a mut usize, calls:Vec<(usize,u32,String)>, arithmetic:usize, loops:usize, returns:Vec<usize> }
 impl Builder<'_> {
     fn tick(&mut self)->R<()> { if *self.fuel==0 {return Err(denied("CFG work budget"));} *self.fuel-=1; Ok(()) }
     fn block(&mut self)->R<usize> { if self.blocks.len()>=128{return Err(denied("block budget"));} let i=self.blocks.len();self.blocks.push(Block{params:vec![],ops:vec![],term:None,audit:audit::Block::default()});Ok(i) }
     fn op(&mut self,b:usize,t:Type,op:&str,extra:String,audit_op:audit::Op)->R<u32> {
         self.tick()?;if self.next>=65536{return Err(denied("definition budget"));}
         let id=self.next;self.next+=1;
+        if matches!(audit_op,audit::Op::Arithmetic(..)){self.arithmetic+=1;}
         self.blocks[b].ops.push(format!(r#"{{"id":{id},"type":"{}","op":"{op}"{extra}}}"#,ty(t)?));self.blocks[b].audit.ops.push((id,audit_op));Ok(id)
     }
     fn expr(&mut self,b:usize,e:&TE,env:&HashMap<u32,u32>,depth:usize)->R<u32> {
@@ -91,9 +92,11 @@ impl Builder<'_> {
             TExpr::Call(index,args)=>{
                 let target=self.p.funcs.get(*index as usize).ok_or_else(||denied("unknown call target"))?;
                 if target.ret!=e.ty||args.len()!=target.params.len()||args.iter().zip(&target.params).any(|(a,t)|a.ty!=*t){return Err(denied("call signature"));}
-                let target=quote(&target.name);
+                let target_name=target.name.clone();
+                let target=quote(&target_name);
                 let mut values=Vec::new();for arg in args{values.push(self.expr(b,arg,env,depth+1)?);}
-                self.op(b,e.ty,"Call",format!(r#","target":{target},"args":{}"#,ids(&values)),audit::Op::Call)
+                let id=self.op(b,e.ty,"Call",format!(r#","target":{target},"args":{}"#,ids(&values)),audit::Op::Call)?;
+                self.calls.push((b,id,target_name));Ok(id)
             },
             _=>Err(denied("unsupported typed expression")),
         }
@@ -141,6 +144,7 @@ impl Builder<'_> {
                 TStmt::Expr(value)=>{self.expr(b,value,&env,0)?;},
                 TStmt::Loop{cond:Some(cond),body:steps,update} if !last=>{
                     if cond.ty!=Type::Bool{return Err(denied("loop condition type"));}
+                    self.loops+=1;
                     let mut slots=env.keys().copied().collect::<Vec<_>>();slots.sort_unstable();
                     let header=self.block()?;let work=self.block()?;let done=self.block()?;
                     let incoming=slots.iter().map(|slot|env[slot]).collect::<Vec<_>>();
@@ -155,7 +159,7 @@ impl Builder<'_> {
                     b=done;env=carried;
                 },
                 TStmt::Return(Some(value)) if last&&value.ty==self.f.ret=>{
-                    let id=self.expr(b,value,&env,0)?;self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));self.blocks[b].audit.term=Some(audit::Term::Return);return Ok(());
+                    let id=self.expr(b,value,&env,0)?;self.returns.push(b);self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));self.blocks[b].audit.term=Some(audit::Term::Return);return Ok(());
                 },
                 TStmt::If(arms,Some(other)) if last&&arms.len()==1=>{
                     let (cond,yes)=&arms[0];if cond.ty!=Type::Bool{return Err(denied("branch type"));}
@@ -170,7 +174,7 @@ impl Builder<'_> {
         Err(denied("missing explicit terminal return"))
     }
 }
-fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(String,Option<String>)>{
+fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>,footprint:bool)->R<(String,Option<String>,Option<String>)>{
     if !valid_unit(unit)||p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||!p.imports.is_empty()||
         !p.actors.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth||
         p.funcs.is_empty()||p.funcs.len()>65{return Err(denied("outside closed scalar CFG profile"));}
@@ -181,9 +185,9 @@ fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(Strin
         if !name(&f.name)||!seen.insert(f.name.as_str())||f.params.len()>16||f.locals.len()>4096{return Err(denied("function identity or budget"));}
         ty(f.ret)?;for t in f.params.iter().chain(&f.locals){ty(*t)?;}
     }
-    let mut functions=Vec::new();let mut fuel=16384;let mut report=None;
+    let mut functions=Vec::new();let mut fuel=16384;let mut report=None;let mut footprints=BTreeMap::new();
     for f in &p.funcs{
-        let mut b=Builder{p,f,blocks:vec![],next:0,fuel:&mut fuel};let entry=b.block()?;let mut env=HashMap::new();
+        let mut b=Builder{p,f,blocks:vec![],next:0,fuel:&mut fuel,calls:vec![],arithmetic:0,loops:0,returns:vec![]};let entry=b.block()?;let mut env=HashMap::new();
         for (i,t) in f.params.iter().enumerate(){let id=b.op(entry,*t,"Argument",format!(r#","integer":"{i}""#),if *t==Type::Int {audit::Op::IntArgument} else {audit::Op::Bool})?;env.insert(i as u32,id);}
         b.body(entry,&f.body,env,0)?;
         if selected==Some(f.name.as_str()) {
@@ -191,21 +195,22 @@ fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(Strin
             report=Some(audit::render(&blocks));
         }
         let params=f.params.iter().map(|t|ty(*t).map(quote)).collect::<R<Vec<_>>>()?.join(",");
+        if footprint { footprints.insert(f.name.clone(), Footprint {params:params.clone(),ret:ty(f.ret)?,calls:std::mem::take(&mut b.calls),arithmetic:b.arithmetic,loops:b.loops,returns:std::mem::take(&mut b.returns)}); }
         let blocks=b.blocks.into_iter().enumerate().map(|(i,block)|Ok(format!(r#"{{"id":"b{i}","params":[{}],"ops":[{}],"term":{}}}"#,block.params.join(","),block.ops.join(","),block.term.ok_or_else(||denied("unterminated block"))?))).collect::<R<Vec<_>>>()?.join(",");
         functions.push(format!(r#"{{"name":{},"ret":"{}","entry":"b0","params":[{params}],"blocks":[{blocks}]}}"#,quote(&f.name),ty(f.ret)?));
     }
     let out=format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":[{}]}}"#,quote(unit),crate::sha256::hex_digest(source.as_bytes()),functions.join(","));
-    if out.len()>1_048_576{return Err(denied("receipt byte budget"));}Ok((out,report))
+    if out.len()>1_048_576{return Err(denied("receipt byte budget"));}let effects=if footprint {Some(render_footprints(&footprints)?)}else{None};Ok((out,report,effects))
 }
 
 pub(crate) fn emit(p:&TProgram,source:&str,unit:&str)->R<String>{
-    emit_inner(p,source,unit,None).map(|(cfg,_)|cfg)
+    emit_inner(p,source,unit,None,false).map(|(cfg,_,_)|cfg)
 }
 
 /// A diagnostic, not an admission or check-elision API.
 pub(crate) fn emit_audit(p:&TProgram,source:&str,unit:&str,selected:&str,guest:&[u8])->R<String>{
     if !name(selected) { return Err(denied("invalid selected callable")); }
-    let (cfg,report)=emit_inner(p,source,unit,Some(selected))?;
+    let (cfg,report,_)=emit_inner(p,source,unit,Some(selected),false)?;
     let report=report.ok_or_else(||denied("selected callable not found"))?;
     Ok(format!(r#"{{"schema":"atto-gradual-scalar-audit-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","cfg_sha256":"{}","guest_sha256":"{}","callable":{},"policy":"audit_only","evidence":"model_only","analysis":{}}}"#,
         quote(unit),crate::sha256::hex_digest(source.as_bytes()),crate::sha256::hex_digest(cfg.as_bytes()),crate::sha256::hex_digest(guest),quote(selected),report))
@@ -239,4 +244,45 @@ pub fn compare_rewrite_v1(before: &str, after: &str, unit: &str, git: &str) -> R
             quote(unit),quote(crate::COMPILER_VERSION),quote(git),digest(old_body.as_bytes()),digest(new_body.as_bytes()),
             digest(&old_guest),digest(&new_guest),if matched{"IDENTICAL_PROJECTION_AND_GUEST"}else{"DIFFERENT_PROJECTION_OR_GUEST"})))
     })
+}
+
+
+struct Footprint {
+    params:String,ret:&'static str,calls:Vec<(usize,u32,String)>,arithmetic:usize,loops:usize,returns:Vec<usize>,
+}
+
+// Syntactic reachability of resolved typed calls, not path feasibility.
+// At most 65 functions; each discovered name is expanded at most once.
+fn render_footprints(rows:&BTreeMap<String,Footprint>)->R<String>{
+    let mut records=Vec::new();
+    for (name,f) in rows {
+        let mut reached=BTreeSet::new();
+        let mut pending=f.calls.iter().map(|(_,_,target)|target.as_str()).collect::<Vec<_>>();
+        while let Some(target)=pending.pop(){
+            if reached.insert(target){
+                let callee=rows.get(target).ok_or_else(||denied("missing resolved callee"))?;
+                pending.extend(callee.calls.iter().map(|(_,_,t)|t.as_str()));
+            }
+        }
+        let transitive_arithmetic=f.arithmetic>0||reached.iter().any(|t|rows[*t].arithmetic>0);
+        let transitive_loop=f.loops>0||reached.iter().any(|t|rows[*t].loops>0);
+        let recursive=reached.contains(name.as_str());
+        // A downstream cycle may not include the current callable; do not
+        // infer termination from a false self-reachability flag.
+        let mut calls=f.calls.clone();calls.sort_by_key(|(block,id,_)|(*block,*id));
+        let sites=calls.iter().map(|(block,id,target)|format!(r#"{{"block":"b{block}","value":{id},"target":{}}}"#,quote(target))).collect::<Vec<_>>().join(",");
+        let targets=reached.iter().map(|t|quote(t)).collect::<Vec<_>>().join(",");
+        let mut returns=f.returns.clone();returns.sort_unstable();
+        let returns=returns.iter().map(|b|format!(r#"{{"block":"b{b}","destination":{}}}"#,quote(name))).collect::<Vec<_>>().join(",");
+        records.push(format!(r#"{{"name":{},"params":[{}],"ret":{},"calls":[{sites}],"reachable_callables":[{targets}],"checked_arithmetic_sites":{},"loop_sites":{},"transitive_checked_arithmetic":{transitive_arithmetic},"transitive_loop":{transitive_loop},"self_reachable":{recursive},"returns":[{returns}]}}"#,quote(name),f.params,quote(f.ret),f.arithmetic,f.loops));
+    }
+    let result=format!("[{}]",records.join(","));
+    if result.len()>262144{return Err(denied("footprint byte budget"));}
+    Ok(result)
+}
+
+pub(crate) fn emit_footprint(p:&TProgram,source:&str,unit:&str,guest:&[u8],git:&str)->R<String>{
+    let (cfg,_,rows)=emit_inner(p,source,unit,None,true)?;
+    Ok(format!(r#"{{"schema":"atto-scalar-call-footprint-v1","mode":"closed-browser-posix-v1","unit":{},"compiler":"atto-source.rs","compiler_version":{},"compiler_git_sha":{},"backend":"wasm","target":"wasm32-browser","source_sha256":"{}","cfg_sha256":"{}","guest_sha256":"{}","callables":{},"compliance":"NOT_VERIFIED","can_apply_fixes":false,"can_skip_tests":false,"merge_eligible":false}}"#,
+        quote(unit),quote(crate::COMPILER_VERSION),quote(git),crate::sha256::hex_digest(source.as_bytes()),crate::sha256::hex_digest(cfg.as_bytes()),crate::sha256::hex_digest(guest),rows.ok_or_else(||denied("missing footprint"))?))
 }
