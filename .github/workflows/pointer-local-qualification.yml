@@ -1,0 +1,52 @@
+name: Focused local pointer native and browser guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/pointer_local*'
+      - 'tests/fixtures/**/pointer-local-*.atto'
+      - '.github/workflows/pointer-local-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  pointer-guest-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Bind exact candidate source
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+      - name: Execute focused native compiler regressions
+        run: cargo +1.85.1 test --locked --offline --test pointer_local_aot
+      - name: Build actual native and browser compilers
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: |
+          cargo +1.85.1 build --locked --offline --release --bin attoc
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          wc -c target/wasm32-unknown-unknown/release/atto_compiler.wasm
+          sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm target/release/attoc
+      - name: Execute focused pointer guests and compare actual compiler output
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node --test tests/pointer_local_double_wasm.test.mjs
+      - name: Evidence boundary
+        if: always()
+        run: echo 'Candidate pointer evidence only. Existing full suite and browser release size gate remain required; no artifact publication or independent certification.' >> "$GITHUB_STEP_SUMMARY"
