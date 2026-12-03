@@ -725,6 +725,103 @@ mod tests {
         }
     }
 
+    // Same operation inventory as Java #2763; independent issuance oracle.
+    #[test]
+    fn actual_handle_history_refinement() {
+        use std::collections::VecDeque;
+        fn history(ops: &[usize], exhaust: bool, checks: &mut usize) {
+            let mut c = Config::new(16384, 16384);
+            c.commit_granule = 4096;
+            c.handle_capacity = 2;
+            c.handle_generation_bits = 2;
+            let mut heap = ActorSlabHeap::new(c).unwrap();
+            assert_eq!((heap.handle_slot_bits(), heap.handle_max_generation()), (2, 3));
+            let mut queue = VecDeque::from([1usize, 2]);
+            let mut active = Vec::<u32>::new();
+            let mut issued = [0u32; 3];
+            let mut retired = false;
+            for &op in ops {
+                let before = heap.stats();
+                match op {
+                    0 => {
+                        let r = heap.allocate_handle(16, 8);
+                        if retired || queue.is_empty() {
+                            assert_eq!(r, Err(if retired { SlabError::Retired } else { SlabError::HandleTableFull }));
+                            assert_eq!(heap.stats(), before);
+                        } else {
+                            let slot = queue.pop_front().unwrap();
+                            issued[slot] += 1;
+                            let expected = 4 * issued[slot] + slot as u32;
+                            assert_eq!(r, Ok(Handle32(expected)));
+                            active.push(expected);
+                        }
+                    }
+                    1 | 2 => {
+                        if active.is_empty() {
+                            assert_eq!(heap.free_handle(Handle32(0)), Err(if retired { SlabError::Retired } else { SlabError::InvalidRef }));
+                            assert_eq!(heap.stats(), before);
+                        } else {
+                            let i = if op == 1 { 0 } else { active.len() - 1 };
+                            let word = active[i];
+                            if retired {
+                                assert_eq!(heap.free_handle(Handle32(word)), Err(SlabError::Retired));
+                                assert_eq!(heap.stats(), before);
+                            } else {
+                                assert_eq!(heap.free_handle(Handle32(word)), Ok(()));
+                                active.remove(i);
+                                let slot = (word % 4) as usize;
+                                if issued[slot] < 3 { queue.push_back(slot); }
+                            }
+                        }
+                    }
+                    3 => {
+                        assert_eq!(heap.free_handle(Handle32(0)), Err(if retired { SlabError::Retired } else { SlabError::InvalidRef }));
+                        assert_eq!(heap.stats(), before);
+                    }
+                    4 => {
+                        let expected = if retired { SlabError::Retired } else if queue.is_empty() { SlabError::HandleTableFull } else { SlabError::InvalidSize };
+                        assert_eq!(heap.allocate_handle(0, 8), Err(expected));
+                        assert_eq!(heap.stats(), before);
+                    }
+                    5 => { heap.retire(); retired = true; }
+                    _ => unreachable!(),
+                }
+                let mut first = None;
+                for gen in 1..=3 {
+                    for slot in 1..=2 {
+                        let word = gen * 4 + slot;
+                        let actual = heap.resolve_handle(Handle32(word));
+                        if retired {
+                            assert_eq!(actual, Err(SlabError::Retired));
+                        } else if active.contains(&word) {
+                            let r = actual.expect("live handle");
+                            assert_ne!(Some(r), first);
+                            first = Some(r);
+                        } else {
+                            assert_eq!(actual, Err(SlabError::StaleHandle));
+                        }
+                        *checks += 1;
+                    }
+                }
+                assert_eq!(heap.stats().live_objects, if retired { 0 } else { active.len() });
+            }
+            if exhaust {
+                assert_eq!(heap.stats().quarantined_handles, 2);
+                assert_eq!(heap.stats().live_objects, 0);
+            }
+        }
+        let mut checks = 0;
+        for n in 0..7776 {
+            let mut v = n;
+            let mut ops = [0; 5];
+            for op in &mut ops { *op = v % 6; v /= 6; }
+            history(&ops, false, &mut checks);
+        }
+        history(&[0,1,0,1,0,1,0,1,0,1,0,1,0], true, &mut checks);
+        assert_eq!(checks, 233358);
+        println!("HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons={checks}");
+    }
+
     #[test]
     fn words_are_four_bytes_on_every_host() {
         assert_eq!(core::mem::size_of::<Ref32>(), 4);
