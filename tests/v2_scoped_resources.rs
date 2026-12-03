@@ -133,7 +133,11 @@ fn compiled_guest_spans_survive_resume_and_close_on_timeout() {
         .replace("import sleep from","import sleep as delay from")
         .replace("using span(","using start_span(").replace("await sleep(","await delay(");
     execute_scoped(&aliases,1,"span retained over suspension\n",false);
+    execute_scoped(&EXACT.replace("sleep(1)","sleep(1999)"),1,"span retained over suspension\n",false);
     execute_scoped(&EXACT.replace("sleep(1)","sleep(2000)"),1,"",true);
+    execute_scoped(&EXACT.replace("sleep(1)","sleep(2001)"),1,"",true);
+    execute_scoped(&nested.replace("sleep(1)","sleep(1999)"),2,"both spans alive\n",false);
     execute_scoped(&nested.replace("sleep(1)","sleep(2000)"),2,"",true);
+    execute_scoped(&nested.replace("with timeout(3000)","with timeout(1000)").replace("sleep(1)","sleep(1000)"),2,"",true);
     execute_scoped(&nested.replace("sleep(1)","sleep(-1)"),2,"",true);
 }
