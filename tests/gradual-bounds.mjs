@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 const compiler = process.argv[2];
 assert.ok(compiler, 'usage: node gradual-bounds.mjs ATTOC');
 const fixture = readFileSync(new URL('./fixtures/gradual-bounds/copy-prefix.atto', import.meta.url), 'utf8');
+const counted = readFileSync(new URL('./fixtures/gradual-bounds/copy-prefix-counted.atto', import.meta.url), 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'atto-bounds-wasm-'));
 const source = join(dir, 'copy-prefix.atto');
 
@@ -27,13 +28,13 @@ function guest(bytes) {
   return new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
 }
 
-function report(text) {
+function report(text, expectedSites = 6) {
   const value = JSON.parse(successful(run('report')));
   assert.equal(value.source_sha256, createHash('sha256').update(text).digest('hex'));
   assert.equal(value.producer, 'atto-source.rs');
   assert.equal(value.callable, 'copy_prefix');
   assert.equal(value.schema, 'atto-gradual-bounds-v1');
-  assert.equal(value.obligations.length, 6);
+  assert.equal(value.obligations.length, expectedSites);
   assert.ok(value.obligations.every(site => site.runtime_check === 'retained'));
   return value.obligations;
 }
@@ -70,7 +71,30 @@ try {
   assert.match(run('require', 'unrelated').stderr.toString(), /E_VERIFY_BOUNDS_UNPROVEN/);
   assert.match(run('require', 'checked_copy').stderr.toString(), /E_VERIFY_BOUNDS_EMPTY/);
   assert.match(run('report', 'missing').stderr.toString(), /E_VERIFY_BOUNDS_SCOPE/);
-  console.log('WASM copy_prefix: five required-build guests, checked overflow witness, scope and publication controls');
+  console.log('WASM copy_prefix: five required-build guests, checked bounds trap, scope and publication controls');
+
+  for (const [count, expected] of [[0, 0n], [1, 19n], [2, 42n], [3, 99n], [-1, 99n]]) {
+    const text = counted.replace('checked_copy(2);', 'checked_copy(' + count + ');');
+    writeFileSync(source, text);
+    const sites = report(text, 4);
+    assert.ok(sites.every(site => site.result === 'proved'));
+    assert.deepEqual(sites.slice(0, 2).map(site =>
+      [site.index_min, site.index_max, site.length]), [['0', '0', 2], ['1', '1', 2]]);
+    const required = successful(run('require'));
+    assert.deepEqual(required, successful(spawnSync(compiler, [source], { timeout: 15_000 })));
+    assert.equal(guest(required).main(), expected);
+  }
+
+  const shifted = counted.replace('destination1 = source[i];',
+    'val shifted = i + 1;\n            destination1 = source[shifted];');
+  writeFileSync(source, shifted);
+  assert.deepEqual(report(shifted, 4).filter(site => site.result === 'unresolved').map(site =>
+    [site.index_min, site.index_max, site.length]), [['2', '2', 2]]);
+  assert.match(run('require').stderr.toString(), /E_VERIFY_BOUNDS_UNPROVEN/);
+  const shiftedGuest = guest(successful(spawnSync(compiler, [source], { timeout: 15_000 })));
+  assert.throws(() => shiftedGuest.main(), WebAssembly.RuntimeError);
+  assert.equal(shiftedGuest.panic_code.value, 7);
+  console.log('WASM counted copy_prefix: five required-build guests and a checked bounds trap');
 } finally {
   rmSync(dir, { recursive: true });
 }

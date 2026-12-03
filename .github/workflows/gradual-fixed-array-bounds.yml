@@ -34,6 +34,6 @@ jobs:
           git rev-parse 'HEAD^{tree}'
           cargo build --locked --bin attoc
           node tests/gradual-bounds.mjs "$PWD/target/debug/attoc"
-          cargo test --locked --test strict_fixed_array_integration
+          cargo test --locked --test strict_fixed_array_integration --test strict_verified_entry_integration --test strict_loop_exit_integration
           cargo build --locked --release --bin attoc
           node tests/gradual-bounds.mjs "$PWD/target/release/attoc"

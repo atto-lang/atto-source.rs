@@ -650,6 +650,16 @@ fn restrict(r: Range, op: BinOp, n: i64) -> Range {
     };
     candidate.and_then(|x|r.intersect(x)).unwrap_or(r)
 }
+
+fn comparison_bound(op: BinOp, right: Range, allow_interval: bool) -> Option<i64> {
+    if right.lo == right.hi { return Some(right.lo); }
+    if !allow_interval { return None; }
+    match op {
+        BinOp::Lt | BinOp::Le => Some(right.hi),
+        BinOp::Gt | BinOp::Ge => Some(right.lo),
+        _ => None,
+    }
+}
 fn join_facts(mut a: Locals, b: &Locals) -> Locals {
     for (name, (_, fact)) in &mut a {
         fact.range = fact.range.join(b.get(name).expect("same condition scope").1.range);
@@ -732,14 +742,15 @@ fn strict_predicate(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals,
         _ => return Err(p.err("E_VERIFY_UNSUPPORTED","condition comparison")),
     };
     let mut yes = locals.clone(); let mut no = locals.clone();
-    // Refine only a resolved local compared with a singleton value.
-    // Calls are closed, scalar by value and already safety-checked.
-    // Arithmetic or other RHSs cannot manufacture a refinement.
+    // A taken ordered comparison bounds the local by the relevant endpoint
+    // of the right operand's normal-result interval. In the checked-array
+    // profile this lets a loop use a parameter's declared upper bound.
     if let TExpr::Local(slot) = &left.ir.e {
-        if right.range.lo == right.range.hi {
-            if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
-                yes.get_mut(name).expect("resolved local").1.range = restrict(fact.range,op,right.range.lo);
-                no.get_mut(name).expect("resolved local").1.range = restrict(fact.range,inverse,right.range.lo);
+        if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
+            for (edge, relation) in [(&mut yes, op), (&mut no, inverse)] {
+                if let Some(bound) = comparison_bound(relation, right.range, p.checked_arrays) {
+                    edge.get_mut(name).expect("resolved local").1.range = restrict(fact.range, relation, bound);
+                }
             }
         }
     }
