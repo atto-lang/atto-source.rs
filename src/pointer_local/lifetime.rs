@@ -260,6 +260,50 @@ mod tests {
     }
 
     #[test]
+    fn equal_release_counts_are_not_equal_vector_states() {
+        let prefix = [FULL[0], B[0], FULL[1], B[1], FULL[2], B[2]];
+        assert_eq!(verify_many(&LANES, &[
+            block(&prefix, Exit::Branch(1,2)),
+            block(&[FULL[3]], Exit::Jump(3)),
+            block(&[B[3]], Exit::Jump(3)),
+            block(&[], Exit::Return),
+        ]), Err(Error::Join));
+        for event in [Event::UseCopy(C), Event::Effect] {
+            let mut events = prefix.to_vec();
+            events.extend([FULL[3], event, B[3]]);
+            assert_eq!(verify_many(&LANES, &[block(&events, Exit::Return)]), Err(Error::Lifetime));
+        }
+    }
+
+    #[test]
+    fn exactly_eight_independent_lanes_and_full_identity_matrix() {
+        let lanes: [Lane; MAX_LANES] = std::array::from_fn(|i| {
+            let base = (3 * i) as u32;
+            Lane { place: Place(base), handle: Handle(base+1), copy: CopySlot(base+2) }
+        });
+        let mut events = Vec::new();
+        for lane in &lanes { events.push(Event::Init(lane.place)); }
+        for lane in &lanes { events.push(Event::Acquire(lane.place,lane.handle)); }
+        for lane in &lanes { events.push(Event::Read(lane.handle,lane.copy)); }
+        for lane in lanes.iter().rev() { events.push(Event::Release(lane.handle)); }
+        events.push(Event::Effect);
+        assert_eq!(verify_many(&lanes, &[block(&events, Exit::Return)]), Ok(()));
+        // Every unordered pair among 24 IDs, across roles and within lanes.
+        for a in 0..MAX_LANES*3 {
+            for b in a+1..MAX_LANES*3 {
+                let mut bad = lanes;
+                let alias = a as u32;
+                match b % 3 {
+                    0 => bad[b/3].place = Place(alias),
+                    1 => bad[b/3].handle = Handle(alias),
+                    _ => bad[b/3].copy = CopySlot(alias),
+                }
+                assert_eq!(verify_many(&bad, &[block(&events, Exit::Return)]), Err(Error::Identity));
+            }
+        }
+    }
+
+    #[test]
     fn exhaustive_short_traces_match_independent_language_oracle() {
         // Enumerate all sequences of length 0..6 from legal, wrong-ID and
         // effect events. Oracle: exactly the required four-event prefix,
