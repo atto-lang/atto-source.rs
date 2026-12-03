@@ -174,6 +174,24 @@ fn context(tokens: &[Token], at: usize, end: usize) -> Option<&'static str> {
     None
 }
 
+// A colon in the value arm of a ternary is not an ascription marker.
+// Conservatively decline ambiguous body colons in the bounded token pass;
+// ordinary typed syntax remains the responsibility of the parser.
+fn possible_ternary_colon(tokens: &[Token], colon: usize) -> bool {
+    let mut depth = 0usize;
+    for token in tokens[..colon].iter().rev() {
+        match token.tok {
+            Tok::RParen => depth += 1,
+            Tok::LParen if depth > 0 => depth -= 1,
+            Tok::LParen | Tok::Semi | Tok::LBrace if depth == 0 => break,
+            Tok::Question if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+
 fn specialize(template: &Template, types: &[String], private_name: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut result = template.source.clone();
     result[template.name_offset].tok = Tok::Ident(private_name.into());
@@ -187,7 +205,9 @@ fn specialize(template: &Template, types: &[String], private_name: &str) -> Resu
         let Some(slot) = word(&result[i]).and_then(|w| template.parameters.iter().position(|p| p == w)) else {
             continue;
         };
-        let marker_type = i > 0 && (result[i - 1].tok == Tok::Colon || word(&result[i - 1]) == Some("as"));
+        let marker_type = i > 0 && (word(&result[i - 1]) == Some("as")
+            || (result[i - 1].tok == Tok::Colon
+                && (i <= params_end + 2 || !possible_ternary_colon(&result, i - 1))));
         let type_first_formal = i > template.name_offset + 1
             && i < params_end
             && matches!(result[i - 1].tok, Tok::LParen | Tok::Comma)
@@ -285,6 +305,14 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             || base
                 .windows(2)
                 .any(|w| matches!(word(&w[0]), Some("val" | "let" | "const")) && word(&w[1]) == Some(template.name.as_str()))
+            || base.windows(3).any(|w| {
+                (word(&w[1]) == Some(template.name.as_str())
+                    && scalar(&w[0]).is_some()
+                    && matches!(w[2].tok, Tok::Comma | Tok::RParen | Tok::Assign | Tok::LParen))
+                    || (word(&w[0]) == Some(template.name.as_str())
+                        && w[1].tok == Tok::Colon
+                        && scalar(&w[2]).is_some())
+            })
         {
             return Err(error(
                 template.pos,
@@ -406,6 +434,17 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             "uninstantiated generic definition cannot be type-checked in this browser profile",
         ));
     }
+    // Bound all expanded instances before cloning any template body.
+    let projected = requested.keys().fold(out.len().checked_add(1), |total, (tid, _)| {
+        let t = &templates[*tid];
+        let removed = t.binder_end.checked_sub(t.name_offset + 1)?;
+        let length = t.source.len().checked_sub(removed)?
+            .checked_sub(usize::from(word(&t.source[0]) == Some("pub")))?;
+        total?.checked_add(length)
+    });
+    if !projected.is_some_and(|n| n <= MAX_TOKENS) {
+        return Err(error(templates[0].pos, "E_SOURCE_LIMIT", "expanded generics exceed token budget"));
+    }
     for ((tid, to), generated) in &requested {
         out.extend(specialize(&templates[*tid], to, generated)?);
     }
@@ -515,4 +554,61 @@ mod tests {
         let src = "define class C as pub fnc calculate<T>(int x): T { return x as T; } end pub fnc main(): int { return 0; }";
         assert_eq!(lower(lex(src).unwrap()).unwrap_err().code, "E_UNSUPPORTED");
     }
+    #[test]
+    fn ternary_value_arms_do_not_become_type_tokens() {
+        for body in ["return true ? 1 : T;", "return (true ? 1 : T);",
+            "return true ? (1 + 2) : T;", "return true ? 1 : (false ? 2 : T);"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE", "{source}");
+        }
+        let source = "fnc first<T,U>(T a,U b): T { return true ? a : U; } pub fnc main(): int { return first<int,bool>(42,true); }";
+        assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE");
+        for body in ["return (true ? 1 : 2) as T;", "return (true ? 1 : 2) : T;", "val x: T = 1; return x;"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            let lowered = lower(lex(&source).unwrap()).unwrap();
+            assert!(lowered.iter().all(|t| word(t) != Some("T")));
+        }
+    }
+
+    #[test]
+    fn ordered_multi_slot_instances_and_cross_slot_rejection() {
+        let source = "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val b = first<bool,int>(true,1); return first<int,bool>(20,b) + first<int,bool>(22,false); }";
+        let lowered = lower(lex(source).unwrap()).unwrap();
+        let words: Vec<_> = lowered.iter().filter_map(word).collect();
+        assert_eq!(words.iter().filter(|w| **w == "__atto_generic_0_int_bool").count(), 3);
+        assert_eq!(words.iter().filter(|w| **w == "__atto_generic_0_bool_int").count(), 2);
+        assert!(crate::compile(source).is_ok());
+        let four = "fnc first<T,U,V,W>(T a,U b,V c,W d): T { return a; } pub fnc main(): int { return first<int,bool,int,bool>(42,true,1,false); }";
+        assert!(crate::compile(four).is_ok());
+        for expression in ["first<int,bool>(42,1)", "first<int,int>(42,true)", "first<int>(42,true)",
+            "first<int,bool,int>(42,true)", "first(42,true)", "first<i8,bool>(42,true)"] {
+            let src = format!("fnc first<T,U>(T a,U b): T {{ return a; }} pub fnc main(): int {{ return {expression}; }}");
+            assert!(crate::compile(&src).is_err(), "{expression}");
+        }
+    }
+
+    #[test]
+    fn generic_shadow_and_preclone_expansion_are_bounded() {
+        for formal in ["int identity", "identity: int"] {
+            let source = format!("fnc identity<T>(T x): T {{ return x; }} fnc other({formal}): int {{ return identity; }} pub fnc main(): int {{ return identity<int>(42); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_DUPLICATE");
+        }
+        let mut source = String::new();
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            source.push_str(&format!("fnc repeat{n}<T>(int x): T {{ "));
+            for _ in 0..120 { source.push_str("val unused = 1; "); }
+            source.push_str("return x as T; } ");
+        }
+        source.push_str("pub fnc main(): int { ");
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            for ty in ["int", "float", "bool", "string"] {
+                source.push_str(&format!("val v = repeat{n}<{ty}>(5); "));
+            }
+        }
+        source.push_str("return 0; }");
+        let tokens = lex(&source).unwrap();
+        assert!(tokens.len() < MAX_TOKENS);
+        assert_eq!(lower(tokens).unwrap_err().code, "E_SOURCE_LIMIT");
+    }
+
 }
