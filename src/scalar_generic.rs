@@ -1177,7 +1177,13 @@ mod shared_identity_guest_tests {
         let lowered=lower(lex(&src).unwrap()).unwrap();
         assert_eq!(lowered.iter().filter(|x|word(x)==Some("borrow")).count(),2);
         assert!(lowered.iter().all(|x|word(x)!=Some("identity")));
-        assert!(crate::compile(&src).is_ok());
+        let emitted=crate::compile(&src).unwrap();
+        let (checked,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
+        assert_eq!(checked,emitted);
+        assert_eq!(loans.len(),2);
+        assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass && l.field.is_none() && !l.reads.is_empty() && l.end.is_some()));
+        assert_ne!(loans[0].owner,loans[1].owner);
+        assert_ne!(loans[0].alias,loans[1].alias);
         assert!(crate::compile(&src.replace("lt! a","lifetime! a")).is_ok());
     }
     #[test]
