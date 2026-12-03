@@ -327,6 +327,10 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         let public = p.word("pub");
         p.expect_word("fnc")?;
         let name = identifier(p)?;
+        if let Some(bounds) = &mut p.bounds {
+            bounds.active = bounds.selected == name;
+            bounds.found |= bounds.active;
+        }
         if public&&name!="main"{return Err(p.err("E_REFINEMENT_EXPORT","private refinement helper required"));}
         if (name == "main") != public || signatures.contains_key(&name) ||
             aliases.contains_key(&name) || p.units.contains_key(&name) || p.dimensions.contains_key(&name) {
@@ -366,7 +370,7 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
             }else{return Err(p.err("E_SYNTAX","expected callable body opener"));};
         let mut body = Vec::new();
         let mut slots = Vec::new();
-        if p.strict {
+        if p.strict || p.checked_arrays {
             if !checks.is_empty(){return Err(p.err("E_VERIFY_UNSUPPORTED","strict ensures with control flow require separate proof"));}
             let mut mutable = Aliases::new();
             let (stmts, returns) = strict_block(p, &aliases, &signatures, &result,
@@ -573,8 +577,8 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 if p.token().tok==Tok::Semi {return Err(p.err("E_MISSING_INITIALIZER","explicit initializer required"));}
                 p.expect(Tok::Assign)?;
                 if matches!(&p.token().tok,Tok::Ident(n) if n=="Array") {
-                    if !is_val || wanted.is_some() || depth!=0 {
-                        return Err(p.err("E_VERIFY_UNSUPPORTED","fixed array requires a function-local inferred val outside control flow"));
+                    if !is_val || wanted.is_some() || (depth != 0 && !p.checked_arrays) {
+                        return Err(p.err("E_VERIFY_UNSUPPORTED","fixed array requires an inferred lexical val"));
                     }
                     p.at+=1;p.expect(Tok::Dot)?;p.expect_word("of")?;p.expect(Tok::LParen)?;
                     let mut values=Vec::new();
@@ -645,6 +649,16 @@ fn restrict(r: Range, op: BinOp, n: i64) -> Range {
         _ => Some(r),
     };
     candidate.and_then(|x|r.intersect(x)).unwrap_or(r)
+}
+
+fn comparison_bound(op: BinOp, right: Range, allow_interval: bool) -> Option<i64> {
+    if right.lo == right.hi { return Some(right.lo); }
+    if !allow_interval { return None; }
+    match op {
+        BinOp::Lt | BinOp::Le => Some(right.hi),
+        BinOp::Gt | BinOp::Ge => Some(right.lo),
+        _ => None,
+    }
 }
 fn join_facts(mut a: Locals, b: &Locals) -> Locals {
     for (name, (_, fact)) in &mut a {
@@ -728,14 +742,15 @@ fn strict_predicate(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals,
         _ => return Err(p.err("E_VERIFY_UNSUPPORTED","condition comparison")),
     };
     let mut yes = locals.clone(); let mut no = locals.clone();
-    // Refine only a resolved local compared with a singleton value.
-    // Calls are closed, scalar by value and already safety-checked.
-    // Arithmetic or other RHSs cannot manufacture a refinement.
+    // A taken ordered comparison bounds the local by the relevant endpoint
+    // of the right operand's normal-result interval. In the checked-array
+    // profile this lets a loop use a parameter's declared upper bound.
     if let TExpr::Local(slot) = &left.ir.e {
-        if right.range.lo == right.range.hi {
-            if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
-                yes.get_mut(name).expect("resolved local").1.range = restrict(fact.range,op,right.range.lo);
-                no.get_mut(name).expect("resolved local").1.range = restrict(fact.range,inverse,right.range.lo);
+        if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
+            for (edge, relation) in [(&mut yes, op), (&mut no, inverse)] {
+                if let Some(bound) = comparison_bound(relation, right.range, p.checked_arrays) {
+                    edge.get_mut(name).expect("resolved local").1.range = restrict(fact.range, relation, bound);
+                }
             }
         }
     }
@@ -835,17 +850,33 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
         p.expect(Tok::RBracket)?;
         compatible(&Unit::scalar(),&index.unit,pos)?;
         let count=length.range.lo;
-        if index.range.lo<0 || index.range.hi>=count{
+        let site = crate::BoundsSite { pos, index_lo: index.range.lo, index_hi: index.range.hi, length: count };
+        if !p.checked_arrays && !site.proved() {
             return Err(error(pos,"E_VERIFY_UNPROVEN","index not proved within receiver bounds"));
         }
         if !matches!(&index.ir.e,TExpr::Local(_)|TExpr::I64(_)){
             return Err(error(pos,"E_VERIFY_UNSUPPORTED","fixed array index requires scalar local or literal"));
         }
         let load=|i:i64|int(TExpr::Local(*base+i as u32));
-        let mut ir=load(index.range.hi);
-        for i in (index.range.lo..index.range.hi).rev(){
+        if let Some(bounds) = &mut p.bounds {
+            if bounds.active { bounds.sites.push(site); }
+        }
+        let (lo, hi) = if p.checked_arrays {
+            (0, count - 1)
+        } else {
+            (index.range.lo, index.range.hi)
+        };
+        let mut ir=load(hi);
+        for i in (lo..hi).rev(){
             let test=bool_ir(TExpr::Bin(BinOp::Eq,Box::new(index.ir.clone()),Box::new(int(TExpr::I64(i)))));
             ir=int(TExpr::Ternary(Box::new(test),Box::new(load(i)),Box::new(ir)));
+        }
+        if p.checked_arrays {
+            // The index is a local or literal, so the dispatch can reread it
+            // after the guard without repeating effects or changing identity.
+            let check = int(TExpr::RefinementCheck(Box::new(index.ir), lo, hi, 7));
+            let in_bounds = bool_ir(TExpr::Bin(BinOp::Ge, Box::new(check), Box::new(int(TExpr::I64(lo)))));
+            ir = int(TExpr::Ternary(Box::new(in_bounds), Box::new(ir), Box::new(load(lo))));
         }
         return Ok(Checked{unit:Unit::scalar(),range:unit.range,ir,width:64});
     }
