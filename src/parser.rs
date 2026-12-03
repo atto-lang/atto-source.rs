@@ -2870,6 +2870,13 @@ impl Parser {
             },
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
+                // The canonical operator is the adjacent token pair trap!.
+                // Preserve a separated ! as the legacy operand's unary Not;
+                // whitespace or comments after the operator are unrestricted.
+                if *self.peek() == Tok::Bang && self.pos().line == pos.line
+                        && pos.col.checked_add(4) == Some(self.pos().col) {
+                    self.advance();
+                }
                 let inner = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
             }
@@ -3336,5 +3343,42 @@ fn describe(t: &Tok) -> String {
             };
             format!("'{s}'")
         }
+    }
+}
+
+#[cfg(test)]
+mod trap_v2_spelling_tests {
+    use super::*;
+
+    fn expression(source: &str) -> Expr {
+        let mut parser = Parser::new(crate::lexer::lex(source).expect("lex trap"));
+        let expr = parser.parse_expr().expect("parse trap");
+        assert!(matches!(parser.peek(), Tok::Eof));
+        expr
+    }
+
+    #[test]
+    fn adjacent_bang_and_bare_alias_keep_the_same_operand() {
+        for source in ["trap! 42", "trap!42", "trap 42", "trap!\n42", "trap!/*comment*/42"] {
+            let expr = expression(source);
+            let ExprKind::Trap(inner) = expr.kind else { panic!("not trap: {source}") };
+            assert!(matches!(inner.kind, ExprKind::Int(Some(42))), "{source}");
+        }
+    }
+
+    #[test]
+    fn separated_bang_remains_the_legacy_unary_operand() {
+        for source in ["trap !true", "trap\n!true", "trap/*comment*/!true", "trap! !true"] {
+            let expr = expression(source);
+            let ExprKind::Trap(inner) = expr.kind else { panic!("not trap: {source}") };
+            let ExprKind::Unary(UnOp::Not, value) = inner.kind else { panic!("not Not: {source}") };
+            assert!(matches!(value.kind, ExprKind::Bool(true)), "{source}");
+        }
+    }
+
+    #[test]
+    fn incomplete_bang_form_has_no_operand() {
+        let mut parser = Parser::new(crate::lexer::lex("trap!").expect("lex"));
+        assert!(parser.parse_expr().is_err());
     }
 }
