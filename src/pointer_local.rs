@@ -4,8 +4,8 @@
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
 //! one to eight independent source-local scalar places, each with one readonly
 //! handle, one copy read and exactly one consuming release, then bounded
-//! scalar expressions for printing and return. Conditional release is limited
-//! to the one-pointer profile. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
+//! scalar expressions for printing and return. One total comparison may select
+//! between two complete release orders. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
 //! Other Pointer<T> programs fail closed. In particular this does not borrow
@@ -298,7 +298,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
             }
         }
         proof.push(Event::GuardCopy(copy_id));
-        Some(Guard { op, limit })
+        Some(Guard { copy_index: 0, op, limit })
     } else {
         c.release_local(Cursor::name_of(&handle))?;
         proof.push(Event::Release(handle_id));
