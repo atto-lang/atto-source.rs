@@ -110,3 +110,59 @@ fn moved_value_rule_comes_from_checker_not_error_code() {
     let unrelated = atto_compiler::Diagnostic::new(atto_compiler::Pos::default(), "E_MOVED", "test");
     assert_eq!(unrelated.detail, None);
 }
+
+
+#[test]
+fn exact_recheck_runs_original_and_candidate_and_retains_failure() {
+    use atto_compiler::diag::{recheck_v1, report_v2};
+    let old = "pub fnc main(): int { return true; }";
+    let good = "pub fnc main(): int { return 42; }";
+    let bad = "pub fnc main(): int { return missing; }";
+    let sha = "a".repeat(40);
+    let plan = "b".repeat(64);
+    for (candidate, accepted) in [(good, true), (bad, false)] {
+        let (ok, receipt) = recheck_v1(old, candidate, "main.atto", &sha, &plan).unwrap();
+        assert_eq!(ok, accepted);
+        let (_, before) = report_v2(old, "main.atto", &sha).unwrap();
+        let (_, after) = report_v2(candidate, "main.atto", &sha).unwrap();
+        assert!(receipt.contains(&format!("\"before\":{before},\"after\":{after}")));
+        assert!(receipt.contains(&format!("\"plan_sha256\":\"{plan}\"")));
+        assert!(receipt.contains("\"mode\":\"closed-browser-posix-v1\""));
+        assert!(receipt.contains("\"profile_compliance\":\"NOT_VERIFIED\""));
+    }
+    assert!(recheck_v1(good,bad,"main.atto",&sha,&plan).is_err());
+    assert!(recheck_v1(old,old,"main.atto",&sha,&plan).is_err());
+    assert!(recheck_v1(old,good,"main.atto",&sha,&"0".repeat(64)).is_err());
+    assert!(recheck_v1(old,&" ".repeat(atto_compiler::SOURCE_CAP+1),"main.atto",&sha,&plan).is_err());
+}
+
+#[test]
+fn recheck_cli_distinguishes_candidate_rejection_and_transport_failure() {
+    let root = std::env::temp_dir().join(format!("atto-recheck-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let old = root.join("old.atto");
+    let new = root.join("new.atto");
+    let original = "pub fnc main(): int { return true; }";
+    std::fs::write(&old, original).unwrap();
+    let invoke = || std::process::Command::new(env!("CARGO_BIN_EXE_attoc"))
+        .arg("--diagnostics-recheck-v1").arg(&old).arg(&new)
+        .arg("main.atto").arg("a".repeat(40)).arg("b".repeat(64)).output().unwrap();
+    for (candidate, code) in [
+        ("pub fnc main(): int { return 42; }", 0),
+        ("pub fnc main(): int { return missing; }", 1),
+        (original, 2),
+    ] {
+        std::fs::write(&new, candidate).unwrap();
+        let result = invoke();
+        assert_eq!(result.status.code(), Some(code));
+        if code != 2 {
+            let json = String::from_utf8(result.stdout).unwrap();
+            assert!(json.contains(&format!("\"source_sha256\":\"{}\"",hex_digest(candidate.as_bytes()))));
+        } else {
+            assert!(result.stdout.is_empty());
+        }
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), candidate);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

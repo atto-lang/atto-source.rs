@@ -122,3 +122,26 @@ fn report(source: &str, unit: &str, git: &str, typed: bool) -> Result<(bool, Str
         q(unit), crate::sha256::hex_digest(source.as_bytes()), q(crate::COMPILER_VERSION),
         q(git), q(if accepted {"accepted"} else {"rejected"}), items)))
 }
+
+
+/// Compile the rejected original and proposed candidate in the same pinned mode.
+/// The caller's plan digest is echoed, not independently verified. No file writes.
+pub fn recheck_v1(original: &str, candidate: &str, unit: &str, git: &str, plan: &str)
+    -> Result<(bool, String), &'static str>
+{
+    if original.len() > crate::SOURCE_CAP || candidate.len() > crate::SOURCE_CAP
+        || original == candidate || plan.len() != 64
+        || !plan.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || plan.bytes().all(|b| b == b'0')
+    {
+        return Err("invalid repair recheck request");
+    }
+    crate::library::with_target_os(crate::library::TargetOs::Posix, || {
+        let (before_accepted, before) = report_v2(original, unit, git)?;
+        if before_accepted {
+            return Err("original must be rejected by the compiler");
+        }
+        let (after_accepted, after) = report_v2(candidate, unit, git)?;
+        Ok((after_accepted, format!(r#"{{"schema":"atto-compiler-repair-recheck-v1","mode":"closed-browser-posix-v1","plan_sha256":"{plan}","before":{before},"after":{after},"profile_compliance":"NOT_VERIFIED"}}"#)))
+    })
+}
