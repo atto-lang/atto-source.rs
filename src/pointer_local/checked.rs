@@ -12,7 +12,9 @@ pub(super) struct Guard {
 
 #[derive(Debug)]
 pub(crate) struct Receipt {
-    pub(super) owner_literal: u64,
+    pub(super) owner_literals: Vec<u64>,
+    // For each projected read in source order, index of its owner declaration.
+    pub(super) read_owners: Vec<usize>,
     pub(super) prints: usize,
     pub(super) guard: Option<Guard>,
     pub(super) pos: Pos,
@@ -40,24 +42,45 @@ impl Receipt {
             return Err(self.deny("pointer scalar projection import mismatch"));
         }
         let f = &p.funcs[0];
-        if f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
-            || f.locals.as_slice() != [Type::Int, Type::Int]
-            || self.prints > 8 || f.body.len() != self.prints + 3 + usize::from(self.guard.is_some()) {
+        let count = self.owner_literals.len();
+        if count == 0 || count > 8 || self.read_owners.len() != count
+            || (self.guard.is_some() && count != 1)
+            || f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
+            || f.locals.len() != 2 * count || f.locals.iter().any(|t| *t != Type::Int)
+            || self.prints > 8 || f.body.len() != self.prints + 2 * count + 1 + usize::from(self.guard.is_some()) {
             return Err(self.deny("pointer scalar projection function shape mismatch"));
         }
-        let TStmt::Set(owner, init) = &f.body[0] else {
-            return Err(self.deny("missing checked owner initialization"));
-        };
-        let TStmt::Set(copy, read) = &f.body[1] else {
-            return Err(self.deny("missing checked copied binding"));
-        };
-        if owner == copy || *owner >= 2 || *copy >= 2 || init.ty != Type::Int
-            || read.ty != Type::Int
-            || !matches!(&init.e, TExpr::I64(v) if u64::try_from(*v).ok() == Some(self.owner_literal))
-            || !matches!(&read.e, TExpr::Local(s) if s == owner) {
-            return Err(self.deny("checked scalar binding provenance mismatch"));
+        let mut owners = Vec::with_capacity(count);
+        let mut copies = Vec::with_capacity(count);
+        let mut seen_slots = [false;16];
+        let mut seen_owners = [false;8];
+        for (stmt, literal) in f.body[..count].iter().zip(&self.owner_literals) {
+            let TStmt::Set(slot, init) = stmt else {
+                return Err(self.deny("missing checked owner initialization"));
+            };
+            let index = *slot as usize;
+            if index >= 2 * count || seen_slots[index] || init.ty != Type::Int
+                || !matches!(&init.e, TExpr::I64(v) if u64::try_from(*v).ok() == Some(*literal)) {
+                return Err(self.deny("checked owner initialization mismatch"));
+            }
+            seen_slots[index] = true;
+            owners.push(*slot);
         }
-        let mut tail = 2;
+        for (stmt, &owner_index) in f.body[count..2*count].iter().zip(&self.read_owners) {
+            let TStmt::Set(slot, read) = stmt else {
+                return Err(self.deny("missing checked copied binding"));
+            };
+            let index = *slot as usize;
+            if index >= 2 * count || seen_slots[index] || owner_index >= count
+                || seen_owners[owner_index] || read.ty != Type::Int
+                || !matches!(&read.e, TExpr::Local(s) if *s == owners[owner_index]) {
+                return Err(self.deny("checked scalar binding provenance mismatch"));
+            }
+            seen_slots[index] = true;
+            seen_owners[owner_index] = true;
+            copies.push(*slot);
+        }
+        let mut tail = 2 * count;
         if let Some(guard) = &self.guard {
             let TStmt::If(arms, Some(other)) = &f.body[tail] else {
                 return Err(self.deny("missing checked release diamond"));
@@ -71,7 +94,7 @@ impl Receipt {
             };
             if cond.ty != Type::Bool || lhs.ty != Type::Int || rhs.ty != Type::Int
                 || *op != guard.op
-                || !matches!(&lhs.e, TExpr::Local(slot) if slot == copy)
+                || !matches!(&lhs.e, TExpr::Local(slot) if *slot == copies[0])
                 || !matches!(&rhs.e, TExpr::I64(n) if *n == guard.limit) {
                 return Err(self.deny("checked release guard provenance mismatch"));
             }
@@ -81,15 +104,15 @@ impl Receipt {
             let TStmt::Expr(TE { ty: Type::Void, e: TExpr::Print {value, newline: true} }) = stmt else {
                 return Err(self.deny("post-release typed effect mismatch"));
             };
-            self.check_scalar(value, *copy)?;
+            self.check_scalar(value, &copies)?;
         }
         let TStmt::Return(Some(value)) = &f.body[tail+self.prints] else {
             return Err(self.deny("missing checked scalar return"));
         };
-        self.check_scalar(value, *copy)
+        self.check_scalar(value, &copies)
     }
 
-    fn check_scalar(&self, root: &TE, copy: u32) -> Result<(), Diagnostic> {
+    fn check_scalar(&self, root: &TE, copies: &[u32]) -> Result<(), Diagnostic> {
         let mut pending = vec![root];
         let mut fuel = 128usize;
         let mut seen_copy = false;
@@ -100,7 +123,7 @@ impl Receipt {
             }
             match &v.e {
                 TExpr::I64(_) => {},
-                TExpr::Local(s) if *s == copy => seen_copy = true,
+                TExpr::Local(s) if copies.contains(s) => seen_copy = true,
                 TExpr::Neg(a) => pending.push(a.as_ref()),
                 TExpr::Bin(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) => {
                     pending.push(b.as_ref());
