@@ -36,6 +36,31 @@ function compile(src) {
   return {ok: true, guest};
 }
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+ // Independent binary section walk: do not confuse absence of an exported
+ // memory with absence of memory itself. WebAssembly.validate already passed.
+ function hasMemorySection(bytes) {
+   let i=8;
+   const readU32=()=>{
+     let n=0,shift=0;
+     for(let j=0;j<5;j++){
+       assert.ok(i<bytes.length,'truncated section length');
+       const b=bytes[i++];
+       n+=(b&127)*2**shift;
+       if(!(b&128)){assert.ok(n<=0xffffffff);return n;}
+       shift+=7;
+     }
+     throw Error('oversized section length');
+   };
+   while(i<bytes.length){
+     const id=bytes[i++],length=readU32();
+     assert.ok(length<=bytes.length-i,'section outside module');
+     if(id===5)return true;
+     i+=length;
+   }
+   return false;
+ }
+
 const passes = [
   'lambda-direct-capture-val',
   'lambda-direct-capture-param',
@@ -55,6 +80,7 @@ for (const name of passes) {
   assert.deepEqual(WebAssembly.Module.imports(guestModule), [], 'no guest host imports');
   assert.equal(new WebAssembly.Instance(guestModule, {}).exports.main(), 42n, name);
   if (name.startsWith('closure-escape-')) {
+    assert.ok(!hasMemorySection(got.guest), name + ': memory section present');
     assert.ok(!WebAssembly.Module.exports(guestModule).some(x => x.kind === 'memory'),
       name + ': scalar-replaced returned closure must have no guest linear-memory export');
   }
@@ -100,3 +126,40 @@ assert.ok(!WebAssembly.Module.exports(overflowModule).some(x=>x.kind==='memory')
 const overflowInstance = new WebAssembly.Instance(overflowModule,{}).exports;
 assert.throws(()=>overflowInstance.main(),WebAssembly.RuntimeError,'unused argument must still evaluate and trap');
 console.log('PASS unused argument evaluation preserved');
+
+ // Actual differential execution, not a second evaluator pretending to be a
+ // compiler. Inserting one inert scalar binding deliberately forces the
+ // existing heap-backed path, while leaving the factory semantics unchanged.
+ const factory = 'fnc make_linear(int slope,int bias):fnc(int)=>int {return |n|:int -> n*slope+bias;}';
+ function outcome(bytes) {
+   const m = new WebAssembly.Module(bytes);
+   assert.deepEqual(WebAssembly.Module.imports(m),[]);
+   const instance=new WebAssembly.Instance(m,{}).exports;
+   try {
+     const value=instance.main();
+     assert.equal(instance.panic_code.value,0);
+     return {value};
+   } catch(error) {
+     assert.ok(error instanceof WebAssembly.RuntimeError, String(error));
+     assert.notEqual(instance.panic_code.value,0);
+     return {panic:instance.panic_code.value};
+   }
+ }
+ let compared=0, success=0, traps=0;
+ const values=['-9223372036854775808','-17','-1','0','1','19','9223372036854775807'];
+ for(let a=0;a<values.length;a++)for(let b=0;b<values.length;b++)for(const input of ['-2','3']){
+   const slope=values[a],bias=values[b],other=values[(a+b+3)%values.length];
+   const body='val f=make_linear('+slope+','+bias+');val g=make_linear(1,'+other+');return f('+input+')-g(1);';
+   const fast=compile(factory+'pub fnc main():int {'+body+'}');
+   const slow=compile(factory+'pub fnc main():int {val marker=0;'+body+'}');
+   assert.ok(fast.ok,'inline candidate rejected '+fast.error);
+   assert.ok(slow.ok,'heap reference rejected '+slow.error);
+   assert.equal(hasMemorySection(fast.guest),false);
+   assert.equal(hasMemorySection(slow.guest),true);
+   const f=outcome(fast.guest),g=outcome(slow.guest);
+   assert.deepEqual(f,g,'scalar-replacement mismatch '+body);
+   if('value' in f)success++;else traps++;
+   compared++;
+ }
+ assert.equal(compared,98);assert.ok(success>0&&traps>0);
+ console.log('INLINE_RETURN_DIFFERENTIAL_PASS cases='+compared+' successful='+success+' checked_traps='+traps);
