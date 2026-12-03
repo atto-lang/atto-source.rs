@@ -1,0 +1,45 @@
+// Independent actual guest state observations; no fixture translations in the strict corpus gate.
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+const cli=process.env.ATTOC||fileURLToPath(new URL('../target/debug/attoc',import.meta.url));
+const work=await mkdtemp(join(tmpdir(),'atto-array-recovery-'));
+const input=join(work,'guest.atto'),output=join(work,'guest.wasm');
+async function run(index,n){
+    const values=Array.from({length:n},(_,i)=>BigInt(i*17+3));
+    const valid=index>=0n&&index<BigInt(n);
+    const after=values.slice();
+    if(valid)after[Number(index)]=42n;
+    const observed=values.map((_,i)=>'stdio.println(slots['+i+']);').join(' ');
+    const later=n?'slots[0] = 99; '+observed:'';
+    const final=after.slice();if(n)final[0]=99n;
+    const expected=[valid?'accepted':'caught','finally',...after.map(String),...final.map(String)].join('\n')+'\n';
+    const want=n?expected:[valid?'accepted':'caught','finally'].join('\n')+'\n';
+    const source='fnc selector(): int { return '+index+'; } pub fnc main(): void { val Array<int> slots = ['+values.join(',')+']; val int i = selector(); try { slots[i] = 42; stdio.println("accepted"); } catch (err) { stdio.println("caught"); } finally { stdio.println("finally"); } '+observed+' '+later+' return; }';
+    await writeFile(input,source);await rm(output,{force:true});
+    const r=spawnSync(cli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+    assert.ifError(r.error);assert.equal(r.status,0,r.stderr);
+    const bytes=await readFile(output);assert.ok(WebAssembly.validate(bytes));
+    const module=new WebAssembly.Module(bytes);
+    let memory,stdout='';
+    const imports={print_i64:v=>{stdout+=String(v)},print_str:(p,n)=>{stdout+=new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(memory.buffer,p,n))},print_newline:()=>{stdout+='\n'}};
+    for(const i of WebAssembly.Module.imports(module)){assert.equal(i.module,'atto');assert.equal(i.kind,'function');assert.ok(Object.hasOwn(imports,i.name));}
+    const guest=new WebAssembly.Instance(module,{atto:imports});memory=guest.exports.memory;
+    assert.equal(guest.exports.main(),0n);
+    assert.equal(guest.exports.panic_code.value,0);
+    assert.equal(stdout,want,'index='+index+' length='+n);
+}
+try{
+    let accepted=0,rejected=0;
+    for(let n=0;n<=8;n++){
+        for(let i=0;i<n;i++){await run(BigInt(i),n);accepted++;}
+        for(const i of [-1n,BigInt(n),2147483648n,4294967296n,-4294967296n,-9223372036854775808n,9223372036854775807n]){
+            await run(i,n);rejected++;
+        }
+    }
+    assert.equal(accepted,36);assert.equal(rejected,63);
+    console.log('RUST_ARRAY_RECOVERY_GUEST_PASS accepted='+accepted+' rejected_preserved='+rejected);
+}finally{await rm(work,{recursive:true,force:true});}

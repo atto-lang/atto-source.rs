@@ -11,7 +11,7 @@
 //! eventually integrate Array as a first-class nominal generic AST type.
 
 use crate::ast::{BinOp, Type};
-use crate::check::{TExpr, TFunc, TProgram, TStmt, TE};
+use crate::check::{Import, TExpr, TFunc, TProgram, TStmt, TE};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -350,8 +350,118 @@ fn scalar_dispatch(len: usize, store: Option<i64>) -> TStmt {
     TStmt::If(arms,Some(vec![scalar_bounds_throw()]))
 }
 
+// Restricted void recovery profile: one lexical try with catch/finally,
+// no return/throw inside handlers, no escaping array or caught Error view.
+// Every statement is independently parsed, not matched against a corpus.
+struct ScalarRecovery<'a> {
+    owner: &'a str,
+    index: &'a str,
+    len: usize,
+    data: Vec<u8>,
+    imports: std::collections::BTreeSet<Import>,
+    statements: usize,
+}
+impl ScalarRecovery<'_> {
+    fn statement(&mut self,p: &mut Parser<'_>, dynamic_allowed: bool) -> Result<TStmt,Diagnostic> {
+        self.statements+=1;
+        if self.statements > MAX_SCALAR_WRITES {
+            return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar recovery exceeds 128 statements"));
+        }
+        if matches!(p.peek(),Tok::Ident(w) if w=="stdio") {
+            p.word("stdio")?;p.expect(Tok::Dot,"'.'")?;p.word("println")?;
+            p.expect(Tok::LParen,"'('")?;
+            let expression=if let Tok::Str(s)=p.peek().clone() {
+                p.take();
+                if self.data.len()+s.len()>65536 {
+                    return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar recovery string budget"));
+                }
+                let offset=self.data.len() as u32;
+                self.data.extend_from_slice(s.as_bytes());
+                self.imports.insert(Import::PrintStr);
+                TExpr::PrintStr{offset,len:s.len() as u32,newline:true}
+            }else{
+                let value=if matches!(p.peek(),Tok::Ident(w) if w==self.owner) {
+                    p.word(self.owner)?;
+                    cell(scalar_cell_offset(p,self.len)?)
+                }else{i64_const(scalar_literal(p)?)};
+                self.imports.insert(Import::PrintI64);
+                TExpr::Print{value:Box::new(value),newline:true}
+            };
+            self.imports.insert(Import::PrintNewline);
+            p.expect(Tok::RParen,"')'")?;p.expect(Tok::Semi,"';'")?;
+            return Ok(TStmt::Expr(TE{e:expression,ty:Type::Void}));
+        }
+        p.word(self.owner)?;
+        let target=scalar_cell(p,self.len,Some(self.index))?;
+        p.expect(Tok::Assign,"'='")?;
+        let replacement=scalar_literal(p)?;
+        p.expect(Tok::Semi,"';'")?;
+        match target{
+            ScalarCell::Static(offset)=>Ok(write(offset,i64_const(replacement))),
+            ScalarCell::Dynamic if dynamic_allowed=>Ok(scalar_dispatch(self.len,Some(replacement))),
+            ScalarCell::Dynamic=>Err(unsupported(p.pos(),"dynamic mutation inside cleanup")),
+        }
+    }
+    fn block(&mut self,p: &mut Parser<'_>, dynamic_allowed: bool)->Result<Vec<TStmt>,Diagnostic>{
+        p.expect(Tok::LBrace,"'{'")?;
+        let mut body=Vec::new();
+        while !p.eat(Tok::RBrace){
+            body.push(self.statement(p,dynamic_allowed)?);
+        }
+        Ok(body)
+    }
+}
+
+fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
+    selector: (String,i64), mut body: Vec<TStmt>,mut locals:Vec<Type>) -> Result<TProgram,Diagnostic>{
+    let mut recovery=ScalarRecovery{owner,index,len,
+        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),
+        imports:Default::default(),statements:0};
+    let pos=p.pos();
+    if owner=="stdio" || index=="stdio" || selector.0=="stdio" {
+        return Err(error(pos,"E_RESERVED","stdio must resolve to the builtin"));
+    }
+    // Same typed unwind slots as the checked scalar compiler's void fnc:
+    // locals 0=array, 1=index, 2=saved, 3=message, 4=kind, 5=pending,
+    // 6=try saved depth. Catch binder is not readable in this profile.
+    locals.extend([Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Bool]);
+    body.insert(0,TStmt::UnwindFrame{ret:None,saved:2,msg:3,kind:4,pending:5});
+    p.word("try")?;
+    let protected=recovery.block(p,true)?;
+    p.word("catch")?;p.expect(Tok::LParen,"'('")?;
+    if matches!(p.peek(),Tok::Ident(w) if w=="Error"){p.word("Error")?;}
+    let binder=p.ident()?;
+    if binder=="_" || binder==owner || binder==index || binder==selector.0 ||
+        crate::parser::is_reserved(&binder) || crate::prelude::core_constructor(&binder) ||
+        matches!(binder.as_str(),"self"|"stdio"|"process"|"Error"|"And"|"Or"|"Xor"|"sleeper"|"main"){
+        return Err(error(pos,"E_RESERVED","caught Error binder conflicts with existing name"));
+    }
+    p.expect(Tok::RParen,"')'")?;
+    let caught=recovery.block(p,false)?;
+    p.word("finally")?;
+    let cleanup=recovery.block(p,false)?;
+    body.push(TStmt::Try{saved:6,body:protected,catch:Some(caught),finally:Some(cleanup),pos});
+    while !matches!(p.peek(),Tok::Ident(w) if w=="return"){
+        body.push(recovery.statement(p,true)?);
+    }
+    p.word("return")?;p.expect(Tok::Semi,"';'")?;
+    p.expect(Tok::RBrace,"'}'")?;
+    if *p.peek()!=Tok::Eof{return Err(unsupported(p.pos(),"additional scalar recovery source"));}
+    body.push(TStmt::Return(None));
+    Ok(TProgram{
+        funcs:vec![TFunc{name:selector.0,params:vec![],ret:Type::Int,locals:vec![],
+            body:vec![TStmt::Return(Some(i64_const(selector.1)))]},
+            TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals,body}],
+        generators:vec![],tasks:vec![],task_main:false,main:1,
+        imports:recovery.imports.into_iter().collect(),data:recovery.data,
+        heap:true,globals:vec![],actors:vec![],strings:true,
+        guest_eh:true,raise_tag:false,catch_depth:false,
+    })
+}
+
 fn scalar_array_candidate(toks: &[Token]) -> bool {
-    let toks = &toks[scalar_selector_prefix(toks).unwrap_or(0)..];
+    let selector = scalar_selector_prefix(toks);
+    let toks = &toks[selector.unwrap_or(0)..];
     // Do not hijack other collection profiles, overloaded or generic calls,
     // or functions with arbitrary declarations. Match the narrow prefix.
     let start = usize::from(matches!(toks.first().map(|t| &t.tok),
@@ -361,7 +471,7 @@ fn scalar_array_candidate(toks: &[Token]) -> bool {
     word(0, "fnc") && word(1, "main") &&
         prefix[2].tok == Tok::LParen && prefix[3].tok == Tok::RParen &&
         matches!(prefix[4].tok, Tok::Colon | Tok::Arrow) &&
-        word(5, "int") && prefix[6].tok == Tok::LBrace &&
+        (word(5, "int") || (selector.is_some() && word(5, "void"))) && prefix[6].tok == Tok::LBrace &&
         word(7, "val") && word(8, "Array") &&
         prefix[9].tok == Tok::Lt && word(10, "int") &&
         prefix[11].tok == Tok::Gt &&
@@ -392,7 +502,8 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.expect(Tok::LParen, "'('")?;
     p.expect(Tok::RParen, "')'")?;
     if !p.eat(Tok::Colon) { p.expect(Tok::Arrow, "return type")?; }
-    p.word("int")?;
+    let void_main=matches!(p.peek(),Tok::Ident(w) if w=="void");
+    p.word(if void_main {"void"} else {"int"})?;
     p.expect(Tok::LBrace, "'{'")?;
     p.word("val")?;
     p.word("Array")?;
@@ -443,6 +554,11 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         locals.push(Type::Int);
         body.push(TStmt::Set(1, TE { e: TExpr::Call(0,vec![]), ty:Type::Int }));
         index_name=Some(index);
+    }
+    if void_main {
+        let selector=selector.ok_or_else(||unsupported(p.pos(),"void recovery without scalar selector"))?;
+        let index=index_name.as_deref().ok_or_else(||unsupported(p.pos(),"missing scalar index binding"))?;
+        return finish_scalar_recovery(p,&owner,index,len,selector,body,locals);
     }
     let mut dynamic = false;
     let mut writes = 0;
