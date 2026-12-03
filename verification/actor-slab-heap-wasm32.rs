@@ -56,3 +56,26 @@ pub extern "C" fn probe_goldens() -> u32 {
     assert_eq!(actor_slab_heap::conformance::golden_script_v2(),v3);
     v3.len() as u32
 }
+
+// Exercise the same reservation contract in 32-bit address arithmetic.
+#[no_mangle]
+pub extern "C" fn probe_metadata() -> u32 {
+    let reserve = 1 << 20;
+    let charge = reserve / 4096 * 48;
+    let c = Config::new(reserve,reserve);
+    let raw = ActorSlabHeap::new_with_ownership_metadata_budget(c,0).unwrap();
+    assert_eq!(raw.ownership_metadata_bytes(),0);
+    assert_eq!(raw.ownership_metadata_reservation_bytes(),0);
+    let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
+    assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_budget(c,charge-1),Err(SlabError::BudgetExceeded)));
+    let mut h = ActorSlabHeap::new_with_ownership_metadata_budget(c,charge).unwrap();
+    assert_eq!(h.ownership_metadata_reservation_bytes(),charge);
+    assert_eq!(h.ownership_metadata_bytes(),48);
+    let x = h.allocate_handle(8192,8).unwrap();
+    assert!(h.ownership_metadata_bytes() > 48 && h.ownership_metadata_bytes() <= charge);
+    h.free_handle(x).unwrap();
+    h.retire();
+    assert_eq!(h.ownership_metadata_bytes(),0);
+    assert_eq!(h.ownership_metadata_reservation_bytes(),0);
+    1
+}
