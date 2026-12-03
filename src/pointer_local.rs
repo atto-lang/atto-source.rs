@@ -4,8 +4,9 @@
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
 //! one to eight independent source-local scalar places, each with one readonly
 //! handle, one copy read and exactly one consuming release, then bounded
-//! scalar expressions for printing and return. One total comparison may select
-//! between two complete release orders. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
+//! scalar expressions for printing and return. Bounded structured comparisons
+//! may select release orders and exact intermediate joins. It erases nonescaping
+//! handles and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
 //! Other Pointer<T> programs fail closed. In particular this does not borrow
@@ -22,6 +23,8 @@ mod multiple;
 mod expression;
 mod proof;
 mod typed;
+#[cfg(test)]
+mod generation;
 use checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};

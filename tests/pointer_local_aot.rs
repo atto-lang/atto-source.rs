@@ -317,7 +317,7 @@ fn multiple_pointer_release_diamonds_require_complete_disjoint_arms() {
 }
 
 #[test]
-fn all_seventy_two_lane_source_interleavings_match_scalar_projection() {
+fn all_seventy_two_lane_interleavings_match_scalar_projection() {
     let statements = [
         ("let x: int = 20;", "let x: int = 20;"),
         ("val Pointer<int> px = ref! x;", ""),
@@ -393,6 +393,7 @@ fn nested_release_tree_compiles_to_exact_scalar_projection() {
             assert_eq!(compile_ok(&source),compile_ok(&expected));
             reject(&source.replace(right,"unref! py;"));
             reject(&source.replace("if b <","if py <"));
+            // Partial release is now supported; these original leaves still release px again.
             reject(&source.replace("if b <","unref! px; if b <"));
         }
     }
