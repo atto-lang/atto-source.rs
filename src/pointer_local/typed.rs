@@ -41,6 +41,10 @@ pub(super) enum Terminator {
 pub(super) struct TypedBlock { pub ops: Vec<Operation>, pub exit: Terminator }
 
 pub(super) fn verify(locals: &[Type], pointers: &[LocalPointer], blocks: &[TypedBlock]) -> Result<(), Error> {
+    verify_with(locals,pointers,blocks,lifetime::verify_many)
+}
+fn verify_with(locals: &[Type], pointers: &[LocalPointer], blocks: &[TypedBlock],
+    verify_graph:fn(&[Lane],&[Block<'_>])->Result<(),Error>)->Result<(),Error>{
     let n = pointers.len();
     if n == 0 || n > 8 || locals.len() != 2*n || blocks.is_empty() || blocks.len()>64 {
         return Err(Error::Budget);
@@ -106,7 +110,7 @@ pub(super) fn verify(locals: &[Type], pointers: &[LocalPointer], blocks: &[Typed
         exits.push(exit);
     }
     let graph:Vec<_>=events.iter().zip(exits).map(|(e,exit)|Block{events:e,exit}).collect();
-    lifetime::verify_many(&lanes,&graph)
+    verify_graph(&lanes,&graph)
 }
 
 #[cfg(test)]
@@ -179,6 +183,24 @@ mod tests {
             (4,Error::Edge),(5,Error::Edge),(6,Error::Lifetime),(7,Error::Edge)] {
             assert_eq!(verify(&locals,&p,&graph(mutation)),Err(expected),"mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn typed_cycle_candidate_is_separate_from_production_admission(){
+        use Operation::*;
+        let p=[lane(0,0,1)];
+        let locals=[Type::Int,Type::Int];
+        let graph=||vec![
+            TypedBlock{ops:vec![Initialize(PlaceSlot(0)),AcquireReadOnly(PlaceSlot(0),HandleId(0)),
+                ReadCopy(HandleId(0),ValueSlot(1))],exit:Terminator::Jump(1)},
+            TypedBlock{ops:vec![],exit:Terminator::Branch{guard:Comparison{copy:ValueSlot(1),op:BinOp::Gt,limit:0},yes:2,no:3}},
+            TypedBlock{ops:vec![],exit:Terminator::Jump(1)},
+            TypedBlock{ops:vec![Consume(HandleId(0)),UseCopy(ValueSlot(1))],exit:Terminator::Return},
+        ];
+        assert_eq!(verify(&locals,&p,&graph()),Err(Error::Edge));
+        assert_eq!(verify_with(&locals,&p,&graph(),lifetime::verify_invariant_cycles),Ok(()));
+        let mut bad=graph();bad[2].ops.push(Consume(HandleId(0)));
+        assert_eq!(verify_with(&locals,&p,&bad,lifetime::verify_invariant_cycles),Err(Error::Join));
     }
 
     #[test]
