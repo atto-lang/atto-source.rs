@@ -4555,6 +4555,15 @@ impl<'a> FnCx<'a> {
                 "conflicting loans of overlapping class places"));
         }
         let value = self.value(inner)?;
+        // An exclusive lexical loan must not manufacture mutable authority
+        // from a val/const owner. The loan binder itself may remain immutable.
+        // Keep value() first so moved-owner and live-exclusive diagnostics win.
+        if mutable && matches!(owner_ty, Type::Class(_))
+            && !self.lookup(owner_name).is_some_and(|local| local.mutable)
+        {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "exclusive class borrowing requires a mutable owner binding"));
+        }
         if let Some(annotation) = annotation {
             let expected = self.resolve(annotation, pos)?;
             if expected != value.ty {
