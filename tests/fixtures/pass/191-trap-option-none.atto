@@ -3,7 +3,7 @@
 // v2 direct Option normalization: None produces Err without throwing.
 fnc maybe(): Option<int> { return None; }
 pub fnc main(): int {
-  val Result<int,Error> result = trap maybe();
+  val Result<int,Error> result = trap! maybe();
   match result over
     on Err(e) -> { stdio.println(e.message); return 17; }
     on Ok(n) -> { return 0; }
