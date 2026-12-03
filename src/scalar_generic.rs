@@ -1,7 +1,8 @@
 //! Bounded scalar generic specialization before the production Rust parser.
 //! This does not implement general generics. Only braced, source-local
 //! named callables with up to four unconstrained scalar type parameters are eligible.
-//! Multiple slots require explicit arguments; single-slot context inference is unchanged.
+//! Multiple slots accept explicit arguments or complete direct scalar literal witnesses.
+//! Single-slot context inference is unchanged.
 //! Every instantiated body is checked by the normal parser and Wasm backend.
 
 use crate::diag::{Diagnostic, Pos};
@@ -172,6 +173,48 @@ fn context(tokens: &[Token], at: usize, end: usize) -> Option<&'static str> {
         return scalar(&head[3]);
     }
     None
+}
+
+// No general expression or Channel inference: admit only complete direct scalar
+// literal witnesses. The normal parser/checker validates each specialization.
+fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&str>, pos: Pos) -> Result<Vec<String>, Diagnostic> {
+    let fail = || error(pos, "E_INFER", "multiple generic slots require complete direct scalar literal witnesses or explicit type arguments");
+    let end = pair(&template.source, template.binder_end, Tok::LParen, Tok::RParen).ok_or_else(fail)?;
+    let formals: Vec<_> = template.source[template.binder_end + 1..end].split(|t| t.tok == Tok::Comma).collect();
+    let actuals: Vec<_> = args.split(|t| t.tok == Tok::Comma).collect();
+    if formals.len() != actuals.len() { return Err(error(pos, "E_TYPE", "generic call argument arity mismatch")); }
+    let mut slots = vec![None; template.parameters.len()];
+    for (formal, actual) in formals.into_iter().zip(actuals) {
+        let ty = match formal {
+            [ty, name] if word(name).is_some() => ty,
+            [name, colon, ty] if word(name).is_some() && colon.tok == Tok::Colon => ty,
+            _ => return Err(fail()),
+        };
+        let actual_ty = match actual {
+            [t] => match &t.tok {
+                Tok::Int(Some(n)) if *n <= i64::MAX as u64 => "int",
+                Tok::Float(_) => "float",
+                Tok::Str(_) => "string",
+                Tok::Ident(v) if v == "true" || v == "false" => "bool",
+                _ => return Err(fail()),
+            },
+            _ => return Err(fail()),
+        };
+        if let Some(slot) = word(ty).and_then(|w| template.parameters.iter().position(|p| p == w)) {
+            if slots[slot].is_some_and(|old| old != actual_ty) {
+                return Err(error(pos, "E_TYPE", "incompatible scalar witnesses in one generic slot"));
+            }
+            slots[slot] = Some(actual_ty);
+        } else if scalar(ty) != Some(actual_ty) {
+            return Err(fail());
+        }
+    }
+    if let (Some(slot), Some(want)) = (template.result_slot, expected) {
+        if slots[slot].is_some_and(|old| old != want) {
+            return Err(error(pos, "E_TYPE", "inferred generic result conflicts with expected type"));
+        }
+    }
+    slots.into_iter().map(|x| x.map(str::to_owned).ok_or_else(fail)).collect()
 }
 
 fn specialize(template: &Template, types: &[String], private_name: &str) -> Result<Vec<Token>, Diagnostic> {
@@ -359,8 +402,8 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         let inferred = context(&base, at, end);
         let template = &templates[tid];
         // A single-slot call retains its historical contextual admission rule.
-        // For multiple slots only an explicit complete tuple is safe; a result
-        // annotation can constrain the actual result slot but not other slots.
+        // Multiple slots require independent direct witnesses or explicit types.
+        // A result annotation checks the result slot, never fills missing slots.
         let types = match explicit {
             Some(types) => {
                 let slot = if template.parameters.len() == 1 { Some(0) } else { template.result_slot };
@@ -374,7 +417,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             None if template.parameters.len() == 1 => vec![inferred.ok_or_else(|| {
                 error(base[at].pos, "E_INFER", "unknown generic result type: use <Type>, : Type, as Type or typed binding")
             })?.into()],
-            None => return Err(error(base[at].pos, "E_INFER", "multiple generic slots require explicit type arguments")),
+            None => infer_literal_slots(template, &base[args_at + 1..end], inferred, base[at].pos)?,
         };
         let key = (tid, types.clone());
         if !requested.contains_key(&key) {
