@@ -134,6 +134,35 @@ fail.push(...[
   program('5','5 -> 42, _ -> 0'),
   'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] -> 42, ps[0] -> 0, _ -> 0')
 ]);
+// Recover previously tested ADT discard and lazy binding semantics (#246/#259).
+const opt = 'fnc value(): Option<int> { return Some(42); } ';
+const none = 'fnc value(): Option<int> { return None; } ';
+const ok = 'fnc value(): Result<int,int> { return Ok(42); } ';
+const err = 'fnc value(): Result<int,int> { return Err(42); } ';
+pass.push(...[
+  opt+program('value()','Some(n) -> n, None -> 0'),
+  opt+program('value()','Some() -> 42, None -> 0'),
+  opt+program('value()','Some(_) -> 42, None -> 0'),
+  none+program('value()','Some(n) -> 0, None -> 42'),
+  ok+program('value()','Ok(n) -> n, Err() -> 0'),
+  err+program('value()','Ok(_) -> 0, Err(n) -> n'),
+  opt+program('value()','Some(n) when n > 100 -> 0, Some(n) when n eq 42 -> n, Some() -> 1, None -> 0'),
+  none+program('value()','Some(n) when (1 / n) eq 1 -> 0, Some() -> 1, None -> 42'),
+  opt+program('value()','on Some() -> 42, on None -> 0'),
+  opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { result = n; } Some(n) when n > 0 -> { result = 99; } Some() -> { result = 1; } None -> { result = 2; } end return result; }'
+]);
+fail.push(...[
+  opt+program('value()','Some() -> n, None -> 0'),
+  opt+program('value()','Some(_) -> _ , None -> 0'),
+  opt+program('value()','Some(n) when n > 0 -> n, None -> 0'),
+  opt+program('value()','Some() -> 42, Some(_) -> 1, None -> 0'),
+  opt+program('value()','Some() -> 42, None() -> 0'),
+  opt+program('value()','Ok(n) -> n, _ -> 0'),
+  opt+program('value()','Some(n,m) -> n, None -> 0'),
+  opt+program('value()','Some() when missing eq 1 -> 42, Some() -> 1, None -> 0'),
+  'fnc value(): Option<int> { return Some(); } '+program('value()','Some() -> 42, None -> 0'),
+  opt+'pub fnc main(): int { match value() over Some(n) -> { val unused = n; } None -> { val unused = 0; } end return n; }'
+]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
