@@ -4108,6 +4108,11 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("switch")?;
         let subject = self.parse_expr()?;
+        if self.is_word("case") || self.is_word("default") {
+            // Historical Java-compatible case/default spelling has no
+            // 'over' header. Keep the profile unsupported, not executable.
+            return Err(unsupported(self.pos(), "legacy switch without 'over'"));
+        }
         self.expect_word("over")?;
         let braced = self.eat(&Tok::LBrace);
         if !procedural && !braced {
@@ -4244,15 +4249,18 @@ impl Parser {
             let apos = self.pos();
             let membership = over && self.eat_word("in");
             let type_test = over && self.is_word("is");
-            if over && !membership && !type_test && !self.eat_word("on") {
+            let has = over && self.has_arm_start();
+            if over && !membership && !type_test && !has && !self.eat_word("on") {
                 let msg = if self.is_word("else") || self.is_word("default") {
                     "match has no default/else keyword; use 'on _ -> { ... }'"
                 } else {
-                    "every 'match ... over' arm must start with 'on', 'in', or 'is'"
+                    "every 'match ... over' arm must start with 'on', 'in', 'is', or a contextual 'has' field pattern'"
                 };
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX", msg));
             }
-            let pattern = if membership {
+            let pattern = if has {
+                self.parse_has_fields()?
+            } else if membership {
                 self.parse_int_membership()?
             } else if !over && self.eat_word("else") {
                 Pattern::Wild
@@ -4580,6 +4588,8 @@ impl Parser {
                 self.parse_int_membership()?
             } else if self.is_word("is") {
                 self.parse_static_type_pattern()?
+            } else if self.has_arm_start() {
+                self.parse_has_fields()?
             } else {
                 self.expect_word("on")?;
                 self.parse_pattern()?
@@ -4881,6 +4891,62 @@ impl Parser {
     }
 
     /// Java Parser.parsePattern, restricted to the forms this compiler lowers.
+    // Keep the ordinary identifier 'has' available; only recognize the
+    // keyword at a bare arm head with a following field or constraint group.
+    fn has_arm_start(&self) -> bool {
+        self.is_word("has") && (*self.peek_at(1) == Tok::LParen ||
+            matches!(self.peek_at(1), Tok::Ident(name) if name != "when"))
+    }
+
+    fn parse_has_fields(&mut self) -> R<Pattern> {
+        let pos = self.pos();
+        self.expect_word("has")?;
+        if !self.eat(&Tok::LParen) {
+            let (field, _) = self.ident("a public data field")?;
+            return Ok(Pattern::HasFields(vec![(field, HasConstraint::Present)]));
+        }
+        let mut fields = Vec::new();
+        loop {
+            if fields.len() >= 8 {
+                return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "has field constraint limit"));
+            }
+            let (field, at) = self.ident("a public data field")?;
+            if fields.iter().any(|(name, _)| name == &field) {
+                return Err(Diagnostic::new(at, "E_DUPLICATE", "duplicate has field"));
+            }
+            self.expect(Tok::Colon, "':' in has constraint")?;
+            let constraint = if self.eat_word("_") {
+                HasConstraint::Present
+            } else if self.eat_word("is") {
+                let ty = if self.eat_word("int") { Type::Int }
+                    else if self.eat_word("bool") { Type::Bool }
+                    else { return Err(unsupported(self.pos(), "has type constraint must be int or bool")); };
+                HasConstraint::Is(ty)
+            } else if self.eat_word("on") {
+                if self.is_word("true") || self.is_word("false") {
+                    let value = self.is_word("true");
+                    self.advance();
+                    HasConstraint::Bool(value)
+                } else {
+                    let neg = self.eat(&Tok::Minus);
+                    let n = match self.peek() {
+                        Tok::Int(Some(n)) => if neg { -(*n as i64) } else { *n as i64 },
+                        Tok::Int(None) if neg => i64::MIN,
+                        _ => return Err(unsupported(self.pos(), "has value constraint must be an int or bool literal")),
+                    };
+                    self.advance();
+                    HasConstraint::Int(n)
+                }
+            } else {
+                return Err(unsupported(self.pos(), "has constraint requires _, is int/bool, or on a scalar literal"));
+            };
+            fields.push((field, constraint));
+            if self.eat(&Tok::RParen) { break; }
+            self.expect(Tok::Comma, "comma between has field constraints")?;
+        }
+        Ok(Pattern::HasFields(fields))
+    }
+
     fn parse_pattern(&mut self) -> R<Pattern> {
         let pos = self.pos();
         if matches!(self.peek(), Tok::Ident(name) if self.pattern_constants.contains_key(name)) {

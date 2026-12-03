@@ -183,12 +183,13 @@ fnc __sched(int main): int {
             fi
           fi
           if d != 0 then
-            // blocked without a wake time, or sleeping past its deadline
+            // Blocked without a wake time, or sleeping to/through its deadline.
+            // A deadline wins a tie: no resume or user effect at expiry.
             if w <= __rt(5) then
               if limit == 0 then limit = d; fi
               if d < limit then limit = d; fi
             fi
-            if w > d then
+            if w >= d then
               if limit == 0 then limit = d; fi
               if d < limit then limit = d; fi
             fi

@@ -3635,6 +3635,84 @@ impl<'a> FnCx<'a> {
         ]))
     }
 
+    /// Restricted closed-layout structural field matching. No new owner,
+    /// descriptor, field loan, host lookup, or heap allocation is introduced.
+    /// A fresh immutable local can be read without staging a second handle.
+    fn match_has_fields(&mut self, subject: &Expr, subj: TE, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
+        let unsupported_has = |at| Diagnostic::new(at, "E_UNSUPPORTED",
+            "has currently requires an immutable fresh local class root, one field arm and optional wildcard");
+        let ExprKind::Var(name) = &subject.kind else { return Err(unsupported_has(subject.pos)); };
+        let (Type::Class(ci), TExpr::Local(slot)) = (subj.ty, &subj.e) else {
+            return Err(unsupported_has(subject.pos));
+        };
+        if self.owner != Owner::TopLevel || self.suspending
+            || self.lookup(name).is_none_or(|local| local.mutable || local.slot != *slot)
+            || !self.fresh_class_roots.contains(slot)
+            || self.borrowed_slots.contains(slot)
+            || self.loans.values().any(|loan| loan.owner == *slot)
+            || self.g.classes[ci as usize].state_container {
+            return Err(unsupported_has(subject.pos));
+        }
+        let Some(first) = arms.first() else { return Err(unsupported_has(pos)); };
+        let Pattern::HasFields(fields) = &first.pattern else { return Err(unsupported_has(first.pos)); };
+        if fields.is_empty() || fields.len() > 8 || arms.len() > 2
+            || arms.iter().any(|arm| arm.guard.is_some())
+            || arms.get(1).is_some_and(|arm| !matches!(arm.pattern, Pattern::Wild)) {
+            return Err(unsupported_has(first.pos));
+        }
+        let mut seen = BTreeSet::new();
+        let mut predicates = Vec::new();
+        for (name, constraint) in fields {
+            if !seen.insert(name) {
+                return Err(Diagnostic::new(first.pos, "E_DUPLICATE", "duplicate has field"));
+            }
+            let class = &self.g.classes[ci as usize];
+            let field = class.fields.iter().find(|field| field.name == *name)
+                .ok_or_else(|| Diagnostic::new(first.pos, "E_UNBOUND", "has requires an actual declared data field"))?;
+            if field.visibility != FieldVisibility::Public {
+                return Err(Diagnostic::new(first.pos, "E_PRIVATE", "has requires an exported data field"));
+            }
+            if field.mode != FieldMode::Final || !matches!(field.ty, Type::Int | Type::Bool) {
+                return Err(unsupported_has(first.pos));
+            }
+            // Presence/type constraints use authenticated compile-time layout
+            // facts and never read the value. Equality uses normal field_get.
+            let literal = match constraint {
+                HasConstraint::Present => continue,
+                HasConstraint::Is(ty) if *ty == field.ty => continue,
+                HasConstraint::Is(_) => return Err(type_err(first.pos, "incompatible has field type")),
+                HasConstraint::Int(v) if field.ty == Type::Int => TE { e: TExpr::I64(*v), ty: Type::Int },
+                HasConstraint::Bool(v) if field.ty == Type::Bool => TE { e: TExpr::Bool(*v), ty: Type::Bool },
+                _ => return Err(type_err(first.pos, "incompatible has field literal")),
+            };
+            let actual = self.field_get(subj.clone(), name, first.pos)?;
+            predicates.push(TE { e: TExpr::Bin(BinOp::Eq, Box::new(actual), Box::new(literal)), ty: Type::Bool });
+        }
+        if predicates.is_empty() {
+            if arms.len() != 1 {
+                return Err(Diagnostic::new(pos, "E_MATCH", "unreachable fallback after proven field presence/type"));
+            }
+            return Ok(TStmt::Block(self.scoped(&first.body)?));
+        }
+        let Some(fallback) = arms.get(1) else {
+            return Err(Diagnostic::new(pos, "E_MATCH", "has value constraint requires wildcard fallback"));
+        };
+        let mut test = TE { e: TExpr::Bool(true), ty: Type::Bool };
+        for pred in predicates.into_iter().rev() {
+            test = TE { e: TExpr::Ternary(Box::new(pred), Box::new(test),
+                Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool })), ty: Type::Bool };
+        }
+        let before = self.moved.clone();
+        let yes = self.scoped(&first.body)?;
+        let mut after = BTreeSet::new();
+        if !returns(&yes) { after.extend(self.moved.iter().copied()); }
+        self.moved = before;
+        let no = self.scoped(&fallback.body)?;
+        if !returns(&no) { after.extend(self.moved.iter().copied()); }
+        self.moved = after;
+        Ok(TStmt::If(vec![(test, yes)], Some(no)))
+    }
+
     /// `match`: the subject is evaluated once into a temp; arms are tried in
     /// source order; a guard runs only after its pattern matched. The checker
     /// rejects unreachable arms and requires exhaustiveness (Java reference:
@@ -3642,6 +3720,9 @@ impl<'a> FnCx<'a> {
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
+        if arms.iter().any(|arm| matches!(arm.pattern, Pattern::HasFields(_))) {
+            return self.match_has_fields(subject, subj, arms, pos);
+        }
         // Expand only the parser-owned approval arm before ordinary match
         // checking. The subject is already checked once, and the existing
         // match lowering evaluates it once into a temp. Ordinary Return
@@ -3698,6 +3779,7 @@ impl<'a> FnCx<'a> {
             }
             // (pattern test, literal key for reachability, binding name)
             let (test, keys, bind): (Option<TE>, Option<Vec<i64>>, Option<&str>) = match &arm.pattern {
+                Pattern::HasFields(_) => return Err(Diagnostic::new(arm.pos, "E_MATCH", "has pattern outside checked structural match")),
                 Pattern::Approval { .. } => return Err(Diagnostic::new(arm.pos, "E_MATCH",
                     "conditional return marker outside its checked match")),
                 Pattern::Wild => (None, None, None),
