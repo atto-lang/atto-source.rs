@@ -1,4 +1,5 @@
-// expect-error: E_BORROW
+// expect-exit: 42
+// Legacy profile only: val fixes the binding, not the writable referent.
 // java: rejects
 define class Parcel as
   pub let int value = 40;

@@ -417,18 +417,16 @@ fn compiler_limits_export_a_faithful_witness() {
 }
 
 #[test]
-fn immutable_root_exclusive_loan_exports_backend_stricter_prefix() {
-    // Canonical V0 has no binding-mutability bit. Preserve the actual
-    // rejected borrow event and local diagnostic, not a fabricated
-    // canonical rejection. The independent comparison can classify this
-    // as BACKEND_STRICTER until the wire schema models owner authority.
+fn legacy_val_exclusive_loan_retains_non_rebinding_referent_authority() {
+    // Legacy parser treats val as const mut. Do not conflate the binding
+    // bit with referent authority before the coordinated four-way migration.
     let r = main_record(
         "pub fnc main(): int { val c = new C(); val w = borrow! mut c; return w.x; }",
     );
-    assert_eq!(code(&r), Some("E_BORROW"));
-    assert!(r.prefix_at_error);
+    assert_eq!(code(&r), None);
+    assert!(!r.prefix_at_error);
     assert_eq!(ops(&r), [
-        "Init(1)", "Borrow(1,2,mut)", "EndBorrow(2)", "Return",
+        "Init(1)", "Borrow(1,2,mut)", "WriteThrough(1,2)", "EndBorrow(2)", "Return",
     ]);
     let shared = main_record(
         "pub fnc main(): int { val c = new C(); val r = borrow! c; return r.x; }",
