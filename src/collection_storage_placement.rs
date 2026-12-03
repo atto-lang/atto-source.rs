@@ -138,3 +138,30 @@ mod tests {
         println!("STACK_HEAP32_SPAN_PASS cases={checks} extra=4");
     }
 }
+
+#[cfg(test)]
+mod widened_offset_oracle {
+    #[test]
+    fn raw_offset32_widened_boundary_oracle() {
+        use super::heap32_cell_span;
+        let mut n=0u64;
+        for region in [0u64,1,8,9,16,64,0x7fff_ffff,0x8000_0000,0xffff_ffff,1u64<<32,(1u64<<32)+1,u64::MAX] {
+            for start in [0u32,1,7,8,16,0x7fff_fff8,0x8000_0000,0xffff_fff0,0xffff_fff8,0xffff_ffff] {
+                for extent in [0u64,1,7,8,9,16,64,0xffff_ffff,1u64<<32,u64::MAX] {
+                    for len in [0u64,1,2,3,8,0x1fff_ffff,0x2000_0000,u64::MAX] {
+                        for idx in [i64::MIN,-1,0,1,2,7,8,0x1fff_fffe,0x1fff_ffff,0x8000_0000,i64::MAX] {
+                            let s=start as u128;let r=region as u128;let bytes=(len as u128)*8;
+                            let valid=r<=1u128<<32 && s!=0 && s%8==0 && s<r && len!=0 && bytes<=extent as u128 && s+(extent as u128)<=r && idx>=0 && (idx as u128)<len as u128;
+                            let want=if valid {let off=s+(idx as u128)*8;Some((off as u32,(off+8) as u64))}else{None};
+                            assert_eq!(heap32_cell_span(region,start,extent,len,idx).ok(),want,"region={region} start={start} extent={extent} len={len} idx={idx}");
+                            n+=1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n,105600);
+        println!("RAW_OFFSET32_WIDENED_PASS cases={n}");
+    }
+    
+}
