@@ -16,6 +16,10 @@ const MAX_MODULES: usize = 64;
 const MAX_MEMBERS: usize = 128;
 const MAX_NAME: usize = 64;
 
+pub(crate) fn member_symbol(owner: &str, member: &str) -> String {
+    format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, member.len(), member)
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
@@ -165,7 +169,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         }
                         close += 1;
                     }
-                    let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, class_name.len(), class_name);
+                    let generated = member_symbol(&owner, &class_name);
                     // Emit the frontend's canonical `pub define class` order.
                     let mut head: Vec<Token> = toks[member_start..name_at].to_vec();
                     if define_pub {
@@ -265,7 +269,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     }
                     close += 1;
                 }
-                let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name);
+                let generated = member_symbol(&owner, &name);
                 for (index, original) in toks[member_start..close].iter().enumerate() {
                     let mut token = original.clone();
                     if member_start + index == name_at {

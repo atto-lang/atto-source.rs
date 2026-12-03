@@ -52,7 +52,7 @@ fn rejects_bad_constructor_and_unverified_patterns(){
     rejection(&BASE.replace("List.of(10, 20, 30, 40, 50)",
         "List.of(10, 20,)"),"E_PATTERN_SOURCE");
     rejection(&BASE.replace("..., is int as val a",
-        "...(2 of int), is int as val a"),"E_UNSUPPORTED");
+        "...(2 of bool), is int as val a"),"E_UNSUPPORTED");
     rejection(&BASE.replace("on List.of(..., is int as val a",
         "on List.of(..., pattern.of<int>(\"...\"), is int as val a"),"E_UNSUPPORTED");
     rejection(&BASE.replace("val items: List<int>","let items: List<int>"),
@@ -122,11 +122,9 @@ fn reserved_names_and_adjacent_rests_fail_before_guest_artifact() {
         rejection(&source, "E_PATTERN_SOURCE");
     }
 
-    // Interior nonadjacent rests are valid in the broader specification,
-    // but are deliberately not executable under this restricted profile.
     let interior = BASE.replace("is int as val b, is int as val c",
         "is int as val b, ..., is int as val c");
-    rejection(&interior, "E_UNSUPPORTED");
+    assert!(compile(&interior).unwrap().starts_with(b"\0asm"));
 }
 
 #[test]
@@ -251,4 +249,75 @@ fn all_bounded_anchor_layouts_have_ordered_in_bounds_witnesses() {
         }
     }
     assert_eq!((cases, loads), (2178, 5968));
+}
+
+#[test]
+fn bounded_counted_groups_expand_without_binders_or_implicit_search() {
+    let source = |pattern: &str| format!(
+        "pub fnc main(): int {{ val items: List<int> = List.of(7, 7, 8); return match<int> items over on List.of({pattern}) -> 42, on _ -> 9 end; }}"
+    );
+    for p in ["...(2 of 7, 1 of int)", "...(0 of int), ...(3 of _)",
+              "..., ...(2 of 7), ...", "...(3 of is int)", "...(16 of int)"] {
+        assert!(compile(&source(p)).unwrap().starts_with(b"\0asm"), "{p}");
+    }
+    for (p,code) in [
+        ("...(17 of int)", "E_PATTERN_BUDGET"),
+        ("...(8 of int, 9 of int)", "E_PATTERN_BUDGET"),
+        ("...(0 of is bool)", "E_UNSUPPORTED"),
+        ("...(0 of int as val x)", "E_PATTERN_BINDING"),
+        ("...(1 of ...)", "E_UNSUPPORTED"),
+        ("...(-1 of int)", "E_PATTERN_SOURCE"),
+        ("..., ...(0 of int), ...", "E_PATTERN_SOURCE"),
+    ] {
+        rejection(&source(p),code);
+    }
+}
+
+#[test]
+fn interior_rest_dp_has_bounded_guest_locals_and_never_expands_decompositions() {
+    let items=(0..32).map(|i|i.to_string()).collect::<Vec<_>>().join(",");
+    let pattern="..., is int as val a, ..., 7, ..., is int as val b, ..., 23, ..., is int as val c, ...";
+    let source=format!("pub fnc main(): int {{ val items: List<int> = List.of({items}); return match<int> items over on List.of({pattern}) when b > 0 -> a + b + c, on _ -> 999 end; }}");
+    let checked=list_pattern_guest::try_lower(&lexer::lex(&source).unwrap()).unwrap().unwrap();
+    assert!(checked.funcs[0].locals.len() <= 1+19*33+2+16);
+    assert!(checked.funcs[0].locals.len() > 1);
+    assert!(compile(&source).unwrap().starts_with(b"\0asm"));
+}
+
+#[test]
+fn restricted_fixed_int_tuple_match_admission() {
+    let source=|ty:&str,values:&str,pat:&str| format!("pub fnc main(): int {{ val items: Tuple<{ty}> = ({values}); return match<int> items over on Tuple.of({pat}) -> 42, on _ -> 9 end; }}");
+    for (ty,values,pat) in [
+        ("int,int,int","7,7,8","...(2 of 7), is int"),
+        ("int","42,","is int"),
+        ("int,int","1,2","is int"),
+        ("","","...(0 of int)")
+    ] {
+        assert!(compile(&source(ty,values,pat)).unwrap().starts_with(b"\0asm"));
+    }
+    for (ty,values,pat) in [
+        ("int,int","1,2","..."),
+        ("int,int","1,2","is int, ..."),
+        ("int","42","is int"),
+        ("int,int","1","is int"),
+        ("int","1,","...(0 of int as val x)")
+    ] {
+        assert!(compile(&source(ty,values,pat)).is_err());
+    }
+}
+
+#[test]
+fn typed_tuple_has_exact_scalar_locals_and_no_collection_heap() {
+    let source="pub fnc main(): int { val items: Tuple<int,bool> = (42,true); return match<int> items over on Tuple.of(is int as val x, is bool as val flag) when flag eq true -> x, on _ -> 9 end; }";
+    let p=list_pattern_guest::try_lower(&lexer::lex(source).unwrap()).unwrap().unwrap();
+    assert!(!p.heap);
+    assert_eq!(p.funcs[0].locals,vec![atto_compiler::ast::Type::Int,atto_compiler::ast::Type::Bool]);
+    assert!(compile(source).unwrap().starts_with(b"\0asm"));
+    for (bad,code) in [
+        (source.replace("(42,true)","(42,1)"),"E_TYPE"),
+        (source.replace("flag eq true","flag > true"),"E_TYPE"),
+        (source.replace("flag eq true","flag eq 1"),"E_TYPE"),
+        (source.replace("-> x,","-> flag,"),"E_TYPE"),
+        (source.replace("is bool as val flag","is bool as val x"),"E_PATTERN_BINDING"),
+    ] { rejection(&bad,code); }
 }
