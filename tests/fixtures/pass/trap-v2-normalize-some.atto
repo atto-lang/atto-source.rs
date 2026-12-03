@@ -1,0 +1,9 @@
+// expect-exit: 42
+fnc present(): Option<int> { return Some(42); }
+pub fnc main(): int {
+  val Result<int,Error> result = trap! present();
+  match result over
+    on Err(e) -> { return 1; }
+    on Ok(v) -> { return v; }
+  end
+}

@@ -809,11 +809,15 @@ impl Emit<'_> {
             TExpr::ErrorNew { message, tmp } => {
                 // Allocate one immutable guest Error, keep the pointer as an
                 // opaque i64 identity in the EH payload and Result.Err.
-                // Object layout: reserved 8-byte header, i64 message at +8.
+                // Object layout: kind u32 at +0, reserved u32 at +4, i64 message at +8.
                 self.i32c(16);
                 self.call(self.l.helper(H_ALLOC));
                 self.op(0xAD); // i64.extend_i32_u
                 self.set(*tmp);
+                self.get(*tmp);
+                self.op(0xA7);
+                self.i64c(0); // base Error and reserved high word
+                field_op(&mut self.code, Type::Int, 0, true);
                 self.get(*tmp);
                 self.op(0xA7); // i32.wrap_i64
                 self.expr(message);
@@ -825,12 +829,18 @@ impl Emit<'_> {
                 self.op(0xA7); // i32.wrap_i64; Error is an owned heap identity
                 field_op(&mut self.code, Type::Str, 8, false);
             }
+            TExpr::ErrorCode(obj) => {
+                self.expr(obj);
+                self.op(0xA7);
+                field_op(&mut self.code, Type::Bool, 0, false); // i32 load
+                self.op(0xAD); // unsigned i64 extension
+            }
             TExpr::ErrorSameIdentity(a, b) => {
                 self.expr(a);
                 self.expr(b);
                 self.op(0x51); // i64.eq: compare *handles*, never messages
             }
-            TExpr::Trap { value, value_tmp, some_tmp, none_tmp, error_tmp } => {
+            TExpr::Trap { value, value_tmp, some_tmp, none_tmp, error_tmp, normalize } => {
                 // Only the private ordinary-throw tag 0 is catchable.
                 // raise (tag 1), panic, cancellation and host faults bypass.
                 self.depth_add(1); // outrank callee recover in two-phase dispatch
@@ -838,7 +848,65 @@ impl Emit<'_> {
                 self.active_traps += 1;
                 self.expr(value); // evaluate exactly once
                 self.active_traps -= 1;
-                if matches!(value.ty, Type::ResultIntError |
+                if let Some((option_tmp, offset, len)) = normalize {
+                    let slot = value_tmp.expect("typed normalization requires operand local");
+                    self.set(slot);
+                    if value.ty == Type::ResultOptionIntError {
+                        self.get(slot);
+                        field_op(&mut self.code, Type::Bool, 0, false);
+                        self.open(0x04, I32, Frame::Other); // Err? keep original handle
+                        self.get(slot);
+                        self.op(0x05); // Ok: extract exactly one Option
+                        self.get(slot);
+                        field_op(&mut self.code, Type::OptionInt, 8, false);
+                        self.set(*option_tmp);
+                    } else {
+                        debug_assert_eq!(value.ty, Type::OptionInt);
+                        self.get(slot);
+                        self.set(*option_tmp);
+                    }
+                    self.get(*option_tmp);
+                    field_op(&mut self.code, Type::Bool, 0, false);
+                    self.open(0x04, I32, Frame::Other); // Some?
+                    self.i32c(16);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.set(*some_tmp);
+                    self.get(*some_tmp);
+                    self.i32c(0);
+                    field_op(&mut self.code, Type::Bool, 0, true);
+                    self.get(*some_tmp);
+                    self.get(*option_tmp);
+                    field_op(&mut self.code, Type::Int, 8, false);
+                    field_op(&mut self.code, Type::Int, 8, true);
+                    self.get(*some_tmp);
+                    self.op(0x05); // None: ordinary Err data, no EH signal
+                    self.i32c(16);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.op(0xAD);
+                    self.set(*error_tmp);
+                    self.get(*error_tmp);
+                    self.op(0xA7);
+                    self.i64c(0x0002_0001); // proposed NoneError identity, reserved high word zero
+                    field_op(&mut self.code, Type::Int, 0, true);
+                    self.get(*error_tmp);
+                    self.op(0xA7);
+                    self.i64c(((*offset as i64) << 32) | *len as i64);
+                    field_op(&mut self.code, Type::Str, 8, true);
+                    self.i32c(16);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.set(*none_tmp);
+                    self.get(*none_tmp);
+                    self.i32c(1);
+                    field_op(&mut self.code, Type::Bool, 0, true);
+                    self.get(*none_tmp);
+                    self.get(*error_tmp);
+                    field_op(&mut self.code, Type::Error, 8, true);
+                    self.get(*none_tmp);
+                    self.close(); // Option branch
+                    if value.ty == Type::ResultOptionIntError {
+                        self.close(); // outer Result branch
+                    }
+                } else if matches!(value.ty, Type::ResultIntError |
                     Type::ResultOptionIntError | Type::ResultVoidError) {
                     // Already Result: retain the ORIGINAL tagged pointer,
                     // including any Err(Error) with its exact identity.
