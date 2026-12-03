@@ -5,14 +5,14 @@ on:
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'tests/browser-size-qualification.mjs'
+      - 'tests/browser-size-*.mjs'
       - '.github/workflows/browser-size-attribution.yml'
 permissions:
   contents: read
 jobs:
   browser-size-candidates:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -43,9 +43,23 @@ jobs:
           cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/full.wasm"
           cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-no-host-census -- -C link-arg=--max-memory=67108864
           cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/probe.wasm"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-compact-diagnostics -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/compact.wasm"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-no-host-census,browser-compact-diagnostics -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/combined.wasm"
+      - name: Attribute largest function bodies using diagnostic named build
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/full-named.wasm"
+          node tests/browser-size-functions.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/full-named.wasm"
+          node --test tests/browser-size-functions.test.mjs
       - name: Verify same ABI and exact artifact outputs before post-link optimization
         run: |
-          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/probe.wasm"
+          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/probe.wasm" "$RUNNER_TEMP/atto-size/compact.wasm" "$RUNNER_TEMP/atto-size/combined.wasm"
       - name: Measure deterministic Binaryen post-link optimization
         run: |
           sudo apt-get update
@@ -54,20 +68,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends "binaryen=$version"
           dpkg-query -W binaryen
           wasm-opt --version
-          for name in full probe; do
+          for name in full probe compact combined; do
             in="$RUNNER_TEMP/atto-size/$name.wasm"
             out="$RUNNER_TEMP/atto-size/$name-oz.wasm"
             wasm-opt -Oz --enable-bulk-memory --enable-reference-types --enable-multivalue --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug "$in" -o "$out"
             wasm-opt -Oz --enable-bulk-memory --enable-reference-types --enable-multivalue --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug "$in" -o "$out.repeat"
             cmp "$out" "$out.repeat"
           done
-          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/probe.wasm" "$RUNNER_TEMP/atto-size/full-oz.wasm" "$RUNNER_TEMP/atto-size/probe-oz.wasm"
+          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/"{full,probe,compact,combined}-oz.wasm
       - name: Execute actual native and browser compiler differential suites on each candidate
         env:
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           export ATTO_RUST_NATIVE_CLI="$PWD/target/release/attoc"
-          for name in full probe full-oz probe-oz; do
+          for name in full probe compact combined full-oz probe-oz compact-oz combined-oz; do
             export ATTO_RUST_WASM_COMPILER="$RUNNER_TEMP/atto-size/$name.wasm"
             export ATTO_COMPILER_WASM="$ATTO_RUST_WASM_COMPILER"
             node --test tests/rust_browser_compiler_e2e.mjs tests/pointer_local_double_wasm.test.mjs tests/browser/checked-scalar-esm.test.mjs
@@ -79,6 +93,7 @@ jobs:
           echo 'Non-release size attribution only; ci/verify-rust-browser-wasm.sh retains the mandatory 1 MiB gate.' >> "$GITHUB_STEP_SUMMARY"
           for f in "$RUNNER_TEMP"/atto-size/*.wasm; do
             test -f "$f" || continue
+            [[ "$f" != *-named.wasm ]] || continue
             size="$(wc -c < "$f")"
             state=OVER_BUDGET
             if (( size <= 1048576 )); then state=WITHIN_BUDGET; fi
