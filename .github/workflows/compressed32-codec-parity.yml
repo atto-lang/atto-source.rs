@@ -1,0 +1,41 @@
+name: Rust compressed32 codec exact parity
+on:
+  pull_request:
+    paths:
+      - 'src/actor_slab_heap.rs'
+      - 'tests/fixtures/actor_slab_heap_golden_v*.txt'
+      - '.github/workflows/compressed32-codec-parity.yml'
+permissions:
+  contents: read
+jobs:
+  slab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual standalone Rust allocator tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/actor_slab_heap.rs)" = 31b1b2e11eea47507e7f7883d4e00bcf1aae2cc1
+          rustc --version
+          rustc --edition=2021 --test -D warnings src/actor_slab_heap.rs -o "$RUNNER_TEMP/slab-test"
+          "$RUNNER_TEMP/slab-test" --exact tests::compressed32_reference_width_boundary_parity | tee "$RUNNER_TEMP/codec.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/codec.log"
+          "$RUNNER_TEMP/slab-test" --exact tests::actual_handle_history_refinement --nocapture | tee "$RUNNER_TEMP/history.log"
+          grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/history.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/history.log"
+          "$RUNNER_TEMP/slab-test" --test-threads=1 | tee "$RUNNER_TEMP/slab.log"
+          grep -F 'test result: ok. 16 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/slab.log"
+          grep -F 'golden_v2_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
+          grep -F 'golden_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
+          grep -F 'golden_v3_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
+          grep -F 'mixed_release_authority_preserves_handle_and_raw_reuse ... ok' "$RUNNER_TEMP/slab.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
