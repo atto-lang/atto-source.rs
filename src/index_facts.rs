@@ -216,7 +216,14 @@ pub fn emit_return_clause_report(
         "{{\"unit\":{},\"source_sha256\":{},\"compiler\":\"atto-rs\",\"compiler_git_sha\":{},\"config_sha256\":{},\"snapshot_sha256\":{}}}",
         quote(unit), quote(&crate::sha256::hex_digest(source.as_bytes())), quote(compiler_git_sha),
         quote(config_sha256), quote(snapshot_sha256));
-    Ok(format!("{{\"schema\":\"atto-return-clause-facts-pilot-v1\",\"identity\":{identity},\"outcome\":\"accepted\",\"facts\":[{}]}}", facts.join(",")))
+    let report = format!("{{\"schema\":\"atto-return-clause-facts-pilot-v1\",\"identity\":{identity},\"outcome\":\"accepted\",\"facts\":[{}]}}", facts.join(","));
+    // Keep the producer within the consumer's library request envelope.
+    // Our JSON escaping is conservative for control characters. Reserve
+    // space for the independently supplied matching expected identity.
+    if report.len() + identity.len() + quote(source).len() + 64 > 512 * 1024 {
+        return Err(unsupported("return-clause report exceeds consumer request budget"));
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -277,6 +284,7 @@ mod tests{
             "pub fnc main(): int { return true; }",
             "pub fnc main(): int { return missing; }",
             "pub fnc main(): int { if true { return 42; } return 0; }",
+            "pub fnc main(): int { const fnc callback = || : int -> 42; return callback(); }",
         ] {
             assert!(emit_return_clause_report(source, "main.atto", &"a".repeat(40),
                 &"b".repeat(64), &"c".repeat(64)).is_err(), "{source}");
