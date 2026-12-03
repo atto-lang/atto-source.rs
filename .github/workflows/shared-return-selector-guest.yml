@@ -1,0 +1,29 @@
+name: Shared-return selector compiled guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/shared-return-selector-guest.mjs'
+      - '.github/workflows/shared-return-selector-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo build --locked --release --bin attoc
+      - run: |
+          set -euo pipefail
+          node tests/shared-return-selector-guest.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/shared-return.log"
+          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=5 rejected=6' "$RUNNER_TEMP/shared-return.log"
