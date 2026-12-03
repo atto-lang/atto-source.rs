@@ -138,3 +138,134 @@ mod tests {
         println!("STACK_HEAP32_SPAN_PASS cases={checks} extra=4");
     }
 }
+
+
+// Strict candidate admission. Keep the older arithmetic pilot intact until its
+// callers carry typed destination and allocation-effect witnesses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StrictKind { Inline, Dynamic }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StrictPlacement {
+    Frame { bytes: u64 },
+    ProvidedInline { bytes: u64 },
+    EmptySentinel,
+    NewBacking { bytes: u64 },
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StrictError {
+    InvalidLength, UnknownLifetime, MissingOwnership, Overflow,
+    MissingInlineExtent, NoInlineDestination, AllocationDenied, MissingRegion, HeapBudget,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct StrictFacts {
+    pub kind: StrictKind,
+    pub facts: Facts,
+    /// Trusted lowering facts, not guest-supplied booleans in a runtime API.
+    pub provided_inline: Option<u64>,
+    pub region_proved: bool,
+    pub allocation_allowed: bool,
+}
+/// Pure candidate policy. No allocation, reference issuance, lifetime inference
+/// or MIR integration. Provided destinations are already admitted and charged.
+pub fn plan_strict(s: StrictFacts) -> Result<StrictPlacement, StrictError> {
+    let f = s.facts;
+    if f.static_len.is_some_and(|n| n != f.len) { return Err(StrictError::InvalidLength); }
+    if !f.ownership_proved { return Err(StrictError::MissingOwnership); }
+    if f.lifetime == Lifetime::Unknown { return Err(StrictError::UnknownLifetime); }
+    let bytes = f.len.checked_mul(WORD).ok_or(StrictError::Overflow)?;
+    match s.kind {
+        StrictKind::Inline => {
+            if f.static_len.is_none() { return Err(StrictError::MissingInlineExtent); }
+            if f.lifetime == Lifetime::Frame && !f.identity_observable && bytes <= f.stack_remaining {
+                return Ok(StrictPlacement::Frame { bytes });
+            }
+            if s.provided_inline.is_some_and(|n| bytes <= n) {
+                return Ok(StrictPlacement::ProvidedInline { bytes });
+            }
+            Err(StrictError::NoInlineDestination)
+        }
+        StrictKind::Dynamic => {
+            if bytes == 0 { return Ok(StrictPlacement::EmptySentinel); }
+            if !s.allocation_allowed { return Err(StrictError::AllocationDenied); }
+            if !s.region_proved { return Err(StrictError::MissingRegion); }
+            if bytes > f.heap_remaining || bytes > OFFSET32_END - WORD {
+                return Err(StrictError::HeapBudget);
+            }
+            Ok(StrictPlacement::NewBacking { bytes })
+        }
+    }
+}
+#[cfg(test)]
+mod strict_tests {
+    use super::*;
+    #[test]
+    fn strict_matrix() {
+        let mut cases = 0;
+        for kind in [StrictKind::Inline, StrictKind::Dynamic] {
+            for len in [0,1,2,8,536870911,536870912,u64::MAX] {
+                for known in [false,true] {
+                    for lifetime in [Lifetime::Frame,Lifetime::OwnerRegion,Lifetime::DestinationRegion,Lifetime::Unknown] {
+                        for ownership_proved in [false,true] {
+                            for identity_observable in [false,true] {
+                                for stack_remaining in [0,8,64] {
+                                    for heap_remaining in [0,8,64,OFFSET32_END] {
+                                        for provided_inline in [None,Some(0),Some(8),Some(64)] {
+                                            for region_proved in [false,true] {
+                                                for allocation_allowed in [false,true] {
+                                                    let f=Facts{static_len:known.then_some(len),len,lifetime,ownership_proved,identity_observable,stack_remaining,heap_remaining};
+                                                    let s=StrictFacts{kind,facts:f,provided_inline,region_proved,allocation_allowed};
+                                                    // Independent widened arithmetic and ordered eligibility table.
+                                                    let wide = u128::from(len)*8;
+                                                    let got = plan_strict(s);
+                                                    let expected = if !ownership_proved { Err(StrictError::MissingOwnership) }
+                                                    else if lifetime==Lifetime::Unknown {Err(StrictError::UnknownLifetime)}
+                                                    else if wide>u128::from(u64::MAX) {Err(StrictError::Overflow)}
+                                                    else {
+                                                        let b=wide as u64;
+                                                        let options = [
+                                                            (kind==StrictKind::Inline&&known&&lifetime==Lifetime::Frame&&!identity_observable&&wide<=u128::from(stack_remaining),StrictPlacement::Frame{bytes:b}),
+                                                            (kind==StrictKind::Inline&&known&&provided_inline.is_some_and(|n|wide<=u128::from(n)),StrictPlacement::ProvidedInline{bytes:b}),
+                                                            (kind==StrictKind::Dynamic&&len==0,StrictPlacement::EmptySentinel),
+                                                            (kind==StrictKind::Dynamic&&len!=0&&allocation_allowed&&region_proved&&wide<=u128::from(heap_remaining)&&wide<=u128::from(OFFSET32_END-WORD),StrictPlacement::NewBacking{bytes:b}),
+                                                        ];
+                                                        if let Some((_,out))=options.into_iter().find(|(yes,_)|*yes){Ok(out)}
+                                                        else if kind==StrictKind::Inline {if known {Err(StrictError::NoInlineDestination)} else {Err(StrictError::MissingInlineExtent)}}
+                                                        else if !allocation_allowed {Err(StrictError::AllocationDenied)}
+                                                        else if !region_proved {Err(StrictError::MissingRegion)}
+                                                        else {Err(StrictError::HeapBudget)}
+                                                    };
+                                                    assert_eq!(got,expected);
+                                                    if let Ok(StrictPlacement::NewBacking{..})=got {assert!(allocation_allowed&&region_proved&&kind==StrictKind::Dynamic);}
+                                                    cases+=1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases,86016);
+        println!("STRICT_PLACEMENT_PASS cases={cases}");
+    }
+    #[test]
+    fn mismatched_extent_and_noalloc_controls() {
+        let f=Facts{static_len:Some(1),len:2,lifetime:Lifetime::OwnerRegion,ownership_proved:true,identity_observable:false,stack_remaining:0,heap_remaining:64};
+        let mut s=StrictFacts{kind:StrictKind::Inline,facts:f,provided_inline:None,region_proved:true,allocation_allowed:true};
+        assert_eq!(plan_strict(s),Err(StrictError::InvalidLength));
+        s.facts.static_len=Some(2);
+        assert_eq!(plan_strict(s),Err(StrictError::NoInlineDestination));
+        s.provided_inline=Some(16);s.allocation_allowed=false;
+        assert_eq!(plan_strict(s),Ok(StrictPlacement::ProvidedInline{bytes:16}));
+        s.kind=StrictKind::Dynamic;
+        assert_eq!(plan_strict(s),Err(StrictError::AllocationDenied));
+        s.allocation_allowed=true;s.region_proved=false;
+        assert_eq!(plan_strict(s),Err(StrictError::MissingRegion));
+        s.region_proved=true;
+        assert_eq!(plan_strict(s),Ok(StrictPlacement::NewBacking{bytes:16}));
+        println!("STRICT_PLACEMENT_CONTROLS_PASS cases=6");
+    }
+}
