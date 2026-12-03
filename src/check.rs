@@ -160,6 +160,8 @@ pub enum TExpr {
         some_tmp: u32,
         none_tmp: u32,
         error_tmp: u32,
+        /// Option<int> only: statically selected tag scratch and absence message data.
+        option_absence: Option<(u32, u32, u32)>,
     },
     /// Compare the discriminant with a known variant tag.
     AdtIs { obj: Box<TE>, tag: u32 },
@@ -3075,7 +3077,7 @@ impl<'a> FnCx<'a> {
         let value = self.expr(inner)?;
         let result_ty = match value.ty {
             Type::Int => Type::ResultIntError,
-            Type::OptionInt => Type::ResultOptionIntError,
+            Type::OptionInt => Type::ResultIntError,
             Type::Void => Type::ResultVoidError,
             Type::ResultIntError => Type::ResultIntError,
             Type::ResultOptionIntError => Type::ResultOptionIntError,
@@ -3092,8 +3094,13 @@ impl<'a> FnCx<'a> {
         let some_tmp = self.temp(result_ty, pos)?;
         let none_tmp = self.temp(result_ty, pos)?;
         let error_tmp = self.temp(Type::Error, pos)?;
+        let option_absence = if value.ty == Type::OptionInt {
+            let tag = self.temp(Type::Bool, pos)?;
+            let (offset, len) = self.string("trapped Option returned None", pos)?;
+            Some((tag, offset, len))
+        } else { None };
         Ok(TE { e: TExpr::Trap { value: Box::new(value),
-            value_tmp, some_tmp, none_tmp, error_tmp }, ty: result_ty })
+            value_tmp, some_tmp, none_tmp, error_tmp, option_absence }, ty: result_ty })
     }
 
     #[inline(never)]
