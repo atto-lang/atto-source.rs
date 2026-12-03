@@ -17,6 +17,8 @@ pub mod actor_persistence;
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
+/// Restricted compiler-host temporal CFG analysis, not guest lowering.
+pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
