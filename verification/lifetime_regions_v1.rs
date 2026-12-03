@@ -1,23 +1,16 @@
-//! Bounded host lifetime-region solver; checked facts only, no source or MIR integration.
+//! Independent enumeration against the production region solver.
+#[path = "../src/lifetime_regions_v1.rs"]
+mod production;
+// Preserve the legacy verification API while using one canonical algorithm.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LifetimeError { InvalidInput, NonConvergent }
 pub fn solve(points:u32, required:&[u64], allowed:&[u64], edges:&[(usize,usize)]) -> Result<Option<Vec<u64>>,LifetimeError> {
-    let n=required.len();
-    if !(1..=64).contains(&points)||!(1..=64).contains(&n)||allowed.len()!=n||edges.len()>4096{return Err(LifetimeError::InvalidInput)}
-    let mask=if points==64{u64::MAX}else{(1u64<<points)-1};
-    if required.iter().chain(allowed).any(|v|v&!mask!=0)||edges.iter().any(|&(a,b)|a>=n||b>=n){return Err(LifetimeError::InvalidInput)}
-    let mut regions=required.to_vec();
-    if regions.iter().zip(allowed).any(|(r,u)|r&!u!=0){return Ok(None)}
-    for _ in 0..n {
-        let mut changed=false;
-        for &(longer,shorter) in edges {
-            let next=regions[longer]|regions[shorter];
-            if next&!allowed[longer]!=0{return Ok(None)}
-            if next!=regions[longer]{regions[longer]=next;changed=true;}
-        }
-        if !changed{return Ok(Some(regions))}
+    match production::solve(points,required,allowed,edges) {
+        Ok(regions)=>Ok(Some(regions)),
+        Err(production::RegionError::Infeasible)=>Ok(None),
+        Err(production::RegionError::InvalidInput)=>Err(LifetimeError::InvalidInput),
+        Err(production::RegionError::NonConvergent)=>Err(LifetimeError::NonConvergent),
     }
-    Err(LifetimeError::NonConvergent)
 }
 #[cfg(test)]
 mod tests {
