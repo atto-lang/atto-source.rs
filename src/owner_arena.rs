@@ -63,9 +63,7 @@ impl OwnerArena {
             return Err(ArenaError::InvalidCapacity);
         }
         let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(|_| ArenaError::OutOfSpace)?;
+        bytes.try_reserve_exact(capacity).map_err(|_| ArenaError::OutOfSpace)?;
         bytes.resize(capacity, 0);
         // Never wrap the ID. A surviving handle cannot be mistaken for a
         // handle from a newly constructed arena even if memory is reused.
@@ -107,10 +105,7 @@ impl OwnerArena {
         if len == 0 {
             return Err(ArenaError::InvalidAllocation);
         }
-        if alignment == 0
-            || alignment > MAX_OFFSET_ALIGNMENT
-            || !alignment.is_power_of_two()
-        {
+        if alignment == 0 || alignment > MAX_OFFSET_ALIGNMENT || !alignment.is_power_of_two() {
             return Err(ArenaError::InvalidAlignment);
         }
         let start = self
@@ -118,9 +113,7 @@ impl OwnerArena {
             .checked_add(alignment - 1)
             .map(|n| n & !(alignment - 1))
             .ok_or(ArenaError::ArithmeticOverflow)?;
-        let end = start
-            .checked_add(len)
-            .ok_or(ArenaError::ArithmeticOverflow)?;
+        let end = start.checked_add(len).ok_or(ArenaError::ArithmeticOverflow)?;
         if end > self.bytes.len() {
             return Err(ArenaError::OutOfSpace);
         }
@@ -143,10 +136,7 @@ impl OwnerArena {
         if handle.epoch != self.epoch {
             return Err(ArenaError::StaleHandle);
         }
-        let end = handle
-            .offset
-            .checked_add(handle.len)
-            .ok_or(ArenaError::InvalidHandle)?;
+        let end = handle.offset.checked_add(handle.len).ok_or(ArenaError::InvalidHandle)?;
         if handle.len == 0 || end > self.used {
             return Err(ArenaError::InvalidHandle);
         }
