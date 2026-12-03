@@ -136,7 +136,7 @@ mod tests {
 // no guest linkage, scheduler admission or TenantVM-wide accounting yet.
 // The caller supplies the backing array; no allocation occurs inside operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RegionId { arena_epoch: u64, slot: usize, generation: u32 }
+pub(crate) struct RegionId { owner: Owner, arena_epoch: u64, slot: usize, generation: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region { offset: usize, cap: usize, generation: u32, live: bool }
 const EMPTY_REGION: Region = Region { offset: 0, cap: 0, generation: 0, live: false };
@@ -169,7 +169,7 @@ impl<'a> FixedOwnedArena<'a> {
     }
     fn region(&self, caller: Owner, id: RegionId) -> Result<Region, ArenaFault> {
         self.check_owner(caller)?;
-        if id.arena_epoch != self.arena_epoch { return Err(ArenaFault::Stale); }
+        if id.owner != self.owner || id.arena_epoch != self.arena_epoch { return Err(ArenaFault::Stale); }
         let r = *self.regions.get(id.slot).ok_or(ArenaFault::Stale)?;
         if !r.live || r.generation != id.generation { return Err(ArenaFault::Stale); }
         Ok(r)
@@ -199,7 +199,7 @@ impl<'a> FixedOwnedArena<'a> {
         self.bytes[offset..offset+cap].fill(0);
         self.regions[slot] = Region { offset, cap, generation, live: true };
         self.charged += charge;
-        Ok(RegionId { arena_epoch: self.arena_epoch, slot, generation })
+        Ok(RegionId { owner: self.owner, arena_epoch: self.arena_epoch, slot, generation })
     }
     pub(crate) fn read(&self, caller: Owner, id: RegionId, offset: usize) -> Result<u8, ArenaFault> {
         let r = self.region(caller, id)?;
@@ -316,6 +316,23 @@ mod fixed_arena_tests {
         assert_eq!(b.retire(A,x),Err(ArenaFault::Stale));
         assert_eq!(b.read(B,y,0),Err(ArenaFault::Owner));
         assert_eq!(b.read(A,y,0),Ok(0));
+    }
+    #[test]
+    fn equal_epoch_and_slot_in_different_owner_domains() {
+        let mut left = [0u8;8];
+        let mut right = [0u8;8];
+        let mut a=FixedOwnedArena::new(A,1,&mut left,8,0).unwrap();
+        let mut b=FixedOwnedArena::new(B,1,&mut right,8,0).unwrap();
+        let x=a.allocate(A,4).unwrap();
+        let y=b.allocate(B,4).unwrap();
+        assert_eq!((x.arena_epoch,x.slot,x.generation),(y.arena_epoch,y.slot,y.generation));
+        assert_ne!(x,y);
+        assert_eq!(b.read(B,x,0),Err(ArenaFault::Stale));
+        assert_eq!(b.write(B,x,0,42),Err(ArenaFault::Stale));
+        assert_eq!(b.grow(B,x,0,5),Err(ArenaFault::Stale));
+        assert_eq!(b.retire(B,x),Err(ArenaFault::Stale));
+        assert_eq!(b.read(B,y,0),Ok(0));
+        assert_eq!(b.charged,4);
     }
     #[test]
     fn aggregate_quota_fragmentation_and_generation() {
