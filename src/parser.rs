@@ -281,6 +281,7 @@ pub struct Parser {
     state_binder: Option<String>,
     struct_value_bindings: Option<Vec<Pos>>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
+    pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
     pattern_name_uses: std::collections::BTreeSet<usize>,
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
@@ -425,6 +426,7 @@ impl Parser {
             state_binder: None,
             struct_value_bindings: None,
             pattern_constants: Default::default(),
+            pattern_array_elements: Default::default(),
             pattern_name_uses: Default::default(),
             pattern_type_spellings: Default::default(),
             pattern_type_aliases: Default::default(),
@@ -4244,18 +4246,13 @@ impl Parser {
             let apos = self.pos();
             let membership = over && self.eat_word("in");
             let type_test = over && self.is_word("is");
-            if over && !membership && !type_test && !self.eat_word("on") {
-                let msg = if self.is_word("else") || self.is_word("default") {
-                    "match has no default/else keyword; use 'on _ -> { ... }'"
-                } else {
-                    "every 'match ... over' arm must start with 'on', 'in', or 'is'"
-                };
-                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", msg));
-            }
+            let prefixed = over && !membership && !type_test && self.eat_word("on");
             let pattern = if membership {
                 self.parse_int_membership()?
             } else if !over && self.eat_word("else") {
                 Pattern::Wild
+            } else if over && !prefixed && !type_test {
+                self.parse_direct_pattern_arm()?
             } else {
                 self.parse_pattern()?
             };
@@ -4565,6 +4562,17 @@ impl Parser {
 
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
+        // Restricted return-position typed match: use the existing exact,
+        // non-converting type ascription on every value arm.
+        let result_type = if self.eat(&Tok::Lt) {
+            let at = self.pos();
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after match result type")?;
+            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(unsupported(at, "typed match result outside primitive profile"));
+            }
+            Some(ty)
+        } else { None };
         let (subject, _) = self.parse_standalone_match_subject()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -4580,9 +4588,10 @@ impl Parser {
                 self.parse_int_membership()?
             } else if self.is_word("is") {
                 self.parse_static_type_pattern()?
-            } else {
-                self.expect_word("on")?;
+            } else if self.eat_word("on") {
                 self.parse_pattern()?
+            } else {
+                self.parse_direct_pattern_arm()?
             };
             // The guard sees a pattern binding only after that pattern
             // matches. A guarded catch-all does not prove exhaustiveness.
@@ -4595,6 +4604,9 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
+                if result_type.is_some() {
+                    return Err(unsupported(apos, "braced typed match arm requires checked result-flow lowering"));
+                }
                 let body = self.parse_block()?;
                 if !guard_failure_exits(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
@@ -4603,6 +4615,9 @@ impl Parser {
                 body
             } else {
                 let value = self.parse_expr()?;
+                let value = if let Some(ty) = result_type {
+                    Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos }
+                } else { value };
                 vec![Stmt::Return(Some(value), apos)]
             };
             arms.push(MatchArm {
@@ -4628,6 +4643,50 @@ impl Parser {
         }
         self.terminator()?;
         Ok(Stmt::Match { subject, arms, pos })
+    }
+
+    /// Closed compile-time direct arms only. Preserve source array order rather
+    /// than indexing the flattened membership union. Do not accept arbitrary
+    /// bare identifiers as binders or silently evaluate runtime expressions.
+    fn parse_direct_pattern_arm(&mut self) -> R<Pattern> {
+        let pos = self.pos();
+        if matches!(self.word_at(0), Some("Some" | "None" | "Ok" | "Err")) {
+            if self.word_at(0).is_some_and(|name| self.pattern_constants.contains_key(name)) {
+                return Err(Diagnostic::new(pos, "E_PATTERN_NAME",
+                    "ambiguous stored Pattern and ADT constructor name"));
+            }
+            return self.parse_pattern();
+        }
+        if self.is_word("_") {
+            self.advance();
+            return Ok(Pattern::Wild);
+        }
+        if matches!(self.peek(), Tok::Ident(name) if self.pattern_constants.contains_key(name)) {
+            if *self.peek_at(1) != Tok::LBracket {
+                return self.pattern_ref(false);
+            }
+            let name_index = self.i;
+            let (name, _) = self.ident("compile-time Pattern array name")?;
+            self.expect(Tok::LBracket, "'[' in Pattern index")?;
+            let index_pos = self.pos();
+            let index = match self.peek() {
+                Tok::Int(Some(n)) => usize::try_from(*n).map_err(|_| {
+                    Diagnostic::new(index_pos, "E_PATTERN_INDEX", "Pattern index exceeds host index range")
+                })?,
+                _ => return Err(Diagnostic::new(index_pos, "E_PATTERN_INDEX",
+                    "Pattern index must be a nonnegative integer literal")),
+            };
+            self.advance();
+            self.expect(Tok::RBracket, "']' after Pattern index")?;
+            let pattern = self.pattern_array_elements.get(&name)
+                .ok_or_else(|| Diagnostic::new(pos, "E_PATTERN_TYPE", "index requires Pattern[]"))?
+                .get(index).cloned()
+                .ok_or_else(|| Diagnostic::new(index_pos, "E_PATTERN_INDEX", "Pattern index out of bounds"))?;
+            self.pattern_name_uses.insert(name_index);
+            return Ok(pattern);
+        }
+        Err(Diagnostic::new(pos, "E_SYNTAX",
+            "expected 'on', 'in', 'is', '_' or a closed compile-time Pattern reference"))
     }
 
     fn pattern_ref(&mut self, array: bool) -> R<Pattern> {
@@ -4679,6 +4738,12 @@ impl Parser {
 
     fn parse_pattern_array(&mut self, depth: u32) -> R<Pattern> {
         let pos = self.pos();
+        let parts = self.parse_pattern_array_elements(depth)?;
+        Self::combine_patterns(parts, pos)
+    }
+
+    fn parse_pattern_array_elements(&mut self, depth: u32) -> R<Vec<Pattern>> {
+        let pos = self.pos();
         if depth >= 32 { return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "nested Pattern limit")); }
         self.expect(Tok::LBracket, "'[' in Pattern array")?;
         let mut parts = Vec::new();
@@ -4691,7 +4756,7 @@ impl Parser {
             self.expect(Tok::Comma, "comma between patterns")?;
             if self.eat(&Tok::RBracket) { break; }
         }
-        Self::combine_patterns(parts, pos)
+        Ok(parts)
     }
 
     fn parse_pattern_descriptor(&mut self, depth: u32) -> R<Pattern> {
@@ -4738,9 +4803,18 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many Pattern declarations"));
         }
         self.expect(Tok::Assign, "'=' in Pattern declaration")?;
-        let pattern = if array { self.parse_pattern_array(0)? } else { self.parse_pattern_descriptor(0)? };
+        let (pattern, elements) = if array {
+            let elements = self.parse_pattern_array_elements(0)?;
+            let combined = Self::combine_patterns(elements.clone(), pos)?;
+            (combined, Some(elements))
+        } else {
+            (self.parse_pattern_descriptor(0)?, None)
+        };
         self.expect(Tok::Semi, "';' after Pattern declaration")?;
         self.pattern_name_uses.insert(name_index);
+        if let Some(elements) = elements {
+            self.pattern_array_elements.insert(name.clone(), elements);
+        }
         self.pattern_constants.insert(name, (array, pattern));
         Ok(())
     }
@@ -4924,9 +4998,18 @@ impl Parser {
                 "Some" | "Ok" | "Err" => {
                     self.advance();
                     self.expect(Tok::LParen, "'(' after payload variant")?;
-                    let (name, _) = self.ident("a payload binding name")?;
-                    self.expect(Tok::RParen, "')' after payload binding")?;
-                    Ok(Pattern::Adt(w, Some(name)))
+                    // Discard patterns are distinct from value constructors.
+                    let bind = if self.eat(&Tok::RParen) {
+                        None
+                    } else if self.eat_word("_") {
+                        self.expect(Tok::RParen, "')' after ignored payload")?;
+                        None
+                    } else {
+                        let (name, _) = self.ident("a payload binding or '_'")?;
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        Some(name)
+                    };
+                    Ok(Pattern::Adt(w, bind))
                 },
                 "_" => {
                     self.advance();
@@ -6026,25 +6109,34 @@ impl Parser {
     }
 
     fn parse_lambda(&mut self) -> R<ExprKind> {
+        self.parse_lambda_with_result(None)
+    }
+
+    fn parse_lambda_with_result(&mut self, leading_result: Option<String>) -> R<ExprKind> {
         if self.lambda_nesting >= MAX_LAMBDA_NESTING {
             return Err(Diagnostic::new(self.pos(), "E_NESTING",
                 "nested lambda expressions exceed the safe compiler stack budget"));
         }
         self.lambda_nesting += 1;
-        let parsed = self.parse_lambda_inner();
+        let parsed = self.parse_lambda_inner(leading_result);
         self.lambda_nesting -= 1;
         parsed
     }
 
-    fn parse_lambda_inner(&mut self) -> R<ExprKind> {
-        // All shorthand paths enter through parse_lambda's nesting budget.
+    fn parse_lambda_inner(&mut self, leading_result: Option<String>) -> R<ExprKind> {
+        // A leading result annotation is never a cast or a bare lambda head.
+        // Keep all paths inside the existing lambda nesting budget.
+        if leading_result.is_some() && *self.peek() != Tok::Pipe {
+            return Err(self.expected("'|' after leading lambda result type"));
+        }
         if self.eat(&Tok::LBrace) {
             self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
             let body = LambdaBody::Block(self.parse_block_contents()?);
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None, body });
         }
         let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
+        let mut parameter_types = Vec::new();
         if !prefix_arrow {
             self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         }
@@ -6054,20 +6146,40 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
                 self.reject_unlowered_callable_pattern()?;
-                let (name, pos) = self.ident("a lambda parameter")?;
+                // Explicit typed formals in the leading-result profile.
+                // Preserve the original spelling; do not map widths to int.
+                let (name, pos, parameter_type) = if leading_result.is_some()
+                    && matches!(self.peek_at(1), Tok::Ident(_)) {
+                    let ty = self.parse_lambda_type()?;
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, Some(ty))
+                } else if leading_result.is_some() && *self.peek_at(1) == Tok::Colon {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' after lambda parameter name")?;
+                    (name, pos, Some(self.parse_lambda_type()?))
+                } else {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, None)
+                };
                 if params.contains(&name) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
                 }
                 params.push(name);
+                parameter_types.push(parameter_type);
                 if self.eat(&Tok::Pipe) { break; }
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
-        if !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+        if leading_result.is_none() && !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
             let body = LambdaBody::Block(self.parse_block()?);
-            return Ok(ExprKind::Lambda { params, return_type: None, body });
+            return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
         }
-        let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
+        let mut return_type = if leading_result.is_some() {
+            if matches!(self.peek(), Tok::Colon | Tok::FatArrow) {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+            leading_result
+        } else if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
         if !prefix_arrow && self.eat(&Tok::FatArrow) {
@@ -6080,6 +6192,9 @@ impl Parser {
         } else {
             if !prefix_arrow {
                 self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
+            }
+            if return_type.is_some() && *self.peek() == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
             }
             if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
@@ -6131,7 +6246,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { params, parameter_types, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
@@ -6224,6 +6339,17 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "')'")?;
                 return Ok(Expr { kind: inner.kind, pos });
+            }
+            Tok::Lt => {
+                self.advance();
+                let declared = self.parse_lambda_type()?;
+                self.expect(Tok::Gt, "'>' after leading lambda result type")?;
+                self.parse_lambda_with_result(Some(declared))?
+            }
+            Tok::Ident(_) if *self.peek_at(1) == Tok::SignatureBullet => {
+                let declared = self.parse_lambda_type()?;
+                self.expect(Tok::SignatureBullet, "'•' after leading lambda result type")?;
+                self.parse_lambda_with_result(Some(declared))?
             }
             Tok::Ident(s) => match s.as_str() {
                 "if" => return self.parse_value_if(),

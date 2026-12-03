@@ -360,3 +360,168 @@ mod tests {
     }
 
 }
+
+
+// Finite refinement check of the actual owner-lane queue, not a guest scheduler
+// proof. The reference tracks logical records and one active sink separately.
+#[cfg(test)]
+mod bounded_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 2, generation: 1 };
+    const TEXT: [&str; 2] = ["x", "é"];
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum State { Pending, Queued, Active, Done, Cancelled, Failed }
+    #[derive(Debug)]
+    struct Entry {
+        owner: Owner,
+        text: &'static str,
+        state: State,
+        ticket: Option<Ticket>,
+        receipt: Option<Result<(), Error>>,
+    }
+    struct Model {
+        entries: Vec<Entry>,
+        active: Option<(usize, SinkTicket)>,
+        sealed: bool,
+        failed: bool,
+    }
+    impl Model {
+        fn count(&self, state: State) -> usize {
+            self.entries.iter().filter(|e| e.state == state).count()
+        }
+        fn bytes(&self, state: State) -> usize {
+            self.entries.iter().filter(|e| e.state == state).map(|e| e.text.len()).sum()
+        }
+        fn accepted(&self) -> usize { self.count(State::Queued) + self.count(State::Active) }
+        fn accepted_bytes(&self) -> usize { self.bytes(State::Queued) + self.bytes(State::Active) }
+        fn receipts(&self) -> usize { self.entries.iter().filter(|e| e.receipt.is_some()).count() }
+        fn fits(&self, n: usize) -> bool { self.accepted() < 2 && self.accepted_bytes() + n <= 3 }
+        fn promote(&mut self) {
+            if self.sealed || self.failed { return; }
+            while let Some(i) = self.entries.iter().position(|e| e.state == State::Pending) {
+                if !self.fits(self.entries[i].text.len()) { break; }
+                self.entries[i].state = State::Queued;
+                self.entries[i].receipt = Some(Ok(()));
+            }
+        }
+        fn close(&mut self, failed: bool) {
+            if failed && self.failed { return; }
+            self.sealed = true;
+            self.failed |= failed;
+            for e in &mut self.entries {
+                if e.state == State::Pending {
+                    e.state = State::Failed;
+                    e.receipt = Some(Err(if failed { Error::SinkFailed } else { Error::Closed }));
+                } else if failed && e.state == State::Queued {
+                    e.state = State::Failed;
+                }
+            }
+        }
+        fn assert_matches(&self, q: &BufferedStdio) {
+            assert_eq!(q.accounting(), Accounting {
+                accepted_records: self.accepted(),
+                accepted_bytes: self.accepted_bytes(),
+                pending_records: self.count(State::Pending),
+                pending_bytes: self.bytes(State::Pending),
+                retained_receipts: self.receipts(),
+            });
+            assert_eq!(q.drained(), self.accepted() == 0);
+            assert_eq!(q.records.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+                self.entries.iter().filter(|e| e.state == State::Queued).map(|e| e.text).collect::<Vec<_>>());
+            assert_eq!(q.pending.iter().map(|e| (e.ticket, e.text.as_str())).collect::<Vec<_>>(),
+                self.entries.iter().filter(|e| e.state == State::Pending).map(|e| (e.ticket.unwrap(), e.text)).collect::<Vec<_>>());
+            for e in &self.entries {
+                if let Some(r) = e.receipt {
+                    assert!(q.ready.iter().any(|x| Some(x.ticket) == e.ticket && x.result == r));
+                }
+            }
+            assert_eq!(q.sealed, self.sealed);
+            assert_eq!(q.failure.is_some(), self.failed);
+            assert!(q.accounting().accepted_records <= 2 && q.accounting().accepted_bytes <= 3);
+            assert!(q.accounting().pending_records + q.accounting().retained_receipts <= 2);
+            assert!(q.accounting().pending_bytes <= 3);
+        }
+    }
+    fn replay(mut code: usize, length: usize) {
+        let mut q = BufferedStdio::new(2, 3, 2, 3).unwrap();
+        let mut m = Model { entries: Vec::new(), active: None, sealed: false, failed: false };
+        for _ in 0..length {
+            let op = code % 10; code /= 10;
+            match op {
+                0 | 1 => {
+                    let owner = if op == 0 { A } else { B };
+                    let text = TEXT[op];
+                    let result = q.admit(owner, text);
+                    if m.failed { assert_eq!(result, Err(Error::SinkFailed)); }
+                    else if m.sealed { assert_eq!(result, Err(Error::Closed)); }
+                    else if m.count(State::Pending) == 0 && m.fits(text.len()) {
+                        assert_eq!(result, Ok(Admission::Accepted));
+                        m.entries.push(Entry { owner, text, state: State::Queued, ticket: None, receipt: None });
+                    } else if m.count(State::Pending) + m.receipts() >= 2 || m.bytes(State::Pending) + text.len() > 3 {
+                        assert_eq!(result, Err(Error::Quota));
+                    } else {
+                        let Ok(Admission::Pending(ticket)) = result else { panic!("expected pending") };
+                        m.entries.push(Entry { owner, text, state: State::Pending, ticket: Some(ticket), receipt: None });
+                    }
+                }
+                2 => {
+                    let result = q.take_sink();
+                    let next = m.entries.iter().position(|e| e.state == State::Queued);
+                    if m.active.is_some() || m.failed || next.is_none() { assert!(result.is_none()); }
+                    else {
+                        let i = next.unwrap();
+                        let (ticket, text) = result.unwrap();
+                        assert_eq!(text, m.entries[i].text);
+                        m.entries[i].state = State::Active;
+                        m.active = Some((i, ticket));
+                    }
+                }
+                3 | 4 => if let Some((i, ticket)) = m.active.take() {
+                    let success = op == 3;
+                    assert_eq!(q.finish_sink(ticket, success), if success { Ok(()) } else { Err(Error::SinkFailed) });
+                    m.entries[i].state = if success { State::Done } else { State::Failed };
+                    if success { m.promote(); } else { m.close(true); }
+                    assert_eq!(q.finish_sink(ticket, success), Err(Error::Stale));
+                },
+                5 => if let Some(i) = m.entries.iter().position(|e| e.state == State::Pending) {
+                    let e = &m.entries[i];
+                    assert!(!q.cancel(if e.owner == A { B } else { A }, e.ticket.unwrap()));
+                    assert!(q.cancel(e.owner, e.ticket.unwrap()));
+                    m.entries[i].state = State::Cancelled;
+                    m.promote();
+                },
+                6 => {
+                    q.retire(A);
+                    for e in &mut m.entries {
+                        if e.owner == A {
+                            if e.state == State::Pending { e.state = State::Cancelled; }
+                            e.receipt = None;
+                        }
+                    }
+                    m.promote();
+                }
+                7 => {
+                    if let Some(i) = m.entries.iter().position(|e| e.receipt.is_some()) {
+                        let e = &mut m.entries[i];
+                        let t = e.ticket.unwrap();
+                        assert_eq!(q.take_ready(if e.owner == A { B } else { A }, t), Err(Error::Stale));
+                        assert_eq!(q.take_ready(e.owner, t), Ok(e.receipt.take()));
+                        assert_eq!(q.take_ready(e.owner, t), Err(Error::Stale));
+                    }
+                }
+                8 => { q.seal(); m.close(false); }
+                9 => { q.abort(); m.close(true); }
+                _ => unreachable!(),
+            }
+            m.assert_matches(&q);
+        }
+    }
+    #[test]
+    fn exhaustive_actual_queue_refinement() {
+        // 100,000 length-five histories include every shorter prefix.
+        // Each action is checked against the reference and concrete budgets.
+        for code in 0..100_000 { replay(code, 5); }
+        println!("100000 bounded histories / 500000 transition comparisons");
+    }
+}
