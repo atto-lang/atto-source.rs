@@ -4247,6 +4247,12 @@ impl<'a> FnCx<'a> {
                 // binding. Preserve the specific borrow diagnostic without
                 // granting new write authority or relaxing provenance.
                 if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
+                    // The rejection occurs before RHS checking. Export the
+                    // attempted root write at this actual decision boundary,
+                    // just as the later overlapping-field rejection does.
+                    // Unsupported place provenance was marked unavailable
+                    // above; field_write does not grant write authority.
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
