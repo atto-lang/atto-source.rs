@@ -21,6 +21,7 @@ mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod lambda_types;
 mod direct_lambda;
+mod inline_factory;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
@@ -918,6 +919,13 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    // Strict complete source-shape admission, then production typed checking.
+    // Unsupported forms follow the unchanged checker path.
+    if let Some(inline) = inline_factory::inline_scalar_returns(p) {
+        if let Ok(candidate) = check_lowered(&inline) {
+            if !candidate.heap { return Ok(candidate); }
+        }
+    }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     check_lowered(&lowered)
