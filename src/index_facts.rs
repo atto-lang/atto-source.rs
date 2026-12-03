@@ -141,8 +141,8 @@ pub fn emit(source:&str,key:&str)->R<String>{
 
 /// Separate library pilot; never emitted by the existing facts-v0 CLI.
 /// Identity values are caller-declared, not authenticated build provenance.
-/// Only checked name-first scalar declarations with literal result types
-/// and brace bodies are supported; do not fabricate spans for other forms.
+/// Only checked name-first scalar declarations with literal types or explicit
+/// infer and brace bodies are supported; do not fabricate spans for other forms.
 pub fn emit_return_clause_report(
     source: &str, unit: &str, compiler_git_sha: &str,
     config_sha256: &str, snapshot_sha256: &str,
@@ -186,7 +186,8 @@ pub fn emit_return_clause_report(
             Type::Int => "int", Type::Bool => "bool",
             _ => return Err(unsupported("unsupported checked return type")),
         };
-        if site.name != function.name || site.type_text != expected {
+        let inferred = site.type_text == "infer";
+        if site.name != function.name || (!inferred && site.type_text != expected) {
             return Err(unsupported("return-clause checked identity mismatch"));
         }
         let start = offset(site.clause_start)?;
@@ -195,7 +196,7 @@ pub fn emit_return_clause_report(
         let body_start = offset(site.body_start)?;
         let body_close = offset(site.body_close)?;
         let body_end = body_close + 1;
-        let marker = if site.spelling == "colon" { ":" } else { "->" };
+        let marker = if matches!(site.spelling, "colon" | "named-infer-colon") { ":" } else { "->" };
         if start + marker.len() > type_start || end > body_start || body_start >= body_close
             || source.get(start..start + marker.len()) != Some(marker)
             || source.get(type_start..end) != Some(site.type_text)
@@ -204,9 +205,11 @@ pub fn emit_return_clause_report(
             return Err(unsupported("return-clause parser/source span mismatch"));
         }
         let owner = format!("unit:{}/fn/{}", hex(unit), hex(&function.name));
+        if owner.len() > 512 { return Err(unsupported("return-clause owner identity exceeds consumer budget")); }
         let ty = quote(&format!("type:{expected}"));
+        let declared = if inferred { "null" } else { ty.as_str() };
         facts.push(format!(
-            "{{\"owner_id\":{},\"owner_kind\":\"callable\",\"declared_type_id\":{ty},\"resolved_type_id\":{ty},\"spelling\":{},\"clause_span\":{{\"start\":{start},\"end\":{end}}},\"body_span\":{{\"start\":{body_start},\"end\":{body_end}}},\"return_destination\":\"CALLABLE_RETURN\",\"carrier_type_id\":null,\"effects\":\"UNKNOWN\",\"ownership\":\"UNKNOWN\"}}",
+            "{{\"owner_id\":{},\"owner_kind\":\"callable\",\"declared_type_id\":{declared},\"resolved_type_id\":{ty},\"spelling\":{},\"clause_span\":{{\"start\":{start},\"end\":{end}}},\"body_span\":{{\"start\":{body_start},\"end\":{body_end}}},\"return_destination\":\"CALLABLE_RETURN\",\"carrier_type_id\":null,\"effects\":\"UNKNOWN\",\"ownership\":\"UNKNOWN\"}}",
             quote(&owner), quote(site.spelling)));
     }
     let identity = format!(
@@ -250,11 +253,29 @@ mod tests{
     }
 
     #[test]
+    fn explicit_named_infer_reports_checked_type_without_declared_type() {
+        let source = "fnc truth(): infer { return true; } pub fnc main() -> infer { return 42; }";
+        let report = emit_return_clause_report(source, "main.atto", &"a".repeat(40),
+            &"b".repeat(64), &"c".repeat(64)).unwrap();
+        for (clause, body, spelling, ty) in [
+            (": infer", "{ return true; }", "named-infer-colon", "bool"),
+            ("-> infer", "{ return 42; }", "named-infer-arrow", "int"),
+        ] {
+            let start = source.find(clause).unwrap();
+            let end = start + clause.len();
+            let bs = source.find(body).unwrap();
+            let be = bs + body.len();
+            assert!(report.contains(&format!("\\\"declared_type_id\\\":null,\\\"resolved_type_id\\\":\\\"type:{ty}\\\",\\\"spelling\\\":\\\"{spelling}\\\",\\\"clause_span\\\":{{\\\"start\\\":{start},\\\"end\\\":{end}}},\\\"body_span\\\":{{\\\"start\\\":{bs},\\\"end\\\":{be}}}")));
+        }
+        assert!(emit_return_clause_report(source, &"x".repeat(300), &"a".repeat(40),
+            &"b".repeat(64), &"c".repeat(64)).is_err());
+    }
+
+    #[test]
     fn return_report_does_not_publish_unchecked_or_unlocated_facts() {
         for source in [
             "pub fnc main(): int { return true; }",
             "pub fnc main(): int { return missing; }",
-            "pub fnc main(): infer { return 42; }",
             "pub fnc main(): int { if true { return 42; } return 0; }",
         ] {
             assert!(emit_return_clause_report(source, "main.atto", &"a".repeat(40),
