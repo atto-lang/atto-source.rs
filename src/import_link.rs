@@ -567,6 +567,17 @@ fn build_project_graph(
                 let tokens = crate::namespace::normalize(&lexer::lex(source)?, Some(Path::new(path)))?;
                 reject_forged_names(&tokens)?;
                 let (edges, body) = imports(&tokens, Path::new(path))?;
+                // Import bindings are identifiers, not contextual keywords.
+                // Check even unused aliases, before entering the graph or
+                // rewriting tokens. Preserve the legacy one-hop API.
+                for imp in &edges {
+                    for local in imp.namespace.iter().chain(imp.names.iter().map(|(_,local)| local)) {
+                        if crate::parser::is_reserved(local) {
+                            return Err(diagnostic(imp.pos,"E_SYNTAX",
+                                format!("reserved keyword '{local}' cannot be an import binding")));
+                        }
+                    }
+                }
                 let body = imported_function_tokens(&body, Path::new(path))?;
                 // This opt-in direct-function graph cannot grant cross-file
                 // annotation or library expansion authority.

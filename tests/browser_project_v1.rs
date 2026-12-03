@@ -232,7 +232,7 @@ fn transitive_token_linker_executes_diamond_deterministically() {
     use atto_compiler::browser_project_v1::compile_request_transitive_located as compile;
     let root = "import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
     let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
-    let b = "import * as shared from './shared.atto'; pub fnc b(): int { return shared.value(); }";
+    let b = "import * as common from './shared.atto'; pub fnc b(): int { return common.value(); }";
     let shared = "pub fnc value(): int { return 21; }";
     let files = [("shared.atto",shared),("main.atto",root),("b.atto",b),("a.atto",a)];
     let bytes=compile(&pack(&files,1)).unwrap();
@@ -255,4 +255,21 @@ fn transitive_linker_attributes_caller_errors_and_denies_ambient_authority() {
     let ambient = "pub fnc a(): int { return hidden(); }";
     let err=compile(&pack(&[("main.atto",root),("a.atto",ambient)],0)).unwrap_err();
     assert_eq!((err.file_index,err.diagnostic.code),(Some(1),"E_UNBOUND"));
+}
+
+
+#[test]
+fn graph_rejects_reserved_import_alias_even_when_unused() {
+    use atto_compiler::browser_project_v1::{plan_request,compile_request_transitive_located};
+    for source in [
+        "import * as shared from './shared.atto'; pub fnc main(): int { return 42; }",
+        "import value as shared from './shared.atto'; pub fnc main(): int { return 42; }",
+    ] {
+        let data = pack(&[("shared.atto","pub fnc value(): int { return 21; }"),("main.atto",source)],1);
+        let planned = plan_request(&data).unwrap_err();
+        let compiled = compile_request_transitive_located(&data).unwrap_err();
+        assert_eq!(planned,compiled);
+        assert_eq!((planned.file_index,planned.diagnostic.code),(Some(1),"E_SYNTAX"));
+        assert_eq!(planned.diagnostic.pos.col,1);
+    }
 }

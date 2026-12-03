@@ -123,7 +123,7 @@ test('opt-in transitive compiler emits and executes real diamond guest',async()=
   }
   const root="import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
   const a="import value from './shared.atto'; pub fnc a(): int { return value(); }";
-  const b="import * as shared from './shared.atto'; pub fnc b(): int { return shared.value(); }";
+  const b="import * as common from './shared.atto'; pub fnc b(): int { return common.value(); }";
   const shared="pub fnc value(): int { return 21; }";
   const project=[['main.atto',root],['a.atto',a],['b.atto',b],['shared.atto',shared]];
   const wasm=transitive(project);assert.ok(wasm);assert.ok(WebAssembly.validate(wasm));
@@ -135,6 +135,8 @@ test('opt-in transitive compiler emits and executes real diamond guest',async()=
   assert.equal(api.project_error_file_v1(),2);
   assert.equal(transitive([project[0],project[1],project[2],['shared.atto',"pub fnc value(): int { return true; }"]]),null);
   assert.equal(api.project_error_file_v1(),4);
+  assert.equal(transitive([['main.atto',"import * as shared from './shared.atto'; pub fnc main(): int { return 42; }"],project[3]]),null);
+  assert.equal(api.project_error_file_v1(),1);
   assert.deepEqual(transitive(project),wasm);
   assert.equal(api.project_error_file_v1(),0);
 });
