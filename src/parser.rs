@@ -6124,23 +6124,7 @@ impl Parser {
                 self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
             }
             if return_type.is_some() && *self.peek() == Tok::Lt {
-                // After an already-annotated head, `<T> |...| -> ...` starts
-                // a nested leading-result lambda, not another annotation on
-                // the outer lambda. Probe only the type and restore all
-                // counters before the body parser consumes it normally.
-                let checkpoint = (self.i, self.depth, self.height);
-                self.advance();
-                let probe = self.parse_lambda_type();
-                let nested = probe.is_ok() && self.eat(&Tok::Gt) && *self.peek() == Tok::Pipe;
-                (self.i, self.depth, self.height) = checkpoint;
-                if let Err(err) = probe {
-                    if err.code == "E_NESTING" || err.code == "E_SOURCE_LIMIT" {
-                        return Err(err);
-                    }
-                }
-                if !nested {
-                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
-                }
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
             }
             if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
