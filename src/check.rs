@@ -26,6 +26,33 @@ mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub mod callable_ir;
 
+/// Conservative proof over a closed typed tree; no calls, locals, casts,
+/// refinement checks, state reads or other potentially effectful nodes.
+/// Every intermediate result must fit in i64. Unknown/exhausted => no proof.
+/// Shared fuel bounds work even for a balanced tree; recursion is <= 64.
+fn proven_closed_i64(value: &TE, fuel: &mut u32) -> Option<i64> {
+    if *fuel == 0 || value.ty != Type::Int {
+        return None;
+    }
+    *fuel -= 1;
+    match &value.e {
+        TExpr::I64(n) => Some(*n),
+        TExpr::Neg(inner) => proven_closed_i64(inner, fuel)?.checked_neg(),
+        TExpr::Bin(op, a, b) => {
+            let a = proven_closed_i64(a, fuel)?;
+            let b = proven_closed_i64(b, fuel)?;
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div => a.checked_div(b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub const MAX_LOCALS: usize = 1024;
 const NLL_WORK_BUDGET: usize = 32_768;
 /// Fixed-size i64 continuation slots; all guest generator frames use one size.
@@ -5052,17 +5079,14 @@ impl<'a> FnCx<'a> {
                         // Same proof boundary as the LLVM bundled frontend.
                         // Never substitute a terminal Wasm trap for a guest
                         // ordinary error on an unproven divisor.
-                        let literal = |v: &TE| match &v.e {
-                            TExpr::I64(n) => Some(*n),
-                            TExpr::Neg(inner) => match &inner.e {
-                                TExpr::I64(n) => n.checked_neg(),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        let safe = match literal(&b) {
+                        // A small closed, effect-free typed expression is
+                        // as safe as a literal when every intermediate
+                        // operation is checked. This does not fold the
+                        // executable expression or grant dynamic division.
+                        let safe = match proven_closed_i64(&b, &mut 64) {
                             Some(0) | None => false,
-                            Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
+                            Some(-1) => proven_closed_i64(&a, &mut 64)
+                                .is_some_and(|n| n != i64::MIN),
                             Some(_) => true,
                         };
                         if !safe {
