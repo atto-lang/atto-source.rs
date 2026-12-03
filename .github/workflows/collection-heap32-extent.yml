@@ -27,6 +27,8 @@ jobs:
           rustc --edition=2021 --test -D warnings -A dead_code -C overflow-checks=yes verification/standalone/collection_heap32_extent.rs -o "$RUNNER_TEMP/heap32"
           "$RUNNER_TEMP/heap32" --nocapture | tee "$RUNNER_TEMP/heap32.log"
           grep -F 'HEAP32_WIDE_EXTENT_PASS cases=184800' "$RUNNER_TEMP/heap32.log"
-          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/heap32.log"
+          grep -F 'RAW_OFFSET32_WIDENED_PASS cases=105600' "$RUNNER_TEMP/heap32.log"
+          grep -F 'STRICT_PLACEMENT_PASS cases=86016' "$RUNNER_TEMP/heap32.log"
+          grep -F 'test result: ok. 8 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/heap32.log"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
