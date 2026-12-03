@@ -62,9 +62,9 @@ try {
   // Five result annotations, with one inferred scalar parameter, must
   // lower to identical Wasm and execute with no host imports.
   for (const [arity, heads, args] of [
-    [0, ['|| : int -> 42','|| => int -> 42','-> <int> 42','-> (int) 42',
+    [0, ['|| : int -> 42','|| => int -> 42','|| (: int) -> 42','|| (=> int) -> 42','-> <int> 42','-> (int) 42',
          '-> int { return 42; }','-> (int) { return 42; }'], ''],
-    [1, ['|x| : int -> x+1','|x| => int -> x+1','|x| -> <int> x+1',
+    [1, ['|x| : int -> x+1','|x| => int -> x+1','|x| (: int) -> x+1','|x| (=> int) -> x+1','|x| -> <int> x+1',
          '|x| -> (int) x+1','|x| -> int { return x+1; }'], '41'],
   ]) {
     let baseline;
@@ -307,6 +307,13 @@ try {
     ['wrong-angle-result','-> <bool> 42'],
     ['wrong-grouped-result','-> (bool) 42'],
     ['missing-angle-body','-> <int>'],
+    ['group-colon-empty','|| (: ) -> 42'],
+    ['group-fat-empty','|| (=> ) -> 42'],
+    ['group-fat-unclosed','|| (=> int -> 42'],
+    ['group-colon-duplicate','|| : int (: int) -> 42'],
+    ['group-fat-duplicate','|| (=> int) => int -> 42'],
+    ['group-colon-mismatch','|| (: bool) -> 42'],
+    ['group-fat-mismatch','|| (=> int) -> true'],
   ]) {
     const source = join(work, 'lambda-annotation-reject-'+id+'.atto');
     const out = source+'.wasm';
