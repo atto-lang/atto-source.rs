@@ -1,7 +1,7 @@
-//! Internal proof IR for one initialized int place, one readonly pointer and
-//! one copied int. This verifies a finite forward-only CFG before erasure.
+//! Internal proof IR for independent initialized int places, readonly pointers
+//! and copied integers. Verifies finite forward-only CFGs before erasure.
 //! IDs are resolved by the caller; this is not general typed MIR, SSA or NLL.
-//! The source recognizer emits a single block or one explicit release diamond.
+//! Source admission still emits one lane, in a single block or release diamond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,34 +44,72 @@ enum State { Empty, Ready, Live, Read, Released }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error { Identity, Budget, Edge, Unreachable, Join, Lifetime }
 
-/// Validate all paths with exact-state joins, no recursion or path explosion.
-/// Requiring forward edges excludes loops (including live-loan backedges).
-/// Every reachable terminal requires exactly one acquire, read and release.
-/// Unreachable blocks are rejected, never silently dropped.
+const MAX_LANES: usize = 8;
+const MAX_BLOCKS: usize = 64;
+const MAX_EVENTS: usize = 512;
+
+/// A declaration triple, with independent identities in a shared namespace.
+/// Shared owners and aliased destinations are deliberately not admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Lane {
+    pub place: Place,
+    pub handle: Handle,
+    pub copy: CopySlot,
+}
+
+/// Existing single-pointer source lowering retains the same contract.
 pub(super) fn verify(
     place: Place, handle: Handle, copy: CopySlot, blocks: &[Block<'_>],
 ) -> Result<(), Error> {
-    if place.0 == handle.0 || place.0 == copy.0 || handle.0 == copy.0 {
-        return Err(Error::Identity);
+    verify_many(&[Lane { place, handle, copy }], blocks)
+}
+
+/// Verify bounded independent lifetimes, with exact vector-state joins.
+/// No recursion, unbounded allocation, graph path enumeration or backedges.
+/// All declared lanes must be released before host effects or terminal exits.
+pub(super) fn verify_many(lanes: &[Lane], blocks: &[Block<'_>]) -> Result<(), Error> {
+    if lanes.is_empty() || lanes.len() > MAX_LANES
+        || blocks.is_empty() || blocks.len() > MAX_BLOCKS {
+        return Err(Error::Budget);
     }
-    if blocks.is_empty() || blocks.len() > 64 { return Err(Error::Budget); }
-    let mut incoming = [None; 64];
-    incoming[0] = Some(State::Empty);
-    let mut fuel = 512usize;
+    let mut identities = [0u32; MAX_LANES * 3];
+    let mut used = 0;
+    for lane in lanes {
+        for id in [lane.place.0, lane.handle.0, lane.copy.0] {
+            if identities[..used].contains(&id) { return Err(Error::Identity); }
+            identities[used] = id;
+            used += 1;
+        }
+    }
+    let all_released = |state: &[State; MAX_LANES]| {
+        state[..lanes.len()].iter().all(|s| *s == State::Released)
+    };
+    let mut incoming = [None; MAX_BLOCKS];
+    incoming[0] = Some([State::Empty; MAX_LANES]);
+    let mut fuel = MAX_EVENTS;
     for (i, block) in blocks.iter().enumerate() {
         let mut state = incoming[i].ok_or(Error::Unreachable)?;
         for &event in block.events {
             fuel = fuel.checked_sub(1).ok_or(Error::Budget)?;
-            state = match event {
-                Event::Init(p) if p == place && state == State::Empty => State::Ready,
-                Event::Acquire(p,h) if p == place && h == handle && state == State::Ready => State::Live,
-                Event::Read(h,s) if h == handle && s == copy && state == State::Live => State::Read,
-                Event::Release(h) if h == handle && state == State::Read => State::Released,
-                Event::UseCopy(s) if s == copy && state == State::Released => State::Released,
-                Event::GuardCopy(s) if s == copy && state == State::Read => State::Read,
-                Event::Effect if state == State::Released => State::Released,
-                _ => return Err(Error::Lifetime),
+            if event == Event::Effect {
+                if !all_released(&state) { return Err(Error::Lifetime); }
+                continue;
+            }
+            if matches!(event, Event::UseCopy(_)) && !all_released(&state) {
+                return Err(Error::Lifetime);
+            }
+            let (idx, required, next) = match event {
+                Event::Init(p) => (lanes.iter().position(|l| l.place == p), State::Empty, State::Ready),
+                Event::Acquire(p,h) => (lanes.iter().position(|l| l.place == p && l.handle == h), State::Ready, State::Live),
+                Event::Read(h,s) => (lanes.iter().position(|l| l.handle == h && l.copy == s), State::Live, State::Read),
+                Event::Release(h) => (lanes.iter().position(|l| l.handle == h), State::Read, State::Released),
+                Event::UseCopy(s) => (lanes.iter().position(|l| l.copy == s), State::Released, State::Released),
+                Event::GuardCopy(s) => (lanes.iter().position(|l| l.copy == s), State::Read, State::Read),
+                Event::Effect => unreachable!("handled above"),
             };
+            let idx = idx.ok_or(Error::Lifetime)?;
+            if state[idx] != required { return Err(Error::Lifetime); }
+            state[idx] = next;
         }
         let mut propagate = |to: usize| -> Result<(), Error> {
             if to <= i || to >= blocks.len() { return Err(Error::Edge); }
@@ -81,7 +119,7 @@ pub(super) fn verify(
         };
         match block.exit {
             Exit::Return | Exit::Unwind | Exit::Suspend => {
-                if state != State::Released { return Err(Error::Lifetime); }
+                if !all_released(&state) { return Err(Error::Lifetime); }
             }
             Exit::Jump(to) => propagate(to)?,
             Exit::Branch(a,b) => { propagate(a)?; propagate(b)?; }
@@ -147,6 +185,78 @@ mod tests {
         let mut many = FULL.to_vec();
         many.extend(std::iter::repeat_n(Event::Effect, 509));
         assert_eq!(run(&[block(&many,Exit::Return)]),Err(Error::Budget));
+    }
+
+    const SECOND: Lane = Lane { place: Place(3), handle: Handle(4), copy: CopySlot(5) };
+    const LANES: [Lane; 2] = [Lane { place: P, handle: H, copy: C }, SECOND];
+    const B: [Event; 4] = [Event::Init(SECOND.place), Event::Acquire(SECOND.place, SECOND.handle),
+        Event::Read(SECOND.handle, SECOND.copy), Event::Release(SECOND.handle)];
+
+    #[test]
+    fn all_two_lane_permutations_match_independent_order_oracle() {
+        fn enumerate(order: &mut [usize; 8], at: usize, total: &mut usize, accepted: &mut usize) {
+            if at == order.len() {
+                let events = order.map(|i| if i < 4 { FULL[i] } else { B[i - 4] });
+                let mut position = [0usize; 8];
+                for (i, &id) in order.iter().enumerate() { position[id] = i; }
+                // Independent oracle: each lane's four events retain relative order.
+                let expected = position[..4].windows(2).all(|w| w[0] < w[1])
+                    && position[4..].windows(2).all(|w| w[0] < w[1]);
+                let actual = verify_many(&LANES, &[block(&events, Exit::Return)]).is_ok();
+                assert_eq!(actual, expected, "{order:?}");
+                *total += 1;
+                *accepted += usize::from(actual);
+                return;
+            }
+            for i in at..order.len() {
+                order.swap(at, i);
+                enumerate(order, at + 1, total, accepted);
+                order.swap(at, i);
+            }
+        }
+        let (mut total, mut accepted) = (0, 0);
+        enumerate(&mut [0,1,2,3,4,5,6,7], 0, &mut total, &mut accepted);
+        assert_eq!((total, accepted), (40_320, 70));
+    }
+
+    #[test]
+    fn independent_lanes_reject_cross_identity_and_partial_release() {
+        let prefix = [FULL[0], B[0], FULL[1], B[1], FULL[2], B[2]];
+        let suffix = [FULL[3], B[3], Event::UseCopy(C), Event::UseCopy(SECOND.copy), Event::Effect];
+        assert_eq!(verify_many(&LANES, &[
+            block(&prefix, Exit::Branch(1,2)),
+            block(&suffix[..2], Exit::Jump(3)),
+            block(&[B[3], FULL[3]], Exit::Jump(3)),
+            block(&suffix[2..], Exit::Return),
+        ]), Ok(()));
+        assert_eq!(verify_many(&LANES, &[
+            block(&prefix, Exit::Branch(1,2)),
+            block(&suffix[..2], Exit::Jump(3)),
+            block(&suffix[..1], Exit::Jump(3)),
+            block(&suffix[2..], Exit::Return),
+        ]), Err(Error::Join));
+        for bad in [
+            Event::Acquire(P, SECOND.handle), Event::Read(H, SECOND.copy),
+            Event::Release(Handle(99)), Event::UseCopy(C), Event::Effect,
+        ] {
+            let mut events = prefix.to_vec();
+            events.push(bad);
+            events.extend(suffix);
+            assert_eq!(verify_many(&LANES, &[block(&events, Exit::Return)]), Err(Error::Lifetime));
+        }
+        for exit in [Exit::Return, Exit::Suspend, Exit::Unwind] {
+            let mut events = prefix.to_vec();
+            events.push(FULL[3]);
+            assert_eq!(verify_many(&LANES, &[block(&events, exit)]), Err(Error::Lifetime));
+        }
+        for bad in [
+            Lane { place: P, ..SECOND },
+            Lane { handle: Handle(P.0), ..SECOND },
+            Lane { copy: C, ..SECOND },
+        ] {
+            assert_eq!(verify_many(&[LANES[0],bad], &[block(&FULL, Exit::Return)]), Err(Error::Identity));
+        }
+        assert_eq!(verify_many(&[SECOND; 9], &[block(&FULL, Exit::Return)]), Err(Error::Budget));
     }
 
     #[test]
