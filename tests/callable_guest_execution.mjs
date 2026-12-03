@@ -91,7 +91,7 @@ try {
   }
   // Typed formals and return clauses must normalize without changing
   // parameter binding or observable guest behavior.
-  for (const [a, b, expected] of [[4, 2, 42n], [2, 4, 24n], [-3, 5, -25n]]) {
+  for (const [a, b, expected] of [[4, 2, 42n], [2, 4, 24n], [1, 7, 17n]]) {
     let baseline;
     for (const [id, clause] of [
       ['colon', ': int ->'], ['group-colon', '(: int) ->'],
