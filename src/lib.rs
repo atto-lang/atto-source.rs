@@ -17,6 +17,8 @@ pub mod actor_persistence;
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
+/// Restricted compiler-host identity-aware temporal CFG analysis.
+pub mod temporal_identity_plan_v2;
 /// Restricted compiler-host temporal CFG analysis, not guest lowering.
 pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
@@ -163,6 +165,16 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Compile the opt-in owned Future cleanup/recovery continuation profile.
 pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
     wasm::owned_unwind_v1::compile(source)
+}
+
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
+    }
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
