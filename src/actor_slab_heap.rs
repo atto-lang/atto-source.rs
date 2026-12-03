@@ -1134,17 +1134,17 @@ pub mod conformance {
 }
 
 #[cfg(test)]
-mod golden_v2_tests {
+mod golden_v3_tests {
     #[test]
-    fn golden_v2_matches_cpp_heap() {
-        let expected: Vec<u32> = include_str!("../tests/fixtures/actor_slab_heap_golden_v2.txt")
+    fn golden_v3_matches_cpp_heap() {
+        let expected: Vec<u32> = include_str!("../tests/fixtures/actor_slab_heap_golden_v3.txt")
             .split_whitespace()
             .map(|w| w.parse().unwrap())
             .collect();
         let got = super::conformance::golden_script_v2();
-        assert_eq!(got.len(), expected.len(), "golden v2 length");
+        assert_eq!(got.len(), expected.len(), "golden v3 length");
         if let Some(i) = (0..got.len()).find(|&i| got[i] != expected[i]) {
-            panic!("golden v2 word {i}: {} != {}", got[i], expected[i]);
+            panic!("golden v3 word {i}: {} != {}", got[i], expected[i]);
         }
     }
 }
