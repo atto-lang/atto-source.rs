@@ -1,15 +1,11 @@
 // expect-exit: 17
-// None is retained inside Ok(None), never converted into Err.
+// expect-stdout: trapped Option returned None
+// v2 direct Option normalization: None produces Err without throwing.
 fnc maybe(): Option<int> { return None; }
 pub fnc main(): int {
-  val Result<Option<int>,Error> result = trap maybe();
+  val Result<int,Error> result = trap maybe();
   match result over
-    on Err(e) -> { return 0; }
-    on Ok(choice) -> {
-      match choice over
-        on None -> { return 17; }
-        on Some(n) -> { return n; }
-      end
-    }
+    on Err(e) -> { stdio.println(e.message); return 17; }
+    on Ok(n) -> { return 0; }
   end
 }
