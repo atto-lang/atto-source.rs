@@ -112,8 +112,8 @@ fn explicit_lifetime_signature(tokens: &[Token], begin: usize, end: usize) -> Di
     }
     // Deliberately admit only simple Borrow<T, lt=a> type syntax for this
     // diagnostic profile. All other types/body forms remain unsupported.
-    let at = |j| tokens.get(j).map(|t| &t.tok);
-    let w = |j| tokens.get(j).and_then(word);
+    let at = |j: usize| tokens.get(j).map(|t| &t.tok);
+    let w = |j: usize| tokens.get(j).and_then(word);
     let borrow = |j: usize| -> Result<(usize, usize), Diagnostic> {
         if w(j) != Some("Borrow") || at(j+1) != Some(&Tok::Lt)
             || at(j+3) != Some(&Tok::Comma) || w(j+4) != Some("lt")
@@ -176,7 +176,7 @@ fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnosti
     }
     // Detect lifetime kind syntax before scalar generic template rewriting.
     // No lifetime binder is erased or interpreted as a scalar type.
-    if let Some(end) = tokens.iter().enumerate().skip(i+3)
+    if let Some(end) = tokens.iter().enumerate().skip(i+3).take(280)
         .take_while(|(_,t)| !matches!(t.tok, Tok::LParen | Tok::LBrace | Tok::Semi | Tok::Eof))
         .find_map(|(j,t)| (t.tok == Tok::Gt).then_some(j)) {
         if (i+3..end).any(|j| matches!(tokens.get(j).and_then(word), Some("lt" | "lifetime"))
