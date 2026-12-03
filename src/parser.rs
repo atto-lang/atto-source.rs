@@ -3035,9 +3035,43 @@ impl Parser {
     // First value-match slice: a closed explicitly typed int initializer.
     // Reuse checked statement Match, its once-evaluated subject, exhaustive
     // coverage and checked assignment. The synthetic slot is not lexable.
-    // Only straight-line arm-local val int declarations and one final
-    // return are admitted; nonlocal control, defer and general expressions
+    // Only straight-line arm-local val int declarations (including nested
+    // closed value matches) and one final return are admitted; defer and general expressions
     // require a dedicated value-region IR.
+    // Nested initializers have already passed parse_closed_int_match_binding
+    // in their own arm scope. Recognize ONLY the exact three-statement
+    // compiler-owned lowering, not arbitrary source statement matches or
+    // other desugarings (e.g. value-loop slots). The lexer cannot create a
+    // NUL-prefixed identifier. Every nested arm ends in assignment to its own
+    // private slot, which is published once by the adjacent immutable bind.
+    fn closed_int_match_prefix(mut prefix: &[Stmt]) -> bool {
+        while let Some(first) = prefix.first() {
+            match first {
+                Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name, .. }
+                    if !name.starts_with('\0') => {
+                    prefix = &prefix[1..];
+                }
+                Stmt::Bind {
+                    kind: BindKind::Let, ty: Some(Type::Int), name: slot,
+                    init: Expr { kind: ExprKind::Int(Some(0)), .. }, ..
+                } if slot.starts_with("\0match_result_") => {
+                    let [_, Stmt::Match { arms, .. },
+                        Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name,
+                            init: Expr { kind: ExprKind::Var(read_slot), .. }, .. },
+                        rest @ ..] = prefix else { return false; };
+                    if name.starts_with('\0') || read_slot != slot || arms.is_empty()
+                        || !arms.iter().all(|arm| matches!(arm.body.last(),
+                            Some(Stmt::Assign { name, .. }) if name == slot)) {
+                        return false;
+                    }
+                    prefix = rest;
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn parse_closed_int_match_binding(&mut self, out: &mut Vec<Stmt>, type_first: bool) -> R<()> {
         let pos = self.pos();
         let slot = format!("\0match_result_{}", self.i);
@@ -3068,10 +3102,9 @@ impl Parser {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
                     "value match arm needs a final return expression"));
             };
-            if !arm.body.iter().all(|s| matches!(s,
-                Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), .. })) {
+            if !Self::closed_int_match_prefix(&arm.body) {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
-                    "value match prefix currently supports only explicitly typed val int bindings"));
+                    "value match prefix supports only explicitly typed val int bindings and closed int match initializers"));
             }
             arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
         }
