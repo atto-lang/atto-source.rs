@@ -51,7 +51,7 @@ pub enum SlabError {
     Retired,
 }
 
-/// Offset32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
+/// Scaled8-plus1 Ref32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Ref32(NonZeroU32);
@@ -76,6 +76,16 @@ impl Ref32 {
     }
     fn offset(self) -> u64 {
         (self.0.get() as u64 - 1) * 8
+    }
+    /// Encoding/region geometry only, never allocation or access authority.
+    /// Live-block validation remains mandatory before exposing bytes.
+    pub fn checked_region_offset(self, region_bytes: u64, access_bytes: u64) -> Option<u64> {
+        let at = self.offset();
+        if region_bytes > MAX_SPAN || access_bytes == 0 || at >= region_bytes
+            || access_bytes > region_bytes - at {
+            return None;
+        }
+        Some(at)
     }
 }
 
@@ -491,11 +501,8 @@ impl ActorSlabHeap {
         if self.retired {
             return Err(SlabError::Retired);
         }
-        let offset = r.offset();
-        if offset >= self.reserve as u64 {
-            return Err(SlabError::InvalidRef);
-        }
-        let offset = offset as usize;
+        let offset = r.checked_region_offset(self.reserve as u64, 1)
+            .ok_or(SlabError::InvalidRef)? as usize;
         let index = (offset / PAGE_BYTES) as u32;
         let within = offset % PAGE_BYTES;
         if index >= self.high_water || within < HEADER_BYTES {
