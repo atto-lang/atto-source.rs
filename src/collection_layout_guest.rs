@@ -266,10 +266,146 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     })
 }
 
+
+// First bounded scalar Array<int> owner profile. Reuses the same typed
+// CollectionAlloc/Load/Store IR as the nominal struct layout path.
+// The whole program must be a single scalar entry with one local owner.
+// No aliases, calls, escaping values, dynamic indices, or recovery are admitted.
+const MAX_SCALAR_CELLS: usize = 32;
+const MAX_SCALAR_WRITES: usize = 128;
+
+fn scalar_literal(p: &mut Parser<'_>) -> Result<i64, Diagnostic> {
+    let pos = p.pos();
+    let negative = p.eat(Tok::Minus);
+    match p.take() {
+        Tok::Int(Some(n)) if n <= i64::MAX as u64 => {
+            let n = n as i64;
+            Ok(if negative { -n } else { n })
+        }
+        Tok::Int(None) if negative => Ok(i64::MIN),
+        _ => Err(error(pos, "E_UNSUPPORTED", "bounded scalar Array requires signed i64 literals")),
+    }
+}
+
+fn scalar_cell_offset(p: &mut Parser<'_>, len: usize) -> Result<u32, Diagnostic> {
+    let pos = p.pos();
+    p.expect(Tok::LBracket, "'[' before scalar index")?;
+    let index = scalar_literal(p)?;
+    p.expect(Tok::RBracket, "']' after scalar index")?;
+    // Validate the original signed-wide value before any conversion.
+    // No negative normalization or truncation into an in-bounds alias.
+    if index < 0 || index >= len as i64 {
+        return Err(error(pos, "E_LAYOUT_BOUNDS", "static scalar Array index outside logical length"));
+    }
+    Ok(((index as u32) + 1) * 8)
+}
+
+fn scalar_array_candidate(toks: &[Token]) -> bool {
+    // Do not hijack other collection profiles, overloaded or generic calls,
+    // or functions with arbitrary declarations. Match the narrow prefix.
+    let start = usize::from(matches!(toks.first().map(|t| &t.tok),
+        Some(Tok::Ident(w)) if w == "pub"));
+    let Some(prefix) = toks.get(start..start+15) else { return false; };
+    let word = |i: usize, want: &str| matches!(&prefix[i].tok, Tok::Ident(w) if w == want);
+    word(0, "fnc") && word(1, "main") &&
+        prefix[2].tok == Tok::LParen && prefix[3].tok == Tok::RParen &&
+        matches!(prefix[4].tok, Tok::Colon | Tok::Arrow) &&
+        word(5, "int") && prefix[6].tok == Tok::LBrace &&
+        word(7, "val") && word(8, "Array") &&
+        prefix[9].tok == Tok::Lt && word(10, "int") &&
+        prefix[11].tok == Tok::Gt &&
+        matches!(&prefix[12].tok, Tok::Ident(_)) &&
+        prefix[13].tok == Tok::Assign && prefix[14].tok == Tok::LBracket
+}
+
+fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
+    if matches!(p.peek(), Tok::Ident(w) if w == "pub") { p.word("pub")?; }
+    p.word("fnc")?;
+    p.word("main")?;
+    p.expect(Tok::LParen, "'('")?;
+    p.expect(Tok::RParen, "')'")?;
+    if !p.eat(Tok::Colon) { p.expect(Tok::Arrow, "return type")?; }
+    p.word("int")?;
+    p.expect(Tok::LBrace, "'{'")?;
+    p.word("val")?;
+    p.word("Array")?;
+    p.expect(Tok::Lt, "'<'")?;
+    p.word("int")?;
+    p.expect(Tok::Gt, "'>'")?;
+    let pos = p.pos();
+    let owner = p.ident()?;
+    if owner == "_" || crate::parser::is_reserved(&owner) {
+        return Err(error(pos, "E_RESERVED", "invalid scalar Array owner"));
+    }
+    p.expect(Tok::Assign, "'='")?;
+    p.expect(Tok::LBracket, "'['")?;
+    let mut values = Vec::new();
+    if !p.eat(Tok::RBracket) {
+        loop {
+            if values.len() >= MAX_SCALAR_CELLS {
+                return Err(error(p.pos(), "E_SOURCE_LIMIT", "scalar Array exceeds 32 cells"));
+            }
+            values.push(scalar_literal(p)?);
+            if p.eat(Tok::RBracket) { break; }
+            p.expect(Tok::Comma, "','")?;
+            if p.eat(Tok::RBracket) { break; }
+        }
+    }
+    p.expect(Tok::Semi, "';'")?;
+    let len = values.len();
+    // Slot zero is the length header, consistent with List scalar storage.
+    // The fixed upper bound makes every allocated byte offset representable.
+    let mut body = vec![TStmt::Set(0, TE {
+        e: TExpr::CollectionAlloc(((len + 1) * 8) as u32), ty: Type::Array(0),
+    }), write(0, i64_const(len as i64))];
+    for (index, value) in values.into_iter().enumerate() {
+        body.push(write(((index + 1) * 8) as u32, i64_const(value)));
+    }
+    let mut writes = 0;
+    while !matches!(p.peek(), Tok::Ident(w) if w == "return") {
+        if writes == MAX_SCALAR_WRITES {
+            return Err(error(p.pos(), "E_SOURCE_LIMIT", "scalar Array exceeds 128 writes"));
+        }
+        let pos = p.pos();
+        if p.ident()? != owner {
+            return Err(error(pos, "E_UNSUPPORTED", "scalar Array mutation requires its exact local owner"));
+        }
+        let offset = scalar_cell_offset(p, len)?;
+        p.expect(Tok::Assign, "'=' in scalar cell write")?;
+        let replacement = scalar_literal(p)?;
+        p.expect(Tok::Semi, "';'")?;
+        body.push(write(offset, i64_const(replacement)));
+        writes += 1;
+    }
+    p.word("return")?;
+    let result = if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
+        p.word(&owner)?;
+        cell(scalar_cell_offset(p, len)?)
+    } else {
+        i64_const(scalar_literal(p)?)
+    };
+    p.expect(Tok::Semi, "';' after return")?;
+    p.expect(Tok::RBrace, "'}' after main")?;
+    if *p.peek() != Tok::Eof {
+        return Err(unsupported(p.pos(), "additional source in bounded scalar Array profile"));
+    }
+    body.push(TStmt::Return(Some(result)));
+    Ok(TProgram {
+        funcs: vec![TFunc { name: "main".into(), params: vec![], ret: Type::Int,
+            locals: vec![Type::Array(0)], body }],
+        generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
+        heap: true, globals: vec![], actors: vec![],
+        strings: false, guest_eh: false, raise_tag: false, catch_depth: false,
+    })
+}
+
 /// If the source requests the strictly supported fixed-scalar struct+Array
 /// profile, build and return its checked, typed program. All other sources
 /// remain on the existing production parser and reject unsupported syntax.
 pub fn try_lower(toks: &[Token]) -> Result<Option<TProgram>, Diagnostic> {
+    if scalar_array_candidate(toks) {
+        return build_scalar_array(&mut Parser::new(toks)).map(Some);
+    }
     let has_struct = toks.windows(2).any(|pair|
         matches!((&pair[0].tok, &pair[1].tok),
             (Tok::Ident(a), Tok::Ident(b)) if a == "define" && b == "struct"));
