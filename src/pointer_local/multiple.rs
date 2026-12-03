@@ -123,6 +123,7 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
     let tail = c.at;
     let copy_names: Vec<&str> = copies.iter().map(String::as_str).collect();
     let mut prints = 0;
+    let mut tail_copy_masks = Vec::new();
     while is_word(&c.token().tok, "stdio") {
         if prints == 8 {
             return Err(failure(c.token().pos, "E_POINTER_PROFILE", "post-release print limit"));
@@ -133,6 +134,7 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         c.word("println", "E_POINTER_PROFILE")?;
         c.eat(Tok::LParen, "E_POINTER_PROFILE")?;
         let used = c.copied_scalars_expr(&copy_names, Tok::RParen, "E_POINTER_AUTHORITY")?;
+        tail_copy_masks.push(used);
         c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
         c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
         for (j, &i) in read_owners.iter().enumerate() {
@@ -142,6 +144,7 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
     }
     c.word("return", "E_POINTER_LIFETIME")?;
     let used = c.copied_scalars_expr(&copy_names, Tok::Semi, "E_POINTER_ESCAPE")?;
+    tail_copy_masks.push(used);
     for (j, &i) in read_owners.iter().enumerate() {
         if used & (1 << j) != 0 { events.push(Event::UseCopy(lanes[i].copy)); }
     }
@@ -154,5 +157,5 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
     lifetime::verify_many(&lanes, &[Block { events: &events, exit: Exit::Return }])
         .map_err(|_| failure(pos, "E_POINTER_LIFETIME", "multiple pointer lifetime proof failed"))?;
     lowered.extend_from_slice(&tokens[tail..]);
-    Ok((lowered, Some(Receipt { owner_literals, read_owners, prints, guard: None, pos })))
+    Ok((lowered, Some(Receipt { owner_literals, read_owners, tail_copy_masks, prints, guard: None, pos })))
 }
