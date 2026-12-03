@@ -24,6 +24,7 @@ pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
 pub mod collection_storage_placement;
+pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
 /// Bounded source-compiled immutable List<int> pattern guest.
