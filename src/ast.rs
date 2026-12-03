@@ -259,12 +259,21 @@ pub struct ActorPersistenceHook {
     pub body_provided: bool,
 }
 
+/// Explicit DATA effect: absence is a distinct legacy/inference mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorSendEffect {
+    Never,
+    Payload(Type),
+}
+
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
     pub name: String,
     pub pos: Pos,
     pub kind: ActorKind,
+    pub receives: Option<Type>,
+    pub sends: Option<ActorSendEffect>,
     pub persistence: ActorPersistenceMode,
     pub persistence_hooks: Vec<ActorPersistenceHook>,
     pub fields: Vec<Field>,

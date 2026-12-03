@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
+use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
@@ -1301,7 +1302,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
                     "isolated/shared/untrusted scheduling and TenantVM confinement are not yet proven")),
         }
         if a.receive.is_none() {
-            return Err(Diagnostic::new(a.pos, "E_TYPE",
+            return Err(Diagnostic::new(a.pos, if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" },
                 format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
@@ -1339,6 +1340,21 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             }
             None => Type::Void,
         };
+        if let Some(declared) = a.receives {
+            if res(declared)? != payload {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    format!("actor '{}' receives clause disagrees with its typed handler", a.name)));
+            }
+        }
+        if let Some(ActorSendEffect::Payload(declared)) = a.sends {
+            match res(declared)? {
+                Type::Void => return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                    "outbound DATA payload may not be void")),
+                Type::Int | Type::Bool => {},
+                _ => return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
+                    "this actor DATA ABI admits only int/bool outbound payloads")),
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -1756,6 +1772,54 @@ fn check_lowered(p: &Program) -> R<TProgram> {
                 format!("pure fnc '{}' cannot perform I/O, use shared state, or call an impure function", f.name)));
         }
     }
+    // The existing expression walk covers synchronous typed calls and sends.
+    // Continuation/generator lowering has separate plans: reject reachable
+    // plans rather than misclassify an empty placeholder body as effect-free.
+    // No claim of inferred effects or suspension-aware actor sends is made.
+    let send_graph: Vec<EffectNode<Type>> = funcs.iter().enumerate().map(|(i, f)| {
+        let sends = std::cell::RefCell::new(Vec::new());
+        let calls = std::cell::RefCell::new(Vec::new());
+        let _ = any_in_stmts(&f.body, &|node| {
+            match &node.e {
+                TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                _ => {}
+            }
+            false
+        });
+        if p.funcs.get(i).is_some_and(|source| source.is_generator || source.is_suspending) {
+            calls.borrow_mut().push(u32::MAX);
+        }
+        EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+    }).collect();
+    for (ai, actor) in p.actors.iter().enumerate() {
+        let Some(clause) = actor.sends else { continue };
+        let allowed = match clause {
+            ActorSendEffect::Never => None,
+            ActorSendEffect::Payload(ty) => Some(res(ty)?),
+        };
+        let info = &g.actors[ai];
+        let mut roots = Vec::new();
+        if let Some(idx) = info.receive_idx { roots.push(idx); }
+        roots.extend(info.methods.iter().map(|method| method.idx));
+        let mut initializers = Vec::new();
+        for (_, init) in &tactors[ai].inits {
+            let sends = std::cell::RefCell::new(Vec::new());
+            let calls = std::cell::RefCell::new(Vec::new());
+            let _ = any_in(init, &|node| {
+                match &node.e {
+                    TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                    TExpr::Call(index, _) => calls.borrow_mut().push(*index),
+                    _ => {}
+                }
+                false
+            });
+            initializers.push(EffectNode { sends: sends.into_inner(), calls: calls.into_inner() });
+        }
+        audit_effect(allowed, &send_graph, &roots, &initializers)
+            .map_err(|err| Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                format!("actor '{}' has an invalid or unsupported transitive DATA effect: {err:?}", actor.name)))?;
+    }
     let strings = funcs
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
@@ -2028,6 +2092,31 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
         Type::Named(i) | Type::NamedRef(i) | Type::Callable(i) => tn[i as usize].0.clone(),
         t => t.name().to_string(),
     }
+}
+
+// Exhaustive over the current source AST. New expression forms must receive
+// an explicit decision; don't hide a consuming transfer under an ascription.
+fn actor_send_has_take(payload: &Expr) -> bool {
+    let mut pending = vec![payload];
+    while let Some(expr) = pending.pop() {
+        match &expr.kind {
+            ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::BindingTransfer, _, _) => return true,
+            ExprKind::Unary(_, inner) | ExprKind::Trap(inner) |
+            ExprKind::Propagate(inner) | ExprKind::Ownership(_, _, inner) |
+            ExprKind::Member(inner, _) | ExprKind::Ascribe(inner, _, _) => pending.push(inner),
+            ExprKind::Binary(_, a, b) => { pending.push(a); pending.push(b); }
+            ExprKind::Ternary(c, yes, no) => { pending.push(c); pending.push(yes); pending.push(no); }
+            ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) =>
+                pending.extend(args),
+            ExprKind::MethodCall(base, _, args) => { pending.push(base); pending.extend(args); }
+            ExprKind::Lambda { .. } | ExprKind::Await(_) | ExprKind::Task { .. } |
+            ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } => return true,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
+            ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::SelfRef |
+            ExprKind::StateRead(_) | ExprKind::Spawn(_) | ExprKind::Duration(_) => {},
+        }
+    }
+    false
 }
 
 /// Actors are isolated from sibling classes, enums and other actors.
@@ -6004,6 +6093,10 @@ impl<'a> FnCx<'a> {
                 }
                 let (payload, actor_name) = (actor.payload, actor.name.clone());
                 self.arity("ActorRef.send", 1, args.len(), pos)?;
+                if actor_send_has_take(&args[0]) {
+                    return Err(Diagnostic::new(args[0].pos, "E_ACTOR_TRANSFER_UNSUPPORTED",
+                        "void actor_send cannot commit or refund an affine transfer"));
+                }
                 let v = self.value(&args[0])?;
                 if v.ty != payload {
                     return Err(type_err(

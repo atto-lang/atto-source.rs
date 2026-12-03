@@ -1,0 +1,13 @@
+// expect-exit: 0
+// expect-stdout: 42
+define actor Worker receives int sends never as
+    receive(msg: int): void {
+        stdio.println(msg);
+        return;
+    }
+end
+pub fnc main(): int {
+    val worker = spawn Worker();
+    worker.send(42);
+    return 0;
+}

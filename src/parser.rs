@@ -1397,6 +1397,21 @@ impl Parser {
         let (name, pos) = self.ident("an actor name")?;
         reject_intrinsic_type_name(&name, pos)?;
         self.decl_head("actor")?;
+        let receives = if self.eat_word("receives") { Some(self.parse_type()?) } else { None };
+        let sends = if self.eat_word("sends") {
+            if self.eat_word("never") { Some(ActorSendEffect::Never) } else {
+                let ty = self.parse_type()?;
+                if ty == Type::Void {
+                    return Err(Diagnostic::new(self.pos(), "E_ACTOR_SEND_CONTRACT",
+                        "sends void is invalid; use sends never"));
+                }
+                Some(ActorSendEffect::Payload(ty))
+            }
+        } else { None };
+        if self.is_word("receives") || self.is_word("sends") {
+            return Err(Diagnostic::new(self.pos(), "E_ACTOR_CONTRACT",
+                "duplicate or out-of-order actor message clause; use receives T sends U"));
+        }
         let close = if defined {
             self.expect_word("as")?;
             "end"
@@ -1418,6 +1433,8 @@ impl Parser {
             name,
             pos,
             kind,
+            receives,
+            sends,
             persistence,
             persistence_hooks: m.persistence_hooks,
             fields: m.fields,

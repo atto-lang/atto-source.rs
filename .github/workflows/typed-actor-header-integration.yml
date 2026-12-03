@@ -1,0 +1,42 @@
+name: Typed actor header current-main integration
+on:
+  push:
+    branches: ['integrate/typed-actor-headers-main-20261203']
+  pull_request:
+    paths:
+      - 'src/actor_send_effect_graph.rs'
+      - 'src/ast.rs'
+      - 'src/check.rs'
+      - 'src/parser.rs'
+      - 'tests/typed_actor_header*'
+      - 'tests/fixtures/pass/typed-actor-header-direct-v1.atto'
+      - '.github/workflows/typed-actor-header-integration.yml'
+permissions:
+  contents: read
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind exact head and run compiler / graph regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          cargo test --locked --lib actor_send_effect_graph
+          cargo test --locked --test typed_actor_header_integration
+          cargo test --locked --test actor_persistence_frontend
+          cargo test --locked --test adt_actor_supervisor_boundary
+          cargo test --locked --test fixtures
+          cargo build --locked --bin attoc
+      - name: Execute compiled scalar actor guest, synthetic trusted host only
+        run: |
+          set -euo pipefail
+          ./target/debug/attoc tests/fixtures/pass/typed-actor-header-direct-v1.atto -o "$RUNNER_TEMP/typed-actor-header.wasm"
+          node tests/typed_actor_header_guest.mjs "$RUNNER_TEMP/typed-actor-header.wasm"
