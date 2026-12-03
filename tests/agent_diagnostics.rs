@@ -68,3 +68,28 @@ fn cli_acceptance_and_transport_failure_are_distinct() {
     assert!(bad.stdout.is_empty());
     std::fs::remove_file(path).unwrap();
 }
+
+
+#[test]
+fn typed_return_mismatch_is_real_and_v1_stays_compatible() {
+    use atto_compiler::diag::{report_v2, DiagnosticDetail};
+    let source = "pub fnc main(): int { return true; }";
+    let ordinary = compile(source).unwrap_err();
+    assert_eq!(ordinary.code, "E_TYPE");
+    assert_eq!(ordinary.detail, Some(DiagnosticDetail::TypeMismatch {
+        expected: "int".into(), actual: "bool".into()
+    }));
+    let (_, v1) = report_v1(source, "main.atto", &"a".repeat(40)).unwrap();
+    let (_, v2) = report_v2(source, "main.atto", &"a".repeat(40)).unwrap();
+    assert!(v1.contains("\"expected\":null,\"actual\":null"));
+    assert!(v2.contains("\"schema\":\"atto-compiler-diagnostics-v2\""));
+    assert!(v2.contains("\"expected\":\"int\",\"actual\":\"bool\",\"fixes\":[],\"rule\":null"));
+}
+
+#[test]
+fn unclassified_errors_do_not_acquire_rule_or_types() {
+    let (_, json) = atto_compiler::diag::report_v2(
+        "pub fnc main(): int { return missing; }", "main.atto", &"a".repeat(40)
+    ).unwrap();
+    assert!(json.contains("\"expected\":null,\"actual\":null,\"fixes\":[],\"rule\":null"));
+}

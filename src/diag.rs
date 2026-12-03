@@ -13,6 +13,14 @@ pub struct Diagnostic {
     pub pos: Pos,
     pub code: &'static str,
     pub message: String,
+    pub detail: Option<DiagnosticDetail>,
+}
+
+/// Optional checker-owned metadata; never inferred from the prose or code alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticDetail {
+    TypeMismatch { expected: String, actual: String },
+    MovedValueAccess,
 }
 
 impl Diagnostic {
@@ -21,7 +29,20 @@ impl Diagnostic {
             pos,
             code,
             message: message.into(),
+            detail: None,
         }
+    }
+
+    pub(crate) fn type_mismatch(mut self, expected: String, actual: String) -> Self {
+        if expected != actual {
+            self.detail = Some(DiagnosticDetail::TypeMismatch { expected, actual });
+        }
+        self
+    }
+
+    pub(crate) fn moved_value_access(mut self) -> Self {
+        self.detail = Some(DiagnosticDetail::MovedValueAccess);
+        self
     }
 
     /// `E_CODE: message`, the format the playground displays.
@@ -39,6 +60,14 @@ impl std::fmt::Display for Diagnostic {
 
 /// Ordinary closed single-unit compiler diagnostic receipt. No edit or profile claim.
 pub fn report_v1(source: &str, unit: &str, git: &str) -> Result<(bool, String), &'static str> {
+    report(source, unit, git, false)
+}
+
+pub fn report_v2(source: &str, unit: &str, git: &str) -> Result<(bool, String), &'static str> {
+    report(source, unit, git, true)
+}
+
+fn report(source: &str, unit: &str, git: &str, typed: bool) -> Result<(bool, String), &'static str> {
     if source.len() > crate::SOURCE_CAP || unit.is_empty() || unit.len() > 512
         || unit.contains(':') || unit.contains('\\') || unit.chars().any(char::is_control)
         || unit.split('/').any(|p| p.is_empty() || p == "." || p == "..")
@@ -75,11 +104,21 @@ pub fn report_v1(source: &str, unit: &str, git: &str) -> Result<(bool, String), 
             } else {
                 ("null".into(), "unknown")
             };
-            (false, format!(r#"{{"code":{},"severity":"error","message":{},"position":{},"precision":{},"expected":null,"actual":null,"fixes":[],"rule":null}}"#,
-                q(d.code), q(&d.message), pos, q(precision)))
+            let valid_type = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
+            let (expected, actual, rule) = match (&d.detail, typed, d.code) {
+                (Some(DiagnosticDetail::TypeMismatch { expected, actual }), true, "E_TYPE")
+                    if valid_type(expected) && valid_type(actual) && expected != actual =>
+                    (q(expected), q(actual), "null".to_owned()),
+                (Some(DiagnosticDetail::MovedValueAccess), true, "E_MOVED") =>
+                    ("null".to_owned(), "null".to_owned(), q("strict_ownership")),
+                _ => ("null".to_owned(), "null".to_owned(), "null".to_owned()),
+            };
+            (false, format!(r#"{{"code":{},"severity":"error","message":{},"position":{},"precision":{},"expected":{},"actual":{},"fixes":[],"rule":{}}}"#,
+                q(d.code), q(&d.message), pos, q(precision), expected, actual, rule))
         }
     };
-    Ok((accepted, format!(r#"{{"schema":"atto-compiler-diagnostics-v1","unit":{},"source_sha256":"{}","compiler":"atto-source.rs","compiler_version":{},"compiler_git_sha":{},"backend":"wasm","target":"wasm32-browser","outcome":{},"diagnostics":[{}],"profile_compliance":"NOT_VERIFIED"}}"#,
+    Ok((accepted, format!(r#"{{"schema":{},"unit":{},"source_sha256":"{}","compiler":"atto-source.rs","compiler_version":{},"compiler_git_sha":{},"backend":"wasm","target":"wasm32-browser","outcome":{},"diagnostics":[{}],"profile_compliance":"NOT_VERIFIED"}}"#,
+        q(if typed { "atto-compiler-diagnostics-v2" } else { "atto-compiler-diagnostics-v1" }),
         q(unit), crate::sha256::hex_digest(source.as_bytes()), q(crate::COMPILER_VERSION),
         q(git), q(if accepted {"accepted"} else {"rejected"}), items)))
 }
