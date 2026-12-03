@@ -78,6 +78,7 @@ pub mod const_import_link;
 pub mod import_link;
 /// Bounded in-memory project compiler transport; no filesystem or network access.
 pub mod browser_project_v1;
+mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
@@ -345,16 +346,21 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         return compile_prelexed(tokens, Some(logical_path));
     }
     let mut return_origins = import_link::ReturnOrigins::new();
-    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins);
-    if !unchanged { *origin = None; return_origins.clear(); }
+    let mut body_origins = project_body_origin::Bodies::new();
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
     let tokens = lowered?;
     *origin = None;
     let mut checked_origin = None;
-    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some(&mut checked_origin));
-    if let (Err(d), Some((name, pos))) = (&result, checked_origin) {
-        if d.pos == pos && d.code == "E_TYPE" {
-            if let Some((path, sites)) = return_origins.get(&name) {
-                if sites.contains(&pos) { *origin = Some(path.clone()); }
+    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
+        if d.pos == pos {
+            if verified_body {
+                if let Some((path, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
+            } else if d.code == "E_TYPE" {
+                if let Some((path, sites)) = return_origins.get(&name) {
+                    if sites.contains(&pos) { *origin = Some(path.clone()); }
+                }
             }
         }
     }
@@ -492,7 +498,7 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<&mut Option<(String, Pos)>>)
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -841,8 +847,8 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = if let Some(origin) = return_origin {
-        check::check_with_return_origin(&program, origin)?
+    let typed = if let Some((bodies, origin)) = return_origin {
+        check::check_with_return_origin(&program, bodies, origin)?
     } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
     if javascript {

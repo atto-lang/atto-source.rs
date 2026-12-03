@@ -76,3 +76,13 @@ test('root and dependencies with overlapping scalar return positions keep their 
   assert.equal(compile(pack([['b.atto','pub fnc value(): bool { return 42; }'],['main.atto',root],['a.atto',good]],1)),null);
   assert.equal(api.project_error_file_v1(),1);
 });
+
+test('verified direct scalar body diagnostics extend beyond returns',()=>{
+  for(const source of ['pub fnc double(int x): int { return x + true; }',
+    'pub fnc double(int x): int { val a: int = true; return x; }',
+    'pub fnc double(int x): int { return missing; }']){
+    const broken=files.map(([p,s])=>[p,p==='math.atto'?source:s]);
+    assert.equal(compile(pack(broken)),null);
+    assert.equal(api.project_error_file_v1(),2);
+  }
+});

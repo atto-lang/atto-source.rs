@@ -242,7 +242,7 @@ fn reject_forged_names(tokens: &[Token]) -> R<()> {
 /// tokens for the normal module-lower, production parser, checker and emitter.
 pub fn lower<F>(source: &str, logical: &Path, load: F) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
-    lower_with_origin(source, logical, load, &mut None, &mut BTreeMap::new())
+    lower_with_origin(source, logical, load, &mut None, &mut BTreeMap::new(), &mut BTreeMap::new())
 }
 
 /// Tracks file identity only while processing a known original source unit.
@@ -261,10 +261,12 @@ fn scalar_return_sites(tokens: &[Token]) -> Vec<Pos> {
 }
 
 pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, mut load: F,
-    origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins) -> R<Vec<Token>>
+    origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins,
+    body_origins: &mut crate::project_body_origin::Bodies) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
     *origin = Some(logical.to_owned());
     return_origins.clear();
+    body_origins.clear();
     if source.len() > crate::SOURCE_CAP {
         return Err(diagnostic(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
     }
@@ -298,6 +300,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     for f in &program.funcs { *counts.entry(f.name.as_str()).or_default() += 1; }
     for f in &program.funcs {
         if counts.get(f.name.as_str()) != Some(&1) { continue; }
+        body_origins.insert(f.name.clone(), (logical.to_owned(), f.clone()));
         let positions: Vec<_> = f.body.iter().filter_map(|stmt| {
             if let crate::ast::Stmt::Return(Some(e), _) = stmt {
                 if root_sites.contains(&e.pos) { return Some(e.pos); }
@@ -329,6 +332,11 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             let (funcs, heads) = functions(&toks)?;
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
+            let original = Parser::new(toks.clone()).parse_program()?;
+            for f in original.funcs {
+                let symbol = crate::module_lower::member_name(&module, &f.name);
+                body_origins.insert(symbol, (imp.path.clone(), f));
+            }
             // Bind only exact parsed function heads to their original file.
             // Preserve original scalar return literal sites before rewriting.
             let heads_order: Vec<_> = heads.iter().copied().collect();

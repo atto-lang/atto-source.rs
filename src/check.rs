@@ -913,19 +913,21 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    check_with_return_origin(p, &mut None)
+    check_with_return_origin(p, &BTreeMap::new(), &mut None)
 }
 
 /// Optional provenance for an actual checker-produced literal return mismatch.
 /// Other diagnostics retain their ordinary, unattributed behavior.
-pub(crate) fn check_with_return_origin(p: &Program, origin: &mut Option<(String, Pos)>) -> R<TProgram> {
+pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     *origin = None;
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered, origin)
+    check_lowered(&lowered, bodies, origin)
 }
 
-fn check_lowered(p: &Program, origin: &mut Option<(String, Pos)>) -> R<TProgram> {
+fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1464,7 +1466,12 @@ fn check_lowered(p: &Program, origin: &mut Option<(String, Pos)>) -> R<TProgram>
             },
             &mut imports, &mut data, &mut return_origin,
         ).map_err(|d| {
-            if let Some(pos) = return_origin { *origin = Some((f.name.clone(), pos)); }
+            if bodies.get(&f.name).is_some_and(|(_, original)|
+                crate::project_body_origin::proves_body_error(original, f, &d)) {
+                *origin = Some((f.name.clone(), d.pos, true));
+            } else if let Some(pos) = return_origin {
+                *origin = Some((f.name.clone(), pos, false));
+            }
             d
         })?;
         // Apply the supplied-None default in the callee, before user code.
