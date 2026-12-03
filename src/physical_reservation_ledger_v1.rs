@@ -2,7 +2,10 @@
 //! Not wired to allocators or guest ABI. Refund is an explicit physical reclaim
 //! acknowledgement, not Drop. The owner must prove actual reclamation first.
 //! One mutex serializes aggregate counters and identity state.
+#[cfg(not(feature = "loom"))]
 use std::sync::Mutex;
+#[cfg(feature = "loom")]
+use loom::sync::Mutex;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum LedgerError { InvalidSize, Exhausted, InvalidReceipt, Poisoned }
@@ -55,7 +58,7 @@ impl<const N:usize> ReservationLedger<N> {
         Ok(())
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(feature = "loom")))]
 mod tests {
     use super::*;
     #[test]
