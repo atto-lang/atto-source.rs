@@ -35,6 +35,8 @@ jobs:
           rustup target add wasm32-unknown-unknown --toolchain 1.85.1
       - name: Execute lifetime proof IR and exhaustive trace oracle
         run: cargo +1.85.1 test --locked --offline --lib pointer_local::lifetime::tests
+      - name: Reconcile actual checked IR and reject mutated projections
+        run: cargo +1.85.1 test --locked --offline --lib pointer_local::checked::tests
       - name: Execute focused native compiler regressions
         run: cargo +1.85.1 test --locked --offline --test pointer_local_aot
       - name: Build actual native and browser compilers
