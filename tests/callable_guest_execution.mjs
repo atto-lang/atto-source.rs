@@ -62,10 +62,10 @@ try {
   // Five result annotations, with one inferred scalar parameter, must
   // lower to identical Wasm and execute with no host imports.
   for (const [arity, heads, args] of [
-    [0, ['|| : int -> 42','|| => int -> 42','|| (: int) -> 42','|| (=> int) -> 42','-> <int> 42','-> (int) 42',
+    [0, ['|| : int -> 42','|| => int -> 42','|| (: int) -> 42','|| (=> int) -> 42','-> <int> 42','-> (int) 42','|| -> 42 as <int>','|| -> { return 42; } as <int>',
          '-> int { return 42; }','-> (int) { return 42; }'], ''],
     [1, ['|x| : int -> x+1','|x| => int -> x+1','|x| (: int) -> x+1','|x| (=> int) -> x+1','|x| -> <int> x+1',
-         '|x| -> (int) x+1','|x| -> int { return x+1; }'], '41'],
+         '|x| -> (int) x+1','|x| -> int { return x+1; }','|x| -> x+1 as <int>','|x| -> { return x+1; } as <int>'], '41'],
   ]) {
     let baseline;
     for (const [index, head] of heads.entries()) {
@@ -314,6 +314,11 @@ try {
     ['group-fat-duplicate','|| (=> int) => int -> 42'],
     ['group-colon-mismatch','|| (: bool) -> 42'],
     ['group-fat-mismatch','|| (=> int) -> true'],
+    ['postfix-wrong-type','|| -> true as <int>'],
+    ['postfix-missing-close','|| -> 42 as <int'],
+    ['postfix-duplicate-head','|| (: int) -> 42 as <int>'],
+    ['postfix-duplicate-tail','|| -> 42 as <int> as <int>'],
+    ['postfix-block-fallthrough','|| -> {} as <int>'],
   ]) {
     const source = join(work, 'lambda-annotation-reject-'+id+'.atto');
     const out = source+'.wasm';
