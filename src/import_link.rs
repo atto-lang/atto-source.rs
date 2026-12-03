@@ -249,6 +249,17 @@ where F: FnMut(&Path) -> std::io::Result<String> {
 /// The combined stream has ambiguous positions; never infer its origin.
 pub(crate) type ReturnOrigins = BTreeMap<String, (PathBuf, Vec<Pos>)>;
 
+// Certify only a complete single-token scalar return expression. This avoids
+// mistaking the initial token of a compound return expression for its origin.
+fn scalar_return_sites(tokens: &[Token]) -> Vec<Pos> {
+    tokens.windows(3).filter_map(|w| {
+        let scalar = matches!(&w[1].tok, Tok::Int(Some(_)) | Tok::Float(_) | Tok::Str(_))
+            || word(w.get(1), "true") || word(w.get(1), "false");
+        (word(w.first(), "return") && scalar && w[2].tok == Tok::Semi)
+            .then_some(w[1].pos)
+    }).collect()
+}
+
 pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, mut load: F,
     origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
@@ -280,6 +291,23 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         return Err(diagnostic(imports[0].pos, "E_UNSUPPORTED", "file linking currently supports direct functions only"));
     }
     let root_names: BTreeSet<_> = program.funcs.iter().map(|f| f.name.clone()).collect();
+    // Root functions retain their original symbol. For overloads, a bare
+    // symbol is not a sufficient identity; leave them unattributed.
+    let root_sites = scalar_return_sites(&root);
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for f in &program.funcs { *counts.entry(f.name.as_str()).or_default() += 1; }
+    for f in &program.funcs {
+        if counts.get(f.name.as_str()) != Some(&1) { continue; }
+        let positions: Vec<_> = f.body.iter().filter_map(|stmt| {
+            if let crate::ast::Stmt::Return(Some(e), _) = stmt {
+                if root_sites.contains(&e.pos) { return Some(e.pos); }
+            }
+            None
+        }).collect();
+        if !positions.is_empty() {
+            return_origins.insert(f.name.clone(), (logical.to_owned(), positions));
+        }
+    }
     let mut units = Vec::<FileUnit>::new();
     let mut by_path = BTreeMap::<PathBuf, usize>::new();
     let mut bound = BTreeMap::<String, Binding>::new();
@@ -302,15 +330,12 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
             // Bind only exact parsed function heads to their original file.
-            // Preserve original boolean return literal sites before rewriting.
+            // Preserve original scalar return literal sites before rewriting.
             let heads_order: Vec<_> = heads.iter().copied().collect();
             for (k, &head) in heads_order.iter().enumerate() {
                 let Tok::Ident(name) = &toks[head].tok else { unreachable!("validated function head") };
                 let end = heads_order.get(k + 1).copied().unwrap_or(toks.len());
-                let positions: Vec<_> = toks[head..end].windows(2).filter_map(|w| {
-                    (word(w.first(), "return") && (word(w.get(1), "true") || word(w.get(1), "false")))
-                        .then_some(w[1].pos)
-                }).collect();
+                let positions = scalar_return_sites(&toks[head..end]);
                 if !positions.is_empty() {
                     return_origins.insert(crate::module_lower::member_name(&module, name),
                         (imp.path.clone(), positions));

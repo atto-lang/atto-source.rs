@@ -92,3 +92,28 @@ fn malformed_and_unattributed_checker_errors_never_guess_a_file() {
     let error = compile_request_located(&pack(&[("main.atto", MAIN), ("math.atto", unknown)], 0)).unwrap_err();
     assert_eq!(error.file_index, None);
 }
+
+#[test]
+fn scalar_return_origins_distinguish_entry_and_equal_dependency_coordinates() {
+    use atto_compiler::browser_project_v1::compile_request_located;
+    let root_bad = MAIN.replace("return math.double(21);", "return true;");
+    let err = compile_request_located(&pack(&[("math.atto", MATH), ("main.atto", &root_bad)], 1)).unwrap_err();
+    assert_eq!(err.file_index, Some(1));
+    assert_eq!(err.diagnostic.code, "E_TYPE");
+    assert_eq!(err.diagnostic.pos.col, root_bad.find("true").unwrap() as u32 + 1);
+
+    let root = "import * as a from \"./a.atto\"; import * as b from \"./b.atto\"; pub fnc main(): int { return a.value()+b.value(); }";
+    let good = "pub fnc value(): int { return 42; }";
+    let bad = "pub fnc value(): int { return true; }";
+    assert_eq!(good.find("42"), bad.find("true"));
+    let err = compile_request_located(&pack(&[("main.atto", root), ("a.atto", good), ("b.atto", bad)], 0)).unwrap_err();
+    assert_eq!(err.file_index, Some(2));
+    assert_eq!(err.diagnostic.code, "E_TYPE");
+    assert_eq!(err.diagnostic.pos.col, bad.find("true").unwrap() as u32 + 1);
+
+    let bad_int = "pub fnc value(): bool { return 42; }";
+    let err = compile_request_located(&pack(&[("b.atto", bad_int), ("main.atto", root), ("a.atto", good)], 1)).unwrap_err();
+    assert_eq!(err.file_index, Some(0));
+    assert_eq!(err.diagnostic.code, "E_TYPE");
+    assert_eq!(err.diagnostic.pos.col, bad_int.find("42").unwrap() as u32 + 1);
+}

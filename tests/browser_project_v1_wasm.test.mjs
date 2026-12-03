@@ -63,3 +63,16 @@ test('optional diagnostic ordinal is request-local and resets across modes',()=>
   assert.equal(api.project_error_file_v1(),0);
   assert.equal(api.result_length(),0);
 });
+
+test('root and dependencies with overlapping scalar return positions keep their identities',()=>{
+  const rootMismatch=files.map(([p,s])=>[p,p==='main.atto'?s.replace(/return math\.double[^;]+;/,'return true;'):s]);
+  assert.equal(compile(pack(rootMismatch)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  const root='import * as a from "./a.atto"; import * as b from "./b.atto"; pub fnc main(): int { return a.value()+b.value(); }';
+  const good='pub fnc value(): int { return 42; }';
+  const bad='pub fnc value(): int { return true; }';
+  assert.equal(compile(pack([['main.atto',root],['a.atto',good],['b.atto',bad]])),null);
+  assert.equal(api.project_error_file_v1(),3);
+  assert.equal(compile(pack([['b.atto','pub fnc value(): bool { return 42; }'],['main.atto',root],['a.atto',good]],1)),null);
+  assert.equal(api.project_error_file_v1(),1);
+});

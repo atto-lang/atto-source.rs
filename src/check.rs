@@ -591,7 +591,7 @@ struct FnCx<'a> {
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
     consuming_future: bool,
-    // Exact original boolean return literal mismatch, not a guessed global span.
+    // Exact original scalar return literal mismatch, not a guessed global span.
     project_return_mismatch: Option<Pos>,
 }
 
@@ -3460,7 +3460,7 @@ impl<'a> FnCx<'a> {
                 (Some(e), t) => {
                     let v = self.consume_expected(e, t)?;
                     if v.ty != t {
-                        if matches!(&e.kind, ExprKind::Bool(_)) {
+                        if matches!(&e.kind, ExprKind::Bool(_) | ExprKind::Int(Some(_)) | ExprKind::Float(_) | ExprKind::Str(_)) {
                             self.project_return_mismatch = Some(e.pos);
                         }
                         return Err(type_err(
