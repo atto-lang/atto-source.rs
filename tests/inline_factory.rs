@@ -20,6 +20,9 @@ fn unsupported_factory_shapes_fail_closed(){
        "fnc f(int x):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val a=f(1);val b=a;return a(41);}",
        "fnc f(int x):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val a=f(1);return a(41,1);}",
        "fnc f(int x,int x):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val a=f(1,2);return a(41);}",
+       "fnc And(int x):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val a=And(1);return a(41);}",
+       "fnc f(int x,int And):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val a=f(1,2);return a(41);}",
+       "fnc f(int x):fnc(int)->int{return |n|:int -> n+x;} pub fnc main():int{val And=f(1);return And(41);}",
     ];
     for src in cases { assert!(atto_compiler::compile(src).is_err(),"{src}"); }
 }

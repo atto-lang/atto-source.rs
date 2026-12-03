@@ -16,7 +16,8 @@ fn identifier(s:&str)->bool {
     let mut b=s.bytes();
     b.next().is_some_and(|x|x.is_ascii_alphabetic()||x==b'_') &&
         b.all(|x|x.is_ascii_alphanumeric()||x==b'_') &&
-        s!="_"
+        s!="_" && !super::reserved_top_level_function_name(s) &&
+        !matches!(s,"ActorRef"|"ActorMail"|"int"|"bool"|"boolean")
 }
 fn collect(e:&Expr,arg:&str,params:&[Param],used:&mut BTreeSet<String>,depth:usize)->Option<()> {
     if depth>=MAX_DEPTH{return None;}
@@ -33,8 +34,8 @@ fn collect(e:&Expr,arg:&str,params:&[Param],used:&mut BTreeSet<String>,depth:usi
 }
 pub(super) fn inline_scalar_returns(source: &Program) -> Option<Program> {
     use std::collections::BTreeMap;
-    // Whole-program restriction ensures no external observer of heap identity,
-    // allocation quota, or factory address. No nominal state or effects.
+    // Single fresh source invocation only: no guest-visible heap identity,
+    // allocation observation, factory address, nominal state or effects.
     if source.funcs.len() != 2 || !source.classes.is_empty() ||
         !source.actors.is_empty() || !source.enums.is_empty() || !source.array_types.is_empty() ||
         source.actor_interface.is_some() { return None; }
