@@ -291,3 +291,43 @@ fn inline_named_pairs_share_existing_named_slot_plan() {
         assert!(atto_compiler::compile(&format!("{prefix}{call}; }}")).is_err());
     }
 }
+
+
+#[test]
+fn grouped_result_clauses_preserve_independent_typed_formals_and_return() {
+    let baseline = "pub fnc main(): int { const fnc c = |int a, b: int| : int -> a * 10 + b; return c(b: 2, a: 4); }";
+    let expected = atto_compiler::compile(baseline).unwrap();
+    for clause in ["(: int) ->", "(=> int) ->", "-> <int>"] {
+        let source = format!("pub fnc main(): int {{ const fnc c = |int a, b: int| {clause} a * 10 + b; return c(b: 2, a: 4); }}");
+        let program = ast(&source);
+        let Stmt::Bind { init, .. } = &program.funcs[0].body[0] else {
+            panic!("missing callable binding")
+        };
+        let ExprKind::Lambda { params, param_types, return_type, .. } = &init.kind else {
+            panic!("missing lambda")
+        };
+        assert_eq!(params, &["a".to_string(), "b".to_string()]);
+        assert_eq!(param_types, &[Some("int".into()), Some("int".into())]);
+        assert_eq!(return_type.as_deref(), Some("int"));
+        assert_eq!(atto_compiler::compile(&source).unwrap(), expected, "{source}");
+    }
+    ok("const fnc c = |int a| (: int) -> a + 1; pub fnc main(): int { return c(41); }");
+    ok("pub fnc main(): int { const v = |foo: int| (=> void) -> { return; }; v(5); return 42; }");
+}
+
+#[test]
+fn typed_formals_and_grouped_result_clauses_fail_independently() {
+    for (head, call, diagnostic) in [
+        ("|int a| (: bool) -> a + 1", "c(41)", "E_TYPE"),
+        ("|bool a| (: int) -> a + 1", "c(true)", "E_TYPE"),
+        ("|int a| (=> int) -> a + 1", "c(true)", "E_TYPE"),
+        ("|int a, a: int| (: int) -> a", "c(1, 2)", "E_DUPLICATE"),
+        ("|int a| (: ) -> a", "c(42)", "E_SYNTAX"),
+        ("|int a| (=> int -> a", "c(42)", "E_SYNTAX"),
+        ("|int a| (: int) -> <int> a", "c(42)", "E_SYNTAX"),
+        ("|int a| : int (=> int) -> a", "c(42)", "E_SYNTAX"),
+    ] {
+        let source = format!("pub fnc main(): int {{ const fnc c = {head}; return {call}; }}");
+        bad(&source, diagnostic);
+    }
+}
