@@ -23,6 +23,7 @@ pub mod collection_layout;
 pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
+pub mod collection_storage_placement;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
 /// Bounded source-compiled immutable List<int> pattern guest.
@@ -137,6 +138,9 @@ pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
+/// Bounded scalar slot admission; not yet wired to executable indexing.
+pub mod sequence_index_plan;
+mod sequence_index_guest;
 pub mod target_typed;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
@@ -595,6 +599,21 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_contract_admission::preflight(&original_tokens)?;
         original_tokens
     };
+    // Closed scalar sequence source profile; no aggregate identity or escape.
+    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if capture.is_some() {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
+                "bounded sequence compiler facts are not enabled"));
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit_checked_range_program(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
