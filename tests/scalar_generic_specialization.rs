@@ -33,3 +33,31 @@ fn unsupported_or_conflicting_generic_inference_fails_before_wasm_emission() {
         assert_eq!(error.code, expected, "{source}: {error}");
     }
 }
+
+#[test]
+fn explicit_multiple_scalar_slots_are_independent() {
+    for src in [
+        "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first<int,bool>(42,true); }",
+        "fnc second<T,U>(T a,U b): U { return b; } pub fnc main(): int { val x: int = second<bool,int>(true,42); return x; }",
+        "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x = first<int,bool>(42,true); val y = first<bool,int>(true,1); if y then return x; fi return 0; }",
+        "fnc fourth<A,B,C,D>(A a,B b,C c,D d): D { return d; } pub fnc main(): int { return fourth<bool,float,bool,int>(true,1.0,false,42); }",
+    ] {
+        let bytes = compile(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    }
+}
+
+#[test]
+fn multiple_slots_fail_closed_on_ambiguity_arity_and_scope() {
+    for (src, code) in [
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(42,true); }", "E_INFER"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first<int>(42,true); }", "E_TYPE"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x: bool = first<int,bool>(42,true); return 0; }", "E_TYPE"),
+        ("fnc first<T,T>(T a,T b): T { return a; } pub fnc main(): int { return first<int,int>(42,1); }", "E_DUPLICATE"),
+        ("fnc first<T,U>(T a,U b): T { val U = 1; return a; } pub fnc main(): int { return first<int,bool>(42,true); }", "E_GENERIC_SCOPE"),
+        ("fnc f<A,B,C,D,E>(A a,B b,C c,D d,E e): A { return a; } pub fnc main(): int { return 0; }", "E_SOURCE_LIMIT"),
+    ] {
+        let error=compile(src).expect_err(src);
+        assert_eq!(error.code,code,"{src}: {error}");
+    }
+}
