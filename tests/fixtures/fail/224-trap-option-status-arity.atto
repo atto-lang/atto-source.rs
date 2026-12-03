@@ -1,0 +1,6 @@
+// expect-error: E_ARITY
+pub fnc main(): int {
+  val Option<int> present = Some(42);
+  val bool invalid = (trap! present).is_ok(1);
+  return 42;
+}
