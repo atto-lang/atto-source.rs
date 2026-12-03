@@ -86,6 +86,7 @@ try {
     try {
       const actual = execute(await readFile(output));
       const expected = await readFile(join(root, name + '.stdout'), 'utf8');
+      assert.equal(actual.value, 0n, 'void main status must be zero');
       assert.equal(actual.stdout, expected);
       passed++;
       console.log(JSON.stringify({ name, status: 'PASS' }));

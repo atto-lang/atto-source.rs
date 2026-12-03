@@ -34,12 +34,12 @@ async function run(index,n){
 }
 try{
     let accepted=0,rejected=0;
-    for(let n=0;n<=8;n++){
+    for(let n=0;n<=32;n++){
         for(let i=0;i<n;i++){await run(BigInt(i),n);accepted++;}
         for(const i of [-1n,BigInt(n),2147483648n,4294967296n,-4294967296n,-9223372036854775808n,9223372036854775807n]){
             await run(i,n);rejected++;
         }
     }
-    assert.equal(accepted,36);assert.equal(rejected,63);
+    assert.equal(accepted,528);assert.equal(rejected,231);
     console.log('RUST_ARRAY_RECOVERY_GUEST_PASS accepted='+accepted+' rejected_preserved='+rejected);
 }finally{await rm(work,{recursive:true,force:true});}
