@@ -66,3 +66,19 @@ fn nested_lambda_budget_preserves_shallow_and_rejects_deep_heads() {
         else {assert_eq!(result.unwrap_err().code,"E_NESTING");}
     }
 }
+
+#[test]
+fn annotated_outer_lambda_distinguishes_nested_head_from_duplicate_annotation() {
+    for outer in ["<int> |int x| -> ", "int • |int x| -> ", "|x| : int -> "] {
+        for inner in ["<int> |int y| -> y", "int • |int y| -> y", "<Foo<Bar>> |y| -> y"] {
+            let expr = format!("{outer}{inner}");
+            let parsed = parse(&expr).unwrap_or_else(|d| panic!("{expr}: {d}"));
+            let atto_compiler::ast::Stmt::Bind { init, .. } = &parsed.funcs[0].body[0] else { panic!("expected binding") };
+            let atto_compiler::ast::ExprKind::Lambda { body: atto_compiler::ast::LambdaBody::Expression(body), return_type, .. } = &init.kind else { panic!("expected outer lambda") };
+            assert_eq!(return_type.as_deref(), Some("int"));
+            assert!(matches!(&body.kind, atto_compiler::ast::ExprKind::Lambda { return_type: Some(_), .. }));
+        }
+        let expr = format!("{outer}<int> x");
+        assert_eq!(parse(&expr).unwrap_err().code, "E_SYNTAX");
+    }
+}
