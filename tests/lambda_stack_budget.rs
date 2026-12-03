@@ -42,3 +42,18 @@ fn ordinary_lambda_annotations_and_nested_expressions_still_parse() {
         parse(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
     }
 }
+
+#[test]
+fn nested_lambda_budget_preserves_shallow_and_rejects_deep_heads() {
+    for head in ["|x| -> ", "-> ", "<int> |int x| -> ", "int • |int x| -> "] {
+        assert!(parse(&format!("{}1",head.repeat(8))).is_ok(),"{head}");
+        assert_eq!(parse(&format!("{}1",head.repeat(9))).unwrap_err().code,"E_NESTING","{head}");
+    }
+    for depth in [8,9,40,150] {
+        let source=format!("pub suspends fnc main(): int {{ val f = {}1; return 0; }}",
+            "susp |x| -> ".repeat(depth));
+        let result=Parser::new(lexer::lex(&source).unwrap()).parse_program();
+        if depth==8 {assert!(result.is_ok(),"{result:?}");}
+        else {assert_eq!(result.unwrap_err().code,"E_NESTING");}
+    }
+}
