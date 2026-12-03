@@ -1,0 +1,10 @@
+// expect-exit: 42
+pub fnc main(): int {
+    val Option<int> present_value = Some(42);
+    val Option<int> absent_value = None;
+    val bool some_ok = (trap! present_value).is_ok();
+    val bool some_err = (trap present_value).is_err();
+    val bool none_ok = (trap! absent_value).is_ok();
+    val bool none_err = (trap absent_value).is_err();
+    return some_ok ? (some_err ? 1 : (none_ok ? 2 : (none_err ? 42 : 3))) : 4;
+}
