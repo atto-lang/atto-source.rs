@@ -1,0 +1,30 @@
+name: Actual completion lifecycle product
+on:
+  pull_request:
+    paths: ['tests/actor_task_lifecycle_product.rs','src/actor_task_lifecycle.rs','.github/workflows/completion-lifecycle-product.yml']
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact actual lifecycle differential and regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/actor_task_lifecycle.rs)" = bf62bdab16e106629a50c6c50b5a99a64c7b9bfd
+          test "$(git hash-object tests/actor_task_lifecycle_product.rs)" = a83f3e01253496897cb56d29593c0d0dd8b29ccf
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --edition=2021 --test -O tests/actor_task_lifecycle_product.rs -o "$RUNNER_TEMP/product"
+          "$RUNNER_TEMP/product" --nocapture
+          cargo test --locked --test task_abi_v1
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
