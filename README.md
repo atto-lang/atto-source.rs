@@ -185,13 +185,15 @@ syntax-preview labels.
 
 ### Executable caller-side `trap` with Result and preserved Error identity
 
-The compiler's admitted guest subset now supports `trap` with `Result<int,Error>`, `Result<Option<int>,Error>`, and `Result<void,Error>`, alongside ordinary `int`, `Option<int>` and `void` operands. The normative contract is [atto-spec trap-result-v1](https://github.com/atto-lang/atto-spec/blob/main/language/trap-result-v1.md).
+The compiler's admitted guest subset now supports `trap` with `Result<int,Error>`, `Result<Option<int>,Error>`, and `Result<void,Error>`, alongside ordinary `int`, `Option<int>` and `void` operands. This draft proposes the direct-Option amendment in [atto-spec #467](https://github.com/atto-lang/atto-spec/pull/467); the earlier v1 receipts remain historical.
 
-- Ordinary completion of `T` becomes `Ok(T)`; `Option<int>` stays inside `Ok(Some(...))` or `Ok(None)`; `void` becomes `Ok()`.
+- Ordinary completion of `T` becomes `Ok(T)`; direct `Option<int>` becomes `Result<int,Error>` (`Some(n)` → `Ok(n)`, `None` → `Err` with a private absence discriminator); `void` becomes `Ok()`.
 - When `T` is already one of the admitted `Result<...,Error>` profiles, the **original tagged Result handle** is reused on ordinary completion—there is no redundant wrapper or recursive flattening.
 - Built-in `Error(message)` allocates an immutable guest Error with identity represented by its heap address and preserved across the module-private ordinary-throw EH tag and `Result.Err`. `Err(error)` returned normally is not thrown, and `Error.message` reads the original message. `catch (Error caught)` binds that **same Error handle** in its lexical handler scope (no message-only clone). The bounded Error builtin `a.is_same_instance(b)` compares opaque object identity, not text; a separately allocated Error with an equal message is not identical.
 - `raise` uses a separate private EH tag; panic, cancellation, OOM and host faults are not caught by `trap`. Nested trap handler-depth is restored on direct `?` exit and on any rethrown non-ordinary Wasm exception. Existing caller-side catch priority over a callee's recover remains intact.
 - Contextual `Ok(...)`/`Err(Error(...))` constructors, exhaustive tagged `match`, `?` early-Err propagation, and the no-payload `Result<void,Error>` success case are compiled and tested for this bounded subset.
+
+The new Option branch is authored, not yet compiler/guest-executed on this head. The absence kind is compiler-private; no public nominal type admission or wire ABI code is asserted. The None path reserves both records in one checked 32-byte heap allocation, while Some uses 16 bytes. Stack/SSA allocation elimination is future work.
 
 **Fail closed for unproved joins.** `trap` on `Result<int,string>` raises `E_TRAP_ERROR_JOIN` and emits no guest because this backend cannot yet represent both returned string errors and thrown Error values losslessly. Other generic shapes and actor/method traps remain unsupported. The compiler does **not** claim arbitrary `Result<T,E>`, Error subclasses, reflection, async or cross-backend parity.
 
