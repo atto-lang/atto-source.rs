@@ -2,10 +2,10 @@
 //!
 //! This is a compiler lowering, not a raw-pointer interpreter or an allocation
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
-//! one source-local scalar place, one readonly handle, one copy
-//! read, exactly one consuming release, then bounded scalar expressions for
-//! printing and return. It then erases
-//! the nonescaping handle and sends ordinary scalar source tokens through the
+//! one to eight independent source-local scalar places, each with one readonly
+//! handle, one copy read and exactly one consuming release, then bounded
+//! scalar expressions for printing and return. Conditional release is limited
+//! to the one-pointer profile. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
 //! Other Pointer<T> programs fail closed. In particular this does not borrow
