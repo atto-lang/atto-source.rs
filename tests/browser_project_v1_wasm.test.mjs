@@ -36,3 +36,25 @@ test('five files compile and execute with deterministic output; failed request r
   assert.equal(api.result_length(),0);
   assert.deepEqual(compile(pack(files)),bytes);
 });
+
+test('optional diagnostic ordinal is request-local and resets across modes',()=>{
+  assert.equal(typeof api.project_error_file_v1,'function');
+  const broken=files.map(([p,s])=>[p,p==='math.atto'?'pub fnc double(int x): int { return @; }':s]);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  const reordered=[broken[1],broken[0],...broken.slice(2)];
+  assert.equal(compile(pack(reordered,1)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.equal(compile(pack(files.slice(0,4))),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.equal(compile(Buffer.from('ATP1')),null);
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.ok(compile(pack(files)));
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.compile(-1),1);
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(api.result_length(),0);
+});
