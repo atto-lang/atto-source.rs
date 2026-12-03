@@ -93,14 +93,15 @@ try {
   // parameter binding or observable guest behavior.
   for (const [a, b, expected] of [[4, 2, 42n], [2, 4, 24n], [1, 7, 17n]]) {
     let baseline;
-    for (const [id, clause] of [
-      ['colon', ': int ->'], ['group-colon', '(: int) ->'],
-      ['group-fat', '(=> int) ->'], ['angle', '-> <int>'],
+    for (const [id, clause, suffix] of [
+      ['colon', ': int ->', ''], ['group-colon', '(: int) ->', ''],
+      ['group-fat', '(=> int) ->', ''], ['angle', '-> <int>', ''],
+      ['postfix', '->', ' as <int>'],
     ]) {
       const source = join(work, 'typed-result-' + a + '-' + b + '-' + id + '.atto');
       const out = source + '.wasm';
       await writeFile(source, 'pub fnc main(): int { const fnc c = |int a, b: int| ' +
-        clause + ' a * 10 + b; return c(b: ' + b + ', a: ' + a + '); }');
+        clause + ' a * 10 + b' + suffix + '; return c(b: ' + b + ', a: ' + a + '); }');
       const built = run(source, out);
       assert.equal(built.error, undefined);
       assert.equal(built.signal, null);
