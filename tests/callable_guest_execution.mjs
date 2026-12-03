@@ -132,6 +132,56 @@ try {
     assert.ok(built.stderr.includes(diagnostic), id + ': ' + built.stderr);
     await assert.rejects(stat(out), {code:'ENOENT'});
   }
+  // Shared checked-stage boundary witnesses (atto-platform-conformance#912).
+  // This exercises typed scalar callables, not tuple-pattern admission or a
+  // runtime host argument ABI. Fresh instances prevent stale panic state.
+  {
+    const lo = -(1n << 63n), hi = (1n << 63n) - 1n;
+    const pairs = [
+      [4n,2n], [2n,4n], [-4n,2n], [0n,lo], [0n,hi],
+      [hi/10n,7n], [lo/10n,-8n], [hi/10n,8n], [lo/10n,-9n],
+      [hi/10n+1n,-3n], [lo/10n-1n,2n], [hi,0n], [lo,0n],
+    ];
+    const literal = n => n === lo ? '(-9223372036854775807 - 1)' : String(n);
+    const fit = n => n >= lo && n <= hi;
+    let success = 0, mulOverflow = 0, addOverflow = 0;
+    for (const [index,[a,b]] of pairs.entries()) {
+      const product = a * 10n, sum = product + b;
+      const valid = fit(product) && fit(sum);
+      if (!fit(product)) mulOverflow++;
+      else if (!fit(sum)) addOverflow++;
+      else success++;
+      for (const [style,decl,call] of [
+        ['named','fnc stage(int a, int b): int { return a * 10 + b; } ',
+          'stage(' + literal(a) + ', ' + literal(b) + ')'],
+        ['lambda','', 'c(' + literal(a) + ', ' + literal(b) + ')'],
+      ]) {
+        const id = 'checked-stage-' + index + '-' + style;
+        const source = join(work,id+'.atto'), out = source+'.wasm';
+        const setup = style === 'lambda' ? 'const fnc c = |int a, int b| : int -> a * 10 + b; ' : '';
+        await writeFile(source,decl+'pub fnc main(): int { '+setup+'return '+call+'; }');
+        const built = run(source,out);
+        assert.equal(built.error,undefined,id);
+        assert.equal(built.signal,null,id);
+        assert.equal(built.status,0,id+': '+built.stderr);
+        const bytes = await readFile(out);
+        assert.ok(WebAssembly.validate(bytes),id);
+        const mod = new WebAssembly.Module(bytes);
+        assert.deepEqual(WebAssembly.Module.imports(mod),[],id);
+        const guest = new WebAssembly.Instance(mod,{});
+        assert.equal(guest.exports.panic_code.value,0,id);
+        if (valid) {
+          assert.equal(guest.exports.main(),sum,id);
+          assert.equal(guest.exports.panic_code.value,0,id);
+        } else {
+          assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError,id);
+          assert.equal(guest.exports.panic_code.value,1,id+': incorrect overflow classification');
+        }
+      }
+    }
+    assert.deepEqual([success,mulOverflow,addOverflow],[7,4,2]);
+    console.log('PASS checked scalar callable stage: 26 guest outcomes; not tuple or runtime-input ABI parity');
+  }
   // Observe both order and count of effects on an admitted in-order call.
   {
     const source = join(work, 'named-effects.atto'), out = source + '.wasm';
