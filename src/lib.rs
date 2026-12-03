@@ -241,6 +241,21 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
     Ok((bytes,bindings))
 }
 
+/// Current-main diagnostic export for closed straight-line shared-class loans.
+/// This returns the same guest bytes as ordinary compilation. The manifest
+/// is not a production safety certificate or a complete program effect census.
+pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
+    Ok((bytes,wire))
+}
+
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
 /// admission/lowering pipeline and select instrumentation at the final typed
 /// emission boundary. Specialized emission paths fail closed.
