@@ -958,9 +958,19 @@ impl Emit<'_> {
                 self.op(0x20);
                 uleb(&mut self.code, *tmp as u64);
             }
-            TExpr::AdtIs { obj, tag } => {
+            TExpr::AdtIs { obj, tag, checked_tag } => {
                 self.expr(obj);
                 field_op(&mut self.code, Type::Bool, 0, false);
+                if let Some(slot) = checked_tag {
+                    self.set(*slot); // load the discriminant once
+                    self.get(*slot);
+                    self.i32c(1);
+                    self.op(0x4B); // i32.gt_u: reject all noncanonical tags
+                    self.op(0x04); self.op(0x40);
+                    self.op(0x00); // terminal invalid carrier, not ordinary throw
+                    self.op(0x0B);
+                    self.get(*slot);
+                }
                 self.i32c(*tag as i32);
                 self.op(0x46); // i32.eq
             }
