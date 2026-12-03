@@ -136,6 +136,8 @@ pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
+/// Bounded scalar slot admission; not yet wired to executable indexing.
+pub mod sequence_index_plan;
 pub mod target_typed;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
