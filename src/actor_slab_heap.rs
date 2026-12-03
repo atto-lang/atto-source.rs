@@ -684,6 +684,47 @@ mod tests {
         }
     }
 
+    // Shared boundary inventory with Java #2751. This tests the word codec,
+    // not physical capacity or authenticated owner admission.
+    #[test]
+    fn compressed32_reference_width_boundary_parity() {
+        let words: [i128; 15] = [
+            0, 1, 2, 0x0fff_ffff, 0x1000_0000, 0x1000_0001,
+            0x1fff_ffff, 0x2000_0000, 0x2000_0001, 0x7fff_ffff,
+            0x8000_0000, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, -1,
+        ];
+        let mut accepted = 0;
+        for word in words {
+            let actual = u32::try_from(word).ok().and_then(Ref32::from_word);
+            if !(1..=i128::from(u32::MAX)).contains(&word) {
+                assert!(actual.is_none());
+                continue;
+            }
+            let r = actual.expect("nonzero u32 word");
+            let offset = u64::try_from((word - 1) * 8).unwrap();
+            assert_eq!(r.offset(), offset);
+            assert_eq!(u64::from(r.word()), u64::try_from(word).unwrap());
+            if let Ok(native_offset) = usize::try_from(offset) {
+                assert_eq!(Ref32::from_offset(native_offset), Some(r));
+                assert_eq!(Ref32::from_offset(native_offset | 1), None);
+            } else {
+                // wasm32 cannot represent every decoded logical offset as usize.
+                assert!(offset > usize::MAX as u64);
+            }
+            accepted += 1;
+        }
+        assert_eq!(accepted, 12);
+        assert_eq!(Ref32::from_offset(0).unwrap().word(), 1);
+        assert_eq!(Ref32::from_offset(1), None);
+        assert_eq!(Ref32::from_word(0x2000_0000).unwrap().offset(), 0xffff_fff8);
+        assert_eq!(Ref32::from_word(0x2000_0001).unwrap().offset(), 0x1_0000_0000);
+        let span = u64::from(u32::MAX) * 8;
+        assert_eq!(Ref32::from_word(u32::MAX).unwrap().offset() + 8, span);
+        if let Ok(native_span) = usize::try_from(span) {
+            assert_eq!(Ref32::from_offset(native_span), None);
+        }
+    }
+
     #[test]
     fn words_are_four_bytes_on_every_host() {
         assert_eq!(core::mem::size_of::<Ref32>(), 4);
