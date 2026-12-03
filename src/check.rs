@@ -43,7 +43,6 @@ pub enum Builtin {
     And,
     Or,
     Xor,
-    /// Named checked signed i64 remainder and Euclidean modulus.
     IntRem,
     IntMod,
 }
@@ -577,7 +576,7 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
-    cleanup_io_shadow: [bool; 2],
+    cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
     recover_cursor: Option<String>,
@@ -2718,7 +2717,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     })
 }
 
-fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
+pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     if f(e) {
         return true;
     }
@@ -2739,25 +2738,6 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         _ => false,
     }
-}
-
-/// Scan all executable typed roots, including planned continuations.
-pub(crate) fn has_named_remainder(p: &TProgram) -> bool {
-    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
-    p.funcs.iter().any(|f| any_in_stmts(&f.body, &named))
-        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &named)))
-        || p.generators.iter().any(|g| g.steps.iter().any(|step| match step {
-            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } |
-            TGenStep::Guard { condition: e, .. } => any_in(e, &named),
-            _ => false,
-        }))
-        || p.tasks.iter().any(|t| t.steps.iter().any(|step| match step {
-            TTaskStep::Run(stmts) => any_in_stmts(stmts, &named),
-            TTaskStep::Guard { condition, .. } => any_in(condition, &named),
-            TTaskStep::Suspend(op) => suspend_operands(op).into_iter().any(|e| any_in(e, &named)),
-            TTaskStep::Return(Some(e)) => any_in(e, &named),
-            _ => false,
-        }))
 }
 
 /// An actual ordinary throw, including one nested in a conditional or loop.
@@ -2817,7 +2797,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
-            cleanup_io_shadow: [false; 2],
+            cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
@@ -2898,7 +2878,7 @@ impl<'a> FnCx<'a> {
     fn isolated(&mut self, bound: Vec<Local>, cursor: Option<String>,
                 error: Option<String>, body: &[Stmt]) -> R<Vec<TStmt>> {
         let outer_shadow = self.cleanup_io_shadow;
-        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some()];
+        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
@@ -5838,6 +5818,35 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // The sealed named integer operations are not infix operators or
+        // arbitrary static dispatch. A shadowed receiver cannot grant access.
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+            if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
+                || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
+                || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
+                || self.g.type_names.iter().any(|(n, _)| n == "Integer")
+                || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+            }
+            if matches!(self.owner, Owner::FieldInit { .. }) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+            }
+            self.arity(name, 2, args.len(), pos)?;
+            let left = self.value(&args[0])?;
+            if left.ty != Type::Int {
+                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            let right = self.value(&args[1])?;
+            if right.ty != Type::Int {
+                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
+            return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
             if self.catch_views.iter().any(|(binder, _)| binder == n) {
@@ -5879,28 +5888,6 @@ impl<'a> FnCx<'a> {
                 }
                 if self.g.enum_(n).is_some() || self.g.actor(n).is_some() {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!("'{n}' has no callable members")));
-                }
-                // Named scalar intrinsics resolve only after lexical and nominal
-                // receivers; a shadow must never acquire compiler authority.
-                if n == "Integer" && !self.g.names.contains_key(n) {
-                    let op = match name {
-                        "rem" => Builtin::IntRem,
-                        "mod" => Builtin::IntMod,
-                        _ => return Err(Diagnostic::new(pos, "E_UNBOUND",
-                            format!("Integer has no named operation '{name}'"))),
-                    };
-                    if matches!(self.owner, Owner::FieldInit { .. }) {
-                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
-                    }
-                    let label = format!("Integer.{name}");
-                    self.arity(&label, 2, args.len(), pos)?;
-                    let mut typed = self.args(&label, args, &[Type::Int, Type::Int])?.into_iter();
-                    let x = typed.next().expect("checked binary arity");
-                    let y = typed.next().expect("checked binary arity");
-                    if let Some(tr) = self.trace.as_mut() {
-                        tr.unavailable("named checked integer arithmetic is not modeled by the ownership trace");
-                    }
-                    return Ok(TE { e: TExpr::Builtin(op, Box::new(x), Box::new(y)), ty: Type::Int });
                 }
                 // Local and nominal resolution takes precedence over the
                 // compiler-owned factory. Validate int operands with the

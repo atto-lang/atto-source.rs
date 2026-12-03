@@ -86,14 +86,17 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             format!("{prefix}{i}({})", args.iter().map(|arg| expr(arg, recursive)).collect::<R<Vec<_>>>()?.join(","))
         }
         TExpr::Builtin(op, a, b) => {
-            let l = expr(a, recursive)?;
-            let r = expr(b, recursive)?;
             match op {
-                Builtin::And => format!("(({l})&({r}))"),
-                Builtin::Or => format!("(({l})|({r}))"),
-                Builtin::Xor => format!("(({l})^({r}))"),
-                Builtin::IntRem => format!("named_remainder({l},{r},false)"),
-                Builtin::IntMod => format!("named_remainder({l},{r},true)"),
+                Builtin::IntRem | Builtin::IntMod => {
+                    let lhs = expr(a, recursive)?;
+                    let rhs = expr(b, recursive)?;
+                    let correction = if *op == Builtin::IntMod { "if(r<0n)r=b<0n?r-b:r+b;" } else { "" };
+                    format!("((a,b)=>{{if(b===0n){{panic_code.value=2;throw new Error('E_PANIC:2')}}let r=a%b;{correction}return r;}})({lhs},{rhs})")
+                }
+                _ => {
+                    let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^", _ => unreachable!() };
+                    format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)
+                }
             }
         }
         TExpr::Print { value, newline } => {
@@ -182,9 +185,6 @@ pub(crate) fn emit(p: &TProgram) -> R<String> {
     }
     let mut out = String::from("export function instantiate(atto={}){\nconst panic_code={value:0};\nfunction checked(n){if(n<-(1n<<63n)||n>(1n<<63n)-1n){panic_code.value=1;throw new Error('E_PANIC:1')}return n}\n");
     out.push_str("function shift(a,n,op){if(n<0n||n>=64n){panic_code.value=8;throw new Error('E_PANIC:8')}return BigInt.asIntN(64,op===0?a<<n:op===1?BigInt.asUintN(64,a)>>n:a>>n)}\n");
-    if crate::check::has_named_remainder(p) {
-        out.push_str("function named_remainder(a,b,modulo){if(b===0n){panic_code.value=2;throw new Error('E_PANIC:2')}let r=a%b;return modulo&&r<0n?(b<0n?r-b:r+b):r}\n");
-    }
     for import in &p.imports {
         let name = import.name();
         writeln!(out, "const host_{name}=atto.{name};if(typeof host_{name}!=='function')throw new WebAssembly.LinkError('missing import atto.{name}');").unwrap();
