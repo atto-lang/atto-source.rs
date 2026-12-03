@@ -35,6 +35,22 @@ fn valid_index_unit(path: &str) -> bool {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
+        if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
+        return match atto_compiler::compile_sequence_heap32_v1(&source){
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[3]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
     if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
         if raw.len()!=2{return usage();}
         let mut source=String::new();
