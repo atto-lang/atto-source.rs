@@ -1,0 +1,31 @@
+name: Nullary enum guest compiler pilot
+on:
+  push:
+    branches: ['integrate/nullary-enum-guest-pilot-20261203']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact head and execute compiler regressions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD^{tree}
+          cargo test --locked --test nullary_enum_mail_compiler
+          cargo test --locked --test typed_actor_header_integration
+          cargo test --locked --test adt_actor_supervisor_boundary
+          cargo test --locked --test actor_persistence_frontend
+          cargo test --locked --test fixtures
+          cargo build --locked --bin attoc
+      - name: Execute real compiled enum guest and malformed wire checks
+        run: |
+          set -euo pipefail
+          target/debug/attoc tests/fixtures/enum-mail-pilot/receive-only.atto -o "$RUNNER_TEMP/enum-mail.wasm"
+          node tests/nullary_enum_mail_guest.mjs "$RUNNER_TEMP/enum-mail.wasm"
+          node tests/nullary-enum-mail-admission-reference.mjs

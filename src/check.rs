@@ -396,6 +396,8 @@ pub struct TActor {
     pub kind: ActorKind,
     /// Verified ingress wire type, never inferred from host-supplied payload.
     pub payload: Type,
+    /// Count of closed nullary variants; zero for the legacy scalar ABI.
+    pub enum_variants: u32,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
     /// Function index of `receive(value: i64, sequence: i64)`.
@@ -1322,15 +1324,18 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
-                    return Err(Diagnostic::new(
-                        r.pos,
-                        "E_UNSUPPORTED_TYPE",
-                        format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
-                            tn_plain(t, tn, &class_names, &p.enums, &actor_names)
-                        ),
-                    ));
+                let enum_pilot = if let Type::Enum(family) = t {
+                    // Explicit opt-in, receive-only closed nullary enums.
+                    // Never reinterpret a legacy int/bool mailbox.
+                    r.envelope && a.receives.is_some()
+                        && a.sends == Some(ActorSendEffect::Never)
+                        && p.enums.len() <= 256 && p.actors.len() <= 256
+                        && p.enums.get(family as usize).is_some_and(|e|
+                            !e.variants.is_empty() && e.variants.len() <= 256)
+                } else { false };
+                if !matches!(t, Type::Int | Type::Bool) && !enum_pilot {
+                    return Err(Diagnostic::new(r.pos, "E_UNSUPPORTED_TYPE",
+                        "mail payload requires legacy int/bool or explicit bounded receive-only enum profile"));
                 }
                 if !r.envelope && t != Type::Int {
                     return Err(Diagnostic::new(r.pos, "E_UNSUPPORTED_TYPE",
@@ -1362,6 +1367,12 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             receive_idx,
             payload,
         });
+    }
+    let enum_profile = actors.iter().any(|a| matches!(a.payload, Type::Enum(_)));
+    if enum_profile && (actors.iter().any(|a| !matches!(a.payload, Type::Enum(_)))
+        || p.funcs.iter().any(|f| f.is_suspending || f.is_generator)) {
+        return Err(Diagnostic::new(p.actors[0].pos, "E_UNSUPPORTED_TYPE",
+            "enum DATA pilot requires enum-only actors and synchronous callables"));
     }
     let total = next as usize;
 
@@ -1406,6 +1417,8 @@ fn check_lowered(p: &Program) -> R<TProgram> {
     };
 
     let mut imports = Vec::new();
+    // Mandatory distinct import even if the program never spawns an actor.
+    if enum_profile { imports.push(Import::ActorSpawn); }
     let mut data = Vec::new();
     let mut funcs: Vec<Option<TFunc>> = (0..total).map(|_| None).collect();
 
@@ -1686,8 +1699,9 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
             let label = format!("{}.receive", a.name);
+            let wire_param = if matches!(info.payload, Type::Enum(_)) { info.payload } else { Type::Int };
             let named = if r.envelope {
-                [("$value", Type::Int, false), ("$sequence", Type::Int, false)]
+                [("$value", wire_param, false), ("$sequence", Type::Int, false)]
             } else {
                 [(r.mail.as_str(), Type::Int, false), ("$sequence", Type::Int, false)]
             };
@@ -1702,7 +1716,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             )?;
             funcs[ridx as usize] = Some(TFunc {
                 name: label,
-                params: vec![Type::Int, Type::Int],
+                params: vec![wire_param, Type::Int],
                 ret: Type::Void,
                 locals: body.1,
                 body: body.0,
@@ -1748,6 +1762,10 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             name: a.name.clone(),
             kind: a.kind,
             payload: info.payload,
+            enum_variants: match info.payload {
+                Type::Enum(family) => p.enums[family as usize].variants.len() as u32,
+                _ => 0,
+            },
             inits,
             receive: info.receive_idx,
         });
@@ -2123,6 +2141,7 @@ fn actor_send_has_take(payload: &Expr) -> bool {
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
+        Type::Enum(i) if g.actors.iter().any(|a| a.name == actor && a.payload == Type::Enum(i)) => Ok(()),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
@@ -5735,7 +5754,7 @@ impl<'a> FnCx<'a> {
                         }),
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
-                            ty: Type::Int,
+                            ty: payload,
                         }),
                         "sequence" => Ok(TE {
                             e: TExpr::Local(1),
@@ -5751,7 +5770,8 @@ impl<'a> FnCx<'a> {
                 }
             } else if self.g.enum_(n).is_some() {
                 if let Some(me) = self.actor_name() {
-                    return Err(isolation(base.pos, me, "sibling enum", n));
+                    let family = self.g.enum_(n).expect("resolved enum");
+                    actor_type_ok(self.g, me, Type::Enum(family), base.pos)?;
                 }
                 return self.enum_value(n, name, base.pos, pos);
             } else if self.g.class(n).is_some() {

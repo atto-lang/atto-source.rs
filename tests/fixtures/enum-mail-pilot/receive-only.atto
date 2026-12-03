@@ -1,0 +1,24 @@
+// Candidate, not in legacy runnable corpus. Both same-ordinal families distinct.
+define enum Other as
+    Ready
+    Panic
+end
+define enum Work as
+    Ready
+    Panic
+end
+define actor Sink receives Work sends never as
+    receive(ActorMail<Work> mail): void {
+        match mail.value over
+            on Work.Ready -> { stdio.println(41); }
+            on Work.Panic -> { stdio.println(42); }
+        end
+        return;
+    }
+end
+pub fnc main(): int {
+    val sink = spawn Sink();
+    sink.send(Work.Ready);
+    sink.send(Work.Panic);
+    return 0;
+}

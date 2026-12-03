@@ -1074,8 +1074,14 @@ impl Emit<'_> {
             TExpr::Send { target, value } => {
                 self.expr(target);
                 self.expr(value);
-                if value.ty == Type::Bool {
+                if value.ty == Type::Bool || matches!(value.ty, Type::Enum(_)) {
                     self.op(0xAD); // i64.extend_i32_u
+                }
+                if let Type::Enum(family) = value.ty {
+                    // High 32 bits are image-local nominal family, low 32 tag.
+                    self.op(0x42);
+                    sleb(&mut self.code, (family as i64) << 32);
+                    self.op(0x84); // i64.or
                 }
                 self.call(self.l.import(Import::ActorSend));
             }
@@ -1641,6 +1647,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
     let has_tasks = !p.tasks.is_empty();
     let mut types = Types(Vec::new());
 
+    let enum_profile = p.actors.iter().any(|a| matches!(a.payload, Type::Enum(_)));
     let mut import_sec = Vec::new();
     uleb(&mut import_sec, p.imports.len() as u64);
     for imp in &p.imports {
@@ -1659,7 +1666,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
         name(&mut import_sec, "atto");
-        name(&mut import_sec, imp.name());
+        name(&mut import_sec, match (enum_profile, imp) {
+            (true, Import::ActorSpawn) => "actor_spawn_enum_v1",
+            (true, Import::ActorSend) => "actor_send_enum_v1",
+            _ => imp.name(),
+        });
         import_sec.push(0x00);
         uleb(&mut import_sec, types.idx(sig) as u64);
     }
@@ -1866,7 +1877,20 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
                     ]);
                 }
 
-                c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
+                if let Type::Enum(family) = a.payload {
+                    // Unsigned range test on the complete packed word before
+                    // narrowing to an i32 variant. No wraparound tag aliases.
+                    let low = (family as i64) << 32;
+                    let high = low + i64::from(a.enum_variants);
+                    c.extend_from_slice(&[0x20, 1, 0x42]);
+                    sleb(&mut c, low);
+                    c.extend_from_slice(&[0x54, 0x20, 1, 0x42]); // i64.lt_u
+                    sleb(&mut c, high);
+                    c.extend_from_slice(&[0x5A, 0x72, 0x04, 0x40, 0x00, 0x0B]); // ge_u, or, trap
+                    c.extend_from_slice(&[0x20, 1, 0xA7, 0x20, 2, 0x10]);
+                } else {
+                    c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
+                }
                 uleb(&mut c, layout.func(r) as u64);
                 c.extend_from_slice(&[0x0F, 0x0B]);
             }
@@ -2008,7 +2032,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
         name(&mut exp, "actor_init");
         exp.push(0x00);
         uleb(&mut exp, actor_init_idx as u64);
-        name(&mut exp, "actor_receive");
+        name(&mut exp, if enum_profile { "actor_receive_enum_v1" } else { "actor_receive" });
         exp.push(0x00);
         uleb(&mut exp, actor_init_idx as u64 + 1);
     }
@@ -2109,6 +2133,19 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool) ->
             });
         }
         section(&mut out, 0, modes);
+        if enum_profile {
+            // Candidate image-local manifest, indexed by actor type.
+            // This is metadata, not host capability or compiler attestation.
+            let mut schema = Vec::new();
+            name(&mut schema, "atto.actor_enum_local.v1");
+            uleb(&mut schema, p.actors.len() as u64);
+            for actor in &p.actors {
+                let Type::Enum(family) = actor.payload else { unreachable!("mixed profile rejected") };
+                uleb(&mut schema, family as u64);
+                uleb(&mut schema, actor.enum_variants as u64);
+            }
+            section(&mut out, 0, schema);
+        }
     }
     if function_coverage {
         let mut map=Vec::new();

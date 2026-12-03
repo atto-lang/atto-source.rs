@@ -37,7 +37,7 @@ fn forged_void_effect_is_rejected_in_checker() {
 }
 #[test]
 fn nominal_and_nested_adt_inboxes_do_not_gain_scalar_wire_admission() {
-    let nominal = format!("define enum Msg as Ready Stop end\n{}", SRC.replace("receives int", "receives Msg")
+    let nominal = format!("define enum Msg as Ready Stop end\n{}", SRC.replace("receives int sends never", "receives Msg")
         .replace("msg: int", "ActorMail<Msg> msg").replace("println(msg)", "println(msg.value)").replace("send(42)", "send(Msg.Ready)"));
     rejected(&nominal, "E_UNSUPPORTED_TYPE");
     let nested = SRC.replace("receives int", "receives Option<Result<int,string>>")
