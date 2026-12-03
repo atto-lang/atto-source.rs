@@ -91,6 +91,7 @@ test('pointer qualification: exact native and browser compiler guests, negative 
     ['pointer-local-multiple.atto', '42\n'],
     ['pointer-local-multiple-conditional-true.atto', '42\n'],
     ['pointer-local-multiple-conditional-false.atto', '42\n'],
+    ['pointer-local-interleaved.atto', '42\n'],
   ];
   function execute(bytes, expected, label) {
     const mod = new WebAssembly.Module(bytes);

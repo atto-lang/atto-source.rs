@@ -1,0 +1,19 @@
+// expect-exit: 42
+// expect-stdout: 42
+// java: rejects
+pub fnc main(): int {
+  let x: int = 20;
+  val Pointer<int> px = ref! x;
+  val a = deref! px;
+  let y: int = 22;
+  val Pointer<int> py = rt ref y;
+  unref! px;
+  val b = deref! py;
+  if b > 0 {
+    unref! py;
+  } else {
+    rt unref py;
+  }
+  stdio.println(a + b);
+  return a + b;
+}

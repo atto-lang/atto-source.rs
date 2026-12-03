@@ -20,7 +20,7 @@ mod lifetime;
 mod checked;
 mod multiple;
 mod expression;
-use checked::{Guard, Receipt};
+use checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
 use crate::diag::{Diagnostic, Pos};
@@ -365,5 +365,5 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend(branch_tokens);
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
 }
