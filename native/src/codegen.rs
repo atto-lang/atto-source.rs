@@ -29,6 +29,16 @@ enum ArithmeticMode {
     WrappingI64,
     CheckedI64,
     CheckedU64,
+    CheckedI32,
+}
+impl ArithmeticMode {
+    fn scalar_type(self) -> cranelift::codegen::ir::Type {
+        if self == Self::CheckedI32 { types::I32 } else { types::I64 }
+    }
+    fn observer_entry(self) -> bool { matches!(self, Self::CheckedU64 | Self::CheckedI32) }
+}
+pub(crate) fn emit_i32_object(program: &crate::mir::SignedI32Module) -> Result<Vec<u8>, String> {
+    emit_object_with_arithmetic_mode(program.inner(), ArithmeticMode::CheckedI32)
 }
 
 pub(crate) fn emit_unsigned_object(
@@ -75,15 +85,15 @@ fn emit_object_with_arithmetic_mode(
     for function in &program.functions {
         let mut signature = module.make_signature();
         for _ in &function.params {
-            signature.params.push(AbiParam::new(types::I64));
+            signature.params.push(AbiParam::new(mode.scalar_type()));
         }
-        signature.returns.push(AbiParam::new(types::I64));
+        signature.returns.push(AbiParam::new(mode.scalar_type()));
         // Preserve source-level visibility in the native ABI: private helpers
         // remain callable internally, but cannot be linked from another object.
         // Keep the existing implicit executable entry-point ABI for "main",
         // which is also a root in the release tree-shaker.
         let linkage = if function.symbol == "main"
-            || (mode != ArithmeticMode::CheckedU64 && function.exported)
+            || (!mode.observer_entry() && function.exported)
         {
             Linkage::Export
         } else {
@@ -91,7 +101,7 @@ fn emit_object_with_arithmetic_mode(
         };
         let id = module
             .declare_function(
-                if mode == ArithmeticMode::CheckedU64 && function.symbol == "main" {
+                if mode.observer_entry() && function.symbol == "main" {
                     "atto_guest_main"
                 } else {
                     &function.symbol
@@ -109,9 +119,9 @@ fn emit_object_with_arithmetic_mode(
             .ok_or_else(|| format!("missing function: {}", function.symbol))?;
         let mut ctx = module.make_context();
         for _ in &function.params {
-            ctx.func.signature.params.push(AbiParam::new(types::I64));
+            ctx.func.signature.params.push(AbiParam::new(mode.scalar_type()));
         }
-        ctx.func.signature.returns.push(AbiParam::new(types::I64));
+        ctx.func.signature.returns.push(AbiParam::new(mode.scalar_type()));
         let frontend_config = module.isa().frontend_config();
         let mut calls = HashMap::<String, FuncRef>::new();
         for (name, id) in &ids {
@@ -154,7 +164,7 @@ fn compile_expr(
     mode: ArithmeticMode,
 ) -> Result<Value, String> {
     match expr {
-        Expr::Integer(value) => Ok(builder.ins().iconst(types::I64, *value)),
+        Expr::Integer(value) => Ok(builder.ins().iconst(mode.scalar_type(), *value)),
         Expr::Name(name) => vars
             .get(name)
             .copied()
@@ -220,8 +230,8 @@ fn compile_expr(
             if mode == ArithmeticMode::CheckedU64 {
                 return Err("unsigned MIR must not contain signed negation".into());
             }
-            if mode == ArithmeticMode::CheckedI64 {
-                let zero = builder.ins().iconst(types::I64, 0);
+            if matches!(mode, ArithmeticMode::CheckedI64 | ArithmeticMode::CheckedI32) {
+                let zero = builder.ins().iconst(mode.scalar_type(), 0);
                 let (result, overflow) = builder.ins().ssub_overflow(zero, value);
                 builder.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
                 Ok(result)
