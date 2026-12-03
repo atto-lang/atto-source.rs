@@ -3036,16 +3036,68 @@ impl Parser {
     // Reuse checked statement Match, its once-evaluated subject, exhaustive
     // coverage and checked assignment. The synthetic slot is not lexable.
     // Only straight-line arm-local val int declarations (including nested
-    // closed value matches) and one final return are admitted; defer and general expressions
-    // require a dedicated value-region IR.
+    // closed value matches), literal stdout defers and a final return are
+    // admitted. General cleanup captures still need dedicated region analysis.
     // Nested initializers have already passed parse_closed_int_match_binding
     // in their own arm scope. Recognize ONLY the exact three-statement
     // compiler-owned lowering, not arbitrary source statement matches or
     // other desugarings (e.g. value-loop slots). The lexer cannot create a
     // NUL-prefixed identifier. Every nested arm ends in assignment to its own
     // private slot, which is published once by the adjacent immutable bind.
+    // Scope-local cleanup is lowered only for an uncaptured literal stdout
+    // write. Existing checked try/finally owns normal and exceptional exits.
+    fn closed_match_cleanup(stmt: &Stmt) -> bool {
+        matches!(stmt, Stmt::Defer { params, body, args, .. }
+            if params.is_empty() && args.is_empty()
+            && matches!(body.as_slice(), [Stmt::Expr(Expr {
+                kind: ExprKind::Call(name, values), ..
+            })] if matches!(name.as_str(), "stdio.stdout.write" | "process.stdout.write")
+                && matches!(values.as_slice(), [Expr { kind: ExprKind::Str(_), .. }])))
+    }
+
+    // Check the tail of an already-lowered private region. A source-level
+    // try is never admitted by the prefix validator.
+    fn closed_match_assigns_slot(mut body: &[Stmt], slot: &str) -> bool {
+        loop {
+            match body.last() {
+                Some(Stmt::Assign { name, .. }) => return name == slot,
+                Some(Stmt::Try { body: inner, catch: None, finally: Some(_), .. }) =>
+                    body = inner,
+                _ => return false,
+            }
+        }
+    }
+
+    // Split at the first registration, then wrap only the remaining tail.
+    // Later registrations nest inside earlier ones, so each registered
+    // cleanup runs exactly once in LIFO order. Earlier statements remain
+    // outside the protected scope. At most eight registrations per arm.
+    fn lower_closed_match_cleanups(mut body: Vec<Stmt>) -> Vec<Stmt> {
+        let mut layers = Vec::new();
+        while let Some(i) = body.iter().position(Self::closed_match_cleanup) {
+            let tail = body.split_off(i + 1);
+            let Some(Stmt::Defer { body: cleanup, pos, .. }) = body.pop() else {
+                unreachable!("validated closed match cleanup");
+            };
+            layers.push((body, cleanup, pos));
+            body = tail;
+        }
+        while let Some((mut prefix, cleanup, pos)) = layers.pop() {
+            prefix.push(Stmt::Try { body, catch: None, finally: Some(cleanup), pos });
+            body = prefix;
+        }
+        body
+    }
+
     fn closed_int_match_prefix(mut prefix: &[Stmt]) -> bool {
+        let mut cleanups = 0;
         while let Some(first) = prefix.first() {
+            if Self::closed_match_cleanup(first) {
+                cleanups += 1;
+                if cleanups > 8 { return false; }
+                prefix = &prefix[1..];
+                continue;
+            }
             match first {
                 Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name, .. }
                     if !name.starts_with('\0') => {
@@ -3060,8 +3112,7 @@ impl Parser {
                             init: Expr { kind: ExprKind::Var(read_slot), .. }, .. },
                         rest @ ..] = prefix else { return false; };
                     if name.starts_with('\0') || read_slot != slot || arms.is_empty()
-                        || !arms.iter().all(|arm| matches!(arm.body.last(),
-                            Some(Stmt::Assign { name, .. }) if name == slot)) {
+                        || !arms.iter().all(|arm| Self::closed_match_assigns_slot(&arm.body, slot)) {
                         return false;
                     }
                     prefix = rest;
@@ -3096,17 +3147,18 @@ impl Parser {
         };
         for arm in arms.iter_mut() {
             // Every admitted normal arm must write the slot exactly once.
-            // No hidden return inside a prefix and no cleanup/suspension
-            // rewrite; the ordinary checker still owns expression typing.
+            // No hidden return inside a prefix. The ordinary checker owns
+            // expression typing and the existing try/finally cleanup path.
             let Some(Stmt::Return(Some(value), ret_pos)) = arm.body.pop() else {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
                     "value match arm needs a final return expression"));
             };
             if !Self::closed_int_match_prefix(&arm.body) {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
-                    "value match prefix supports only explicitly typed val int bindings and closed int match initializers"));
+                    "value match prefix supports typed val int bindings, closed int matches and at most eight literal stdout defers"));
             }
             arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
+            arm.body = Self::lower_closed_match_cleanups(std::mem::take(&mut arm.body));
         }
         if let Some(bindings) = self.struct_value_bindings.as_mut() {
             bindings.push(pos);
