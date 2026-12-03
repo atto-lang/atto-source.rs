@@ -331,3 +331,35 @@ fn typed_formals_and_grouped_result_clauses_fail_independently() {
         bad(&source, diagnostic);
     }
 }
+
+
+#[test]
+fn typed_formal_postfix_result_is_a_whole_body_constraint() {
+    let canonical = "pub fnc main(): int { const fnc c = |int a, b: int| : int -> a * 10 + b; return c(4, 2); }";
+    let baseline = atto_compiler::compile(canonical).unwrap();
+    for body in ["a * 10 + b as <int>", "{ return a * 10 + b; } as <int>"] {
+        let source = format!("pub fnc main(): int {{ const fnc c = |int a, b: int| -> {body}; return c(4, 2); }}");
+        let program = ast(&source);
+        let Stmt::Bind { init, .. } = &program.funcs[0].body[0] else { panic!("binding") };
+        let ExprKind::Lambda { param_types, return_type, .. } = &init.kind else { panic!("lambda") };
+        assert_eq!(param_types, &[Some("int".into()), Some("int".into())]);
+        assert_eq!(return_type.as_deref(), Some("int"));
+        ok(&source);
+        if !body.starts_with('{') {
+            assert_eq!(atto_compiler::compile(&source).unwrap(), baseline);
+        }
+    }
+    ok("pub fnc main(): int { const fnc c = |int a| -> a > 0 ? a + 1 : 0 as <int>; return c(41); }");
+    ok("pub fnc main(): int { const c = |int a| -> { return; } as <void>; c(5); return 42; }");
+    for (body, diagnostic) in [
+        ("-> a + 1 as <bool>", "E_TYPE"),
+        ("(: int) -> a + 1 as <int>", "E_SYNTAX"),
+        ("-> a + 1 as <int> as <int>", "E_SYNTAX"),
+        ("-> a + 1 as <int", "E_SYNTAX"),
+    ] {
+        bad(&format!("pub fnc main(): int {{ const fnc c = |int a| {body}; return c(41); }}"), diagnostic);
+    }
+    // This older typed-formal branch does not yet implement ordinary expression
+    // ascription. A nested ascription must not silently escape to the outer body.
+    assert!(atto_compiler::compile("pub fnc main(): int { const fnc c = |int a| -> (a as <int>) + 1; return c(41); }").is_err());
+}
