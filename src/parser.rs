@@ -4110,6 +4110,11 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("switch")?;
         let subject = self.parse_expr()?;
+        // Recognize the legacy arrow-arm profile without admitting its body.
+        // Canonical imperative switch still requires do or braces and over.
+        if !procedural && self.is_word("case") {
+            return Err(unsupported(self.pos(), "legacy switch without 'over'"));
+        }
         self.expect_word("over")?;
         let braced = self.eat(&Tok::LBrace);
         if !procedural && !braced {
