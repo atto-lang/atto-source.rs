@@ -93,3 +93,20 @@ fn unclassified_errors_do_not_acquire_rule_or_types() {
     ).unwrap();
     assert!(json.contains("\"expected\":null,\"actual\":null,\"fixes\":[],\"rule\":null"));
 }
+
+
+#[test]
+fn moved_value_rule_comes_from_checker_not_error_code() {
+    use atto_compiler::diag::{report_v2, DiagnosticDetail};
+    let source = include_str!("fixtures/fail/46-use-after-move-binding.atto");
+    let ordinary = compile(source).unwrap_err();
+    assert_eq!(ordinary.code, "E_MOVED");
+    assert_eq!(ordinary.detail, Some(DiagnosticDetail::MovedValueAccess));
+    let (_, v1) = report_v1(source, "main.atto", &"a".repeat(40)).unwrap();
+    let (_, v2) = report_v2(source, "main.atto", &"a".repeat(40)).unwrap();
+    assert!(v1.contains("\"rule\":null"));
+    assert!(v2.contains("\"rule\":\"strict_ownership\""));
+    assert!(v2.contains("\"expected\":null,\"actual\":null,\"fixes\":[]"));
+    let unrelated = atto_compiler::Diagnostic::new(atto_compiler::Pos::default(), "E_MOVED", "test");
+    assert_eq!(unrelated.detail, None);
+}
