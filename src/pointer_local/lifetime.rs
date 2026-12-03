@@ -1,7 +1,8 @@
 //! Internal proof IR for independent initialized int places, readonly pointers
 //! and copied integers. Verifies finite forward-only CFGs before erasure.
 //! IDs are resolved by the caller; this is not general typed MIR, SSA or NLL.
-//! Source admission still emits one lane, in a single block or release diamond.
+//! Source admission emits up to eight independent lanes in a single block,
+//! or a single lane in a release diamond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
