@@ -164,7 +164,7 @@ pub enum TExpr {
         option_absence: Option<(u32, u32, u32)>,
     },
     /// Compare the discriminant with a known variant tag.
-    AdtIs { obj: Box<TE>, tag: u32 },
+    AdtIs { obj: Box<TE>, tag: u32, checked_tag: Option<u32> },
     /// Payload read, admissible only inside the tag-matched arm.
     AdtPayload(Box<TE>),
     /// Evaluate a tagged ADT once. On failure return its original handle from
@@ -2702,7 +2702,7 @@ impl<'a> FnCx<'a> {
                     format!("unreachable match arm {}: variant already covered", i + 1)));
             }
             let test = key.map(|tag| TE {
-                e: TExpr::AdtIs { obj: Box::new(get()), tag: tag as u32 },
+                e: TExpr::AdtIs { obj: Box::new(get()), tag: tag as u32, checked_tag: None },
                 ty: Type::Bool,
             });
             self.scopes.push(Vec::new());
@@ -3152,6 +3152,23 @@ impl<'a> FnCx<'a> {
                 self.member_on(obj, name, e.pos)
             }
             ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+                // Bounded nonescaping query of a trapped scalar local Option.
+                // A plain local read cannot throw, and the Result and absence
+                // identity have no other consumer. Do not bypass trap's gates.
+                if args.is_empty() && matches!(name.as_str(), "is_ok" | "is_err")
+                        && self.owner == Owner::TopLevel && self.cleanup_depth == 0 {
+                    if let ExprKind::Trap(inner) = &base.kind {
+                        if let ExprKind::Var(n) = &inner.kind {
+                            if self.lookup(n).is_some_and(|l| l.ty == Type::OptionInt && l.mail.is_none()) {
+                                let obj = self.value(inner)?;
+                                if obj.ty != Type::OptionInt || !matches!(&obj.e, TExpr::Local(_)) {
+                                    return Err(type_err(e.pos, "unverified scalar Option trap projection"));
+                                }
+                                return self.checked_adt_query(obj, if name == "is_ok" { 1 } else { 0 }, e.pos);
+                            }
+                        }
+                    }
+                }
                 let recv = self.value(base)?;
                 self.method_on(recv, name, args, e.pos)
             }
@@ -3895,12 +3912,26 @@ impl<'a> FnCx<'a> {
         self.method_on(recv, name, args, pos)
     }
 
+    fn checked_adt_query(&mut self, obj: TE, tag: u32, pos: Pos) -> R<TE> {
+        let checked_tag = Some(self.temp(Type::Bool, pos)?);
+        Ok(TE { e: TExpr::AdtIs { obj: Box::new(obj), tag, checked_tag }, ty: Type::Bool })
+    }
+
     #[inline(never)]
     fn method_on(&mut self, recv: TE, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if recv.ty == Type::Str {
             return self.string_method(recv, name, args, pos);
         }
         match recv.ty {
+            Type::OptionInt | Type::OptionResultIntStr if matches!(name, "is_some" | "is_none") => {
+                self.arity(name, 0, args.len(), pos)?;
+                self.checked_adt_query(recv, if name == "is_some" { 1 } else { 0 }, pos)
+            }
+            Type::ResultIntStr | Type::ResultIntError | Type::ResultOptionIntError |
+            Type::ResultVoidError if matches!(name, "is_ok" | "is_err") => {
+                self.arity(name, 0, args.len(), pos)?;
+                self.checked_adt_query(recv, if name == "is_ok" { 0 } else { 1 }, pos)
+            }
             Type::Error => {
                 if name != "is_same_instance" {
                     return Err(type_err(pos, format!("Error has no method '{name}'")));
