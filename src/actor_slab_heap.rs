@@ -208,6 +208,11 @@ impl ActorSlabHeap {
 
     /// Separate conservative cap for ownership bitmap payload only.
     pub fn new_with_ownership_metadata_budget(config: Config, cap: usize) -> Result<Self, SlabError> {
+        Self::new_with_ownership_metadata_profile(config, cap, false)
+    }
+
+    /// Fixed mode reserves the entire sidecar once, with no replacement payload peak.
+    pub fn new_with_ownership_metadata_profile(config: Config, cap: usize, fixed: bool) -> Result<Self, SlabError> {
         let reserve = config.reserve_bytes / PAGE_BYTES * PAGE_BYTES;
         if reserve == 0
             || config.budget_bytes == 0
@@ -247,6 +252,10 @@ impl ActorSlabHeap {
                 ..Stats::default()
             },
         };
+        if fixed && config.handle_capacity != 0 {
+            heap.handle_owned.try_reserve_exact(max_pages as usize).map_err(|_| SlabError::OutOfMemory)?;
+            if heap.handle_owned.capacity() != max_pages as usize { return Err(SlabError::OutOfMemory); }
+        }
         if config.handle_capacity != 0 {
             heap.init_handles(config.handle_capacity, config.handle_generation_bits)?;
         }
@@ -771,6 +780,28 @@ mod tests {
                 assert_eq!(h.stats().live_objects, 0);
             }
         }
+    }
+
+    #[test]
+    fn fixed_ownership_metadata() {
+        let reserve = 1 << 20;
+        let charge = reserve / 4096 * 48;
+        let c = Config::new(reserve, reserve);
+        let raw = ActorSlabHeap::new_with_ownership_metadata_profile(c, 0, true).unwrap();
+        assert_eq!(raw.ownership_metadata_bytes(), 0);
+        let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
+        assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_profile(c, charge-1, true), Err(SlabError::BudgetExceeded)));
+        let mut h = ActorSlabHeap::new_with_ownership_metadata_profile(c, charge, true).unwrap();
+        assert_eq!(h.ownership_metadata_bytes(), charge);
+        let mut handles = Vec::new();
+        for i in 1..=4 {
+            handles.push(h.allocate_handle(8192*i, 8).unwrap());
+            assert_eq!(h.ownership_metadata_bytes(), charge);
+        }
+        for x in handles { h.free_handle(x).unwrap(); }
+        assert_eq!(h.ownership_metadata_bytes(), charge);
+        h.retire();
+        assert_eq!(h.ownership_metadata_bytes(), 0);
     }
 
     #[test]
