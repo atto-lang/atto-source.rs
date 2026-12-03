@@ -36,6 +36,37 @@ fn canonical_pub_and_legacy_visibility_are_understood() {
 }
 
 #[test]
+fn persistence_visibility_compatibility_never_enables_public_actor_guest_exports() {
+    for src in [
+        "define pub durable actor A as state count: int = 0; end",
+        "pub define durable actor A as state count: int = 0; end",
+        "define pub persistent actor A as state count: int = 0; end",
+        "pub define persistent actor A as state count: int = 0; end",
+    ] {
+        let p = parse(src).expect("preserve persistence frontend visibility syntax");
+        assert_ne!(p.actors[0].persistence, ActorPersistenceMode::Volatile);
+        let program = format!("{src}\npub fnc main(): int {{ return 0; }}");
+        let error = compile(&program).expect_err("persistence cannot emit a guest");
+        let expected = if src.contains("durable") {
+            "E_DURABLE_RUNTIME_UNAVAILABLE"
+        } else {
+            "E_PERSIST_HOOKS"
+        };
+        assert_eq!(error.code, expected, "{error}");
+    }
+    for src in [
+        "define pub actor A as end",
+        "pub define actor A as end",
+        "define pub shared actor A as end",
+        "pub define shared actor A as end",
+        "define pub isolated actor A as end",
+        "define pub untrusted actor A as end",
+    ] {
+        assert_eq!(parse(src).unwrap_err().code, "E_UNSUPPORTED", "{src}");
+    }
+}
+
+#[test]
 fn modifier_collisions_and_wrong_kinds_are_diagnostics() {
     for src in [
         "define durable persistent actor A as end",

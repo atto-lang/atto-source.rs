@@ -671,9 +671,11 @@ impl Parser {
                     next += 1;
                 }
                 if self.word_at(next) == Some("actor") {
-                    // Restricted subset does not have a public actor ABI.
-                    // Do not accept syntax and accidentally drop visibility.
-                    if public || post_define_public {
+                    // Preserve the existing persistence frontend's syntax-only
+                    // visibility compatibility. Both storage modes are rejected
+                    // before guest emission by the checker. Volatile public
+                    // actors still have no export ABI and must fail closed.
+                    if mode.is_none() && (public || post_define_public) {
                         return Err(unsupported(start, "'pub' actors"));
                     }
                     self.i += next + 1;

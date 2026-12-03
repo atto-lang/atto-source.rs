@@ -8,7 +8,7 @@
 - `define actor` remains shared by default; `define shared actor` records shared explicitly and currently uses the same *trusted* actor lowering.
 - `define isolated actor` and `define untrusted actor` are parsed and preserved, then **rejected at the compiler checker** with `E_ACTOR_DOMAIN_RUNTIME_UNAVAILABLE` or `E_UNTRUSTED_SANDBOX_UNAVAILABLE`. There is no private worker-pool or security sandbox backend in this frontend. Do not treat AST acceptance as runtime support.
 - `define isolated durable actor` remains syntactically distinct from storage policy, but durability itself is still nonexecutable in the browser guest. Out-of-order, repeated, and conflicting modifiers reject at parser admission.
-- `define pub ... actor` stays explicit `E_UNSUPPORTED` until a public-actor export/linker contract exists. Never erase a visibility marker. `serial http actor` forms and synthesized domain traits are not implemented by this restricted parser.
+- Public volatile actor declarations remain explicit `E_UNSUPPORTED` until a public-actor export/linker contract exists. Preserve the existing parser-only `define pub durable/persistent actor` and legacy `pub define durable/persistent actor` compatibility: these storage-qualified actors cannot emit a guest because the checker rejects unsupported persistence before lowering. This is not public actor export support. `serial http actor` forms and synthesized domain traits are not implemented by this restricted parser.
 - The source-host security floor is NOT a source annotation. An untrusted principal declaring an ordinary actor cannot gain host shared-pool admission. That runtime admission boundary is not exercised by these tests.
 
 ## New checked-in .atto fixtures
