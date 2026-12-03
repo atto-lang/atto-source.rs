@@ -1,8 +1,8 @@
 //! Retain the verified lifetime graph through source erasure and bind it to
 //! actual checked scalar slots. This is a bounded bridge, not general MIR.
-use super::checked::Assignment;
+use super::checked::{Assignment, Guard};
 use super::lifetime::{self, Block, Error, Event, Exit, Lane};
-use super::typed::{self, HandleId, LocalPointer, Operation, PlaceSlot, TypedBlock, ValueSlot};
+use super::typed::{self, Comparison, HandleId, LocalPointer, Operation, PlaceSlot, Terminator, TypedBlock, ValueSlot};
 use crate::ast::Type;
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ impl Proof {
     }
 
     pub(super) fn bind(&self, owners: &[u32], copies: &[u32], read_owners: &[usize],
-        assignments: &[Assignment], guard: Option<usize>, masks: &[u8], locals: &[Type]) -> Result<(), Error> {
+        assignments: &[Assignment], guard: Option<&Guard>, masks: &[u8], locals: &[Type]) -> Result<(), Error> {
         let n = self.lanes.len();
         if n == 0 || n > 8 || owners.len() != n || copies.len() != n ||
             read_owners.len() != n || assignments.len() != 2*n ||
@@ -59,7 +59,7 @@ impl Proof {
                 self.blocks[1..3].iter().any(|b| b.events.is_empty() || b.events.iter().any(|e| !matches!(e,Event::Release(_)))) {
                 return Err(Error::Edge);
             }
-            let owner=*read_owners.get(g).ok_or(Error::Identity)?;
+            let owner=*read_owners.get(g.copy_index).ok_or(Error::Identity)?;
             let (last,pre)=entry.events.split_last().ok_or(Error::Lifetime)?;
             if *last!=Event::GuardCopy(self.lanes[owner].copy) { return Err(Error::Lifetime); }
             pre
@@ -84,18 +84,33 @@ impl Proof {
         let mut rebound=Vec::new();
         for b in &self.blocks {
             let mut events=Vec::new();
-            for &e in &b.events {
+            let mut comparison=None;
+            for (i,&e) in b.events.iter().enumerate() {
+                if let Event::GuardCopy(s)=e {
+                    let g=guard.ok_or(Error::Edge)?;
+                    if i+1!=b.events.len() || !matches!(b.exit,Exit::Branch(..)) {
+                        return Err(Error::Edge);
+                    }
+                    comparison=Some(Comparison{copy:bound[copy(s)?].value,op:g.op,limit:g.limit});
+                    continue;
+                }
                 events.push(match e {
                     Event::Init(p)=>Operation::Initialize(bound[place(p)?].place),
                     Event::Acquire(p,h)=>Operation::AcquireReadOnly(bound[place(p)?].place,bound[handle(h)?].handle),
                     Event::Read(h,s)=>Operation::ReadCopy(bound[handle(h)?].handle,bound[copy(s)?].value),
                     Event::Release(h)=>Operation::Consume(bound[handle(h)?].handle),
-                    Event::GuardCopy(s)=>Operation::GuardCopy(bound[copy(s)?].value),
+                    Event::GuardCopy(_)=>return Err(Error::Edge),
                     Event::UseCopy(s)=>Operation::UseCopy(bound[copy(s)?].value),
                     Event::Effect=>Operation::Effect,
                 });
             }
-            rebound.push(TypedBlock{ops:events,exit:b.exit});
+            let exit=match b.exit {
+                Exit::Return if comparison.is_none()=>Terminator::Return,
+                Exit::Jump(to) if comparison.is_none()=>Terminator::Jump(to),
+                Exit::Branch(yes,no)=>Terminator::Branch{guard:comparison.ok_or(Error::Edge)?,yes,no},
+                _=>return Err(Error::Edge),
+            };
+            rebound.push(TypedBlock{ops:events,exit});
         }
         typed::verify(locals,&bound,&rebound)
     }

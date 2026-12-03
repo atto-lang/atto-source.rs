@@ -1,6 +1,6 @@
 //! Checker-bound typed pointer operations for the existing bounded profile.
 //! Not general HIR/MIR, runtime pointer storage or a guest-callable API.
-use crate::ast::Type;
+use crate::ast::{BinOp, Type};
 use super::lifetime::{self, Block, CopySlot, Error, Event, Exit, Handle, Lane, Place};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,10 +26,19 @@ pub(super) enum Operation {
     ReadCopy(HandleId, ValueSlot),
     Consume(HandleId),
     UseCopy(ValueSlot),
-    GuardCopy(ValueSlot),
     Effect,
 }
-pub(super) struct TypedBlock { pub ops: Vec<Operation>, pub exit: Exit }
+/// A branch owns its authenticated comparison; a guard is not a free-standing
+/// operation that can be detached from its control-flow edge.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Comparison { pub copy: ValueSlot, pub op: BinOp, pub limit: i64 }
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Terminator {
+    Return,
+    Jump(usize),
+    Branch { guard: Comparison, yes: usize, no: usize },
+}
+pub(super) struct TypedBlock { pub ops: Vec<Operation>, pub exit: Terminator }
 
 pub(super) fn verify(locals: &[Type], pointers: &[LocalPointer], blocks: &[TypedBlock]) -> Result<(), Error> {
     let n = pointers.len();
@@ -59,6 +68,7 @@ pub(super) fn verify(locals: &[Type], pointers: &[LocalPointer], blocks: &[Typed
     let handle=|h:HandleId| pointers.iter().find(|p|p.handle==h).ok_or(Error::Identity);
     let mut fuel=512usize;
     let mut events=Vec::with_capacity(blocks.len());
+    let mut exits=Vec::with_capacity(blocks.len());
     for b in blocks {
         fuel=fuel.checked_sub(b.ops.len()).ok_or(Error::Budget)?;
         let mut out=Vec::with_capacity(b.ops.len());
@@ -77,13 +87,25 @@ pub(super) fn verify(locals: &[Type], pointers: &[LocalPointer], blocks: &[Typed
                 }
                 Operation::Consume(h)=>Event::Release(Handle(16+handle(h)?.handle.0 as u32)),
                 Operation::UseCopy(s)=>Event::UseCopy(CopySlot(value(s)?.value.0)),
-                Operation::GuardCopy(s)=>Event::GuardCopy(CopySlot(value(s)?.value.0)),
                 Operation::Effect=>Event::Effect,
             });
         }
+        let exit=match b.exit {
+            Terminator::Return=>Exit::Return,
+            Terminator::Jump(to)=>Exit::Jump(to),
+            Terminator::Branch{guard,yes,no}=>{
+                if yes==no || guard.limit<0 || !matches!(guard.op,BinOp::Lt|BinOp::Le|BinOp::Gt|BinOp::Ge) {
+                    return Err(Error::Edge);
+                }
+                fuel=fuel.checked_sub(1).ok_or(Error::Budget)?;
+                out.push(Event::GuardCopy(CopySlot(value(guard.copy)?.value.0)));
+                Exit::Branch(yes,no)
+            }
+        };
         events.push(out);
+        exits.push(exit);
     }
-    let graph:Vec<_>=blocks.iter().zip(&events).map(|(b,e)|Block{events:e,exit:b.exit}).collect();
+    let graph:Vec<_>=events.iter().zip(exits).map(|(e,exit)|Block{events:e,exit}).collect();
     lifetime::verify_many(&lanes,&graph)
 }
 
@@ -99,7 +121,7 @@ mod tests {
             Initialize(PlaceSlot(0)),AcquireReadOnly(PlaceSlot(0),HandleId(0)),
             ReadCopy(HandleId(0),ValueSlot(1)),Consume(HandleId(0)),
             UseCopy(ValueSlot(1)),Effect,
-        ],exit:Exit::Return}
+        ],exit:Terminator::Return}
     }
     #[test]
     fn typed_roles_reject_wrong_types_and_unknown_slots() {
@@ -122,6 +144,44 @@ mod tests {
         }
     }
     #[test]
+    fn nested_typed_branches_require_authenticated_guards_and_equal_joins() {
+        use Operation::*;
+        let p=[lane(0,0,1),lane(2,1,3)];
+        let locals=[Type::Int;4];
+        let graph=|mutation:usize| {
+            let guard=|copy,op,limit| Comparison{copy:ValueSlot(copy),op,limit};
+            let mut blocks=vec![
+                TypedBlock{ops:vec![Initialize(PlaceSlot(0)),AcquireReadOnly(PlaceSlot(0),HandleId(0)),
+                    ReadCopy(HandleId(0),ValueSlot(1)),Initialize(PlaceSlot(2)),
+                    AcquireReadOnly(PlaceSlot(2),HandleId(1)),ReadCopy(HandleId(1),ValueSlot(3))],
+                    exit:Terminator::Branch{guard:guard(1,BinOp::Lt,21),yes:1,no:2}},
+                TypedBlock{ops:vec![],exit:Terminator::Branch{guard:guard(3,BinOp::Ge,22),yes:3,no:4}},
+                TypedBlock{ops:vec![Consume(HandleId(0)),Consume(HandleId(1))],exit:Terminator::Jump(5)},
+                TypedBlock{ops:vec![Consume(HandleId(1)),Consume(HandleId(0))],exit:Terminator::Jump(5)},
+                TypedBlock{ops:vec![Consume(HandleId(0)),Consume(HandleId(1))],exit:Terminator::Jump(5)},
+                TypedBlock{ops:vec![UseCopy(ValueSlot(1)),UseCopy(ValueSlot(3)),Effect],exit:Terminator::Return},
+            ];
+            match mutation {
+                0=>{},
+                1=>blocks[4].ops.pop().map(|_|()).unwrap(),
+                2=>blocks[1].exit=Terminator::Branch{guard:guard(2,BinOp::Ge,22),yes:3,no:4},
+                3=>blocks[1].exit=Terminator::Branch{guard:guard(3,BinOp::Add,22),yes:3,no:4},
+                4=>blocks[1].exit=Terminator::Branch{guard:guard(3,BinOp::Ge,22),yes:3,no:3},
+                5=>blocks[1].exit=Terminator::Branch{guard:guard(3,BinOp::Ge,22),yes:1,no:4},
+                6=>blocks[1].ops.push(Consume(HandleId(1))),
+                7=>blocks[1].exit=Terminator::Branch{guard:guard(3,BinOp::Ge,-1),yes:3,no:4},
+                _=>unreachable!(),
+            }
+            blocks
+        };
+        assert_eq!(verify(&locals,&p,&graph(0)),Ok(()));
+        for (mutation,expected) in [(1,Error::Join),(2,Error::Identity),(3,Error::Edge),
+            (4,Error::Edge),(5,Error::Edge),(6,Error::Lifetime),(7,Error::Edge)] {
+            assert_eq!(verify(&locals,&p,&graph(mutation)),Err(expected),"mutation {mutation}");
+        }
+    }
+
+    #[test]
     fn typed_lifetime_and_cross_lane_checks() {
         use Operation::*;
         let p=[lane(0,0,1),lane(2,1,3)];
@@ -130,9 +190,9 @@ mod tests {
         b.ops.truncate(4);
         b.ops.extend([Initialize(PlaceSlot(2)),AcquireReadOnly(PlaceSlot(2),HandleId(1)),
             ReadCopy(HandleId(1),ValueSlot(3)),Consume(HandleId(1)),UseCopy(ValueSlot(3))]);
-        assert_eq!(verify(&locals,&p,&[TypedBlock{ops:b.ops.clone(),exit:Exit::Return}]),Ok(()));
+        assert_eq!(verify(&locals,&p,&[TypedBlock{ops:b.ops.clone(),exit:Terminator::Return}]),Ok(()));
         let mut cross=b.ops.clone();cross[6]=ReadCopy(HandleId(1),ValueSlot(1));
-        assert_eq!(verify(&locals,&p,&[TypedBlock{ops:cross,exit:Exit::Return}]),Err(Error::Identity));
+        assert_eq!(verify(&locals,&p,&[TypedBlock{ops:cross,exit:Terminator::Return}]),Err(Error::Identity));
         b.ops.remove(7);
         assert_eq!(verify(&locals,&p,&[b]),Err(Error::Lifetime));
     }
