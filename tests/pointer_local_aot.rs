@@ -379,3 +379,21 @@ fn interleaving_and_terminal_release_diamond_compose() {
     reject(&source.replace("if b > 0","if a > 0"));
     reject(&source.replace("else { rt unref py; }","else { rt unref px; }"));
 }
+
+#[test]
+fn nested_release_tree_compiles_to_exact_scalar_projection() {
+    let prefix="pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val a = deref! px; val b = deref! py;";
+    let scalar="pub fnc main(): int { let x: int = 20; let y: int = 22; val a = x; val b = y;";
+    let left="unref! px; rt unref py;";
+    let right="unref! py; rt unref px;";
+    for a in [19,21] {
+        for b in [21,23] {
+            let source=format!("{prefix} if a < {a} {{ if b < {b} {{ {left} }} else {{ {right} }} }} else {{ {left} }} stdio.println(a+b); return a+b; }}");
+            let expected=format!("{scalar} if a < {a} {{ if b < {b} {{ }} else {{ }} }} else {{ }} stdio.println(a+b); return a+b; }}");
+            assert_eq!(compile_ok(&source),compile_ok(&expected));
+            reject(&source.replace(right,"unref! py;"));
+            reject(&source.replace("if b <","if py <"));
+            reject(&source.replace("if b <","unref! px; if b <"));
+        }
+    }
+}

@@ -50,19 +50,19 @@ impl Proof {
             }
             if i+1<masks.len() { tail.push(Event::Effect); }
         }
-        // Require exact supported topology and the graph's projected uses.
+        // Reconcile the retained CFG with the checked structured tree in
+        // canonical preorder. Every leaf jumps to the one final scalar tail.
         let entry=self.blocks.first().ok_or(Error::Edge)?;
+        let mut guards=vec![None;self.blocks.len()];
         let prefix=if let Some(g)=guard {
-            if self.blocks.len()!=4 || entry.exit!=Exit::Branch(1,2) ||
-                self.blocks[1].exit!=Exit::Jump(3) || self.blocks[2].exit!=Exit::Jump(3) ||
-                self.blocks[3].exit!=Exit::Return || self.blocks[3].events!=tail ||
-                self.blocks[1..3].iter().any(|b| b.events.is_empty() || b.events.iter().any(|e| !matches!(e,Event::Release(_)))) {
+            let join=self.blocks.len().checked_sub(1).ok_or(Error::Edge)?;
+            if join<3 || join>31 || self.blocks[join].exit!=Exit::Return || self.blocks[join].events!=tail {
                 return Err(Error::Edge);
             }
-            let owner=*read_owners.get(g.copy_index).ok_or(Error::Identity)?;
-            let (last,pre)=entry.events.split_last().ok_or(Error::Lifetime)?;
-            if *last!=Event::GuardCopy(self.lanes[owner].copy) { return Err(Error::Lifetime); }
-            pre
+            let mut next=0;
+            self.match_branch(g,read_owners,&mut guards,&mut next,join,1)?;
+            if next!=join {return Err(Error::Edge);}
+            &entry.events[..entry.events.len()-1]
         } else {
             if self.blocks.len()!=1 || entry.exit!=Exit::Return || !entry.events.ends_with(&tail) {
                 return Err(Error::Edge);
@@ -82,12 +82,12 @@ impl Proof {
         let original:Vec<_>=self.blocks.iter().map(|b|Block{events:&b.events,exit:b.exit}).collect();
         lifetime::verify_many(&self.lanes,&original)?;
         let mut rebound=Vec::new();
-        for b in &self.blocks {
+        for (block_index,b) in self.blocks.iter().enumerate() {
             let mut events=Vec::new();
             let mut comparison=None;
             for (i,&e) in b.events.iter().enumerate() {
                 if let Event::GuardCopy(s)=e {
-                    let g=guard.ok_or(Error::Edge)?;
+                    let g=guards[block_index].ok_or(Error::Edge)?;
                     if i+1!=b.events.len() || !matches!(b.exit,Exit::Branch(..)) {
                         return Err(Error::Edge);
                     }
@@ -113,6 +113,34 @@ impl Proof {
             rebound.push(TypedBlock{ops:events,exit});
         }
         typed::verify(locals,&bound,&rebound)
+    }
+
+    fn match_branch<'a>(&self,g:&'a Guard,read_owners:&[usize],guards:&mut [Option<&'a Guard>],
+        next:&mut usize,join:usize,depth:usize)->Result<(),Error> {
+        if depth>4 || *next>=join {return Err(Error::Budget);}
+        let index=*next;
+        *next+=1;
+        let b=&self.blocks[index];
+        let owner=*read_owners.get(g.copy_index).ok_or(Error::Identity)?;
+        let lane=self.lanes.get(owner).ok_or(Error::Identity)?;
+        if b.events.last()!=Some(&Event::GuardCopy(lane.copy)) || (index!=0 && b.events.len()!=1) {
+            return Err(Error::Lifetime);
+        }
+        guards[index]=Some(g);
+        let Exit::Branch(yes,no)=b.exit else {return Err(Error::Edge);};
+        for (edge,child) in [(yes,&g.yes),(no,&g.no)] {
+            if edge!=*next || edge>=join {return Err(Error::Edge);}
+            match child {
+                Some(child)=>self.match_branch(child,read_owners,guards,next,join,depth+1)?,
+                None=>{
+                    let leaf=&self.blocks[edge];
+                    if leaf.exit!=Exit::Jump(join) || leaf.events.is_empty() ||
+                        leaf.events.iter().any(|e|!matches!(e,Event::Release(_))) {return Err(Error::Edge);}
+                    *next+=1;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]

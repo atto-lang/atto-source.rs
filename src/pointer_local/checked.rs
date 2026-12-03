@@ -10,6 +10,8 @@ pub(super) struct Guard {
     pub(super) copy_index: usize,
     pub(super) op: BinOp,
     pub(super) limit: i64,
+    pub(super) yes: Option<Box<Guard>>,
+    pub(super) no: Option<Box<Guard>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,22 +107,7 @@ impl Receipt {
         }
         let mut tail = 2 * count;
         if let Some(guard) = &self.guard {
-            let TStmt::If(arms, Some(other)) = &f.body[tail] else {
-                return Err(self.deny("missing checked release diamond"));
-            };
-            if arms.len() != 1 || !other.is_empty() || !arms[0].1.is_empty() {
-                return Err(self.deny("checked release diamond shape mismatch"));
-            }
-            let cond = &arms[0].0;
-            let TExpr::Bin(op, lhs, rhs) = &cond.e else {
-                return Err(self.deny("missing checked scalar comparison"));
-            };
-            if cond.ty != Type::Bool || lhs.ty != Type::Int || rhs.ty != Type::Int
-                || *op != guard.op
-                || !matches!(&lhs.e, TExpr::Local(slot) if *slot == copies[guard.copy_index])
-                || !matches!(&rhs.e, TExpr::I64(n) if *n == guard.limit) {
-                return Err(self.deny("checked release guard provenance mismatch"));
-            }
+            self.check_guard(&f.body[tail], guard, &copies, 1)?;
             tail += 1;
         }
         for (i, (stmt, &mask)) in f.body[tail..tail+self.prints].iter().zip(&self.tail_copy_masks).enumerate() {
@@ -136,6 +123,31 @@ impl Receipt {
         self.lifetime_proof.bind(&owners, &copies, &self.read_owners, &self.assignments,
             self.guard.as_ref(), &self.tail_copy_masks, &f.locals)
             .map_err(|_| self.deny("retained lifetime graph disagrees with checked scalar slots or effects"))
+    }
+
+    fn check_guard(&self, stmt: &TStmt, guard: &Guard, copies: &[u32], depth: usize) -> Result<(), Diagnostic> {
+        if depth>4 { return Err(self.deny("release branch nesting budget")); }
+        let TStmt::If(arms, Some(other)) = stmt else {
+            return Err(self.deny("missing checked release branch"));
+        };
+        if arms.len()!=1 { return Err(self.deny("checked release branch shape mismatch")); }
+        let cond=&arms[0].0;
+        let TExpr::Bin(op,lhs,rhs)=&cond.e else {
+            return Err(self.deny("missing checked scalar comparison"));
+        };
+        if cond.ty!=Type::Bool || lhs.ty!=Type::Int || rhs.ty!=Type::Int ||
+            *op!=guard.op || !matches!(&lhs.e,TExpr::Local(slot) if Some(slot)==copies.get(guard.copy_index)) ||
+            !matches!(&rhs.e,TExpr::I64(n) if *n==guard.limit) {
+            return Err(self.deny("checked release guard provenance mismatch"));
+        }
+        for (body,child) in [(&arms[0].1,&guard.yes),(other,&guard.no)] {
+            match child {
+                None if body.is_empty()=>{},
+                Some(next) if body.len()==1=>self.check_guard(&body[0],next,copies,depth+1)?,
+                _=>return Err(self.deny("checked nested release branch shape mismatch")),
+            }
+        }
+        Ok(())
     }
 
     fn check_scalar(&self, root: &TE, copies: &[u32], expected_mask: u8, expected: &[Atom]) -> Result<(), Diagnostic> {
@@ -321,6 +333,21 @@ mod tests {
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code,"E_POINTER_TYPED_PROOF","mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn nested_guard_receipt_rejects_changed_inner_comparison() {
+        let src="pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = ref! y; val a = deref! px; val b = deref! py; if a < 21 { if b > 21 { unref! px; unref! py; } else { unref! py; unref! px; } } else { unref! px; unref! py; } return a+b; }";
+        let (tokens,proof)=super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed=crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof=proof.unwrap();
+        let mut typed=crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        let TStmt::If(arms,_)=&mut typed.funcs[0].body[4] else {panic!("outer")};
+        let TStmt::If(inner,_)=&mut arms[0].1[0] else {panic!("inner")};
+        let TExpr::Bin(op,_,_)=&mut inner[0].0.e else {panic!("comparison")};
+        *op=BinOp::Lt;
+        assert_eq!(proof.reconcile(&typed).unwrap_err().code,"E_POINTER_TYPED_PROOF");
     }
 
     #[test]
