@@ -176,3 +176,52 @@ fn verified_call_bindings_attribute_argument_errors_to_callers() {
     assert_eq!(d.file_index, Some(1));
     assert_eq!(d.diagnostic.pos.col, sibling.find("true").unwrap() as u32 + 1);
 }
+
+
+#[test]
+fn graph_plan_diamond_deduplicates_units_but_preserves_each_edge() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let b = "import value from './shared.atto'; pub fnc b(): int { return value(); }";
+    let shared = "pub fnc value(): int { return 21; }";
+    let files = [("shared.atto",shared),("main.atto",root),("b.atto",b),("a.atto",a),("unused.atto","@")];
+    let plan = plan_request(&pack(&files,1)).unwrap();
+    assert_eq!(plan.entry,1);
+    assert_eq!(plan.postorder,vec![0,3,2,1]);
+    assert_eq!(plan.edges.iter().map(|e|(e.importer,e.dependency)).collect::<Vec<_>>(),vec![(1,3),(3,0),(1,2),(2,0)]);
+    let reversed = [("a.atto",a),("b.atto",b),("main.atto",root),("shared.atto",shared)];
+    let plan2 = plan_request(&pack(&reversed,2)).unwrap();
+    assert_eq!(plan2.postorder,vec![3,0,1,2]);
+    assert_eq!(plan2.edges.len(),4);
+    // Graph planning does not yet make transitive compilation executable.
+    assert!(compile_request(&pack(&files,1)).is_err());
+}
+
+#[test]
+fn graph_plan_immediate_edge_errors_and_cycles_are_located() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './a.atto'; pub fnc main(): int { return a(); }";
+    let missing = "import value from './missing.atto'; pub fnc a(): int { return value(); }";
+    let err = plan_request(&pack(&[("main.atto",root),("a.atto",missing)],0)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(1),"E_IMPORT"));
+    let cyclic = "import main from './main.atto'; pub fnc a(): int { return main(); }";
+    let err = plan_request(&pack(&[("a.atto",cyclic),("main.atto",root)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(0),"E_IMPORT_CYCLE"));
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let root = "import a from './a.atto'; import hidden from './shared.atto'; pub fnc main(): int { return a(); }";
+    let shared = "fnc hidden(): int { return 1; } pub fnc value(): int { return hidden(); }";
+    let err = plan_request(&pack(&[("a.atto",a),("shared.atto",shared),("main.atto",root)],2)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_PRIVATE"));
+    let err = plan_request(b"ATP1").unwrap_err();
+    assert_eq!(err.file_index,None);
+}
+
+#[test]
+fn graph_plan_nested_relative_paths_preserve_original_ordinals() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './sub/a.atto'; pub fnc main(): int { return a(); }";
+    let a = "import value from '../shared.atto'; pub fnc a(): int { return value(); }";
+    let plan = plan_request(&pack(&[("src/shared.atto","pub fnc value(): int { return 42; }"),("src/sub/a.atto",a),("src/main.atto",root)],2)).unwrap();
+    assert_eq!(plan.postorder,vec![0,1,2]);
+}

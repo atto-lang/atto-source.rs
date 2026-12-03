@@ -516,3 +516,103 @@ pub(crate) fn registry_function_exports(source: &str, logical: &Path)
     }
     Ok((namespace, exports))
 }
+
+
+/// Graph planning for the closed ATP1 snapshot, separate from the legacy
+/// caller-supplied one-hop loader. No file contents are reconstructed.
+pub(crate) fn plan_project_graph(
+    entry: &str, files: &BTreeMap<&str, (&str, u16)>,
+) -> Result<crate::browser_project_v1::ProjectGraphPlan, crate::browser_project_v1::ProjectDiagnostic> {
+    use crate::browser_project_v1::{ProjectDiagnostic, ProjectEdge, ProjectGraphPlan};
+    type G<T> = Result<T, ProjectDiagnostic>;
+    const MAX_EDGES: usize = MAX_FILES * MAX_BINDINGS;
+    struct Unit {
+        imports: Vec<Import>,
+        funcs: BTreeMap<String, bool>,
+    }
+    struct Planner<'a> {
+        files: &'a BTreeMap<&'a str, (&'a str, u16)>,
+        units: BTreeMap<u16, Unit>,
+        states: BTreeMap<u16, u8>,
+        postorder: Vec<u16>,
+        edges: Vec<ProjectEdge>,
+    }
+    fn located(file: u16, diagnostic: Diagnostic) -> ProjectDiagnostic {
+        ProjectDiagnostic { diagnostic, file_index: Some(file) }
+    }
+    impl Planner<'_> {
+        fn parse(&mut self, path: &str, source: &str, id: u16) -> G<()> {
+            if self.units.contains_key(&id) { return Ok(()); }
+            let parsed = (|| -> R<Unit> {
+                let tokens = crate::namespace::normalize(&lexer::lex(source)?, Some(Path::new(path)))?;
+                reject_forged_names(&tokens)?;
+                let (edges, body) = imports(&tokens, Path::new(path))?;
+                let body = imported_function_tokens(&body, Path::new(path))?;
+                let (funcs, _) = functions(&body)?;
+                // Every immediate import must bind within this file only.
+                for imp in &edges {
+                    for local in imp.namespace.iter().chain(imp.names.iter().map(|(_, local)| local)) {
+                        if funcs.contains_key(local) {
+                            return Err(diagnostic(imp.pos, "E_DUPLICATE",
+                                format!("import '{local}' collides with local declaration")));
+                        }
+                    }
+                }
+                Ok(Unit { imports: edges, funcs })
+            })().map_err(|d| located(id,d))?;
+            self.units.insert(id, parsed);
+            Ok(())
+        }
+        fn visit(&mut self, path: &str, source: &str, id: u16) -> G<()> {
+            self.parse(path, source, id)?;
+            self.states.insert(id, 1);
+            // Copy only bounded import metadata; source and tokens are never
+            // joined, and each canonical unit is parsed at most once.
+            let edges = self.units[&id].imports.clone();
+            for imp in edges {
+                if self.edges.len() >= MAX_EDGES {
+                    return Err(located(id, diagnostic(imp.pos,"E_SOURCE_LIMIT","project graph edge limit")));
+                }
+                let target = imp.path.components().map(|c| c.as_os_str().to_str())
+                    .collect::<Option<Vec<_>>>().map(|parts| parts.join("/"));
+                let (target, (text, dep)) = target.as_deref().and_then(|p| self.files.get_key_value(p))
+                    .map(|(p,(s,i))| (*p,(*s,*i)))
+                    .ok_or_else(|| located(id, diagnostic(imp.pos,"E_IMPORT","project file not supplied")))?;
+                if self.states.get(&dep) == Some(&1) {
+                    return Err(located(id, diagnostic(imp.pos,"E_IMPORT_CYCLE","cyclic project import")));
+                }
+                self.parse(target, text, dep)?;
+                let unit = &self.units[&dep];
+                // Validate EVERY immediate edge, including edges to already
+                // completed units. A prior importer never grants visibility.
+                if let Some(typed) = &imp.typed {
+                    use crate::static_import_graph::{ExportView, Origin, Scope};
+                    use crate::import_v2::{Kind, Source};
+                    let Source::Local(requested) = &typed.source else { unreachable!() };
+                    let mut view = ExportView::new(Origin::Local(requested.clone()));
+                    for (name, public) in &unit.funcs {
+                        view.add(name,name,Kind::Fnc,*public).map_err(|mut d| { d.pos=imp.pos; located(id,d) })?;
+                    }
+                    Scope::new().bind_mixed(&view,typed).map_err(|mut d| { d.pos=imp.pos; located(id,d) })?;
+                }
+                for (export,_) in &imp.names {
+                    match unit.funcs.get(export) {
+                        Some(true) => {}
+                        Some(false) => return Err(located(id,diagnostic(imp.pos,"E_PRIVATE",format!("private imported function '{export}'")))),
+                        None => return Err(located(id,diagnostic(imp.pos,"E_UNBOUND",format!("unknown exported function '{export}'")))),
+                    }
+                }
+                self.edges.push(ProjectEdge { importer:id, dependency:dep, pos:imp.pos });
+                if self.states.get(&dep) != Some(&2) { self.visit(target,text,dep)?; }
+            }
+            self.states.insert(id,2);
+            self.postorder.push(id);
+            Ok(())
+        }
+    }
+    let (source,id) = files.get(entry).copied().ok_or_else(|| ProjectDiagnostic::from(
+        diagnostic(Pos::default(),"E_PROJECT_FORMAT","entry not supplied")))?;
+    let mut plan = Planner { files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
+    plan.visit(entry,source,id)?;
+    Ok(ProjectGraphPlan { entry:id,postorder:plan.postorder,edges:plan.edges })
+}
