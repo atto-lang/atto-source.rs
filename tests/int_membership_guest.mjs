@@ -110,6 +110,80 @@ fail.push(...[
   "fnc classify(int v): int { do switch v over case 7: return 42; case v < 5: return false; default: return 0; end; } pub fnc main(): int { return classify(7); }",
   "fnc classify(int v): int { do switch v over case 7: return 42; case v < missing: return 0; default: return 0; end; } pub fnc main(): int { return classify(7); }"
 ]);
+// Direct compile-time descriptors: element order and nested membership are distinct.
+pass.push(...[
+  'const Pattern[] ps = [on 5, on 7]; '+program('7','ps[0] -> 0, ps[1] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 7, on 5]; '+program('7','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+  'const Pattern p = on 5; '+program('5','p -> 42, _ -> 0'),
+  'const Pattern[] ps = [in [2,3], on 7]; '+program('3','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] when false -> 0, ps[0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5, is int]; '+program('7','ps[1] -> 42'),
+  'const Pattern[] ps = [on 5, on 7]; pub fnc main(): int { do match 7 over ps[0] -> { return 0; } ps[1] -> { return 42; } _ -> { return 0; } end }'
+]);
+fail.push(...[
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[2] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[-1] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[9223372036854775808] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[0 + 0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps[i] -> 42, _ -> 0'),
+  'const Pattern p = on 5; '+program('5','p[0] -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; '+program('5','ps -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5]; pub fnc main(): int { const int ps = 5; return match 5 over ps[0] -> 42, _ -> 0 end; }',
+  'const Pattern[] ps = [on 5]; pub fnc main(): int { return ps[0]; }',
+  program('5','missing -> 42, _ -> 0'),
+  program('5','5 -> 42, _ -> 0'),
+  'const Pattern[] ps = [on 5, on 7]; '+program('5','ps[0] -> 42, ps[0] -> 0, _ -> 0')
+]);
+// Recover previously tested ADT discard and lazy binding semantics (#246/#259).
+const opt = 'fnc value(): Option<int> { return Some(42); } ';
+const none = 'fnc value(): Option<int> { return None; } ';
+const ok = 'fnc value(): Result<int,int> { return Ok(42); } ';
+const err = 'fnc value(): Result<int,int> { return Err(42); } ';
+pass.push(...[
+  opt+program('value()','Some(n) -> n, None -> 0'),
+  opt+program('value()','Some() -> 42, None -> 0'),
+  opt+program('value()','Some(_) -> 42, None -> 0'),
+  none+program('value()','Some(n) -> 0, None -> 42'),
+  ok+program('value()','Ok(n) -> n, Err() -> 0'),
+  err+program('value()','Ok(_) -> 0, Err(n) -> n'),
+  opt+program('value()','Some(n) when n > 100 -> 0, Some(n) when n eq 42 -> n, Some() -> 1, None -> 0'),
+  none+program('value()','Some(n) when n eq 0 -> 0, Some() -> 1, None -> 42'),
+  none+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 0; } '+program('value()','Some(n) when observe(n) -> 0, Some() -> 1, None -> 42'),
+  opt+'fnc observe(int n): bool { stdio.println("unexpected guard"); return n eq 42; } '+program('value()','Some(n) when n eq 42 -> n, Some(n) when observe(n) -> 1, Some() -> 0, None -> 0'),
+  opt+program('value()','on Some() -> 42, on None -> 0'),
+  opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { result = n; } Some(n) when n > 0 -> { result = 99; } Some() -> { result = 1; } None -> { result = 2; } end return result; }'
+]);
+fail.push(...[
+  none+program('value()','Some(n) when (1 / n) eq 1 -> 0, Some() -> 1, None -> 42'),
+  opt+program('value()','Some() -> n, None -> 0'),
+  opt+program('value()','Some(_) -> _ , None -> 0'),
+  opt+program('value()','Some(n) when n > 0 -> n, None -> 0'),
+  opt+program('value()','Some() -> 42, Some(_) -> 1, None -> 0'),
+  opt+program('value()','Some() -> 42, None() -> 0'),
+  opt+program('value()','Ok(n) -> n, _ -> 0'),
+  opt+program('value()','Some(n,m) -> n, None -> 0'),
+  opt+program('value()','Some() when missing eq 1 -> 42, Some() -> 1, None -> 0'),
+  'fnc value(): Option<int> { return Some(); } '+program('value()','Some() -> 42, None -> 0'),
+  opt+'pub fnc main(): int { match value() over Some(n) -> { val unused = n; } None -> { val unused = 0; } end return n; }'
+]);
+// Typed return-position match: exact result ascription, no implicit conversions.
+pass.push(...[
+  'const Pattern[] ps = [on 5,on 7]; pub fnc main(): int { return match<int> 7 over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; }',
+  opt+'pub fnc main(): int { return match<int> value() over Some(n) -> n, None -> 0 end; }',
+  'fnc choose(): bool { return match<bool> 5 over on 5 -> true, _ -> false end; } pub fnc main(): int { if choose() then return 42; fi return 0; }',
+  'fnc choose(): float { return match<float> 5 over on 5 -> 42.0, _ -> 0.0 end; } pub fnc main(): int { if choose() eq 42.0 then return 42; fi return 0; }'
+]);
+fail.push(...[
+  'pub fnc main(): int { return match<int> 5 over on 5 -> true, _ -> 0 end; }',
+  'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }',
+  'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }',
+  'pub fnc main(): int { return match<float> 5 over on 5 -> 42, _ -> 0 end; }',
+  'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
+  'pub fnc main(): int { return match<void> 5 over _ -> 42 end; }'
+]);
+// Shared direct descriptor i64 and semantic coverage controls.
+pass.push(...["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]);
+fail.push(...["const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }","const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }"]);
 const dir = await mkdtemp(join(tmpdir(),'atto-in-'));
 try {
   for (const [i, source] of [...pass,...fail].entries()) {
@@ -118,7 +192,7 @@ try {
     const built = spawnSync(attoc,[input,'-o',output],{encoding:'utf8',timeout:30000});
     assert.ifError(built.error); assert.equal(built.signal,null);
     if (i < pass.length) {
-      assert.equal(built.status,0,built.stderr);
+      assert.equal(built.status,0,`positive case ${i}: ${source}\n${built.stderr}`);
       const bytes = await readFile(output);
       assert.ok(WebAssembly.validate(bytes));
       const module = new WebAssembly.Module(bytes);
@@ -128,7 +202,7 @@ try {
       assert.equal(guest.exports.main(),42n);
       assert.equal(guest.exports.panic_code.value,0);
     } else {
-      assert.equal(built.status,1,built.stderr);
+      assert.equal(built.status,1,`negative case ${i-pass.length}: ${source}\n${built.stderr}`);
       await assert.rejects(stat(output),{code:'ENOENT'});
     }
   }

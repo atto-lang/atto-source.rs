@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object verification/lifetime_regions_v1.rs)" = e9e8de8aae70aa12832336571dfdff2abdb40112
-          test "$(git hash-object src/lifetime_regions_v1.rs)" = 64ae00be347bc8d1db6b934da7635e69de275cd2
+          test "$(git hash-object src/lifetime_regions_v1.rs)" = 056dabb5bd104d77827bb2b5423337322678785b
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --edition=2021 --test -D warnings -C overflow-checks=yes -O verification/lifetime_regions_v1.rs -o "$RUNNER_TEMP/lt"
           "$RUNNER_TEMP/lt" --exact tests::exhaustive_lifetime_regions --nocapture | tee "$RUNNER_TEMP/lt.log"
