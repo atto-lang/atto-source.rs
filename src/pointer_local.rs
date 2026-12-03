@@ -19,6 +19,7 @@
 mod lifetime;
 mod checked;
 mod multiple;
+mod expression;
 use checked::{Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
@@ -103,11 +104,12 @@ impl Cursor<'_> {
     // and precedence, integer ranges and checked arithmetic remain the job
     // of the production parser/checker/emitter. No calls, names besides the
     // copied scalar, casts, assignment, dereference or pointer syntax survive.
-    fn copied_scalar_expr(&mut self, result: &str, end: Tok, code: &'static str) -> R<()> {
-        self.copied_scalars_expr(&[result], end, code).map(|_| ())
+    fn copied_scalar_expr(&mut self, result: &str, end: Tok, code: &'static str) -> R<Vec<expression::Atom>> {
+        self.copied_scalars_expr(&[result], end, code).map(|(_, expr)| expr)
     }
 
-    fn copied_scalars_expr(&mut self, results: &[&str], end: Tok, code: &'static str) -> R<u8> {
+    fn copied_scalars_expr(&mut self, results: &[&str], end: Tok, code: &'static str) -> R<(u8, Vec<expression::Atom>)> {
+        let start = self.at;
         let mut depth = 0usize;
         let mut need_operand = true;
         let mut used = 0u8;
@@ -115,7 +117,9 @@ impl Cursor<'_> {
             let token = self.token();
             if token.tok == end && depth == 0 {
                 if !need_operand && used != 0 {
-                    return Ok(used);
+                    let expr = expression::source(&self.tokens[start..self.at], results)
+                        .ok_or_else(|| failure(token.pos, "E_POINTER_TYPED_PROOF", "scalar expression receipt construction failed"))?;
+                    return Ok((used, expr));
                 }
                 return Err(failure(token.pos, code, "expected expression using the copied integer"));
             }
@@ -306,6 +310,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     // operation or name lookup can be introduced by this bounded grammar.
     let tail_start = c.at;
     let mut prints = 0;
+    let mut tail_exprs = Vec::new();
     while is_word(&c.token().tok, "stdio") {
         if prints == 8 {
             return Err(failure(c.token().pos, "E_POINTER_PROFILE", "post-release print limit"));
@@ -315,7 +320,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
         c.eat(Tok::Dot, "E_POINTER_PROFILE")?;
         c.word("println", "E_POINTER_PROFILE")?;
         c.eat(Tok::LParen, "E_POINTER_PROFILE")?;
-        c.copied_scalar_expr(Cursor::name_of(&result), Tok::RParen, "E_POINTER_AUTHORITY")?;
+        tail_exprs.push(c.copied_scalar_expr(Cursor::name_of(&result), Tok::RParen, "E_POINTER_AUTHORITY")?);
         c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
         c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
         tail_proof.push(Event::UseCopy(copy_id));
@@ -325,7 +330,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     // The only exit follows release; only the copied integer may contribute
     // to the scalar expression, never the original place or erased handle.
     c.word("return", "E_POINTER_LIFETIME")?;
-    c.copied_scalar_expr(Cursor::name_of(&result), Tok::Semi, "E_POINTER_ESCAPE")?;
+    tail_exprs.push(c.copied_scalar_expr(Cursor::name_of(&result), Tok::Semi, "E_POINTER_ESCAPE")?);
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
     c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?;
     c.eat(Tok::Eof, "E_POINTER_LIFETIME")?;
@@ -360,5 +365,5 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend(branch_tokens);
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], tail_copy_masks: vec![1; prints + 1], prints, guard, pos: handle.pos })))
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
 }
