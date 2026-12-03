@@ -1,0 +1,34 @@
+name: Rust collection Heap32 production arithmetic correspondence
+on:
+  pull_request:
+    paths: ['src/collection_storage_placement.rs','verification/standalone/collection_heap32_extent.rs','.github/workflows/collection-heap32-extent.yml']
+  push:
+    branches: [main, 'test/collection-heap32-reconciled-20261203']
+    paths: ['src/collection_storage_placement.rs','verification/standalone/collection_heap32_extent.rs','.github/workflows/collection-heap32-extent.yml']
+permissions:
+  contents: read
+jobs:
+  arithmetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute production module and independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          rustc --edition=2021 --test -D warnings -A dead_code -C overflow-checks=yes verification/standalone/collection_heap32_extent.rs -o "$RUNNER_TEMP/heap32"
+          "$RUNNER_TEMP/heap32" --nocapture | tee "$RUNNER_TEMP/heap32.log"
+          grep -F 'HEAP32_WIDE_EXTENT_PASS cases=184800' "$RUNNER_TEMP/heap32.log"
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/heap32.log"
+          grep -F 'HEAP32_WIDE_PLACEMENT_PASS cases=18816' "$RUNNER_TEMP/heap32.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
