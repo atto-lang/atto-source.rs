@@ -1,0 +1,8 @@
+// expect-exit: 42
+pub fnc main(): int {
+    return match 7 over
+        on 0 (=> int) -> 0,
+        on n when n > 0 (: int) -> n + 35,
+        on _ -> -3 as <int>,
+    end;
+}
