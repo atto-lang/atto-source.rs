@@ -23,7 +23,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --diagnostics-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --diagnostics-v2 FILE UNIT COMPILER_GIT_SHA\n       attoc --diagnostics-recheck-v1 ORIGINAL CANDIDATE UNIT COMPILER_GIT_SHA PLAN_SHA256\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -35,6 +35,79 @@ fn valid_index_unit(path: &str) -> bool {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s| s == "--scalar-call-footprint-v1") {
+        if raw.len()!=4{return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::compile_with_scalar_call_footprint(&source,&raw[2],&raw[3]){
+            Ok((_,report))=>{use std::io::Write;let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}else{ExitCode::SUCCESS}}
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
+        };
+    }
+    if raw.first().is_some_and(|s| s == "--scalar-rewrite-compare-v1") {
+        if raw.len() != 5 { return usage(); }
+        let read = |path: &str| -> std::io::Result<String> {
+            let mut source=String::new();
+            std::fs::File::open(path)?.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)?;
+            Ok(source)
+        };
+        let (before,after)=match (read(&raw[1]),read(&raw[2])) {
+            (Ok(a),Ok(b))=>(a,b), _=>return ExitCode::from(2)
+        };
+        return match atto_compiler::compare_scalar_rewrite_v1(&before,&after,&raw[3],&raw[4]) {
+            Ok((matched,report))=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}
+                else if matched{ExitCode::SUCCESS}else{ExitCode::from(1)}
+            }
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
+        };
+    }
+    if raw.first().is_some_and(|s| s == "--diagnostics-recheck-v1") {
+        if raw.len() != 6 { return usage(); }
+        let read = |path: &str| -> std::io::Result<String> {
+            let mut source = String::new();
+            std::fs::File::open(path)?.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)?;
+            Ok(source)
+        };
+        let (original, candidate) = match (read(&raw[1]), read(&raw[2])) {
+            (Ok(original), Ok(candidate)) => (original, candidate),
+            _ => return ExitCode::from(2),
+        };
+        return match atto_compiler::diag::recheck_v1(&original, &candidate, &raw[3], &raw[4], &raw[5]) {
+            Ok((accepted, report)) => {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                if writeln!(out, "{report}").and_then(|_| out.flush()).is_err() { ExitCode::from(2) }
+                else if accepted { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            }
+            Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
+        };
+    }
+    if raw.first().is_some_and(|s| matches!(s.as_str(), "--diagnostics-v1" | "--diagnostics-v2")) {
+        if raw.len() != 4 { return usage(); }
+        let mut source = String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err() {
+            return ExitCode::from(2);
+        }
+        let result = if raw[0] == "--diagnostics-v2" {
+            atto_compiler::diag::report_v2(&source, &raw[2], &raw[3])
+        } else {
+            atto_compiler::diag::report_v1(&source, &raw[2], &raw[3])
+        };
+        return match result {
+            Ok((accepted, report)) => {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                if writeln!(out, "{report}").and_then(|_| out.flush()).is_err() {
+                    ExitCode::from(2)
+                } else if accepted { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            }
+            Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
+        };
+    }
     if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
         if raw.len()!=2{return usage();}
         let mut source=String::new();
@@ -176,7 +249,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --diagnostics-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --diagnostics-v2 FILE UNIT COMPILER_GIT_SHA\n       attoc --diagnostics-recheck-v1 ORIGINAL CANDIDATE UNIT COMPILER_GIT_SHA PLAN_SHA256\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {

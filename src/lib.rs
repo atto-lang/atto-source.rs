@@ -41,6 +41,7 @@ pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
 mod index_scalar_cfg;
+pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
@@ -157,6 +158,23 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
 
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
+pub fn compile_with_scalar_call_footprint(source:&str,unit:&str,git:&str)->Result<(Vec<u8>,String),Diagnostic>{
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0')||
+        unit.len()>512||!index_scalar_cfg::valid_unit(unit)||!matches!(git.len(),40|64)||
+        !git.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||git.bytes().all(|b|b==b'0'){
+        return Err(index_scalar_cfg::denied("invalid footprint identity"));
+    }
+    library::with_target_os(library::TargetOs::Posix,||{
+        let expanded=library::expand(source)?;
+        if expanded!=source{return Err(index_scalar_cfg::denied("expanded source unsupported"));}
+        let mut typed=None;
+        let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+        let program=typed.ok_or_else(||index_scalar_cfg::denied("specialized lowering has no footprint"))?;
+        let report=index_scalar_cfg::emit_footprint(&program,source,unit,&bytes,git)?;
+        Ok((bytes,report))
+    })
+}
+
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
