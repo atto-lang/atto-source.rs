@@ -397,6 +397,41 @@ fn signed_literal(tokens: &[Token]) -> Option<i64> {
     }
 }
 
+// Diagnostic-only continuation: require a simple identity return body,
+// authenticated immutable prefix, a fresh result binder, and an immediately
+// following write of a signed literal to that binder. Do not scan through
+// branches, mutable aliases, other statements or arbitrary result bodies.
+fn direct_result_write(template: &Template, signature: &ChannelSignature, base: &[Token], at: usize, end: usize, locals: &BTreeMap<String, crate::channel_width::PayloadWidth>, width: crate::channel_width::PayloadWidth) -> Option<Diagnostic> {
+    let params_end=pair(&template.source,template.binder_end,Tok::LParen,Tok::RParen)?;
+    let body=template.source.get(params_end+6..)?;
+    let [lb,ret,returned,semi,rb]=body else { return None; };
+    if lb.tok!=Tok::LBrace || word(ret)!=Some("return") || semi.tok!=Tok::Semi || rb.tok!=Tok::RBrace { return None; }
+    let returned=word(returned)?;
+    let valid_return=template.source[template.binder_end+1..params_end].split(|t| t.tok==Tok::Comma)
+        .zip(&signature.formals).any(|(formal,kind)| {
+            matches!(kind,ChannelFormal::Channel(slot) if *slot==signature.result_slot)
+                && formal.last().and_then(word)==Some(returned)
+        });
+    if !valid_return || locals.is_empty() { return None; }
+    let start=base[..at].iter().rposition(|t| matches!(t.tok,Tok::Semi|Tok::LBrace)).map_or(0,|i|i+1);
+    let name=match &base[start..at] {
+        [v,name,eq] if word(v)==Some("val") && eq.tok==Tok::Assign => word(name)?,
+        [v,ch,lt,ty,gt,name,eq] if word(v)==Some("val") && word(ch)==Some("Channel")
+            && lt.tok==Tok::Lt && gt.tok==Tok::Gt && eq.tok==Tok::Assign
+            && word(ty).and_then(crate::channel_width::PayloadWidth::from_source)==Some(width) => word(name)?,
+        _ => return None,
+    };
+    if crate::parser::is_reserved(name) || locals.contains_key(name) { return None; }
+    if base.get(end+1)?.tok!=Tok::Semi { return None; }
+    let following=base.get(end+2..)?;
+    let stop=following.iter().position(|t| t.tok==Tok::Semi)?;
+    let [write,target,comma,value @ ..]=&following[..stop] else { return None; };
+    if word(write)!=Some("writech") || word(target)!=Some(name) || comma.tok!=Tok::Comma { return None; }
+    let value_num=signed_literal(value)?;
+    if width.accepts_literal(value_num) { return None; }
+    Some(error(value[0].pos,"E_CHANNEL_LITERAL_RANGE","write literal does not fit the established generic Channel result width"))
+}
+
 fn check_direct_channel_call(template: &Template, signature: &ChannelSignature, base: &[Token], at: usize) -> Diagnostic {
     use crate::channel_width::{PayloadWidth, WidthSlots};
     let pos = base[at].pos;
@@ -455,6 +490,9 @@ fn check_direct_channel_call(template: &Template, signature: &ChannelSignature, 
                 }
             }
         }
+    }
+    if let Some(width)=ledger.get(signature.result_slot) {
+        if let Some(diagnostic)=direct_result_write(template,signature,base,at,end,&locals,width) { return diagnostic; }
     }
     error(pos,"E_CHANNEL_GUEST_UNSUPPORTED","Channel generic width witnesses agree; checked transport, ownership and guest ABI are not implemented")
 }
@@ -918,6 +956,28 @@ mod tests {
             assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
             assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
         }
+    }
+
+    #[test]
+    fn channel_identity_write_checks_immediate_literal_only() {
+        let decl="fnc carry<T>(Channel<T> input): Channel<T> { return input; }";
+        for (body,code) in [
+            ("val original = Channel.new<i8>(1); val transported = carry<i8>(original); writech transported, 127;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry<i8>(original); writech transported, 128;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, -129;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, -128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val Channel<i8> transported = carry(original); writech transported, 128;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech original, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); transported = original; writech transported, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); if true then writech transported, 128; fi","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, 127+1;","E_CHANNEL_GUEST_UNSUPPORTED"),
+        ] {
+            let src=format!("{decl} fnc compute(): int {{ {body} return 9; }}");
+            assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
+            assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
+        }
+        let src="fnc carry<T>(Channel<T> input): Channel<T> { return unknown; } fnc compute(): int { val original = Channel.new<i8>(1); val transported = carry(original); writech transported, 128; return 9; }";
+        assert_eq!(crate::compile(src).expect_err(src).code,"E_CHANNEL_GUEST_UNSUPPORTED");
     }
 
 }
