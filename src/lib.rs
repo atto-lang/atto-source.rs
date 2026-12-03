@@ -41,6 +41,7 @@ pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
 mod index_scalar_cfg;
+pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;

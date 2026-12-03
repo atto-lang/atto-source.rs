@@ -35,6 +35,26 @@ fn valid_index_unit(path: &str) -> bool {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s| s == "--scalar-rewrite-compare-v1") {
+        if raw.len() != 5 { return usage(); }
+        let read = |path: &str| -> std::io::Result<String> {
+            let mut source=String::new();
+            std::fs::File::open(path)?.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)?;
+            Ok(source)
+        };
+        let (before,after)=match (read(&raw[1]),read(&raw[2])) {
+            (Ok(a),Ok(b))=>(a,b), _=>return ExitCode::from(2)
+        };
+        return match atto_compiler::compare_scalar_rewrite_v1(&before,&after,&raw[3],&raw[4]) {
+            Ok((matched,report))=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}
+                else if matched{ExitCode::SUCCESS}else{ExitCode::from(1)}
+            }
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
+        };
+    }
     if raw.first().is_some_and(|s| s == "--diagnostics-recheck-v1") {
         if raw.len() != 6 { return usage(); }
         let read = |path: &str| -> std::io::Result<String> {

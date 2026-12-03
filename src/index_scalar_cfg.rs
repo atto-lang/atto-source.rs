@@ -210,3 +210,33 @@ pub(crate) fn emit_audit(p:&TProgram,source:&str,unit:&str,selected:&str,guest:&
     Ok(format!(r#"{{"schema":"atto-gradual-scalar-audit-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","cfg_sha256":"{}","guest_sha256":"{}","callable":{},"policy":"audit_only","evidence":"model_only","analysis":{}}}"#,
         quote(unit),crate::sha256::hex_digest(source.as_bytes()),crate::sha256::hex_digest(cfg.as_bytes()),crate::sha256::hex_digest(guest),quote(selected),report))
 }
+
+
+/// Conservative comparison of two accepted closed scalar programs.
+/// Equality of the compiler projection AND emitted Wasm bytes, not a general
+/// equivalence proof. No edit, execution, or authorization.
+pub fn compare_rewrite_v1(before: &str, after: &str, unit: &str, git: &str) -> R<(bool,String)> {
+    if before == after || unit.len()>512 || !valid_unit(unit) ||
+        !matches!(git.len(),40|64) || !git.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+        || git.bytes().all(|b|b==b'0') {
+        return Err(denied("invalid scalar rewrite comparison identity"));
+    }
+    crate::library::with_target_os(crate::library::TargetOs::Posix, || {
+        let (old_guest,old_cfg)=crate::compile_with_scalar_cfg(before,unit)?;
+        let (new_guest,new_cfg)=crate::compile_with_scalar_cfg(after,unit)?;
+        let digest=crate::sha256::hex_digest;
+        let old_source=digest(before.as_bytes());
+        let new_source=digest(after.as_bytes());
+        // Strip only the exact producer-owned envelope; retain the entire
+        // ordered function/CFG projection. No token-based source inference.
+        let prefix=|sha:&str|format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":"#,quote(unit),sha);
+        let old_body=old_cfg.strip_prefix(&prefix(&old_source)).ok_or_else(||denied("unexpected CFG envelope"))?;
+        let new_body=new_cfg.strip_prefix(&prefix(&new_source)).ok_or_else(||denied("unexpected CFG envelope"))?;
+        let cfg_equal=old_body==new_body;
+        let guest_equal=old_guest==new_guest;
+        let matched=cfg_equal&&guest_equal;
+        Ok((matched,format!(r#"{{"schema":"atto-scalar-rewrite-comparison-v1","mode":"closed-browser-posix-v1","unit":{},"compiler":"atto-source.rs","compiler_version":{},"compiler_git_sha":{},"backend":"wasm","target":"wasm32-browser","before_source_sha256":"{old_source}","after_source_sha256":"{new_source}","before_cfg_sha256":"{}","after_cfg_sha256":"{}","before_guest_sha256":"{}","after_guest_sha256":"{}","cfg_equal":{cfg_equal},"guest_equal":{guest_equal},"state":"{}","compliance":"NOT_VERIFIED","can_apply_fixes":false,"can_skip_tests":false,"merge_eligible":false}}"#,
+            quote(unit),quote(crate::COMPILER_VERSION),quote(git),digest(old_body.as_bytes()),digest(new_body.as_bytes()),
+            digest(&old_guest),digest(&new_guest),if matched{"IDENTICAL_PROJECTION_AND_GUEST"}else{"DIFFERENT_PROJECTION_OR_GUEST"})))
+    })
+}
