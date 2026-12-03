@@ -50,12 +50,39 @@ fn explicit_multiple_scalar_slots_are_independent() {
 #[test]
 fn multiple_slots_fail_closed_on_ambiguity_arity_and_scope() {
     for (src, code) in [
-        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(42,true); }", "E_INFER"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x = 42; return first(x,true); }", "E_INFER"),
         ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first<int>(42,true); }", "E_TYPE"),
         ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x: bool = first<int,bool>(42,true); return 0; }", "E_TYPE"),
         ("fnc first<T,T>(T a,T b): T { return a; } pub fnc main(): int { return first<int,int>(42,1); }", "E_DUPLICATE"),
         ("fnc first<T,U>(T a,U b): T { val U = 1; return a; } pub fnc main(): int { return first<int,bool>(42,true); }", "E_GENERIC_SCOPE"),
         ("fnc f<A,B,C,D,E>(A a,B b,C c,D d,E e): A { return a; } pub fnc main(): int { return 0; }", "E_SOURCE_LIMIT"),
+    ] {
+        let error=compile(src).expect_err(src);
+        assert_eq!(error.code,code,"{src}: {error}");
+    }
+}
+
+#[test]
+fn inferred_independent_scalar_slots_compile() {
+    for src in [
+        "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(42,true); }",
+        "fnc second<T,U>(T a,U b): U { return b; } pub fnc main(): int { val x: int = second(true,42); return x; }",
+        "fnc choose<T,U>(T a,T b,U c): T { return a; } pub fnc main(): int { return choose(42,1,true); }",
+        "fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x = first(42,true); val y = first(true,1); if y then return x; fi return 0; }",
+    ] {
+        let bytes = compile(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
+    }
+}
+
+#[test]
+fn inferred_slots_reject_conflicting_and_incomplete_witnesses() {
+    for (src, code) in [
+        ("fnc choose<T,U>(T a,T b,U c): T { return a; } pub fnc main(): int { return choose(42,true,false); }", "E_TYPE"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { val x: bool = first(42,true); return 0; }", "E_TYPE"),
+        ("fnc first<T,U>(T a,int b): T { return a; } pub fnc main(): int { return first(42,1); }", "E_INFER"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(42); }", "E_TYPE"),
+        ("fnc first<T,U>(T a,U b): T { return a; } pub fnc main(): int { return first(40+2,true); }", "E_INFER"),
     ] {
         let error=compile(src).expect_err(src);
         assert_eq!(error.code,code,"{src}: {error}");
