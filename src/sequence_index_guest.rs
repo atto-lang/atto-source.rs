@@ -146,9 +146,34 @@ fn checked(index:Index,n:usize,selector_slot:u32)->TE {
 fn print(value:TE)->TStmt {
     TStmt::Expr(TE{e:TExpr::Print{value:Box::new(value),newline:true},ty:Type::Void})
 }
-fn build(c:Closed)->R<TProgram> {
-    let n=c.cells.len();
+// Profile-local logical scalar-local budget, NOT a native machine-stack bound.
+// Includes the selector parameter and checked-index scratch. Closed parser
+// excludes escaping aliases, suspension and arbitrary calls; those shapes
+// must go through a different compiler profile with its own lifetime proof.
+const LOGICAL_FRAME_BYTES: u64 = (MAX_CELLS as u64 + 2) * 8;
+fn admit_scalar_frame(n: usize, budget: u64) -> R<usize> {
+    use crate::collection_storage_placement::{
+        plan_strict, Facts, Lifetime, StrictFacts, StrictKind, StrictPlacement,
+    };
+    let rejected = || Diagnostic::new(Pos::default(), "E_SEQUENCE_PLACEMENT",
+        "bounded scalar sequence exceeds its logical local budget");
     if checked_slot(0,n).is_err() { return Err(denial(Pos::default())); }
+    let len = u64::try_from(n).map_err(|_| rejected())?;
+    let remaining = budget.checked_sub(16).ok_or_else(rejected)?;
+    let plan = plan_strict(StrictFacts {
+        kind: StrictKind::Inline,
+        facts: Facts { static_len: Some(len), len, lifetime: Lifetime::Frame,
+            ownership_proved: true, identity_observable: false,
+            stack_remaining: remaining, heap_remaining: 0 },
+        provided_inline: None, region_proved: false, allocation_allowed: false,
+    }).map_err(|_| rejected())?;
+    match plan {
+        StrictPlacement::Frame { bytes } if bytes == len * 8 => Ok(n),
+        _ => Err(rejected()),
+    }
+}
+fn build(c:Closed)->R<TProgram> {
+    let n=admit_scalar_frame(c.cells.len(), LOGICAL_FRAME_BYTES)?;
     let selector_slot=0;
     let scratch=n as u32+1;
     let mut body:Vec<TStmt>=c.cells.iter().enumerate()
@@ -205,4 +230,23 @@ pub fn try_lower(tokens:&[Token])->R<Option<TProgram>> {
         Tok::Ident(w) if matches!(w.as_str(), "try"|"catch"|"finally")));
     if recovery || !has_index||!has_sequence||!void_main { return Ok(None); }
     build(parse(&mut Cursor{tokens,at:0})?).map(Some)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    #[test]
+    fn logical_frame_admission_matches_closed_profile_budget() {
+        let mut cases = 0;
+        for n in 0..=MAX_CELLS+1 {
+            for budget in 0..=LOGICAL_FRAME_BYTES+8 {
+                let expected = (1..=MAX_CELLS).contains(&n) && (n as u64+2)*8 <= budget;
+                assert_eq!(admit_scalar_frame(n,budget).ok(), expected.then_some(n));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 2754);
+        assert!(admit_scalar_frame(usize::MAX,u64::MAX).is_err());
+        println!("CLOSED_SEQUENCE_PLACEMENT_PASS cases={cases} oversized_control=1");
+    }
 }

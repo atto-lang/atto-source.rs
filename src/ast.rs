@@ -595,6 +595,9 @@ pub enum ExprKind {
     /// callable values until closure capture and runtime types are implemented.
     Lambda {
         params: Vec<String>,
+        /// One source type spelling (or inference marker) per parameter.
+        /// The checker rejects malformed lengths rather than truncating zip.
+        parameter_types: Vec<Option<String>>,
         return_type: Option<String>,
         body: LambdaBody,
     },
