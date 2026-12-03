@@ -12,6 +12,7 @@ pub(super) struct Guard {
     pub(super) limit: i64,
     pub(super) yes: Option<Box<Guard>>,
     pub(super) no: Option<Box<Guard>>,
+    pub(super) next: Option<Box<Guard>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,13 @@ impl Receipt {
         }
         let f = &p.funcs[0];
         let count = self.owner_literals.len();
+        let mut top_guards=0usize;
+        let mut g=self.guard.as_ref();
+        while let Some(guard)=g {
+            top_guards+=1;
+            if top_guards>21 {return Err(self.deny("release branch count budget"));}
+            g=guard.next.as_deref();
+        }
         if count == 0 || count > 8 || self.read_owners.len() != count
             || self.assignments.len() != 2 * count
             || self.guard.as_ref().is_some_and(|g| g.copy_index >= count)
@@ -64,7 +72,7 @@ impl Receipt {
             || self.prints > 8 || self.tail_copy_masks.len() != self.prints + 1
             || self.tail_exprs.len() != self.prints + 1
             || self.tail_copy_masks.iter().any(|&mask| mask == 0 || u16::from(mask) >= (1u16 << count))
-            || f.body.len() != self.prints + 2 * count + 1 + usize::from(self.guard.is_some()) {
+            || f.body.len() != self.prints + 2 * count + 1 + top_guards {
             return Err(self.deny("pointer scalar projection function shape mismatch"));
         }
         let mut owners = Vec::with_capacity(count);
@@ -106,10 +114,8 @@ impl Receipt {
             return Err(self.deny("incomplete checked declaration inventory"));
         }
         let mut tail = 2 * count;
-        if let Some(guard) = &self.guard {
-            self.check_guard(&f.body[tail], guard, &copies, 1)?;
-            tail += 1;
-        }
+        self.check_guards(&f.body[tail..tail+top_guards],self.guard.as_ref(),&copies,1)?;
+        tail+=top_guards;
         for (i, (stmt, &mask)) in f.body[tail..tail+self.prints].iter().zip(&self.tail_copy_masks).enumerate() {
             let TStmt::Expr(TE { ty: Type::Void, e: TExpr::Print {value, newline: true} }) = stmt else {
                 return Err(self.deny("post-release typed effect mismatch"));
@@ -125,6 +131,15 @@ impl Receipt {
             .map_err(|_| self.deny("retained lifetime graph disagrees with checked scalar slots or effects"))
     }
 
+    fn check_guards(&self, body:&[TStmt], mut guard:Option<&Guard>, copies:&[u32], depth:usize)->Result<(),Diagnostic> {
+        for stmt in body {
+            let g=guard.ok_or_else(||self.deny("unexpected checked release statement"))?;
+            self.check_guard(stmt,g,copies,depth)?;
+            guard=g.next.as_deref();
+        }
+        if guard.is_some(){return Err(self.deny("missing checked release statement"));}
+        Ok(())
+    }
     fn check_guard(&self, stmt: &TStmt, guard: &Guard, copies: &[u32], depth: usize) -> Result<(), Diagnostic> {
         if depth>4 { return Err(self.deny("release branch nesting budget")); }
         let TStmt::If(arms, Some(other)) = stmt else {
@@ -141,11 +156,7 @@ impl Receipt {
             return Err(self.deny("checked release guard provenance mismatch"));
         }
         for (body,child) in [(&arms[0].1,&guard.yes),(other,&guard.no)] {
-            match child {
-                None if body.is_empty()=>{},
-                Some(next) if body.len()==1=>self.check_guard(&body[0],next,copies,depth+1)?,
-                _=>return Err(self.deny("checked nested release branch shape mismatch")),
-            }
+            self.check_guards(body,child.as_deref(),copies,depth+1)?;
         }
         Ok(())
     }
@@ -333,6 +344,18 @@ mod tests {
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code,"E_POINTER_TYPED_PROOF","mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn intermediate_join_receipt_rejects_missing_second_branch() {
+        let src="pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = ref! y; val a = deref! px; val b = deref! py; if a < 21 { unref! px; } else { rt unref px; } if b > 21 { unref! py; } else { rt unref py; } return a+b; }";
+        let (tokens,proof)=super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed=crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof=proof.unwrap();
+        let mut typed=crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        typed.funcs[0].body.swap(4,5);
+        assert_eq!(proof.reconcile(&typed).unwrap_err().code,"E_POINTER_TYPED_PROOF");
     }
 
     #[test]

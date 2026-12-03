@@ -50,18 +50,21 @@ impl Proof {
             }
             if i+1<masks.len() { tail.push(Event::Effect); }
         }
-        // Reconcile the retained CFG with the checked structured tree in
-        // canonical preorder. Every leaf jumps to the one final scalar tail.
+        // Canonical structured CFG: each branch allocates its left region,
+        // right region and dedicated forward join in source order.
         let entry=self.blocks.first().ok_or(Error::Edge)?;
         let mut guards=vec![None;self.blocks.len()];
         let prefix=if let Some(g)=guard {
-            let join=self.blocks.len().checked_sub(1).ok_or(Error::Edge)?;
-            if join<3 || join>31 || self.blocks[join].exit!=Exit::Return || self.blocks[join].events!=tail {
+            if self.blocks.len()>64 {return Err(Error::Budget);}
+            let mut next=1;
+            let end=self.match_sequence(Some(g),read_owners,&mut guards,&mut next,0,1)?;
+            let last=self.blocks.get(end).ok_or(Error::Edge)?;
+            if next!=self.blocks.len() || end+1!=next || last.exit!=Exit::Return || !last.events.ends_with(&tail) {
                 return Err(Error::Edge);
             }
-            let mut next=0;
-            self.match_branch(g,read_owners,&mut guards,&mut next,join,1)?;
-            if next!=join {return Err(Error::Edge);}
+            if last.events[..last.events.len()-tail.len()].iter().any(|e|!matches!(e,Event::Release(_))) {
+                return Err(Error::Lifetime);
+            }
             &entry.events[..entry.events.len()-1]
         } else {
             if self.blocks.len()!=1 || entry.exit!=Exit::Return || !entry.events.ends_with(&tail) {
@@ -115,32 +118,39 @@ impl Proof {
         typed::verify(locals,&bound,&rebound)
     }
 
-    fn match_branch<'a>(&self,g:&'a Guard,read_owners:&[usize],guards:&mut [Option<&'a Guard>],
-        next:&mut usize,join:usize,depth:usize)->Result<(),Error> {
-        if depth>4 || *next>=join {return Err(Error::Budget);}
-        let index=*next;
-        *next+=1;
-        let b=&self.blocks[index];
-        let owner=*read_owners.get(g.copy_index).ok_or(Error::Identity)?;
-        let lane=self.lanes.get(owner).ok_or(Error::Identity)?;
-        if b.events.last()!=Some(&Event::GuardCopy(lane.copy)) || (index!=0 && b.events.len()!=1) {
-            return Err(Error::Lifetime);
-        }
-        guards[index]=Some(g);
-        let Exit::Branch(yes,no)=b.exit else {return Err(Error::Edge);};
-        for (edge,child) in [(yes,&g.yes),(no,&g.no)] {
-            if edge!=*next || edge>=join {return Err(Error::Edge);}
-            match child {
-                Some(child)=>self.match_branch(child,read_owners,guards,next,join,depth+1)?,
-                None=>{
-                    let leaf=&self.blocks[edge];
-                    if leaf.exit!=Exit::Jump(join) || leaf.events.is_empty() ||
-                        leaf.events.iter().any(|e|!matches!(e,Event::Release(_))) {return Err(Error::Edge);}
-                    *next+=1;
+    fn match_sequence<'a>(&self,mut guard:Option<&'a Guard>,read_owners:&[usize],
+        guards:&mut [Option<&'a Guard>],next:&mut usize,mut index:usize,depth:usize)->Result<usize,Error>{
+        while let Some(g)=guard {
+            if depth>4 || *next>=self.blocks.len(){return Err(Error::Budget);}
+            let b=self.blocks.get(index).ok_or(Error::Edge)?;
+            let owner=*read_owners.get(g.copy_index).ok_or(Error::Identity)?;
+            let lane=self.lanes.get(owner).ok_or(Error::Identity)?;
+            let (last,pre)=b.events.split_last().ok_or(Error::Lifetime)?;
+            if *last!=Event::GuardCopy(lane.copy) ||
+                (index!=0 && pre.iter().any(|e|!matches!(e,Event::Release(_)))) {
+                return Err(Error::Lifetime);
+            }
+            guards[index]=Some(g);
+            let Exit::Branch(yes,no)=b.exit else {return Err(Error::Edge);};
+            if yes!=*next {return Err(Error::Edge);}
+            *next+=1;
+            let left=self.match_sequence(g.yes.as_deref(),read_owners,guards,next,yes,depth+1)?;
+            if no!=*next {return Err(Error::Edge);}
+            *next+=1;
+            let right=self.match_sequence(g.no.as_deref(),read_owners,guards,next,no,depth+1)?;
+            let join=*next;
+            if join>=self.blocks.len(){return Err(Error::Edge);}
+            for end in [left,right] {
+                let arm=self.blocks.get(end).ok_or(Error::Edge)?;
+                if arm.exit!=Exit::Jump(join) || arm.events.iter().any(|e|!matches!(e,Event::Release(_))) {
+                    return Err(Error::Edge);
                 }
             }
+            *next+=1;
+            index=join;
+            guard=g.next.as_deref();
         }
-        Ok(())
+        Ok(index)
     }
 
     #[cfg(test)]

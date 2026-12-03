@@ -300,7 +300,7 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
             }
         }
         proof.push(Event::GuardCopy(copy_id));
-        Some(Guard { copy_index: 0, op, limit, yes: None, no: None })
+        Some(Guard { copy_index: 0, op, limit, yes: None, no: None, next: None })
     } else {
         c.release_local(Cursor::name_of(&handle))?;
         proof.push(Event::Release(handle_id));

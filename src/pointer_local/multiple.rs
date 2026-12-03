@@ -1,6 +1,6 @@
 //! Bounded multi-pointer source profile: independent owner/acquire/read/release
 //! events may interleave, preserving source declaration order. Names stay
-//! disjoint. A bounded terminal decision tree may consume the remaining handles.
+//! disjoint. Bounded structured releases may have intermediate exact joins.
 use super::{failure, is_word, Cursor, R};
 use super::checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
@@ -137,8 +137,13 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
     let guard = if is_word(&c.token().tok, "if") {
         branch_blocks.push((std::mem::take(&mut events), Exit::Return));
         let context=ReleaseContext{copies:&copies,read_owners:&read_owners,lanes:&lanes,
-            handles:&handles,handle_owners:&handle_owners,released:&released};
-        Some(context.branch(&mut c,&mut lowered,&mut branch_blocks,0,1)?)
+            handles:&handles,handle_owners:&handle_owners};
+        let initial=released.iter().fold(0u8,|mask,&i|mask|(1u8<<i));
+        let (guard,_,final_mask)=context.sequence(&mut c,&mut lowered,&mut branch_blocks,0,1,initial)?;
+        if u16::from(final_mask)!=(1u16<<count)-1 {
+            return Err(failure(c.token().pos,"E_POINTER_LIFETIME","all handles must be released before scalar effects or return"));
+        }
+        guard
     } else {
         if released.len()!=count {
             return Err(failure(c.token().pos,"E_POINTER_LIFETIME","all handles must be released before scalar effects or return"));
@@ -184,11 +189,9 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         return Err(failure(pos, "E_POINTER_ESCAPE", "unexpected additional declarations"));
     }
     let verification = if guard.is_some() {
-        let join=branch_blocks.len();
-        for (_,exit) in &mut branch_blocks {
-            if *exit==Exit::Jump(usize::MAX) { *exit=Exit::Jump(join); }
-        }
-        branch_blocks.push((tail_events,Exit::Return));
+        let last=branch_blocks.last_mut().ok_or_else(||failure(pos,"E_POINTER_LIFETIME","missing release continuation"))?;
+        last.0.extend(tail_events);
+        last.1=Exit::Return;
         let blocks:Vec<_>=branch_blocks.iter().map(|(events,exit)|Block{events,exit:*exit}).collect();
         super::proof::Proof::new(&lanes,&blocks)
     } else {
@@ -202,44 +205,42 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
 
 struct ReleaseContext<'a> {
     copies: &'a [String], read_owners: &'a [usize], lanes: &'a [Lane],
-    handles: &'a [String], handle_owners: &'a [usize], released: &'a [usize],
+    handles: &'a [String], handle_owners: &'a [usize],
 }
 impl ReleaseContext<'_> {
-    // An arm is either a complete release leaf or one nested branch.
-    // No partial release before a nested guard; no extra declarations/effects.
-    fn arm(&self,c:&mut Cursor<'_>,lowered:&mut Vec<Token>,blocks:&mut Vec<(Vec<Event>,Exit)>,
-        depth:usize) -> R<(usize,Option<Box<Guard>>)> {
-        let index=blocks.len();
-        if index>=31 { return Err(failure(c.token().pos,"E_POINTER_PROFILE","release graph block budget")); }
-        blocks.push((Vec::new(),Exit::Return));
-        if is_word(&c.token().tok,"if") {
-            let guard=self.branch(c,lowered,blocks,index,depth)?;
-            return Ok((index,Some(Box::new(guard))));
-        }
-        let mut released=self.released.to_vec();
-        for _ in self.released.len()..self.lanes.len() {
+    fn block(&self,c:&Cursor<'_>,blocks:&mut Vec<(Vec<Event>,Exit)>)->R<usize>{
+        let i=blocks.len();
+        if i>=64 {return Err(failure(c.token().pos,"E_POINTER_PROFILE","release graph block budget"));}
+        blocks.push((Vec::new(),Exit::Return));Ok(i)
+    }
+    // Only consuming releases and structured if/else are admitted. Each
+    // branch sees its own incoming mask and must agree exactly at its join.
+    fn sequence(&self,c:&mut Cursor<'_>,lowered:&mut Vec<Token>,blocks:&mut Vec<(Vec<Event>,Exit)>,
+        index:usize,depth:usize,mut released:u8)->R<(Option<Guard>,usize,u8)>{
+        while is_word(&c.token().tok,"unref") || is_word(&c.token().tok,"rt") {
             c.operation("unref")?;
             let h=c.place()?;
             let i=self.handle_owners[lookup(self.handles,&h)?];
-            if released.contains(&i) {
-                return Err(failure(h.pos,"E_POINTER_LIFETIME","duplicate consuming release"));
-            }
-            released.push(i);
+            let bit=1u8<<i;
+            if released&bit!=0 {return Err(failure(h.pos,"E_POINTER_LIFETIME","duplicate consuming release"));}
+            released|=bit;
             c.eat(Tok::Semi,"E_POINTER_LIFETIME")?;
             blocks[index].0.push(Event::Release(self.lanes[i].handle));
         }
-        blocks[index].1=Exit::Jump(usize::MAX);
-        Ok((index,None))
+        if !is_word(&c.token().tok,"if"){return Ok((None,index,released));}
+        let (mut guard,join,joined)=self.branch(c,lowered,blocks,index,depth,released)?;
+        let (next,end,final_mask)=self.sequence(c,lowered,blocks,join,depth,joined)?;
+        guard.next=next.map(Box::new);
+        Ok((Some(guard),end,final_mask))
     }
-
     fn branch(&self,c:&mut Cursor<'_>,lowered:&mut Vec<Token>,blocks:&mut Vec<(Vec<Event>,Exit)>,
-        index:usize,depth:usize) -> R<Guard> {
-        if depth>4 { return Err(failure(c.token().pos,"E_POINTER_PROFILE","release branch nesting budget")); }
+        index:usize,depth:usize,released:u8)->R<(Guard,usize,u8)>{
+        if depth>4 {return Err(failure(c.token().pos,"E_POINTER_PROFILE","release branch nesting budget"));}
         let start=c.at;
         c.word("if","E_POINTER_LIFETIME")?;
         let tested=c.ident()?;
         let copy_index=lookup(self.copies,&tested)?;
-        if self.released.len()==self.lanes.len() || self.released.contains(&self.read_owners[copy_index]) {
+        if released & (1u8<<self.read_owners[copy_index])!=0 {
             return Err(failure(tested.pos,"E_POINTER_LIFETIME","release guard requires a copied value of a still-live handle"));
         }
         let op=match &c.token().tok {
@@ -254,14 +255,20 @@ impl ReleaseContext<'_> {
         c.at+=1;
         c.eat(Tok::LBrace,"E_POINTER_LIFETIME")?;
         lowered.extend_from_slice(&c.tokens[start..c.at]);
-        let (left,yes)=self.arm(c,lowered,blocks,depth+1)?;
+        let left=self.block(c,blocks)?;
+        let (yes,left_end,left_mask)=self.sequence(c,lowered,blocks,left,depth+1,released)?;
         lowered.push(c.eat(Tok::RBrace,"E_POINTER_LIFETIME")?);
         lowered.push(c.word("else","E_POINTER_LIFETIME")?);
         lowered.push(c.eat(Tok::LBrace,"E_POINTER_LIFETIME")?);
-        let (right,no)=self.arm(c,lowered,blocks,depth+1)?;
+        let right=self.block(c,blocks)?;
+        let (no,right_end,right_mask)=self.sequence(c,lowered,blocks,right,depth+1,released)?;
         lowered.push(c.eat(Tok::RBrace,"E_POINTER_LIFETIME")?);
+        if left_mask!=right_mask {return Err(failure(c.token().pos,"E_POINTER_LIFETIME","release branch states disagree at join"));}
+        let join=self.block(c,blocks)?;
+        blocks[left_end].1=Exit::Jump(join);
+        blocks[right_end].1=Exit::Jump(join);
         blocks[index].0.push(Event::GuardCopy(self.lanes[self.read_owners[copy_index]].copy));
         blocks[index].1=Exit::Branch(left,right);
-        Ok(Guard{copy_index,op,limit,yes,no})
+        Ok((Guard{copy_index,op,limit,yes:yes.map(Box::new),no:no.map(Box::new),next:None},join,left_mask))
     }
 }
