@@ -2,6 +2,7 @@
 // This intentionally fails if the backend lacks verified typed borrow checking.
 // A script result is candidate CI evidence, not an independently attested PASS.
 import assert from 'node:assert/strict';
+import {executeBorrowGuest} from './core-borrow-guest-execution.mjs';
 import { validateBorrowManifest, expectedInventory } from './core-borrow-inventory.mjs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -29,12 +30,6 @@ assert.equal(manifest.cases.length, 6);
 assert.equal(manifest.status, 'SOURCE_ONLY_NO_COMPILER_EXECUTION');
 validateBorrowManifest(manifest, expectedInventory);
 
-const allowedAttoImports = Object.freeze([
-  'print_i64', 'print_bool', 'print_f64', 'print_str', 'print_newline',
-  'actor_spawn', 'actor_send', 'state_register', 'state_enter', 'state_leave',
-]);
-const denyHostEffect = () => { throw Error('unexpected host effect from ownership guest'); };
-const imports = { atto: Object.fromEntries(allowedAttoImports.map(name => [name, denyHostEffect])) };
 const runCompiler = (input, output) => spawnSync(compiler, [input, '-o', output], {
   cwd: root, shell: false, encoding: 'utf8', timeout: 30_000, maxBuffer: 1 << 20,
 });
@@ -59,17 +54,7 @@ try {
       assert.equal(result.status, 0, fixture.path + ': compilation failed: ' + result.stderr);
       assert.equal(existsSync(output), true, fixture.path + ': compiled artifact missing');
       const wasm = readFileSync(output);
-      assert.ok(WebAssembly.validate(wasm), fixture.path + ': invalid Wasm');
-      const mod = new WebAssembly.Module(wasm);
-      for (const item of WebAssembly.Module.imports(mod)) {
-        assert.equal(item.module, 'atto', 'unapproved host import module');
-        assert.ok(Object.hasOwn(imports.atto, item.name),
-          fixture.path + ': unapproved host import ' + item.name);
-      }
-      const instance = new WebAssembly.Instance(mod, imports);
-      assert.equal(typeof instance.exports.main, 'function', 'missing compiled guest main');
-      assert.equal(instance.exports.main(), 42n, fixture.path + ': incorrect actual guest exit');
-      assert.equal(instance.exports.panic_code?.value, 0, fixture.path + ': unexpected guest panic');
+      executeBorrowGuest(output);
       receipts.push({case: fixture.path, kind: 'COMPILED_WASM_GUEST_CANDIDATE',
         source_git_blob_sha: fixture.git_blob_sha, wasm_sha256: sha256(wasm),
         guest_exit: 42, panic_code: 0, executed: true});

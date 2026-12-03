@@ -9,6 +9,7 @@ on:
       - 'tests/core-borrow-real-guest.mjs'
       - 'tests/core-borrow-inventory.mjs'
       - 'tests/core-borrow-inventory.test.mjs'
+      - 'tests/core-borrow-guest-*.mjs'
       - '.github/workflows/atto-core-borrow-real-guest.yml'
   workflow_dispatch:
 permissions:
@@ -35,7 +36,7 @@ jobs:
           echo "ATTO_SOURCE_HEAD=$EXPECTED_HEAD"
           echo "ATTO_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
       - name: Reject mutated borrow fixture inventory
-        run: node --test tests/core-borrow-inventory.test.mjs
+        run: node --test tests/core-borrow-inventory.test.mjs tests/core-borrow-guest-execution.test.mjs
       - name: Build actual Rust Atto->Wasm compiler
         run: |
           set -euo pipefail
