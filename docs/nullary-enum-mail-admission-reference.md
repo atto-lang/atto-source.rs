@@ -1,0 +1,9 @@
+# Local nullary enum DATA admission reference
+
+Status: HOST_ONLY candidate, not a registered wire format or compiler/guest implementation.
+
+The current Wasm actor_send(i32,i64) transport is untagged and actor_receive accepts an i64 payload. A declaration ordinal alone cannot preserve nominal family identity. Keep the legacy ABI restricted to int/bool. An eventual distinct opt-in enum ABI needs explicit host admission and guest dispatch checks; never reinterpret legacy scalar payloads.
+
+This model accepts a fixed two-element local DATA frame [family,tag], with module-image-local IDs supplied by trusted host configuration. IDs here are not proposed stable on-wire IDs; hot-loading, remote use, MessagePack, payload variants, capability import/export, and ABI registration are out of scope. The image digest is a caller-validated configuration identity, not an authentication proof; opaque tickets are host-owned, must never be exposed to guest code and cannot cross factory instances. Schema tables are copied and bounded. Receiver and sender contracts, current incarnation, valid tag and capacity are checked before queue mutation. Admission advances sequence only on success. Retirement discards pending DATA and revokes old tickets. No CONTROL operations are exposed.
+
+Run node tests/nullary-enum-mail-admission-reference.mjs. This is a sequential JS oracle, not concurrency, real runtime or compiled guest proof. The required next compiler increment is an explicitly distinct opt-in import/dispatch profile, with compiler-bound nominal identity and range checks, a host manifest validated against the verified module, and compiled source tests for same ordinal/different family, every variant, malformed tags and stale generations. Keep payload-bearing ADTs and ordinary scalar legacy hosts fail-closed.

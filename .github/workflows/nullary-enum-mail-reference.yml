@@ -1,0 +1,20 @@
+name: Nullary enum DATA admission reference (host only)
+on:
+  push:
+    branches: ['integrate/nullary-enum-mail-reference-20261203']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Bind exact source and execute host-only oracle
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD^{tree}
+          node tests/nullary-enum-mail-admission-reference.mjs
