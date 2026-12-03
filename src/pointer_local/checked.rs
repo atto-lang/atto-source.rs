@@ -7,6 +7,7 @@ use crate::diag::{Diagnostic, Pos};
 
 #[derive(Debug)]
 pub(super) struct Guard {
+    pub(super) copy_index: usize,
     pub(super) op: BinOp,
     pub(super) limit: i64,
 }
@@ -48,7 +49,7 @@ impl Receipt {
         let f = &p.funcs[0];
         let count = self.owner_literals.len();
         if count == 0 || count > 8 || self.read_owners.len() != count
-            || (self.guard.is_some() && count != 1)
+            || self.guard.as_ref().is_some_and(|g| g.copy_index >= count)
             || f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
             || f.locals.len() != 2 * count || f.locals.iter().any(|t| *t != Type::Int)
             || self.prints > 8 || self.tail_copy_masks.len() != self.prints + 1
@@ -101,7 +102,7 @@ impl Receipt {
             };
             if cond.ty != Type::Bool || lhs.ty != Type::Int || rhs.ty != Type::Int
                 || *op != guard.op
-                || !matches!(&lhs.e, TExpr::Local(slot) if *slot == copies[0])
+                || !matches!(&lhs.e, TExpr::Local(slot) if *slot == copies[guard.copy_index])
                 || !matches!(&rhs.e, TExpr::I64(n) if *n == guard.limit) {
                 return Err(self.deny("checked release guard provenance mismatch"));
             }
@@ -192,6 +193,23 @@ mod tests {
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF", "mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn multi_lane_guard_uses_actual_copy_slot_in_read_order() {
+        let src = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val b = deref! py; val a = deref! px; if a < 21 { unref! py; unref! px; } else { unref! px; unref! py; } return a + b; }";
+        let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof = proof.unwrap();
+        assert_eq!(proof.guard.as_ref().unwrap().copy_index, 1);
+        let typed = crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        let mut p = typed.clone();
+        let b = match &p.funcs[0].body[2] { TStmt::Set(s, _) => *s, _ => panic!("copy") };
+        let TStmt::If(arms, _) = &mut p.funcs[0].body[4] else { panic!("guard") };
+        let TExpr::Bin(_, lhs, _) = &mut arms[0].0.e else { panic!("comparison") };
+        lhs.e = TExpr::Local(b);
+        assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF");
     }
 
     #[test]

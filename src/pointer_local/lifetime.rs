@@ -2,7 +2,7 @@
 //! and copied integers. Verifies finite forward-only CFGs before erasure.
 //! IDs are resolved by the caller; this is not general typed MIR, SSA or NLL.
 //! Source admission emits up to eight independent lanes in a single block,
-//! or a single lane in a release diamond.
+//! or one release diamond with complete lane release on both arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

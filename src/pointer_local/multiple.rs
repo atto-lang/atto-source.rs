@@ -1,8 +1,10 @@
 //! Bounded multi-pointer source profile: all owners, then handles, then
 //! copied reads, then releases, then scalar tail. Each phase is finite and
-//! names are disjoint. No branch or arbitrary operation while handles live.
+//! names are disjoint. Only one total copied-scalar guard and complete
+//! releases on both arms are admitted while handles live.
 use super::{failure, is_word, Cursor, R};
-use super::checked::Receipt;
+use super::checked::{Guard, Receipt};
+use crate::ast::BinOp;
 use super::lifetime::{self, Block, CopySlot, Event, Exit, Handle, Lane, Place};
 use crate::lexer::{Tok, Token};
 
@@ -108,18 +110,59 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         lowered.push(Token { tok: Tok::Ident(owners[i].clone()), pos: rhs });
         lowered.push(semi);
     }
-    let mut released = Vec::new();
-    for _ in 0..count {
-        c.operation("unref")?;
-        let handle = c.place()?;
-        let i = handle_owners[lookup(&handles, &handle)?];
-        if released.contains(&i) {
-            return Err(failure(handle.pos, "E_POINTER_LIFETIME", "duplicate consuming release"));
+    // Each arm must consume every distinct handle exactly once. Nothing
+    // besides consuming releases can appear in either arm.
+    let release_all = |c: &mut Cursor<'_>| -> R<Vec<Event>> {
+        let mut released = Vec::new();
+        let mut releases = Vec::new();
+        for _ in 0..count {
+            c.operation("unref")?;
+            let handle = c.place()?;
+            let i = handle_owners[lookup(&handles, &handle)?];
+            if released.contains(&i) {
+                return Err(failure(handle.pos, "E_POINTER_LIFETIME", "duplicate consuming release"));
+            }
+            released.push(i);
+            c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
+            releases.push(Event::Release(lanes[i].handle));
         }
-        released.push(i);
-        c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
-        events.push(Event::Release(lanes[i].handle));
-    }
+        Ok(releases)
+    };
+    let mut arms = None;
+    let guard = if is_word(&c.token().tok, "if") {
+        let start = c.at;
+        c.word("if", "E_POINTER_LIFETIME")?;
+        let tested = c.ident()?;
+        let copy_index = lookup(&copies, &tested)?;
+        let op = match &c.token().tok {
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
+            _ => return Err(failure(c.token().pos, "E_POINTER_PROFILE", "guard requires a total integer comparison")),
+        };
+        c.at += 1;
+        let limit = match &c.token().tok {
+            Tok::Int(Some(n)) if *n <= i64::MAX as u64 => *n as i64,
+            _ => return Err(failure(c.token().pos, "E_POINTER_PROFILE", "guard requires a nonnegative signed int literal")),
+        };
+        c.at += 1;
+        c.eat(Tok::LBrace, "E_POINTER_LIFETIME")?;
+        lowered.extend_from_slice(&tokens[start..c.at]);
+        let left = release_all(&mut c)?;
+        lowered.push(c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?);
+        lowered.push(c.word("else", "E_POINTER_LIFETIME")?);
+        lowered.push(c.eat(Tok::LBrace, "E_POINTER_LIFETIME")?);
+        let right = release_all(&mut c)?;
+        lowered.push(c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?);
+        events.push(Event::GuardCopy(lanes[read_owners[copy_index]].copy));
+        arms = Some((left, right));
+        Some(Guard { copy_index, op, limit })
+    } else {
+        events.extend(release_all(&mut c)?);
+        None
+    };
+    let mut tail_events = Vec::new();
     let tail = c.at;
     let copy_names: Vec<&str> = copies.iter().map(String::as_str).collect();
     let mut prints = 0;
@@ -140,16 +183,16 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
         c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
         for (j, &i) in read_owners.iter().enumerate() {
-            if used & (1 << j) != 0 { events.push(Event::UseCopy(lanes[i].copy)); }
+            if used & (1 << j) != 0 { tail_events.push(Event::UseCopy(lanes[i].copy)); }
         }
-        events.push(Event::Effect);
+        tail_events.push(Event::Effect);
     }
     c.word("return", "E_POINTER_LIFETIME")?;
     let (used, expr) = c.copied_scalars_expr(&copy_names, Tok::Semi, "E_POINTER_ESCAPE")?;
     tail_copy_masks.push(used);
     tail_exprs.push(expr);
     for (j, &i) in read_owners.iter().enumerate() {
-        if used & (1 << j) != 0 { events.push(Event::UseCopy(lanes[i].copy)); }
+        if used & (1 << j) != 0 { tail_events.push(Event::UseCopy(lanes[i].copy)); }
     }
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
     c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?;
@@ -157,8 +200,18 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
     if c.at != tokens.len() {
         return Err(failure(pos, "E_POINTER_ESCAPE", "unexpected additional declarations"));
     }
-    lifetime::verify_many(&lanes, &[Block { events: &events, exit: Exit::Return }])
-        .map_err(|_| failure(pos, "E_POINTER_LIFETIME", "multiple pointer lifetime proof failed"))?;
+    let verification = if let Some((left, right)) = arms {
+        lifetime::verify_many(&lanes, &[
+            Block { events: &events, exit: Exit::Branch(1, 2) },
+            Block { events: &left, exit: Exit::Jump(3) },
+            Block { events: &right, exit: Exit::Jump(3) },
+            Block { events: &tail_events, exit: Exit::Return },
+        ])
+    } else {
+        events.extend(tail_events);
+        lifetime::verify_many(&lanes, &[Block { events: &events, exit: Exit::Return }])
+    };
+    verification.map_err(|_| failure(pos, "E_POINTER_LIFETIME", "multiple pointer lifetime proof failed"))?;
     lowered.extend_from_slice(&tokens[tail..]);
-    Ok((lowered, Some(Receipt { owner_literals, read_owners, tail_copy_masks, tail_exprs, prints, guard: None, pos })))
+    Ok((lowered, Some(Receipt { owner_literals, read_owners, tail_copy_masks, tail_exprs, prints, guard, pos })))
 }

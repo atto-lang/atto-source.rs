@@ -276,3 +276,42 @@ fn multiple_pointer_source_limit_is_eight() {
     compile_ok(&source(8));
     reject(&source(9));
 }
+
+#[test]
+fn multiple_pointer_release_diamonds_preserve_scalar_projection() {
+    let prefix = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val b = deref! py; val a = rt deref px;";
+    let scalar = "pub fnc main(): int { let x: int = 20; let y: int = 22; val b = y; val a = x;";
+    let orders = ["unref! px; rt unref py;", "unref! py; rt unref px;"];
+    for name in ["a", "b"] {
+        for op in ["<", "<=", ">", ">="] {
+            for limit in [0, 20, 21, 22, 23] {
+                for left in orders {
+                    for right in orders {
+                        let source = format!("{prefix} if {name} {op} {limit} {{ {left} }} else {{ {right} }} stdio.println(a + b); return a + b; }}");
+                        let projected = format!("{scalar} if {name} {op} {limit} {{ }} else {{ }} stdio.println(a + b); return a + b; }}");
+                        assert_eq!(compile_ok(&source), compile_ok(&projected), "{name}/{op}/{limit}/{left}/{right}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn multiple_pointer_release_diamonds_require_complete_disjoint_arms() {
+    let prefix = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val a = deref! px; val b = deref! py;";
+    for branch in [
+        "if a > 0 { unref! px; unref! py; }",
+        "if a > 0 { unref! px; } else { unref! px; unref! py; }",
+        "if a > 0 { unref! px; unref! py; } else { unref! px; }",
+        "if a > 0 { unref! px; unref! px; } else { unref! px; unref! py; }",
+        "if a > 0 { unref! px; unref! py; } else { unref! py; unref! py; }",
+        "if x > 0 { unref! px; unref! py; } else { unref! px; unref! py; }",
+        "if px > 0 { unref! px; unref! py; } else { unref! px; unref! py; }",
+        "if a / 0 > 0 { unref! px; unref! py; } else { unref! px; unref! py; }",
+        "if a > 0 { unref! px; stdio.println(a); unref! py; } else { unref! px; unref! py; }",
+        "if a > 0 { unref! px; return a; } else { unref! px; unref! py; }",
+        "if a > 0 { unref! px; unref! py; } else { unref! px; unref! py; } unref! px;",
+        "if a > 0 { unref! px; unref! py; } else { unref! px; unref! py; } val stale = deref! py;",
+    ] { reject(&format!("{prefix} {branch} return a + b; }}")); }
+}
