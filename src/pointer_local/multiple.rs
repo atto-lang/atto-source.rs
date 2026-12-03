@@ -4,7 +4,7 @@
 use super::{failure, is_word, Cursor, R};
 use super::checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
-use super::lifetime::{self, Block, CopySlot, Event, Exit, Handle, Lane, Place};
+use super::lifetime::{Block, CopySlot, Event, Exit, Handle, Lane, Place};
 use crate::lexer::{Tok, Token};
 
 fn fresh(names: &mut Vec<String>, token: &Token) -> R<()> {
@@ -229,7 +229,7 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         return Err(failure(pos, "E_POINTER_ESCAPE", "unexpected additional declarations"));
     }
     let verification = if let Some((left, right)) = arms {
-        lifetime::verify_many(&lanes, &[
+        super::proof::Proof::new(&lanes, &[
             Block { events: &events, exit: Exit::Branch(1, 2) },
             Block { events: &left, exit: Exit::Jump(3) },
             Block { events: &right, exit: Exit::Jump(3) },
@@ -237,9 +237,9 @@ pub(super) fn lower(tokens: &[Token], count: usize) -> R<(Vec<Token>, Option<Rec
         ])
     } else {
         events.extend(tail_events);
-        lifetime::verify_many(&lanes, &[Block { events: &events, exit: Exit::Return }])
+        super::proof::Proof::new(&lanes, &[Block { events: &events, exit: Exit::Return }])
     };
-    verification.map_err(|_| failure(pos, "E_POINTER_LIFETIME", "multiple pointer lifetime proof failed"))?;
+    let lifetime_proof = verification.map_err(|_| failure(pos, "E_POINTER_LIFETIME", "multiple pointer lifetime proof failed"))?;
     lowered.extend_from_slice(&tokens[tail..]);
-    Ok((lowered, Some(Receipt { owner_literals, read_owners, assignments, tail_copy_masks, tail_exprs, prints, guard, pos })))
+    Ok((lowered, Some(Receipt { owner_literals, read_owners, assignments, tail_copy_masks, tail_exprs, prints, guard, lifetime_proof, pos })))
 }

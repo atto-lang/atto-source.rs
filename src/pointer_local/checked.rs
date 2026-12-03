@@ -27,6 +27,7 @@ pub(crate) struct Receipt {
     pub(super) tail_exprs: Vec<Vec<Atom>>,
     pub(super) prints: usize,
     pub(super) guard: Option<Guard>,
+    pub(super) lifetime_proof: super::proof::Proof,
     pub(super) pos: Pos,
 }
 
@@ -131,7 +132,10 @@ impl Receipt {
         let TStmt::Return(Some(value)) = &f.body[tail+self.prints] else {
             return Err(self.deny("missing checked scalar return"));
         };
-        self.check_scalar(value, &copies, self.tail_copy_masks[self.prints], &self.tail_exprs[self.prints])
+        self.check_scalar(value, &copies, self.tail_copy_masks[self.prints], &self.tail_exprs[self.prints])?;
+        self.lifetime_proof.bind(&owners, &copies, &self.read_owners, &self.assignments,
+            self.guard.as_ref().map(|g|g.copy_index), &self.tail_copy_masks)
+            .map_err(|_| self.deny("retained lifetime graph disagrees with checked scalar slots or effects"))
     }
 
     fn check_scalar(&self, root: &TE, copies: &[u32], expected_mask: u8, expected: &[Atom]) -> Result<(), Diagnostic> {
@@ -316,6 +320,21 @@ mod tests {
                 }
             }
             assert_eq!(proof.reconcile(&p).unwrap_err().code,"E_POINTER_TYPED_PROOF","mutation {mutation}");
+        }
+    }
+
+    #[test]
+    fn retained_graph_rejects_mutations_even_with_unchanged_checked_ir() {
+        let src = "pub fnc main(): int { let x: int = 20; val Pointer<int> px = ref! x; val a = deref! px; let y: int = 22; val Pointer<int> py = ref! y; unref! px; val b = deref! py; if b > 0 { unref! py; } else { rt unref py; } stdio.println(a); return a + b; }";
+        for mutation in 0..2 {
+            let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+            let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+            let mut proof = proof.unwrap();
+            let typed = crate::check::check(&parsed).unwrap();
+            proof.reconcile(&typed).unwrap();
+            if mutation==0 { proof.lifetime_proof.drop_first_release(); }
+            else { proof.lifetime_proof.change_first_use(); }
+            assert_eq!(proof.reconcile(&typed).unwrap_err().code,"E_POINTER_TYPED_PROOF");
         }
     }
 

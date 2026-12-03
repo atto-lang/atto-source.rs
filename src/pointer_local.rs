@@ -20,6 +20,7 @@ mod lifetime;
 mod checked;
 mod multiple;
 mod expression;
+mod proof;
 use checked::{Assignment, Guard, Receipt};
 use crate::ast::BinOp;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
@@ -340,9 +341,10 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     }
 
     tail_proof.push(Event::UseCopy(copy_id));
+    let lanes = [lifetime::Lane { place: owner_id, handle: handle_id, copy: copy_id }];
     let verification = if guard.is_some() {
         let release = [Event::Release(handle_id)];
-        lifetime::verify(owner_id, handle_id, copy_id, &[
+        proof::Proof::new(&lanes, &[
             Block { events: &proof, exit: Exit::Branch(1, 2) },
             Block { events: &release, exit: Exit::Jump(3) },
             Block { events: &release, exit: Exit::Jump(3) },
@@ -350,9 +352,9 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
         ])
     } else {
         proof.extend(tail_proof);
-        lifetime::verify(owner_id, handle_id, copy_id, &[Block { events: &proof, exit: Exit::Return }])
+        proof::Proof::new(&lanes, &[Block { events: &proof, exit: Exit::Return }])
     };
-    verification.map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
+    let lifetime_proof = verification.map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
 
     // Nonallocating proven stack promotion: the pointer exists only as a
     // statically verified lexical access path and never as guest bytes.
@@ -365,5 +367,5 @@ pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Re
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend(branch_tokens);
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, lifetime_proof, pos: handle.pos })))
 }
