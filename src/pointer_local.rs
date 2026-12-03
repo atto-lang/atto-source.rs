@@ -16,6 +16,8 @@
 //! Conformance: atto-spec#18 and atto-platform-conformance PRL-001/002.
 //! This subset is *not* a general typed Pointer<T> HIR/MIR implementation.
 
+mod lifetime;
+use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
@@ -187,6 +189,11 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     c.at += 1;
     c.eat(Tok::Semi, "E_POINTER_PLACE")?;
     let owner_end = c.at;
+    // Distinct source declaration ordinals, not machine addresses or final MIR slots.
+    let owner_id = Place(0);
+    let handle_id = Handle(1);
+    let copy_id = CopySlot(2);
+    let mut proof = vec![Event::Init(owner_id)];
 
     c.word("val", "E_POINTER_PROFILE")?;
     c.word("Pointer", "E_POINTER_TYPE")?;
@@ -205,6 +212,7 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
 
+    proof.push(Event::Acquire(owner_id, handle_id));
     let answer_start = c.at;
     c.word("val", "E_POINTER_PROFILE")?;
     let result = c.ident()?;
@@ -221,6 +229,7 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
     let answer_end = c.at;
+    proof.push(Event::Read(handle_id, copy_id));
 
     c.operation("unref")?;
     let released = c.place()?;
@@ -228,6 +237,8 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
         return Err(failure(released.pos, "E_POINTER_AUTHORITY", "unref must consume the same live local handle"));
     }
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
+
+    proof.push(Event::Release(handle_id));
 
     // Release is proven before the scalar tail is admitted. No pointer
     // operation or name lookup can be introduced by this bounded grammar.
@@ -245,6 +256,8 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
         c.copied_scalar_expr(Cursor::name_of(&result), Tok::RParen, "E_POINTER_AUTHORITY")?;
         c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
         c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
+        proof.push(Event::UseCopy(copy_id));
+        proof.push(Event::Effect);
     }
 
     // The only exit follows release; only the copied integer may contribute
@@ -258,6 +271,10 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
         return Err(failure(c.token().pos, "E_POINTER_ESCAPE",
             "pointer-local profile cannot contain additional source declarations"));
     }
+
+    proof.push(Event::UseCopy(copy_id));
+    lifetime::verify(owner_id, handle_id, copy_id, &[Block { events: &proof, exit: Exit::Return }])
+        .map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
 
     // Nonallocating proven stack promotion: the pointer exists only as a
     // statically verified lexical access path and never as guest bytes.
