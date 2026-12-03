@@ -79,3 +79,26 @@ pub extern "C" fn probe_metadata() -> u32 {
     assert_eq!(h.ownership_metadata_reservation_bytes(),0);
     1
 }
+
+#[no_mangle]
+pub extern "C" fn probe_fixed_metadata() -> u32 {
+    let reserve = 1 << 20;
+    let charge = reserve / 4096 * 48;
+    let c = Config::new(reserve, reserve);
+    let raw = ActorSlabHeap::new_with_ownership_metadata_profile(c, 0, true).unwrap();
+    assert_eq!(raw.ownership_metadata_bytes(), 0);
+    let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
+    assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_profile(c, charge-1, true), Err(SlabError::BudgetExceeded)));
+    let mut h = ActorSlabHeap::new_with_ownership_metadata_profile(c, charge, true).unwrap();
+    assert_eq!(h.ownership_metadata_bytes(), charge);
+    let mut handles = Vec::new();
+    for i in 1..=4 {
+        handles.push(h.allocate_handle(8192*i, 8).unwrap());
+        assert_eq!(h.ownership_metadata_bytes(), charge);
+    }
+    for x in handles { h.free_handle(x).unwrap(); }
+    assert_eq!(h.ownership_metadata_bytes(), charge);
+    h.retire();
+    assert_eq!(h.ownership_metadata_bytes(), 0);
+    1
+}
