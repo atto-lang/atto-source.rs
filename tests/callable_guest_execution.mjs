@@ -86,6 +86,78 @@ try {
       console.log('PASS result annotation guest',arity,head);
     }
   }
+  // Owner-approved leading result spellings: actual source -> checked
+  // scalar callable -> Wasm guest, with varied answers and explicit types.
+  for (const [id, declaration, call, expected] of [
+    ['angle', 'const f = <int> |int x| -> x * 2;', 'f(21)', 42n],
+    ['bullet', 'const f = int • |int x| -> x * 2;', 'f(13)', 26n],
+    ['name-first', 'const f = <int> |x: int| -> x - 3;', 'f(20)', 17n],
+    ['nullary-angle', 'const f = <int> || -> 31;', 'f()', 31n],
+    ['nullary-bullet', 'const f = int • || -> 19;', 'f()', 19n],
+    ['block', 'const f = int • |int x| -> { return x * 2; };', 'f(9)', 18n],
+    ['mixed-params', 'const f = <int> |int x, y: int| -> x - y;', 'f(20,3)', 17n],
+    ['explicit-binding', 'val f: fnc(int)->int = int • |int x| -> x+1;', 'f(41)', 42n],
+    ['nested-ascription', 'const f = <int> |int x| -> (x as <int>) + 1;', 'f(41)', 42n],
+  ]) {
+    const source = join(work,'leading-result-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+declaration+' return '+call+'; }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.status,0,id+': '+built.stderr);
+    const bytes = await readFile(out);
+    assert.ok(WebAssembly.validate(bytes),id);
+    const module = new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[],id);
+    const guest = new WebAssembly.Instance(module,{}).exports;
+    assert.equal(guest.main(),expected,id);
+    assert.equal(guest.panic_code.value,0,id);
+  }
+  // Byte equality against the existing explicit callable contract.
+  {
+    let baseline;
+    for (const [i, decl] of [
+      'const f: fnc(int)->int = |x| : int -> x*2;',
+      'const f = <int> |int x| -> x*2;',
+      'const f = int • |int x| -> x*2;',
+    ].entries()) {
+      const source = join(work,'leading-result-equivalence-'+i+'.atto');
+      const out = source+'.wasm';
+      await writeFile(source,'pub fnc main():int { '+decl+' return f(21); }');
+      const built = run(source,out);
+      assert.equal(built.status,0,decl+': '+built.stderr);
+      const bytes = await readFile(out);
+      if (baseline) assert.deepEqual(bytes,baseline,decl);
+      else baseline = bytes;
+      const guest = new WebAssembly.Instance(new WebAssembly.Module(bytes),{}).exports;
+      assert.equal(guest.main(),42n);
+      assert.equal(guest.panic_code.value,0);
+    }
+  }
+  for (const [id, decl, call, diagnostic] of [
+    ['angle-mismatch','const f = <bool> |int x| -> x*2;', 'f(21)', 'E_TYPE'],
+    ['bullet-mismatch','const f = int • |int x| -> true;', 'f(21)', 'E_TYPE'],
+    ['wrong-argument','const f = <int> |int x| -> x*2;', 'f(true)', 'E_TYPE'],
+    ['void-param','const f = int • |void x| -> 42;', 'f(21)', 'E_UNSUPPORTED_TYPE'],
+    ['duplicate-param','const f = <int> |int x,int x| -> x;', 'f(21,21)', 'E_DUPLICATE'],
+    ['head-duplicate','const f = int • |int x| : int -> x;', 'f(21)', 'E_SYNTAX'],
+    ['angle-duplicate','const f = <int> |int x| -> <int> x;', 'f(21)', 'E_SYNTAX'],
+    ['tail-duplicate','const f = int • |int x| -> x as <int>;', 'f(21)', 'E_SYNTAX'],
+    ['binding-conflict','val f: fnc(bool)->int = <int> |int x| -> x;', 'f(21)', 'E_TYPE'],
+    ['missing-pipes','const f = <int> (int x) -> x;', 'f(21)', 'E_SYNTAX'],
+    ['fallthrough','const f = int • |int x| -> {};', 'f(21)', 'E_RETURN'],
+    ['generic-outside-profile','const f = <List<int>> |int x| -> [x];', 'f(21)', 'E_UNSUPPORTED_TYPE'],
+  ]) {
+    const source = join(work,'leading-result-reject-'+id+'.atto');
+    const out = source+'.wasm';
+    await writeFile(source,'pub fnc main():int { '+decl+' return '+call+'; }');
+    const built = run(source,out);
+    assert.ifError(built.error);
+    assert.equal(built.signal,null,id);
+    assert.equal(built.status,1,id+': '+built.stderr);
+    assert.ok(built.stderr.includes(diagnostic),id+': '+built.stderr);
+    await assert.rejects(stat(out),{code:'ENOENT'});
+  }
   // Shared scalar callable witnesses with LLVM #1198. Vary result values
   // so a hardcoded successful return cannot satisfy the qualification.
   for (const [id, body, expected] of [
