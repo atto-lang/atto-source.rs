@@ -243,6 +243,12 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
+#[derive(Clone, Copy)]
+enum NamedPatternTemplate {
+    Closed(i128, i128),
+    Exact, Between, Below, Above, AtMost, AtLeast,
+}
+
 #[derive(Clone)]
 pub struct Parser {
     toks: Vec<Token>,
@@ -281,7 +287,7 @@ pub struct Parser {
     state_binder: Option<String>,
     struct_value_bindings: Option<Vec<Pos>>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
-    named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<(i128, i128)>>>,
+    named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
     pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
     pattern_name_uses: std::collections::BTreeSet<usize>,
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
@@ -4788,41 +4794,64 @@ impl Parser {
             if member == name || members.contains_key(&member) || members.len() >= 64 {
                 return Err(Diagnostic::new(mpos, "E_PATTERN_NAME", "duplicate, reserved or excessive named pattern member"));
             }
-            let parameter = if self.eat(&Tok::LParen) {
-                self.expect_word("int")?;
-                let (param, ppos) = self.ident("a pattern parameter")?;
-                if param == name {
-                    return Err(Diagnostic::new(ppos, "E_PATTERN_NAME", "pattern parameter shadows its namespace"));
+            let mut params = Vec::new();
+            if self.eat(&Tok::LParen) {
+                loop {
+                    self.expect_word("int")?;
+                    let (param, ppos) = self.ident("a pattern parameter")?;
+                    if param == name || param == member || params.contains(&param) || params.len() >= 2 {
+                        return Err(Diagnostic::new(ppos, "E_PATTERN_NAME", "invalid, duplicate or excessive pattern parameter"));
+                    }
+                    params.push(param);
+                    if !self.eat(&Tok::Comma) { break; }
                 }
-                self.expect(Tok::RParen, "')' after pattern parameter")?;
-                Some(param)
-            } else { None };
+                self.expect(Tok::RParen, "')' after pattern parameters")?;
+            }
             self.expect(Tok::Arrow, "'->' in named pattern declaration")?;
-            let value = if let Some(param) = parameter {
+            let value = if !params.is_empty() {
                 self.expect_word("on")?;
-                self.expect_word(&param)?;
-                None
+                if params.len() == 2 {
+                    self.expect_word(&params[0])?;
+                    self.expect(Tok::Dot, "first '.' in named range")?;
+                    self.expect(Tok::Dot, "second '.' in named range")?;
+                    self.expect_word(&params[1])?;
+                    NamedPatternTemplate::Between
+                } else {
+                    let op = self.peek().clone();
+                    let template = match op {
+                        Tok::Lt => NamedPatternTemplate::Below,
+                        Tok::Gt => NamedPatternTemplate::Above,
+                        Tok::Le => NamedPatternTemplate::AtMost,
+                        Tok::Ge => NamedPatternTemplate::AtLeast,
+                        _ => NamedPatternTemplate::Exact,
+                    };
+                    if !matches!(template, NamedPatternTemplate::Exact) { self.advance(); }
+                    self.expect_word(&params[0])?;
+                    template
+                }
             } else if self.eat_word("on") {
                 let op = self.peek().clone();
                 if matches!(op, Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
                     self.advance();
                     let n = self.named_pattern_i64()? as i128;
-                    Some(match op {
+                    let (lo,hi) = match op {
                         Tok::Lt => (i64::MIN as i128, n - 1),
                         Tok::Le => (i64::MIN as i128, n),
                         Tok::Gt => (n + 1, i64::MAX as i128),
                         Tok::Ge => (n, i64::MAX as i128),
                         _ => unreachable!(),
-                    })
+                    };
+                    NamedPatternTemplate::Closed(lo,hi)
                 } else {
                     let n = self.named_pattern_i64()? as i128;
                     if self.eat(&Tok::Dot) {
                         self.expect(Tok::Dot, "second '.' in named range")?;
-                        Some((n, self.named_pattern_i64()? as i128))
-                    } else { Some((n, n)) }
+                        NamedPatternTemplate::Closed(n, self.named_pattern_i64()? as i128)
+                    } else { NamedPatternTemplate::Closed(n, n) }
                 }
             } else {
-                Some(self.named_pattern_ref(false)?)
+                let (lo,hi) = self.named_pattern_ref(false)?;
+                NamedPatternTemplate::Closed(lo,hi)
             };
             self.named_pattern_enums.get_mut(&name).unwrap().insert(member, value);
             self.eat(&Tok::Semi);
@@ -4839,17 +4868,29 @@ impl Parser {
         let value = self.named_pattern_enums.get(&name).and_then(|m| m.get(&member)).copied()
             .ok_or_else(|| Diagnostic::new(pos, "E_PATTERN_NAME", "unknown or forward/cyclic named pattern member"))?;
         self.pattern_name_uses.insert(index);
-        if let Some(n) = value {
+        if let NamedPatternTemplate::Closed(lo,hi) = value {
             if *self.peek() == Tok::LParen {
                 return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "closed pattern takes no arguments"));
             }
-            Ok(n)
+            Ok((lo,hi))
         } else {
             if !allow_parameter { return Err(unsupported(pos, "parameterized pattern alias")); }
             self.expect(Tok::LParen, "'(' before named pattern input")?;
-            let n = self.named_pattern_i64()?;
+            let n = self.named_pattern_i64()? as i128;
+            let interval = match value {
+                NamedPatternTemplate::Exact => (n,n),
+                NamedPatternTemplate::Between => {
+                    self.expect(Tok::Comma, "',' between named range inputs")?;
+                    (n,self.named_pattern_i64()? as i128)
+                },
+                NamedPatternTemplate::Below => (i64::MIN as i128,n-1),
+                NamedPatternTemplate::Above => (n+1,i64::MAX as i128),
+                NamedPatternTemplate::AtMost => (i64::MIN as i128,n),
+                NamedPatternTemplate::AtLeast => (n,i64::MAX as i128),
+                NamedPatternTemplate::Closed(..) => unreachable!(),
+            };
             self.expect(Tok::RParen, "')' after named pattern input")?;
-            Ok((n as i128, n as i128))
+            Ok(interval)
         }
     }
 
