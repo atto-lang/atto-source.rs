@@ -138,6 +138,84 @@ pub fn emit(source:&str,key:&str)->R<String>{
     Ok(format!("{{\"id\":{},\"fingerprint\":{},\"dependencies\":[],\"nodes\":[{}],\"edges\":[{}]}}",
         quote(&unit),quote(&fingerprint),facts.nodes.join(","),facts.edges.join(",")))
 }
+
+/// Separate library pilot; never emitted by the existing facts-v0 CLI.
+/// Identity values are caller-declared, not authenticated build provenance.
+/// Only checked name-first scalar declarations with literal result types
+/// and brace bodies are supported; do not fabricate spans for other forms.
+pub fn emit_return_clause_report(
+    source: &str, unit: &str, compiler_git_sha: &str,
+    config_sha256: &str, snapshot_sha256: &str,
+) -> R<String> {
+    fn valid_hex(s: &str, lengths: &[usize]) -> bool {
+        lengths.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && s.bytes().any(|b| b != b'0')
+    }
+    if source.len() > 64 * 1024 || unit.len() > 512 || unit.contains(':') || unit.contains('\\')
+        || unit.chars().any(char::is_control)
+        || unit.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+        || !valid_hex(compiler_git_sha, &[40, 64])
+        || !valid_hex(config_sha256, &[64]) || !valid_hex(snapshot_sha256, &[64]) {
+        return Err(unsupported("invalid return-clause pilot identity or source budget"));
+    }
+    // Retain the original closed scalar exporter admission checks; this
+    // rejects unsupported typed IR even if the parser captured a span.
+    let _ = emit(source, unit)?;
+    let mut parser = crate::parser::Parser::new(crate::lexer::lex(source)?);
+    parser.collect_return_clause_sites();
+    let parsed = parser.parse_program()?;
+    let typed = check::check(&parsed)?;
+    let sites = parser.return_clause_sites();
+    if sites.len() != typed.funcs.len() || sites.len() > 512 {
+        return Err(unsupported("return-clause provenance incomplete"));
+    }
+    // Lexer positions are 1-based Unicode scalar columns, not byte columns.
+    // Build the exact map from the unchanged source, including CRLF and comments.
+    let mut offsets = BTreeMap::new();
+    let (mut line, mut col) = (1u32, 1u32);
+    for (offset, ch) in source.char_indices() {
+        offsets.insert((line, col), offset);
+        if ch == '\n' { line += 1; col = 1; } else { col += 1; }
+    }
+    let offset = |p: Pos| -> R<usize> {
+        offsets.get(&(p.line, p.col)).copied().ok_or_else(|| unsupported("unmapped parser position"))
+    };
+    let mut facts = Vec::new();
+    for (site, function) in sites.iter().zip(&typed.funcs) {
+        let expected = match function.ret {
+            Type::Int => "int", Type::Bool => "bool",
+            _ => return Err(unsupported("unsupported checked return type")),
+        };
+        if site.name != function.name || site.type_text != expected {
+            return Err(unsupported("return-clause checked identity mismatch"));
+        }
+        let start = offset(site.clause_start)?;
+        let type_start = offset(site.type_start)?;
+        let end = type_start + site.type_text.len();
+        let body_start = offset(site.body_start)?;
+        let body_close = offset(site.body_close)?;
+        let body_end = body_close + 1;
+        let marker = if site.spelling == "colon" { ":" } else { "->" };
+        if start + marker.len() > type_start || end > body_start || body_start >= body_close
+            || source.get(start..start + marker.len()) != Some(marker)
+            || source.get(type_start..end) != Some(site.type_text)
+            || source.get(body_start..body_start + 1) != Some("{")
+            || source.get(body_close..body_end) != Some("}") {
+            return Err(unsupported("return-clause parser/source span mismatch"));
+        }
+        let owner = format!("unit:{}/fn/{}", hex(unit), hex(&function.name));
+        let ty = quote(&format!("type:{expected}"));
+        facts.push(format!(
+            "{{\"owner_id\":{},\"owner_kind\":\"callable\",\"declared_type_id\":{ty},\"resolved_type_id\":{ty},\"spelling\":{},\"clause_span\":{{\"start\":{start},\"end\":{end}}},\"body_span\":{{\"start\":{body_start},\"end\":{body_end}}},\"return_destination\":\"CALLABLE_RETURN\",\"carrier_type_id\":null,\"effects\":\"UNKNOWN\",\"ownership\":\"UNKNOWN\"}}",
+            quote(&owner), quote(site.spelling)));
+    }
+    let identity = format!(
+        "{{\"unit\":{},\"source_sha256\":{},\"compiler\":\"atto-rs\",\"compiler_git_sha\":{},\"config_sha256\":{},\"snapshot_sha256\":{}}}",
+        quote(unit), quote(&crate::sha256::hex_digest(source.as_bytes())), quote(compiler_git_sha),
+        quote(config_sha256), quote(snapshot_sha256));
+    Ok(format!("{{\"schema\":\"atto-return-clause-facts-pilot-v1\",\"identity\":{identity},\"outcome\":\"accepted\",\"facts\":[{}]}}", facts.join(",")))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
