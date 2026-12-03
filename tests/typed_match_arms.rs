@@ -164,3 +164,42 @@ fn result_clauses_do_not_cast_or_override_a_previous_annotation() {
     }
     rejected("pub fnc main(): int { return match 7 over on _ -> {} as <int>, end; }", "E_RETURN");
 }
+
+
+#[test]
+fn grouped_clause_after_guard_call_is_not_an_argument_or_pattern() {
+    for (subject, positive, fallback) in [(7, 17, 29), (-3, 65, 11), (0, 42, 8)] {
+        let plain = format!(r#"fnc positive(int n): bool {{ return n > 0; }}
+            pub fnc main(): int {{
+                return match {subject} over
+                    on n when positive((n)) -> {positive},
+                    on _ -> {fallback},
+                end;
+            }}"#);
+        let grouped = format!(r#"fnc positive(int n): bool {{ return n > 0; }}
+            pub fnc main(): int {{
+                return match {subject} over
+                    on n when positive((n)) (: int) -> {positive},
+                    on _ (=> int) -> {fallback},
+                end;
+            }}"#);
+        assert_eq!(compile(&plain).unwrap(), compile(&grouped).unwrap(),
+                   "annotation must not alter guard call or branch lowering");
+    }
+}
+
+#[test]
+fn grouped_clause_is_scoped_to_value_return_dispatch() {
+    rejected(r#"pub fnc main(): int {
+        return match 7 over
+            on n when n > 0 (: ) -> 42,
+            on _ -> 0,
+        end;
+    }"#, "E_SYNTAX");
+    rejected(r#"pub fnc main(): int {
+        do match 7 over
+            on _ (: int) -> { return 42; }
+        end
+        return 0;
+    }"#, "E_SYNTAX");
+}
