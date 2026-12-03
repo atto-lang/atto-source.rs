@@ -33,14 +33,28 @@ fn positive_fixtures_compile_to_valid_looking_modules() {
 fn negative_fixtures_fail_closed_with_expected_code() {
     let c = corpus("fail");
     assert!(c.len() >= 25);
+    // Collect every mismatch so one early fixture cannot hide later failures.
+    let mut failures = Vec::new();
     for (name, src) in c {
-        let want = header(&src, "expect-error").unwrap_or_else(|| panic!("{name}: no expect-error"));
-        let d = atto_compiler::compile(&src).expect_err(&name);
-        assert_eq!(d.code, want, "{name}: {d}");
-        if let Some(line) = header(&src, "expect-line") {
-            assert_eq!(d.pos.line.to_string(), line, "{name}");
+        let Some(want) = header(&src, "expect-error") else {
+            failures.push(format!("{name}: no expect-error"));
+            continue;
+        };
+        match atto_compiler::compile(&src) {
+            Ok(_) => failures.push(format!("{name}: unexpectedly emitted guest bytes")),
+            Err(d) => {
+                if d.code != want {
+                    failures.push(format!("{name}: expected {want}, got {d}"));
+                }
+                if let Some(line) = header(&src, "expect-line") {
+                    if d.pos.line.to_string() != line {
+                        failures.push(format!("{name}: expected line {line}, got {d}"));
+                    }
+                }
+            }
         }
     }
+    assert!(failures.is_empty(), "{} fixture mismatches:\n{}", failures.len(), failures.join("\n"));
 }
 
 #[test]
