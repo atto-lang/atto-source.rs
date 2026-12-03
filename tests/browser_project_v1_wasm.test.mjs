@@ -1,0 +1,38 @@
+// Real compiler Wasm -> real guest Wasm, not a JavaScript source evaluator.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const path = process.env.ATTO_RUST_WASM_COMPILER;
+assert.ok(path, 'provide exact candidate compiler Wasm');
+const {instance} = await WebAssembly.instantiate(await readFile(path), {});
+const api = instance.exports;
+assert.equal(api.abi_version(), 2);
+assert.equal(typeof api.compile_project_v1, 'function');
+function pack(files, entry=0) {
+  const header=Buffer.alloc(8); header.write('ATP1'); header.writeUInt16LE(files.length,4); header.writeUInt16LE(entry,6);
+  return Buffer.concat([header,...files.flatMap(([name,src])=>{
+    const p=Buffer.from(name),s=Buffer.from(src),h=Buffer.alloc(6);
+    h.writeUInt16LE(p.length);h.writeUInt32LE(s.length,2);return [h,p,s];
+  })]);
+}
+const main='use namespace demo; import * as math from "./math.atto"; import * as fee from "./fee.atto"; import * as tax from "./tax.atto"; import * as discount from "./discount.atto"; pub fnc main(): int { return math.double(20)+fee.amount()+tax.amount()-discount.amount(); }';
+const files=[['main.atto',main],['math.atto','use namespace math; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }'],['fee.atto','use namespace fee; pub fnc amount(): int { return 3; }'],['tax.atto','use namespace tax; pub fnc amount(): int { return 1; }'],['discount.atto','use namespace discount; pub fnc amount(): int { return 2; }']];
+function compile(bytes) {
+  assert.ok(bytes.length<=api.input_capacity());
+  new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
+  const status=api.compile_project_v1(bytes.length);
+  if(status!==0){assert.equal(api.result_length(),0);return null;}
+  return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+}
+test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
+  const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
+  assert.ok(WebAssembly.validate(bytes));
+  const {instance:guest}=await WebAssembly.instantiate(bytes,{});
+  assert.equal(guest.exports.main(),42n);
+  assert.deepEqual(compile(pack(files)),bytes);
+  assert.equal(compile(pack(files.slice(0,4))),null);
+  assert.equal(compile(pack([...files,['main.atto',main]])),null);
+  assert.equal(api.compile_project_v1(-1),1);
+  assert.equal(api.result_length(),0);
+  assert.deepEqual(compile(pack(files)),bytes);
+});
