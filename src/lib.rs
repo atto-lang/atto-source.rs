@@ -426,7 +426,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -442,7 +442,29 @@ fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    has_main && has_package && has_timeout
+    // This is a closed, compiler-owned guest-runtime profile, not a general
+    // package resolver. Require precisely the two named imports at the start
+    // of the file, in either order; no alias, wildcard or additional import.
+    let import_kind = |w: &[lexer::Token]| -> Option<u8> {
+        if w.len() != 6 || !word(&w[0], "import") || !word(&w[2], "from")
+            || !word(&w[3], "pkg") || w[5].tok != Tok::Semi {
+            return None;
+        }
+        match (&w[1].tok, &w[4].tok) {
+            (Tok::Ident(name), Tok::Str(package))
+                if name == "span" && package == "core.telemetry" => Some(1),
+            (Tok::Ident(name), Tok::Str(package))
+                if name == "sleep" && package == "std.time" => Some(2),
+            _ => None,
+        }
+    };
+    let exact_imports = match (tokens.get(..6).and_then(import_kind),
+                               tokens.get(6..12).and_then(import_kind)) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    } && tokens.get(12..).is_some_and(|body| !body.iter().any(|t|
+        word(t, "import") || word(t, "use")));
+    exact_imports && has_main && has_package && has_timeout
         && tokens.iter().any(|t| word(t, "using"))
         && tokens.iter().any(|t| word(t, "await"))
         && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
@@ -720,7 +742,8 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         if pointer_proof.is_some() {
             return Err(Diagnostic::new(Pos::default(), "E_POINTER_TYPED_PROOF", "pointer proof requires ordinary checked scalar emission"));
         }
-        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
