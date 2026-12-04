@@ -10,6 +10,10 @@ const compiler = resolve(process.env.ATTOC ?? 'target/debug/attoc');
 const llvm = process.env.ATTO_LLVM ? resolve(process.env.ATTO_LLVM) : null;
 const cranelift = process.env.ATTO_CRANELIFT ? resolve(process.env.ATTO_CRANELIFT) : null;
 const js = process.env.ATTO_JS ? resolve(process.env.ATTO_JS) : null;
+const forge = process.env.ATTO_FORGE ? resolve(process.env.ATTO_FORGE) : null;
+const javaCp = process.env.ATTO_JAVA_CP || null;
+const javaExe = process.env.ATTO_JAVA_EXE || 'java';
+const javaArgs = javaCp ? ['-Dfile.encoding=UTF-8', '-Dpolyglot.engine.WarnInterpreterOnly=false', '-cp', javaCp, 'dev.atto.lang.launcher.AttoMain'] : [];
 const scratch = mkdtempSync(join(tmpdir(), 'atto-cli-canonical-'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function run(args, executable = compiler) {
@@ -75,6 +79,31 @@ try {
       console.log(JSON.stringify({name, backend:'js', source_sha256:sha(Buffer.from(sourceText)),
         artifact_sha256:sha(readFileSync(outputJs)), result:String(expected), guest_executed:true}));
     }
+    if (forge) {
+      const asm = join(scratch, name + '.s');
+      const driver = join(scratch, name + '-driver.c');
+      const native = join(scratch, name + '-forge-native');
+      const emitted = run(['emit-runtime-asm', 'x86_64', source], forge);
+      assert.equal(emitted.status, 0, emitted.stderr.toString());
+      assert.match(emitted.stdout.toString(), /oresforge_entry:/);
+      assert.match(emitted.stdout.toString(), /\.Loresforge_overflow:/);
+      writeFileSync(asm, emitted.stdout);
+      writeFileSync(driver, '#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\nextern int64_t oresforge_entry(void);\nint main(void) { return printf("%" PRId64 "\\n", oresforge_entry()) < 0; }\n');
+      const linked = run(['-std=c11', '-Wall', '-Wextra', '-Werror', driver, asm, '-o', native], process.env.CC || 'cc');
+      assert.equal(linked.status, 0, linked.stderr.toString());
+      const result = run([], native);
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.equal(result.stdout.toString(), String(expected) + '\n');
+      console.log(JSON.stringify({name, backend:'forge', source_sha256:sha(Buffer.from(sourceText)),
+        artifact_sha256:sha(readFileSync(native)), result:String(expected), guest_executed:true}));
+    }
+    if (javaCp) {
+      assert.equal(run([...javaArgs, '--check', source], javaExe).status, 0);
+      const result = run([...javaArgs, source], javaExe);
+      assert.equal(result.status, Number(expected), result.stderr.toString());
+      console.log(JSON.stringify({name, backend:'java', source_sha256:sha(Buffer.from(sourceText)),
+        result:String(expected), jvm_guest_executed:true}));
+    }
     console.log(JSON.stringify({name, source_sha256:sha(Buffer.from(sourceText)),
       artifact_sha256:sha(bytes), result:String(expected), guest_executed:true}));
   }
@@ -99,7 +128,17 @@ try {
       assert.notEqual(run([js, source, '--out=' + outputJs], process.execPath).status, 0);
       assert.equal(existsSync(outputJs), false);
     }
+    if (forge) {
+      const rejected = run(['emit-runtime-asm', 'x86_64', source], forge);
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.stdout.length, 0);
+    }
+    if (javaCp) assert.notEqual(run([...javaArgs, '--check', source], javaExe).status, 0);
   }
+  if (forge) console.log('4/4 Forge linked native guest results and 2/2 emission refusal controls');
+  else console.log('FORGE_NOT_EXECUTED: ATTO_FORGE not provided');
+  if (javaCp) console.log('4/4 Java JVM guest exit observations and 2/2 rejection controls');
+  else console.log('JAVA_NOT_EXECUTED: ATTO_JAVA_CP not provided');
   if (cranelift) console.log('4/4 Cranelift JIT results and 2/2 rejection controls');
   else console.log('CRANELIFT_NOT_EXECUTED: ATTO_CRANELIFT not provided');
   if (js) console.log('4/4 JS generated module results and 2/2 no-publication controls');
