@@ -14,6 +14,7 @@ const forge = process.env.ATTO_FORGE ? resolve(process.env.ATTO_FORGE) : null;
 const javaCp = process.env.ATTO_JAVA_CP || null;
 const javaExe = process.env.ATTO_JAVA_EXE || 'java';
 const javaArgs = javaCp ? ['-Dfile.encoding=UTF-8', '-Dpolyglot.engine.WarnInterpreterOnly=false', '-cp', javaCp, 'dev.atto.lang.launcher.AttoMain'] : [];
+const netRoot = process.env.ATTO_NET_ROOT ? resolve(process.env.ATTO_NET_ROOT) : null;
 const scratch = mkdtempSync(join(tmpdir(), 'atto-cli-canonical-'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function run(args, executable = compiler) {
@@ -104,6 +105,24 @@ try {
       console.log(JSON.stringify({name, backend:'java', source_sha256:sha(Buffer.from(sourceText)),
         result:String(expected), jvm_guest_executed:true}));
     }
+    if (netRoot) {
+      const appRoot = 'artifacts/parity-' + name;
+      const native = join(netRoot, appRoot, 'linux-x64', 'oreslang-app');
+      assert.equal(existsSync(native), false, 'fresh native guest output required');
+      const published = spawnSync('bash', [join(netRoot, 'scripts/publish-linux.sh'), source, appRoot], {
+        cwd: netRoot, timeout: 300000, maxBuffer: 8 << 20,
+        env: {...process.env, ORES_NET_ISOLATE_SMOKE:'0'},
+      });
+      assert.ifError(published.error);
+      assert.equal(published.signal, null);
+      assert.equal(published.status, 0, published.stderr.toString());
+      assert.match(published.stdout.toString(), /LINUX_NET_NATIVE_AOT_COMPILER_AND_APP_PUBLISHED/);
+      const result = run([], native);
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.equal(result.stdout.toString(), String(expected) + '\n');
+      console.log(JSON.stringify({name, backend:'net', source_sha256:sha(Buffer.from(sourceText)),
+        artifact_sha256:sha(readFileSync(native)), result:String(expected), native_aot_guest_executed:true}));
+    }
     console.log(JSON.stringify({name, source_sha256:sha(Buffer.from(sourceText)),
       artifact_sha256:sha(bytes), result:String(expected), guest_executed:true}));
   }
@@ -134,7 +153,16 @@ try {
       assert.equal(rejected.stdout.length, 0);
     }
     if (javaCp) assert.notEqual(run([...javaArgs, '--check', source], javaExe).status, 0);
+    if (netRoot) {
+      const net = join(netRoot, 'artifacts/compiler/linux-x64/oresnet');
+      const artifact = join(scratch, name + '-net.dll');
+      const rejected = run(['compile', source, '--out', artifact], net);
+      assert.notEqual(rejected.status, 0);
+      assert.equal(existsSync(artifact), false);
+    }
   }
+  if (netRoot) console.log('4/4 .NET native AOT guest results and 2/2 no-publication controls');
+  else console.log('NET_NOT_EXECUTED: ATTO_NET_ROOT not provided');
   if (forge) console.log('4/4 Forge linked native guest results and 2/2 emission refusal controls');
   else console.log('FORGE_NOT_EXECUTED: ATTO_FORGE not provided');
   if (javaCp) console.log('4/4 Java JVM guest exit observations and 2/2 rejection controls');
