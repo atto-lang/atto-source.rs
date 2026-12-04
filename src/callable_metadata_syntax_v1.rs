@@ -126,6 +126,23 @@ pub const MAX_STATIC_WRAPPERS: usize = 8;
 /// variadics or dynamic metadata.
 /// Unsupported inputs return an error rather than falling back.
 pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let typed = check_closed_scalar(source)?;
+    let bytes = crate::wasm::emit(&typed);
+    if bytes.len() > crate::wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_METADATA_CLOSED", "generated module exceeds output cap"));
+    }
+    Ok(bytes)
+}
+
+/// Explicit experimental ESM target. Shares all metadata admission, alias
+/// resolution, ordinary signature and typed call-order checks with Wasm.
+/// This does not change default compile_js admission or promise zero JS GC.
+pub fn compile_closed_scalar_js(source: &str) -> Result<String, Diagnostic> {
+    let typed = check_closed_scalar(source)?;
+    crate::js_scalar::emit(&typed)
+}
+
+fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnostic> {
     use crate::ast::{self, BindKind, Expr, ExprKind, Stmt, UnOp};
     use crate::check::{TE, TExpr, TStmt};
     const PREFIX: &str = "__atto_metadata_wrapper_v1_";
@@ -358,9 +375,7 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     if actual != order { return Err(bad()); }
     crate::actor_stack_bound::verify(&typed)?;
-    let bytes = crate::wasm::emit(&typed);
-    if bytes.len() > crate::wasm::MAX_OUTPUT { return Err(bad()); }
-    Ok(bytes)
+    Ok(typed)
 }
 
 #[cfg(test)]
