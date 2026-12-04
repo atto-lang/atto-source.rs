@@ -50,15 +50,9 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
-        // Validate the candidate persistent layout before rejecting the
-        // currently unsupported continuation unwind execution profile.
-        cleanup_slot_plan(f, pos)?;
-        // Exercise the actual typed layout path without admitting execution.
-        // Layout validation alone cannot prove liveness or unwind semantics.
-        let detail = match cleanup_slots::layout(f) {
-            Ok(layout) => layout.summary(),
-            Err(reason) => format!("candidate layout unavailable: {reason}"),
-        };
+        // Validate once, then reject even a valid candidate. Slot placement
+        // is not a proof of handler liveness or continuation unwind.
+        let detail = cleanup_slot_plan(f, pos)?.summary();
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
             "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
@@ -236,49 +230,10 @@ mod cleanup_admission_tests {
 }
 
 
-/// Validate compiler-owned cleanup capture destinations in the current
-/// fixed task slot envelope. This does not admit suspending cleanup or
-/// certify handler effects/liveness. Existing synchronous string captures
-/// are intentionally outside this candidate scalar-only frame profile.
-fn cleanup_slot_plan(f: &TFunc, pos: Pos) -> R<()> {
-    use std::collections::BTreeSet;
-    let err = |message: &str| Diagnostic::new(pos, "E_UNSUPPORTED", message);
-    let mut reserved = BTreeSet::new();
-    let slot_type = |slot: u32| {
-        let i = slot as usize;
-        if i < f.params.len() { return None; }
-        f.locals.get(i - f.params.len()).copied()
-    };
-    let mut claim = |slot: u32, ty: Type| -> R<()> {
-        if slot as usize >= MAX_TASK_SLOTS || slot_type(slot) != Some(ty)
-            || !reserved.insert(slot) {
-            return Err(err("invalid or overlapping compiler-owned cleanup frame slot"));
-        }
-        Ok(())
-    };
-    // Reserve unwind metadata before capture destinations irrespective of
-    // lexical statement order; the marker itself is not an admission proof.
-    for stmt in &f.body {
-        if let TStmt::UnwindFrame { ret, saved, msg, kind, pending } = stmt {
-            if let Some(slot) = ret { claim(*slot, f.ret)?; }
-            claim(*saved, Type::Bool)?;
-            claim(*msg, Type::Int)?;
-            claim(*kind, Type::Bool)?;
-            claim(*pending, Type::Bool)?;
-        }
-    }
-    for stmt in &f.body {
-        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
-            claim(*flag, Type::Bool)?;
-            for (slot, value) in args {
-                if !matches!(value.ty, Type::Int | Type::Bool | Type::Float) {
-                    return Err(err("persistent cleanup capture requires a supported scalar slot"));
-                }
-                claim(*slot, value.ty)?;
-            }
-        }
-    }
-    Ok(())
+/// Single candidate layout implementation shared with the existing tests.
+fn cleanup_slot_plan(f: &TFunc, pos: Pos) -> R<cleanup_slots::Layout> {
+    cleanup_slots::layout(f).map_err(|reason| Diagnostic::new(pos, "E_UNSUPPORTED",
+        format!("try/defer/recover in a susp callable needs continuation-aware unwind lowering; candidate layout unavailable: {reason}")))
 }
 
 #[cfg(test)]
