@@ -213,7 +213,7 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         names: &impl Fn(usize) -> String, order: &mut Vec<usize>, depth: usize) -> bool {
         if depth == 0 { return false; }
         match &mut e.kind {
-            ExprKind::Call(name, args) if name == target && args.len() == argc
+            ExprKind::Call(name, args) if name.as_str() == target && args.len() == argc
                 && args.iter().all(|a| scalar(a, &[], 32)) => {
                 let Some(j) = sites.iter().position(|s| !s.used && s.pos == e.pos) else { return false; };
                 sites[j].used = true;
