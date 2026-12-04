@@ -23,7 +23,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--mobile-step-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -106,10 +106,16 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut mobile_step = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--mobile-step-v1" {
+            if mobile_step { return usage(); }
+            mobile_step = true;
+            continue;
+        }
         if let Some(mode) = a.strip_prefix("--coverage=") {
             if mode != "functions" || coverage {
                 eprintln!("E_COVERAGE_UNSUPPORTED: only --coverage=functions is implemented");
@@ -160,6 +166,7 @@ fn main() -> ExitCode {
             None => return usage(),
         }
     }
+    if mobile_step && (coverage || owned_unwind || javascript || strict || report_path.is_some() || compiler_sha.is_some() || case.is_some() || index_path.is_some() || index_unit.is_some()) { return usage(); }
     if coverage && (owned_unwind || javascript || strict || report_path.is_some()) {
         eprintln!("coverage cannot be combined with alternate emitters or borrow reports");
         return ExitCode::from(2);
@@ -194,7 +201,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--mobile-step-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -217,6 +224,7 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if mobile_step && !matches!(&input, Input::Single(_)) { return usage(); }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -247,7 +255,9 @@ fn main() -> ExitCode {
                 }
             };
             if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
-            if coverage {
+            if mobile_step {
+                (path, atto_compiler::mobile_step_v1::compile(&source))
+            } else if coverage {
                 (path, atto_compiler::compile_function_coverage(&source))
             } else if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
