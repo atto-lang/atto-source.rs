@@ -115,16 +115,27 @@ fn materialize(fields: &[Field], items: &[Supplied], ordinary: &[&str]) -> Resul
     values.into_iter().map(|v| v.ok_or_else(|| Diagnostic::new(Pos::default(), "E_METADATA_FRAGMENT", "unfilled slot"))).collect()
 }
 
-/// Parse exactly one bounded, explicitly annotated, closed scalar callable
-/// and one main invoking it immediately with literal metadata. No general
-/// compiler syntax admission, runtime contexts, or escaping callable ABI.
-/// This profile uses the production parser/checker and native Wasm emitter.
-/// Unsupported inputs return an error, never fall back to ordinary compilation.
+/// Maximum number of static wrappers in this explicitly selected profile.
+/// Each source binding site gets a distinct specialization; no identity
+/// coalescing or runtime capture representation is attempted.
+pub const MAX_STATIC_WRAPPERS: usize = 8;
+
+/// One annotated scalar function and one main returning a bounded expression
+/// of immediately invoked static bindings. No general macro syntax, function
+/// values, escaping captures, methods, variadics or dynamic metadata.
+/// Unsupported inputs return an error rather than falling back.
 pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     use crate::ast::{self, BindKind, Expr, ExprKind, Stmt, UnOp};
+    use crate::check::{TE, TExpr, TStmt};
+    const PREFIX: &str = "__atto_metadata_wrapper_v1_";
     let bad = || Diagnostic::new(Pos::default(), "E_METADATA_CLOSED", "unsupported closed scalar metadata program");
     if source.len() > 4096 { return Err(bad()); }
     let tokens = lex(source)?;
+    // Reserve the entire generated namespace for this closed unit. No source
+    // spelling (including a parameter or field) can collide with a wrapper.
+    if tokens.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s.starts_with(PREFIX))) {
+        return Err(bad());
+    }
     let token = |i: usize| tokens.get(i).map(|t| &t.tok);
     let word = |i: usize| match token(i) { Some(Tok::Ident(s)) => Some(s.as_str()), _ => None };
     if token(0) != Some(&Tok::At) || word(1) != Some("bind") || token(2) != Some(&Tok::LParen) {
@@ -137,29 +148,31 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         Parser { tokens: out, i: 0 }
     };
     let fields = fragment(0, schema_end + 1).schema()?;
-    // Deliberately no pub/namespace/module/overload/method header in this profile.
     if word(schema_end + 1) != Some("fnc") { return Err(bad()); }
     let target = word(schema_end + 2).ok_or_else(bad)?.to_owned();
     if target == "main" || crate::check::reserved_top_level_function_name(&target) { return Err(bad()); }
-    let body = &tokens[schema_end + 1..];
-    if body.iter().any(|t| t.tok == Tok::At) { return Err(bad()); }
-    let mut candidates = body.iter().enumerate().filter(|(_,t)| t.tok == Tok::ColonColon);
-    let (relative, _) = candidates.next().ok_or_else(bad)?;
-    if candidates.next().is_some() { return Err(bad()); }
-    let start = schema_end + 1 + relative;
-    // Require the binding to belong to the actual direct return-call
-    // expression. A name-adjacent annotation in a declaration header must
-    // never be stripped and mistaken for a binding on an unbound call.
-    if start < 2 || word(start - 2) != Some("return")
-        || word(start - 1) != Some(target.as_str()) { return Err(bad()); }
-    let call_pos = tokens[start - 1].pos;
-    let end = (start + 1..tokens.len()).find(|&i| token(i) == Some(&Tok::RParen)).ok_or_else(bad)?;
-    let items = fragment(start, end + 1).binding()?;
-    if token(end + 1) != Some(&Tok::LParen) { return Err(bad()); }
-    // Strip only the two checked fragment ranges; all remaining source is
-    // consumed by the existing grammar, not a second function-body parser.
-    let mut ordinary = tokens[schema_end + 1..start].to_vec();
-    ordinary.extend_from_slice(&tokens[end + 1..]);
+
+    struct Site { pos: Pos, items: Vec<Supplied>, used: bool }
+    let mut sites = Vec::new();
+    let mut ordinary = Vec::new();
+    let mut i = schema_end + 1;
+    while i < tokens.len() {
+        match token(i) {
+            Some(Tok::At) => return Err(bad()),
+            Some(Tok::ColonColon) => {
+                if sites.len() == MAX_STATIC_WRAPPERS || i == 0 || word(i - 1) != Some(target.as_str()) {
+                    return Err(bad());
+                }
+                let end = (i + 1..tokens.len()).find(|&j| token(j) == Some(&Tok::RParen)).ok_or_else(bad)?;
+                let items = fragment(i, end + 1).binding()?;
+                if token(end + 1) != Some(&Tok::LParen) { return Err(bad()); }
+                sites.push(Site { pos: tokens[i - 1].pos, items, used: false });
+                i = end + 1;
+            }
+            _ => { ordinary.push(tokens[i].clone()); i += 1; }
+        }
+    }
+    if sites.is_empty() { return Err(bad()); }
     let mut p = crate::parser::Parser::new(ordinary).parse_program()?;
     if p.funcs.len() != 2 || !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
         || p.actor_interface.is_some() || !p.type_names.is_empty() || !p.array_types.is_empty() {
@@ -172,11 +185,9 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         return Err(bad());
     }
     if p.funcs[0].params.len() > CAP || fields.iter().any(|f| f.ty != Type::I64) { return Err(bad()); }
-    let names: Vec<_> = p.funcs[0].params.iter().map(|a| a.name.as_str()).collect();
-    let values = materialize(&fields, &items, &names)?;
-    // The initial profile allows pure scalar expression trees and exactly
-    // one direct call. No nested calls, hidden ownership/effectful expressions,
-    // or declaration shadowing can enter the source-to-AST rewrite.
+    let template = p.funcs[0].clone();
+    let names: Vec<_> = template.params.iter().map(|a| a.name.as_str()).collect();
+    let argc = names.len();
     fn scalar(e: &Expr, allowed: &[&str], budget: usize) -> bool {
         if budget == 0 { return false; }
         match &e.kind {
@@ -191,44 +202,104 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     let mut allowed = names.clone();
     allowed.extend(fields.iter().map(|f| f.name.as_str()));
-    match p.funcs[0].body.as_slice() {
+    match template.body.as_slice() {
         [Stmt::Return(Some(e), _)] if scalar(e, &allowed, 32) => (),
         _ => return Err(bad()),
     }
-    let argc = match p.funcs[1].body.as_slice() {
-        [Stmt::Return(Some(Expr { kind: ExprKind::Call(name, args), pos }), _)]
-            if name == &target && *pos == call_pos && args.len() == names.len() && args.iter().all(|e| scalar(e, &[], 32)) => args.len(),
-        _ => return Err(bad()),
-    };
-    let pos = p.funcs[0].pos;
-    let mut bindings = Vec::with_capacity(fields.len());
-    for (field, value) in fields.iter().zip(values) {
-        let Literal::Int(v) = value else { return Err(bad()); };
-        let atom = Expr { kind: ExprKind::Int(if v == i64::MIN { None } else { Some(v.unsigned_abs()) }), pos };
-        let init = if v < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(atom)), pos } } else { atom };
-        // The literal-only single-call specialization is materialized as
-        // immutable lexical locals, not as source or ABI formal parameters.
-        bindings.push(Stmt::Bind { kind: BindKind::Val, name: field.name.clone(), ty: Some(ast::Type::Int), init, pos });
+    let wrapper_name = |i| format!("{PREFIX}{i}");
+    // A site can only authorize an actual matching AST call in main, once.
+    // All ordinary arguments are checked and left in their original AST slots.
+    fn rewrite(e: &mut Expr, target: &str, sites: &mut [Site], argc: usize,
+        names: &impl Fn(usize) -> String, order: &mut Vec<usize>, depth: usize) -> bool {
+        if depth == 0 { return false; }
+        match &mut e.kind {
+            ExprKind::Call(name, args) if name == target && args.len() == argc
+                && args.iter().all(|a| scalar(a, &[], 32)) => {
+                let Some(j) = sites.iter().position(|s| !s.used && s.pos == e.pos) else { return false; };
+                sites[j].used = true;
+                order.push(j);
+                *name = names(j);
+                true
+            }
+            ExprKind::Int(Some(n)) => *n <= i64::MAX as u64,
+            ExprKind::Unary(UnOp::Neg, v) => matches!(&v.kind, ExprKind::Int(None))
+                || rewrite(v, target, sites, argc, names, order, depth - 1),
+            ExprKind::Binary(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
+                rewrite(l, target, sites, argc, names, order, depth - 1)
+                && rewrite(r, target, sites, argc, names, order, depth - 1),
+            _ => false,
+        }
     }
-    bindings.append(&mut p.funcs[0].body);
-    p.funcs[0].body = bindings;
+    let mut order = Vec::new();
+    match p.funcs[1].body.as_mut_slice() {
+        [Stmt::Return(Some(e), _)] => {
+            if !rewrite(e, &target, &mut sites, argc, &wrapper_name, &mut order, 32) { return Err(bad()); }
+        }
+        _ => return Err(bad()),
+    }
+    if sites.iter().any(|s| !s.used) || order.len() != sites.len() { return Err(bad()); }
+
+    // Generate one private wrapper AST per static binding site. The source
+    // template is never emitted unconfigured. Cloned parameter declarations
+    // keep the exact original ordinary invocation shape.
+    let mut wrappers = Vec::with_capacity(sites.len() + 1);
+    for (j, site) in sites.iter().enumerate() {
+        let values = materialize(&fields, &site.items, &names)?;
+        let mut wrapper = template.clone();
+        wrapper.name = wrapper_name(j);
+        let pos = wrapper.pos;
+        let mut bindings = Vec::with_capacity(fields.len());
+        for (field, value) in fields.iter().zip(values) {
+            let Literal::Int(v) = value else { return Err(bad()); };
+            let atom = Expr { kind: ExprKind::Int(if v == i64::MIN { None } else { Some(v.unsigned_abs()) }), pos };
+            let init = if v < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(atom)), pos } } else { atom };
+            bindings.push(Stmt::Bind { kind: BindKind::Val, name: field.name.clone(), ty: Some(ast::Type::Int), init, pos });
+        }
+        bindings.append(&mut wrapper.body);
+        wrapper.body = bindings;
+        wrappers.push(wrapper);
+    }
+    wrappers.push(p.funcs.pop().ok_or_else(bad)?);
+    p.funcs = wrappers;
     let typed = crate::check::check(&p)?;
     if typed.heap || typed.strings || typed.task_main || typed.guest_eh || typed.raise_tag || typed.catch_depth
         || !typed.imports.is_empty() || !typed.globals.is_empty() || !typed.actors.is_empty()
         || !typed.generators.is_empty() || !typed.tasks.is_empty() || !typed.data.is_empty()
-        || typed.funcs.len() != 2 {
+        || typed.funcs.len() != sites.len() + 1 {
         return Err(bad());
     }
-    let callee = typed.funcs.iter().position(|f| f.name == target).ok_or_else(bad)?;
+    let mut indices = Vec::with_capacity(sites.len());
+    for j in 0..sites.len() {
+        let k = typed.funcs.iter().position(|f| f.name == wrapper_name(j)).ok_or_else(bad)?;
+        if typed.funcs[k].params != vec![ast::Type::Int; argc] || typed.funcs[k].ret != ast::Type::Int { return Err(bad()); }
+        indices.push(k);
+    }
     let main = typed.funcs.get(typed.main as usize).ok_or_else(bad)?;
-    if main.name != "main" || !main.params.is_empty() || typed.funcs[callee].params.len() != argc {
-        return Err(bad());
+    if main.name != "main" || !main.params.is_empty() { return Err(bad()); }
+    fn typed_calls(e: &TE, indices: &[usize], argc: usize, order: &mut Vec<usize>, depth: usize) -> bool {
+        if depth == 0 || e.ty != ast::Type::Int { return false; }
+        match &e.e {
+            TExpr::I64(_) => true,
+            TExpr::Neg(v) => typed_calls(v, indices, argc, order, depth - 1),
+            TExpr::Bin(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
+                typed_calls(l, indices, argc, order, depth - 1) && typed_calls(r, indices, argc, order, depth - 1),
+            TExpr::Call(i, args) if args.len() == argc => {
+                let Some(j) = indices.iter().position(|k| *k == *i as usize) else { return false; };
+                // Arguments may contain checked arithmetic, never another call.
+                let mut inner = Vec::new();
+                if !args.iter().all(|a| typed_calls(a, &[], argc, &mut inner, depth - 1)) { return false; }
+                order.push(j);
+                true
+            }
+            _ => false,
+        }
     }
+    let mut actual = Vec::new();
     match main.body.as_slice() {
-        [crate::check::TStmt::Return(Some(te))] =>
-            if !matches!(&te.e, crate::check::TExpr::Call(i, args) if *i as usize == callee && args.len() == argc) { return Err(bad()); },
+        [TStmt::Return(Some(te))] if typed_calls(te, &indices, argc, &mut actual, 32) => (),
         _ => return Err(bad()),
     }
+    if actual != order { return Err(bad()); }
     crate::actor_stack_bound::verify(&typed)?;
     let bytes = crate::wasm::emit(&typed);
     if bytes.len() > crate::wasm::MAX_OUTPUT { return Err(bad()); }
