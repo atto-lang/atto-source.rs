@@ -44,7 +44,7 @@ impl Counts {
         let actual = admits(OWNER, owner, flags, req, fields);
         assert_eq!(actual, oracle(owner, flags, req, fields), "{owner:?} {flags} {req:?}");
         self.checked += 1;
-        self.accepted += u64::from(actual);
+        self.accepted += if actual { 1 } else { 0 };
     }
     fn enumerate(&mut self, req: Requirement<'static>, fields: &mut Vec<Field<'static>>,
                  alphabet: &[Field<'static>], left: usize) {
