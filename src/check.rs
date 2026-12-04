@@ -1792,6 +1792,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
+    for f in &funcs { audit_cleanup_slots(f)?; }
     audit_cleanup_call_effects(&funcs, &p.funcs)?;
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
     // Even uncalled match-only functions emit tag and payload loads.
@@ -1819,6 +1820,133 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         raise_tag,
         catch_depth,
     })
+}
+
+// The synchronous Wasm emitter reads activation/capture slots directly.
+// Audit their typed local provenance before returning the checked program.
+// This is a structural guard, not an allocation or general escape proof:
+// evaluation of the captured expression and the host engine may allocate.
+fn audit_cleanup_slots(f: &TFunc) -> R<()> {
+    let registration = |s: &TStmt| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. });
+    if !stmt_exists(&f.body, &registration) { return Ok(()); }
+    let fail = |pos: Pos, why: &str| Diagnostic::new(pos, "E_CLEANUP_STORAGE",
+        format!("cleanup storage in '{}': {why}", f.name));
+    let Some(TStmt::UnwindFrame { ret, saved, msg, kind, pending }) = f.body.first() else {
+        return Err(fail(Pos::default(), "missing owning unwind frame"));
+    };
+    let mut reserved = BTreeSet::new();
+    let mut reserve = |slot: u32, ty: Type, pos: Pos| -> R<()> {
+        let local = (slot as usize).checked_sub(f.params.len())
+            .and_then(|index| f.locals.get(index));
+        if local != Some(&ty) {
+            return Err(fail(pos, "slot is not a declared local of the expected type"));
+        }
+        if !reserved.insert(slot) {
+            return Err(fail(pos, "aliased cleanup or unwind slot"));
+        }
+        Ok(())
+    };
+    let frame_pos = Pos::default();
+    match (*ret, f.ret) {
+        (None, Type::Void) => {},
+        (Some(slot), ty) if ty != Type::Void => reserve(slot, ty, frame_pos)?,
+        _ => return Err(fail(frame_pos, "invalid snapshotted return slot")),
+    }
+    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Int),
+                       (*kind, Type::Bool), (*pending, Type::Bool)] {
+        reserve(slot, ty, frame_pos)?;
+    }
+    let forbidden = |s: &TStmt| registration(s) ||
+        matches!(s, TStmt::UnwindFrame { .. } | TStmt::Suspend { .. });
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { flag, args, body, pos } |
+            TStmt::Recover { flag, args, body, pos } => {
+                reserve(*flag, Type::Bool, *pos)?;
+                for (slot, value) in args {
+                    if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::Float) {
+                        return Err(fail(*pos, "capture type outside synchronous local profile"));
+                    }
+                    reserve(*slot, value.ty, *pos)?;
+                }
+                if stmt_exists(body, &forbidden) {
+                    return Err(fail(*pos, "nested cleanup frame or suspension in handler"));
+                }
+            }
+            _ if stmt_exists(std::slice::from_ref(stmt), &forbidden) => {
+                return Err(fail(frame_pos, "nested registration, frame or suspension outside synchronous profile"));
+            }
+            _ => {},
+        }
+    }
+    // Source assignments and unrelated loop/try metadata may not alias the
+    // compiler-owned registration/activation/unwind destinations.
+    if stmt_exists(&f.body[1..], &|s| match s {
+        TStmt::Set(slot, _) => reserved.contains(slot),
+        TStmt::Try { saved, .. } => reserved.contains(saved),
+        TStmt::ForIn { handle_slot, value_slot, .. } =>
+            reserved.contains(handle_slot) || reserved.contains(value_slot),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "ordinary statement writes a reserved cleanup slot"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cleanup_slot_integrity_tests {
+    use super::*;
+
+    fn integer() -> TE { TE { e: TExpr::I64(7), ty: Type::Int } }
+    fn valid() -> TFunc {
+        let pos = Pos::default();
+        TFunc {
+            name: "cleanup_slot_fixture".into(),
+            params: vec![Type::Int],
+            ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                         Type::Bool, Type::Int, Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
+                TStmt::Defer { flag: 6, args: vec![(7, integer())], body: vec![], pos },
+                TStmt::Recover { flag: 8, args: vec![], body: vec![], pos },
+                TStmt::Return(Some(integer())),
+            ],
+        }
+    }
+    fn rejected(f: &TFunc) { assert!(audit_cleanup_slots(f).is_err()); }
+
+    #[test]
+    fn valid_distinct_typed_local_slots() { assert!(audit_cleanup_slots(&valid()).is_ok()); }
+
+    #[test]
+    fn reject_parameter_bounds_type_and_alias_mutations() {
+        for slot in [0, 1, 2, 6, 8, 9, u32::MAX] {
+            let mut f = valid();
+            if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = slot; }
+            rejected(&f);
+        }
+        let mut f = valid();
+        if let TStmt::Recover { flag, .. } = &mut f.body[2] { *flag = 6; }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { args, .. } = &mut f.body[1] { args.push((7, integer())); }
+        rejected(&f);
+    }
+
+    #[test]
+    fn reject_missing_frame_nested_registration_and_reserved_write() {
+        let mut f = valid(); f.body.remove(0); rejected(&f);
+        let mut f = valid();
+        let registration = f.body.remove(1); f.body.insert(1, TStmt::Block(vec![registration]));
+        rejected(&f);
+        let mut f = valid(); f.body.insert(2, TStmt::Set(7, integer())); rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Suspend { op: TSuspend::Sleep(integer()), dest: None });
+        }
+        rejected(&f);
+    }
 }
 
 /// The source guest exception channels. Panic/trap is deliberately absent:
