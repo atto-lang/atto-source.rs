@@ -225,3 +225,43 @@ assert.equal(x.panic_code.value, 0);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "frame provenance regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+
+#[test]
+fn exhausted_task_frame_generation_does_not_consume_free_list_head() {
+    let wasm = compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }")
+        .expect("compile task for generation boundary regression");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+const x = new WebAssembly.Instance(mod, {}).exports;
+const ptr = h => Number(h & 0xffffffffn);
+const a=x.atto_task_main(), b=x.atto_task_main();
+assert.notEqual(ptr(a),ptr(b));
+x.atto_task_close(a); x.atto_task_close(b);
+const view=new DataView(x.memory.buffer);
+const snapshot=()=>new Uint8Array(x.memory.buffer).slice();
+// Test-only fault injection: simulate exhaustion without billions of cycles.
+view.setUint32(ptr(b)+12,0xffffffff,true);
+const before=snapshot();
+for(let i=0;i<2;i++){
+  assert.throws(()=>x.atto_task_main(),WebAssembly.RuntimeError);
+  assert.equal(x.panic_code.value,7);
+  assert.deepEqual(snapshot(),before,'rejected reuse changed frame storage');
+}
+// Repair test fixture only: ensure the rejected head was not unlinked.
+view.setUint32(ptr(b)+12,0xfffffffe,true);
+const c=x.atto_task_main();
+assert.equal(ptr(c),ptr(b));
+assert.equal(BigInt.asUintN(64,c)>>32n,0xffffffffn);
+const d=x.atto_task_main();
+assert.equal(ptr(d),ptr(a));
+assert.notEqual(d,a);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for emitted Wasm regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "generation reuse regression: {}", String::from_utf8_lossy(&output.stderr));
+}
