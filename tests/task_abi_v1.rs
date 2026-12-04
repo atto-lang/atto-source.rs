@@ -130,3 +130,48 @@ fn direct_call_suspending_lambdas_lower_to_susp_callables() {
     let got = run(include_str!("fixtures/task/susp-shorthand.atto"));
     assert_eq!(got, r#"{"value":"43","stdout":"","now":0}"#);
 }
+
+#[test]
+fn request_rejects_closed_and_completed_frames_before_reuse() {
+    let source = "pub susp fnc main(): int { val n = 40; await sleeper(1ms); return n + 2; }";
+    let wasm = compile(source).expect("compile actual pending task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const fresh = () => new WebAssembly.Instance(mod, {}).exports;
+function pending(x) {
+  const h = x.atto_task_main();
+  assert.equal(x.atto_task_resume(h, 0n), 5);
+  assert.equal(x.atto_task_request(h), 1n);
+  return h;
+}
+for (const terminal of ['closed', 'done', 'reused']) {
+  const x = fresh(), h = pending(x);
+  if (terminal === 'done') {
+    assert.equal(x.atto_task_resume(h, 0n), 0);
+    assert.equal(x.atto_task_result(h), 42n);
+  } else {
+    x.atto_task_close(h);
+    if (terminal === 'reused') {
+      const next = pending(x);
+      assert.notEqual(next, h);
+      assert.equal(next & 0xffffffffn, h & 0xffffffffn);
+    }
+  }
+  assert.throws(() => x.atto_task_request(h), WebAssembly.RuntimeError, terminal);
+  assert.equal(x.panic_code.value, 7);
+}
+const x = fresh(), h = pending(x);
+assert.equal(x.atto_task_resume(h, 0n), 0);
+assert.equal(x.atto_task_result(h), 42n);
+x.atto_task_close(h);
+assert.equal(x.panic_code.value, 0);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for generated guest regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "request lifecycle regression: {}", String::from_utf8_lossy(&output.stderr));
+}
