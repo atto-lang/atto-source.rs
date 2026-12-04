@@ -3396,7 +3396,10 @@ impl<'a> FnCx<'a> {
         self.ix_stmt(s)
     }
 
-    fn stmt_checked(&mut self, s: &Stmt) -> R<TStmt> {
+    // Keep the ownership-trace classification unchanged. The experimental
+    // browser profile may outline it to avoid duplication through inlining.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "browser-outline-checker-trace"), inline(never))]
+    fn classify_stmt_trace(&mut self, s: &Stmt) {
         if let Some(tr) = self.trace.as_mut() {
             let outside = match s {
                 Stmt::Bind { .. } | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_) => None,
@@ -3417,6 +3420,10 @@ impl<'a> FnCx<'a> {
                 tr.unavailable(reason);
             }
         }
+    }
+
+    fn stmt_checked(&mut self, s: &Stmt) -> R<TStmt> {
+        self.classify_stmt_trace(s);
         if let Some(t) = self.suspension_stmt(s)? {
             return Ok(t);
         }
