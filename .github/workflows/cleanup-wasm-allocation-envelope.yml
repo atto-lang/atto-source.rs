@@ -26,8 +26,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
-          test "$(git hash-object tests/cleanup-wasm-allocation-envelope.mjs)" = "b3474bede097f2b0926c2a5428419cf5e3991cbc"
-          test "$(git hash-object tests/cleanup-reachable-wasm-check.mjs)" = "e1bff4779c742f329c9543a12dca2e64d5f6eb56"
+          test "$(git hash-object tests/cleanup-wasm-allocation-envelope.mjs)" = "a5c8547c990c7f7f1b2db47cc5e15caeed71adff"
+          test "$(git hash-object tests/cleanup-reachable-wasm-check.mjs)" = "da13ed88d4cb1a1913e4220b548c2a230e3e95bb"
           rustc --version
           cargo --version
           node --version
