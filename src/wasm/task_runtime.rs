@@ -90,7 +90,14 @@ fn rt(l: &Layout, which: u32) -> u32 {
 }
 
 /// Scratch locals of a resume body, after params, locals and ticket.
-pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32 }
+pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32, pub args: u32 }
+
+pub(super) fn max_child_args(task: &TTask) -> usize {
+    task.steps.iter().filter_map(|s| match s {
+        TTaskStep::Suspend(TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. }) => Some(args.len()),
+        _ => None,
+    }).max().unwrap_or(0)
+}
 
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
@@ -144,11 +151,29 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     TSuspend::Call { function, args } | TSuspend::Spawn { function, args, .. } => {
                         let child_type = p.tasks.iter().position(|t| t.function == *function)
                             .expect("planned callee task");
+                        // Evaluate all arguments left-to-right before admitting a child.
+                        // A throwing/trapping argument must not strand an unpublished
+                        // child frame. Keep raw scalar bits in bounded Wasm locals.
+                        for (j, a) in args.iter().enumerate() {
+                            e.expr(a);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xAD), // i64.extend_i32_u
+                                I64 => {},
+                                _ => e.op(0xBD), // i64.reinterpret_f64
+                            }
+                            e.set(r.args + j as u32);
+                        }
                         e.i32c(child_type as i32);
                         e.call(rt(e.l, RT_NEW));
                         e.set(r.child);
                         for (j, a) in args.iter().enumerate() {
-                            e.get(r.child); e.expr(a); slot_store(e, a.ty, slot_offset(j));
+                            e.get(r.child); e.get(r.args + j as u32);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xA7), // i32.wrap_i64
+                                I64 => {},
+                                _ => e.op(0xBF), // f64.reinterpret_i64
+                            }
+                            slot_store(e, a.ty, slot_offset(j));
                         }
                         e.get(r.fp);
                         e.get(r.child); e.call(rt(e.l, RT_HANDLE));
