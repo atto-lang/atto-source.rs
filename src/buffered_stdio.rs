@@ -714,3 +714,127 @@ mod immediate_boundary_refinement {
         assert_eq!(q.accounting().accepted_bytes, 1);
     }
 }
+
+ 
+// Symbolic bounded proofs over the actual owner-lane implementation.
+// Kani only; ordinary rustc tests do not compile this module.
+#[cfg(kani)]
+mod kani_admission {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 1, generation: 2 };
+
+    fn payload() -> &'static str {
+        match kani::any::<u8>() {
+            0 => "",
+            1 => "x",
+            2 => "é",
+            3 => "xyz",
+            _ => { kani::assume(false); unreachable!() }
+        }
+    }
+
+    fn assert_accounting(q: &BufferedStdio) {
+        assert_eq!(q.accepted_bytes,
+            q.records.iter().map(|r| r.text.len()).sum::<usize>() +
+            q.active.map_or(0, |(_, n)| n));
+        assert_eq!(q.pending_bytes,
+            q.pending.iter().map(|r| r.text.len()).sum::<usize>());
+        assert!(q.records.len() + usize::from(q.active.is_some()) <= q.max_records);
+        assert!(q.accepted_bytes <= q.max_bytes);
+        assert!(q.pending_bytes <= q.max_pending);
+        assert!(q.pending.len() + q.ready.len() <= q.max_waiters);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn immediate_failure_atomicity_and_accounting() {
+        let n = kani::any::<usize>();
+        let b = kani::any::<usize>();
+        let w = kani::any::<usize>();
+        let p = kani::any::<usize>();
+        kani::assume((1..=2).contains(&n));
+        kani::assume((1..=3).contains(&b));
+        kani::assume((1..=2).contains(&w));
+        kani::assume((1..=3).contains(&p));
+        let mut q = BufferedStdio::new(n, b, w, p).unwrap();
+        let mut active = None;
+        for _ in 0..2 {
+            match kani::any::<u8>() {
+                0 => { let _ = q.admit(A, payload()); }
+                1 => { let _ = q.admit(B, payload()); }
+                2 => { if active.is_none() { active = q.take_sink().map(|(t, _)| t); } }
+                3 => { if let Some(t) = active.take() { let _ = q.finish_sink(t, kani::any()); } }
+                4 => q.retire(A),
+                5 => q.seal(),
+                6 => q.abort(),
+                _ => kani::assume(false),
+            }
+            assert_accounting(&q);
+        }
+        if kani::any::<bool>() { q.next = u64::MAX; }
+        let owner = match kani::any::<u8>() {
+            0 => A, 1 => B,
+            2 => Owner { execution: 0, generation: 1 },
+            3 => Owner { execution: 1, generation: 0 },
+            _ => { kani::assume(false); unreachable!() }
+        };
+        let text = payload();
+        let before = q.accounting();
+        let next = q.next;
+        let active = q.active;
+        let sealed = q.sealed;
+        let failure = q.failure;
+        let records: Vec<_> = q.records.iter().map(|r| (r.id, r.text.clone())).collect();
+        let pending: Vec<_> = q.pending.iter().map(|r| (r.ticket, r.text.clone())).collect();
+        let ready: Vec<_> = q.ready.iter().map(|r| (r.ticket, r.result)).collect();
+        let result = q.try_admit_immediate(owner, text);
+        assert_accounting(&q);
+        assert_eq!(q.active, active);
+        assert_eq!(q.sealed, sealed);
+        assert_eq!(q.failure, failure);
+        assert_eq!(q.pending.iter().map(|r| (r.ticket, r.text.clone())).collect::<Vec<_>>(), pending);
+        assert_eq!(q.ready.iter().map(|r| (r.ticket, r.result)).collect::<Vec<_>>(), ready);
+        match result {
+            Ok(true) => {
+                assert_eq!(q.next, next.checked_add(1).unwrap());
+                assert_eq!(q.accepted_bytes, before.accepted_bytes + text.len());
+                assert_eq!(q.records.len(), records.len() + 1);
+                for (r, (id, s)) in q.records.iter().zip(records.iter()) {
+                    assert_eq!(r.id, *id);
+                    assert_eq!(r.text.as_str(), s.as_str());
+                }
+                let last = q.records.back().unwrap();
+                assert_eq!(last.id, q.next);
+                assert_eq!(last.text.as_str(), text);
+                assert!(pending.is_empty());
+                assert!(!sealed && failure.is_none());
+                assert!(owner.execution != 0 && owner.generation != 0);
+            }
+            Ok(false) | Err(_) => {
+                assert_eq!(q.accounting(), before);
+                assert_eq!(q.next, next);
+                assert_eq!(q.records.iter().map(|r| (r.id, r.text.clone())).collect::<Vec<_>>(), records);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn exact_generation_receipt_consumed_at_most_once() {
+        let mut q = BufferedStdio::new(1, 3, 2, 3).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(t)) = q.admit(A, payload()) else { panic!("pending"); };
+        assert_eq!(q.take_ready(B, t), Err(Error::Stale));
+        assert!(!q.cancel(B, t));
+        assert_eq!(q.take_ready(A, t), Ok(None));
+        let (sink, _) = q.take_sink().unwrap();
+        let success = kani::any::<bool>();
+        let result = q.finish_sink(sink, success);
+        assert_eq!(result, if success { Ok(()) } else { Err(Error::SinkFailed) });
+        assert_eq!(q.take_ready(B, t), Err(Error::Stale));
+        assert_eq!(q.take_ready(A, t), Ok(Some(result)));
+        assert_eq!(q.take_ready(A, t), Err(Error::Stale));
+        assert_accounting(&q);
+    }
+}
