@@ -213,88 +213,21 @@ fn validate_closed_work(module: &Module, signed: bool) -> Result<(), String> {
 // i64 emitter or effects certificate. Literal range checked by the parser.
 pub(crate) struct SignedI32Module(Module);
 impl SignedI32Module {
-    pub(crate) fn inner(&self) -> &Module {
-        &self.0
-    }
+    pub(crate) fn inner(&self) -> &Module { &self.0 }
 }
 pub(crate) fn lower_i32(source: &str) -> Result<SignedI32Module, String> {
     let ast = crate::frontend::parse_i32(source).map_err(|e| e.to_string())?;
     let module = lower(ast).map_err(|e| e.to_string())?;
-    let entry = module
-        .functions
-        .iter()
-        .find(|f| f.symbol == "main")
+    let entry = module.functions.iter().find(|f| f.symbol == "main")
         .ok_or("i32 main missing")?;
-    if !entry.exported
-        || entry.params.len() != 1
-        || module
-            .functions
-            .iter()
-            .any(|f| f.symbol == "atto_guest_main" || (f.symbol != "main" && f.exported))
-    {
-        return Err(
-            "i32 profile requires only a public unary main and no reserved observer symbol".into(),
-        );
+    if !entry.exported || entry.params.len() != 1 ||
+        module.functions.iter().any(|f| f.symbol == "atto_guest_main" ||
+            (f.symbol != "main" && f.exported)) {
+        return Err("i32 profile requires only a public unary main and no reserved observer symbol".into());
     }
     let _ = crate::effects::export_effect_ir_checked(&module)?;
     validate_closed_work(&module, true)?;
     Ok(SignedI32Module(module))
-}
-
-// A narrow, separate capability: no helper calls, mutable locals, loops,
-// nested statement branches or external effects. Every branch is validated
-// even if its condition is impossible. The parser's global token and infix
-// budgets also bound the new condition and both terminal expressions.
-pub(crate) struct GuardedI32Module {
-    module: Module,
-    guard: Option<crate::frontend::Guard>,
-}
-impl GuardedI32Module {
-    pub(crate) fn inner(&self) -> &Module {
-        &self.module
-    }
-    pub(crate) fn guard(&self) -> Option<&crate::frontend::Guard> {
-        self.guard.as_ref()
-    }
-}
-pub(crate) fn lower_guarded_i32(source: &str) -> Result<GuardedI32Module, String> {
-    use crate::frontend::Condition;
-    let (ast, guard) = crate::frontend::parse_guarded_i32(source).map_err(|e| e.to_string())?;
-    let module = lower(ast).map_err(|e| e.to_string())?;
-    if module.functions.len() != 1 || !module.exports.is_empty() {
-        return Err("guarded i32 requires only one function and no export directives".into());
-    }
-    let main = &module.functions[0];
-    if main.symbol != "main" || !main.exported || main.params.len() != 1 {
-        return Err("guarded i32 requires public unary main".into());
-    }
-    let no_calls = HashMap::new();
-    let mut vars: HashSet<String> = main.params.iter().cloned().collect();
-    let check = |e: &Expr, names: &HashSet<String>| {
-        validate_expr(e, names, &no_calls).map_err(|e| e.to_string())
-    };
-    for (name, value) in &main.locals {
-        check(value, &vars)?;
-        vars.insert(name.clone());
-    }
-    check(&main.return_value, &vars)?;
-    if let Some(g) = &guard {
-        check(&g.yes, &vars)?;
-        let mut pending = vec![&g.condition];
-        while let Some(c) = pending.pop() {
-            match c {
-                Condition::Compare(_, a, b) => {
-                    check(a, &vars)?;
-                    check(b, &vars)?;
-                }
-                Condition::And(a, b) | Condition::Or(a, b) => {
-                    pending.push(a);
-                    pending.push(b);
-                }
-            }
-        }
-    }
-    Ok(GuardedI32Module { module, guard })
 }
 
 pub fn lower(program: Program) -> Result<Module, SemanticError> {
