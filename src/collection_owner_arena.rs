@@ -283,6 +283,154 @@ impl GrowingArenaSequence {
     }
 }
 
+// A loan exposes only initialized cells, never spare capacity or handles.
+// Borrowing the entire arena is conservative but prevents relocation/reset
+// while any slice is live. It does not certify guest or actor-level loans.
+pub struct ArrayReadLoan<'a> { bytes: &'a [u8] }
+pub struct ArrayWriteLoan<'a> { bytes: &'a mut [u8] }
+
+fn loan_span(len: usize, lo: i64, hi: i64) -> Result<core::ops::Range<usize>, Error> {
+    if lo < 0 || hi < lo || (hi as u64) > len as u64 {
+        return Err(Error::IndexOutOfBounds);
+    }
+    let start = usize::try_from(lo).map_err(|_| Error::Extent)?.checked_mul(8).ok_or(Error::Extent)?;
+    let end = usize::try_from(hi).map_err(|_| Error::Extent)?.checked_mul(8).ok_or(Error::Extent)?;
+    Ok(start..end)
+}
+
+fn loan_get(bytes: &[u8], index: i64) -> Result<i64, Error> {
+    let start = slot(bytes.len()/8,index)?.checked_mul(8).ok_or(Error::Extent)?;
+    let raw: [u8;8] = bytes.get(start..start+8).ok_or(Error::Extent)?.try_into().map_err(|_|Error::Extent)?;
+    Ok(i64::from_le_bytes(raw))
+}
+impl ArrayReadLoan<'_> {
+    pub fn len(&self) -> usize { self.bytes.len()/8 }
+    pub fn is_empty(&self) -> bool { self.bytes.is_empty() }
+    pub fn get(&self,index:i64) -> Result<i64,Error> { loan_get(self.bytes,index) }
+}
+impl ArrayWriteLoan<'_> {
+    pub fn len(&self) -> usize { self.bytes.len()/8 }
+    pub fn is_empty(&self) -> bool { self.bytes.is_empty() }
+    pub fn get(&self,index:i64) -> Result<i64,Error> { loan_get(self.bytes,index) }
+    pub fn set(&mut self,index:i64,value:i64) -> Result<(),Error> {
+        let start=slot(self.len(),index)?.checked_mul(8).ok_or(Error::Extent)?;
+        self.bytes.get_mut(start..start+8).ok_or(Error::Extent)?.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+}
+
+impl GrowingArenaSequence {
+    /// Borrow a half-open initialized subrange.
+    ///
+    /// ```compile_fail,E0502
+    /// use atto_compiler::{owner_arena::OwnerArena,collection_owner_arena::GrowingArenaSequence};
+    /// let mut a=OwnerArena::new(128).unwrap();
+    /// let mut v=GrowingArenaSequence::new(&mut a).unwrap();
+    /// v.try_add(&mut a,42).unwrap();
+    /// let loan=v.read_loan(&a,0,1).unwrap();
+    /// v.try_add(&mut a,7).unwrap();
+    /// assert_eq!(loan.get(0).unwrap(),42);
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// use atto_compiler::{owner_arena::OwnerArena,collection_owner_arena::GrowingArenaSequence};
+    /// let mut a=OwnerArena::new(128).unwrap();
+    /// let v=GrowingArenaSequence::new(&mut a).unwrap();
+    /// let loan=v.read_loan(&a,0,0).unwrap();
+    /// a.reset().unwrap();
+    /// assert!(loan.is_empty());
+    /// ```
+    pub fn read_loan<'a>(&'a self,arena:&'a OwnerArena,lo:i64,hi:i64)->Result<ArrayReadLoan<'a>,Error>{
+        let bytes=arena.read(self.handle)?;
+        let span=loan_span(self.len,lo,hi)?;
+        Ok(ArrayReadLoan{bytes:bytes.get(span).ok_or(Error::Extent)?})
+    }
+
+    /// Exclusive mutation of initialized cells only.
+    ///
+    /// ```compile_fail,E0499
+    /// use atto_compiler::{owner_arena::OwnerArena,collection_owner_arena::GrowingArenaSequence};
+    /// let mut a=OwnerArena::new(128).unwrap();
+    /// let mut v=GrowingArenaSequence::new(&mut a).unwrap();
+    /// v.try_add(&mut a,42).unwrap();
+    /// let mut first=v.write_loan(&mut a,0,1).unwrap();
+    /// let mut second=v.write_loan(&mut a,0,1).unwrap();
+    /// first.set(0,1).unwrap();
+    /// second.set(0,2).unwrap();
+    /// ```
+    pub fn write_loan<'a>(&'a mut self,arena:&'a mut OwnerArena,lo:i64,hi:i64)->Result<ArrayWriteLoan<'a>,Error>{
+        let bytes=arena.write(self.handle)?;
+        let span=loan_span(self.len,lo,hi)?;
+        Ok(ArrayWriteLoan{bytes:bytes.get_mut(span).ok_or(Error::Extent)?})
+    }
+}
+
+#[cfg(test)]
+mod growing_loan_tests {
+    use super::*;
+    #[test]
+    fn exhaustive_initialized_half_open_ranges() {
+        let mut cases=0;
+        for n in 0..=12 {
+            let mut a=OwnerArena::new(512).unwrap();
+            let mut v=GrowingArenaSequence::new(&mut a).unwrap();
+            let guard=a.allocate(8,8).unwrap();
+            a.write(guard).unwrap().fill(0xa5);
+            let mut oracle=Vec::new();
+            for i in 0..n { v.try_add(&mut a,i*17).unwrap(); oracle.push(i*17); }
+            let used=a.used_bytes();
+            let indices:Vec<i64>=(-1..=n+1).chain([i64::MIN,4294967296,i64::MAX]).collect();
+            for &lo in &indices { for &hi in &indices {
+                let valid=0<=lo&&lo<=hi&&hi<=n;
+                if valid {
+                    {
+                        let first=v.read_loan(&a,lo,hi).unwrap();
+                        let second=v.read_loan(&a,lo,hi).unwrap();
+                        assert_eq!(first.len(),(hi-lo) as usize);
+                        for i in 0..hi-lo {
+                            assert_eq!(first.get(i),Ok(oracle[(lo+i) as usize]));
+                            assert_eq!(second.get(i),first.get(i));
+                        }
+                        assert_eq!(first.get(hi-lo),Err(Error::IndexOutOfBounds));
+                    }
+                    {
+                        let mut w=v.write_loan(&mut a,lo,hi).unwrap();
+                        for i in 0..hi-lo { w.set(i,42-i).unwrap(); oracle[(lo+i) as usize]=42-i; }
+                        for i in [i64::MIN,-1,hi-lo,4294967296,i64::MAX] {
+                            assert_eq!(w.set(i,99),Err(Error::IndexOutOfBounds));
+                        }
+                    }
+                } else {
+                    assert!(matches!(v.read_loan(&a,lo,hi),Err(Error::IndexOutOfBounds)));
+                    assert!(matches!(v.write_loan(&mut a,lo,hi),Err(Error::IndexOutOfBounds)));
+                }
+                for (i,&expected) in oracle.iter().enumerate() { assert_eq!(v.get(&a,i as i64),Ok(expected)); }
+                assert_eq!(a.used_bytes(),used);
+                assert_eq!(a.read(guard).unwrap(), &[0xa5;8]);
+                cases+=1;
+            }}
+            v.try_add(&mut a,99).unwrap();
+            assert_eq!(v.get(&a,n),Ok(99));
+        }
+        assert_eq!(cases,2054);
+        println!("ARRAY_LOAN_RANGE_PASS cases={cases}");
+    }
+
+    #[test]
+    fn empty_range_still_requires_live_arena_authority() {
+        let mut a=OwnerArena::new(128).unwrap();
+        let mut b=OwnerArena::new(128).unwrap();
+        let mut v=GrowingArenaSequence::new(&mut a).unwrap();
+        assert!(matches!(v.read_loan(&b,0,0),Err(Error::Arena(ArenaError::ForeignArena))));
+        assert!(matches!(v.write_loan(&mut b,0,0),Err(Error::Arena(ArenaError::ForeignArena))));
+        a.reset().unwrap();
+        assert!(matches!(v.read_loan(&a,0,0),Err(Error::Arena(ArenaError::StaleHandle))));
+        assert!(matches!(v.write_loan(&mut a,0,0),Err(Error::Arena(ArenaError::StaleHandle))));
+        a.retire();
+        assert!(matches!(v.write_loan(&mut a,0,0),Err(Error::Arena(ArenaError::Retired))));
+    }
+}
+
 #[cfg(test)]
 mod growing_tests {
     use super::*;
