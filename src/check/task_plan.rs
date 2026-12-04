@@ -50,6 +50,7 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
+        validate_cleanup_slots(f, pos)?;
         // Validate once, then reject even a valid candidate. Slot placement
         // is not a proof of handler liveness or continuation unwind.
         let detail = cleanup_slot_plan(f, pos)?.summary();
@@ -200,6 +201,55 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
 // Keep the admission gate independent of the synthetic UnwindFrame marker.
 // Until the continuation ABI implements cancellation and failure unwinding,
 // no transformation may admit cleanup statements into an opaque Run segment.
+// Validate physical slot assignments from actual typed cleanup IR. This is
+// an admission preflight, not permission to emit resumable cleanup.
+fn validate_cleanup_slots(f: &TFunc, pos: Pos) -> R<()> {
+    let total = f.params.len() + f.locals.len();
+    let ty = |slot: u32| -> Option<Type> {
+        let i = slot as usize;
+        if i < f.params.len() { f.params.get(i).copied() }
+        else { f.locals.get(i - f.params.len()).copied() }
+    };
+    let mut occupied = [false; MAX_TASK_SLOTS];
+    let mut valid = true;
+    let mut claim = |slot: u32, expected: Type| {
+        let i = slot as usize;
+        if i >= total || i >= MAX_TASK_SLOTS || i < f.params.len()
+            || ty(slot) != Some(expected) || occupied[i] {
+            valid = false;
+        } else { occupied[i] = true; }
+    };
+    fn visit(body: &[TStmt], claim: &mut impl FnMut(u32, Type)) {
+        for s in body {
+            match s {
+                TStmt::Defer { flag, args, body, .. } |
+                TStmt::Recover { flag, args, body, .. } => {
+                    claim(*flag, Type::Bool);
+                    for (slot, value) in args { claim(*slot, value.ty); }
+                    visit(body, claim);
+                }
+                TStmt::If(arms, other) => {
+                    for (_, b) in arms { visit(b, claim); }
+                    if let Some(b) = other { visit(b, claim); }
+                }
+                TStmt::Loop { body, update, .. } => { visit(body, claim); visit(update, claim); }
+                TStmt::ForIn { body, .. } |
+                TStmt::Block(body) | TStmt::StateCriticalWrite(body) => visit(body, claim),
+                TStmt::Try { body, catch, finally, .. } => {
+                    visit(body, claim);
+                    if let Some(b) = catch { visit(b, claim); }
+                    if let Some(b) = finally { visit(b, claim); }
+                }
+                _ => {}
+            }
+        }
+    }
+    visit(&f.body, &mut claim);
+    if valid { Ok(()) } else {
+        Err(Diagnostic::new(pos, "E_UNSUPPORTED", "invalid persistent cleanup slot assignment"))
+    }
+}
+
 fn requires_continuation_unwind(body: &[TStmt]) -> bool {
     stmt_exists(body, &|s| matches!(s,
         TStmt::UnwindFrame { .. } | TStmt::Try { .. } |
