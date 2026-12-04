@@ -23,6 +23,8 @@ pub mod temporal_identity_plan_v2;
 pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
+/// Opt-in checked scalar task work bounds, not physical execution time.
+pub mod task_turn_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
@@ -185,6 +187,18 @@ pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
         return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
     }
     sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
+/// Compile a closed scalar task and return an opt-in typed-node work bound.
+// Rejects unproven synchronous work; ordinary compile remains unchanged.
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
