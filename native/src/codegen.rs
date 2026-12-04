@@ -33,9 +33,15 @@ enum ArithmeticMode {
 }
 impl ArithmeticMode {
     fn scalar_type(self) -> cranelift::codegen::ir::Type {
-        if self == Self::CheckedI32 { types::I32 } else { types::I64 }
+        if self == Self::CheckedI32 {
+            types::I32
+        } else {
+            types::I64
+        }
     }
-    fn observer_entry(self) -> bool { matches!(self, Self::CheckedU64 | Self::CheckedI32) }
+    fn observer_entry(self) -> bool {
+        matches!(self, Self::CheckedU64 | Self::CheckedI32)
+    }
 }
 pub(crate) fn emit_i32_object(program: &crate::mir::SignedI32Module) -> Result<Vec<u8>, String> {
     emit_object_with_arithmetic_mode(program.inner(), ArithmeticMode::CheckedI32, None)
@@ -47,7 +53,9 @@ pub(crate) fn emit_unsigned_object(
     emit_object_with_arithmetic_mode(program.inner(), ArithmeticMode::CheckedU64, None)
 }
 
-pub(crate) fn emit_guarded_i32_object(program: &crate::mir::GuardedI32Module) -> Result<Vec<u8>, String> {
+pub(crate) fn emit_guarded_i32_object(
+    program: &crate::mir::GuardedI32Module,
+) -> Result<Vec<u8>, String> {
     emit_object_with_arithmetic_mode(program.inner(), ArithmeticMode::CheckedI32, program.guard())
 }
 fn emit_object_with_arithmetic_mode(
@@ -96,8 +104,7 @@ fn emit_object_with_arithmetic_mode(
         // remain callable internally, but cannot be linked from another object.
         // Keep the existing implicit executable entry-point ABI for "main",
         // which is also a root in the release tree-shaker.
-        let linkage = if function.symbol == "main"
-            || (!mode.observer_entry() && function.exported)
+        let linkage = if function.symbol == "main" || (!mode.observer_entry() && function.exported)
         {
             Linkage::Export
         } else {
@@ -123,9 +130,15 @@ fn emit_object_with_arithmetic_mode(
             .ok_or_else(|| format!("missing function: {}", function.symbol))?;
         let mut ctx = module.make_context();
         for _ in &function.params {
-            ctx.func.signature.params.push(AbiParam::new(mode.scalar_type()));
+            ctx.func
+                .signature
+                .params
+                .push(AbiParam::new(mode.scalar_type()));
         }
-        ctx.func.signature.returns.push(AbiParam::new(mode.scalar_type()));
+        ctx.func
+            .signature
+            .returns
+            .push(AbiParam::new(mode.scalar_type()));
         let frontend_config = module.isa().frontend_config();
         let mut calls = HashMap::<String, FuncRef>::new();
         for (name, id) in &ids {
@@ -185,25 +198,28 @@ fn compile_condition(
     use crate::frontend::{Compare, Condition};
     use cranelift::codegen::ir::condcodes::IntCC;
     match condition {
-        Condition::Compare(op,a,b) => {
+        Condition::Compare(op, a, b) => {
             let a = compile_expr(builder, a, vars, calls, ArithmeticMode::CheckedI32)?;
             let b = compile_expr(builder, b, vars, calls, ArithmeticMode::CheckedI32)?;
             let cc = match op {
-                Compare::Lt => IntCC::SignedLessThan, Compare::Le => IntCC::SignedLessThanOrEqual,
-                Compare::Gt => IntCC::SignedGreaterThan, Compare::Ge => IntCC::SignedGreaterThanOrEqual,
-                Compare::Eq => IntCC::Equal, Compare::Ne => IntCC::NotEqual,
+                Compare::Lt => IntCC::SignedLessThan,
+                Compare::Le => IntCC::SignedLessThanOrEqual,
+                Compare::Gt => IntCC::SignedGreaterThan,
+                Compare::Ge => IntCC::SignedGreaterThanOrEqual,
+                Compare::Eq => IntCC::Equal,
+                Compare::Ne => IntCC::NotEqual,
             };
             let test = builder.ins().icmp(cc, a, b);
             builder.ins().brif(test, yes, &[], no, &[]);
         }
-        Condition::And(a,b) => {
+        Condition::And(a, b) => {
             let rhs = builder.create_block();
             compile_condition(builder, a, vars, calls, rhs, no)?;
             builder.switch_to_block(rhs);
             builder.seal_block(rhs);
             compile_condition(builder, b, vars, calls, yes, no)?;
         }
-        Condition::Or(a,b) => {
+        Condition::Or(a, b) => {
             let rhs = builder.create_block();
             compile_condition(builder, a, vars, calls, yes, rhs)?;
             builder.switch_to_block(rhs);
@@ -287,7 +303,10 @@ fn compile_expr(
             if mode == ArithmeticMode::CheckedU64 {
                 return Err("unsigned MIR must not contain signed negation".into());
             }
-            if matches!(mode, ArithmeticMode::CheckedI64 | ArithmeticMode::CheckedI32) {
+            if matches!(
+                mode,
+                ArithmeticMode::CheckedI64 | ArithmeticMode::CheckedI32
+            ) {
                 let zero = builder.ins().iconst(mode.scalar_type(), 0);
                 let (result, overflow) = builder.ins().ssub_overflow(zero, value);
                 builder.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
