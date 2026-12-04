@@ -26,6 +26,9 @@ fn checked_source_emits_and_rejects() {
         assert!(compile_closed_scalar(&source(call)).is_err(), "{call}");
     }
     for program in [
+        // A binding on a declaration header cannot authorize an unbound call.
+        "@bind(int k ?= 1) fnc f::(k=41)(int x) -> int { return x+k; } fnc main() -> int { return f(1); }",
+        "@bind(int k ?= 1) fnc f::()(int x) -> int { return x+k; } fnc main() -> int { return f(1); }",
         "@bind(int return ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
         "@bind(int x ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
         "@bind(int k) fnc f(int x) -> int { return x+k; } fnc main() -> int { return f::()(1); }",
