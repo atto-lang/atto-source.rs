@@ -27,12 +27,6 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn valid_index_unit(path: &str) -> bool {
-    !path.is_empty() && !path.contains(':') && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
-}
-
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
     if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
@@ -230,7 +224,7 @@ fn main() -> ExitCode {
             Input::Single(p) | Input::Check(p) => p.as_str(),
             _ => return usage(),
         };
-        if !valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
+        if !atto_compiler::valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
             eprintln!("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path; no facts published");
             return ExitCode::from(2);
         }

@@ -25,6 +25,7 @@ mod inline_factory;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
+pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
 
 pub const MAX_LOCALS: usize = 1024;

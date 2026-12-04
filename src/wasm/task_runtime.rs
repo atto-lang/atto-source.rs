@@ -20,10 +20,12 @@
 //! 0 DONE, 1 CALL, 2 AWAIT, 3 SPAWN, 4 DETACH, 5 SLEEP, 6 COOPERATE.
 use super::*;
 use crate::check::{TSuspend, TTask, TTaskStep};
-use crate::check::MAX_TASK_SLOTS;
+use crate::check::{MAX_TASK_SLOTS, task_slot_offset};
 
 pub const PANIC_TASK: i32 = 7;
-const SLOTS: u32 = 40;
+fn slot_offset(index: usize) -> u32 {
+    task_slot_offset(index).expect("typed task frame slot in bounds")
+}
 // One bit per eight-byte-aligned address in the original 1 MiB memory.
 // Reserve the tail from ALL bump allocations in task modules, including
 // strings/classes. Static literals are capped at 32 KiB by the checker.
@@ -40,7 +42,7 @@ fn bitmap_mask(e: &mut Emit, ptr: u32) {
 }
 fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
 fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
-pub(super) const TASK_FRAME_BYTES: i32 = 40 + 8 * MAX_TASK_SLOTS as i32;
+pub(super) const TASK_FRAME_BYTES: i32 = crate::check::TASK_FRAME_BYTES as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
@@ -88,7 +90,14 @@ fn rt(l: &Layout, which: u32) -> u32 {
 }
 
 /// Scratch locals of a resume body, after params, locals and ticket.
-pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32 }
+pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32, pub args: u32 }
+
+pub(super) fn max_child_args(task: &TTask) -> usize {
+    task.steps.iter().filter_map(|s| match s {
+        TTaskStep::Suspend(TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. }) => Some(args.len()),
+        _ => None,
+    }).max().unwrap_or(0)
+}
 
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
@@ -97,13 +106,13 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
     let save = |e: &mut Emit| {
         e.get(r.fp); e.get(r.pc); e.store_i32(4);
         for (i, t) in slots.iter().enumerate() {
-            e.get(r.fp); e.get(i as u32); slot_store(e, *t, SLOTS + 8 * i as u32);
+            e.get(r.fp); e.get(i as u32); slot_store(e, *t, slot_offset(i));
         }
     };
     e.global_get(frame); e.set(r.fp);
     e.get(r.fp); e.load_i32(4); e.set(r.pc);
     for (i, t) in slots.iter().enumerate() {
-        e.get(r.fp); slot_load(e, *t, SLOTS + 8 * i as u32); e.set(i as u32);
+        e.get(r.fp); slot_load(e, *t, slot_offset(i)); e.set(i as u32);
     }
     e.i32c(FUEL_PER_TURN); e.set(r.fuel);
     e.open(0x03, 0x40, Frame::Task);
@@ -142,11 +151,29 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     TSuspend::Call { function, args } | TSuspend::Spawn { function, args, .. } => {
                         let child_type = p.tasks.iter().position(|t| t.function == *function)
                             .expect("planned callee task");
+                        // Evaluate all arguments left-to-right before admitting a child.
+                        // A throwing/trapping argument must not strand an unpublished
+                        // child frame. Keep raw scalar bits in bounded Wasm locals.
+                        for (j, a) in args.iter().enumerate() {
+                            e.expr(a);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xAD), // i64.extend_i32_u
+                                I64 => {},
+                                _ => e.op(0xBD), // i64.reinterpret_f64
+                            }
+                            e.set(r.args + j as u32);
+                        }
                         e.i32c(child_type as i32);
                         e.call(rt(e.l, RT_NEW));
                         e.set(r.child);
                         for (j, a) in args.iter().enumerate() {
-                            e.get(r.child); e.expr(a); slot_store(e, a.ty, SLOTS + 8 * j as u32);
+                            e.get(r.child); e.get(r.args + j as u32);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xA7), // i32.wrap_i64
+                                I64 => {},
+                                _ => e.op(0xBF), // f64.reinterpret_i64
+                            }
+                            slot_store(e, a.ty, slot_offset(j));
                         }
                         e.get(r.fp);
                         e.get(r.child); e.call(rt(e.l, RT_HANDLE));
@@ -212,7 +239,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
         e.get(ptr); e.i64c(0); e.store_i64(16);
         e.get(ptr); e.i64c(0); e.store_i64(24);
         for n in 0..MAX_TASK_SLOTS as u32 {
-            e.get(ptr); e.i64c(0); e.store_i64(SLOTS + 8 * n);
+            e.get(ptr); e.i64c(0); e.store_i64(slot_offset(n as usize));
         }
     };
 

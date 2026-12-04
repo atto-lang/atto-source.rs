@@ -1712,6 +1712,8 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             if state_hooks { locals.push(Type::Int); }
             let base = locals.len() as u32;
             locals.extend([Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+            // Reusable per-turn scalar staging, never part of the persisted frame.
+            locals.extend(std::iter::repeat(Type::Int).take(task_runtime::max_child_args(task)));
             let mut e = Emit {
                 l: &layout,
                 code: locals_decl(&locals),
@@ -1728,7 +1730,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
                 landings: Vec::new(),
             };
             task_runtime::resume_body(&mut e, p, task, &slots,
-                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3 });
+                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3, args: base + 4 });
             e.op(0x0B);
             e.finish_shift_local(&mut locals);
             fn_meta.push(FnMeta {
