@@ -62,7 +62,7 @@ fn execute_real_wasm() {
     ] {
         let bytes = compile_closed_scalar(&source(call)).unwrap();
         let mut child = Command::new("node")
-            .args(["-e", "const fs=require('fs');const b=fs.readFileSync(0);if(!WebAssembly.validate(b))throw Error('invalid wasm');const m=new WebAssembly.Module(b);if(WebAssembly.Module.imports(m).length)throw Error('unexpected imports');if(WebAssembly.Module.exports(m).some(e=>e.kind==='memory'))throw Error('unexpected guest memory');const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
+            .args(["-e", include_str!("callable_metadata_wasm_shape_v1.cjs")])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node guest runtime");
         child.stdin.take().unwrap().write_all(&bytes).unwrap();
         let result = child.wait_with_output().unwrap();
