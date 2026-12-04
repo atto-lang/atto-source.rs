@@ -2,7 +2,8 @@
 use atto_compiler::callable_metadata_syntax_v1::compile_closed_scalar;
 
 const SCHEMA: &str = "@bind(int scale ?= 2, int bias ?= 1) fnc configured(int x) -> int { return scale*x+bias; }";
-fn source(call: &str) -> String { format!("{SCHEMA} fnc main() -> int {{ return {call}; }}") }
+fn source(call: &str) -> String { named_source("", call) }
+fn named_source(bindings: &str, call: &str) -> String { format!("{SCHEMA} fnc main() -> int {{ {bindings} return {call}; }}") }
 
 #[test]
 fn checked_source_emits_and_rejects() {
@@ -47,6 +48,38 @@ fn checked_source_emits_and_rejects() {
     }
 }
 
+
+#[test]
+fn named_static_wrappers() {
+    let bindings = "const warn = configured::(scale=4,bias=2); const info = configured::bind(scale=2,bias=1);";
+    assert!(compile_closed_scalar(&named_source(bindings, "warn(10)+info(10)+warn(1)")).is_ok());
+    let a = compile_closed_scalar(&named_source("const a = configured::(scale=4,bias=2);", "a(10)+a(1)")).unwrap();
+    let b = compile_closed_scalar(&named_source("const b = configured::bind(bias=2,scale=4);", "b(10)+b(1)")).unwrap();
+    assert_eq!(a,b,"alias names and literal ordering must not affect private wrapper bytes");
+    for (bindings, call) in [
+        ("const a = configured::(); const a = configured::(scale=4);", "a(1)"),
+        ("let a = configured::();", "a(1)"),
+        ("const a = configured::();", "a"),
+        ("const a = configured::();", "configured(1)+a(1)"),
+        ("const a = configured::();", "a::(scale=3)(1)"),
+        ("const a = configured::();", "a(1,2)"),
+        ("const a = configured::(); const unused = configured::();", "a(1)"),
+        ("const a = configured::(); const x = 0;", "a(1)"),
+        ("const a = configured::();", "a(1)+x(1)"),
+        ("const a = configured::();", "a(a(1))"),
+        ("const scale = configured::();", "scale(1)"),
+        ("const __atto_metadata_wrapper_v1_0 = configured::();", "__atto_metadata_wrapper_v1_0(1)"),
+        ("const a = configured::();", "1 |> a()"),
+        ("const a = configured::(scale=missing);", "a(1)"),
+    ] {
+        assert!(compile_closed_scalar(&named_source(bindings,call)).is_err(), "{bindings} {call}");
+    }
+    assert!(compile_closed_scalar(&named_source("const a = 0;", "configured::()(1)")).is_err());
+    let bindings = (0..9).map(|i| format!("const a{i} = configured::();")).collect::<String>();
+    let call = (0..9).map(|i| format!("a{i}(1)")).collect::<Vec<_>>().join("+");
+    assert!(compile_closed_scalar(&named_source(&bindings,&call)).is_err());
+}
+
 /// Real compiled guest execution, not a host arithmetic substitute.
 /// Explicitly invoke with:
 /// cargo test --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
@@ -56,7 +89,7 @@ fn checked_source_emits_and_rejects() {
 fn execute_real_wasm() {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    for (call, want) in [
+    let immediate = [
         ("configured::bind(bias=2,scale=4)(10)", 42i64),
         ("configured::(scale=4,bias=2)(10)", 42),
         ("configured::()(20)", 41),
@@ -69,8 +102,17 @@ fn execute_real_wasm() {
         ("configured::(scale=4,bias=2)(10)-configured::bind(scale=2,bias=1)(10)", 21),
         ("configured::(scale=4,bias=2)(10)+1", 43),
         ("configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)", 24),
-    ] {
-        let bytes = compile_closed_scalar(&source(call)).unwrap();
+    ];
+    let named = [
+        ("const warn = configured::(scale=4,bias=2); const info = configured::bind(scale=2,bias=1);", "warn(10)+info(10)+warn(1)", 69),
+        ("const a = configured::();", "a(10)+a(20)+a(30)", 123),
+        ("const a = configured::(scale=1,bias=0); const b = configured::(scale=0,bias=42);", "a(-9223372036854775808)+b(0)", i64::MIN+42),
+        ("const a = configured::(scale=3);", "a(10)+configured::()(1)+a(2)", 41),
+    ];
+    let cases = immediate.into_iter().map(|(call,want)| (source(call),want))
+        .chain(named.into_iter().map(|(bindings,call,want)| (named_source(bindings,call),want)));
+    for (call, want) in cases {
+        let bytes = compile_closed_scalar(&call).unwrap();
         let mut child = Command::new("node")
             .args(["-e", include_str!("callable_metadata_wasm_shape_v1.cjs")])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node guest runtime");
