@@ -44,11 +44,12 @@ jobs:
         run: |
           cargo test --locked --test ownership_arrow_scalar
           cargo test --locked --test ownership_arrow_wasm_guest -- --ignored --nocapture
-      - name: Execute opt-in closed scalar metadata compiled guests
+      - name: Execute opt-in closed scalar metadata Wasm and ESM guests
         env:
           RUST_MIN_STACK: "16777216"
         run: |
           node tests/callable_metadata_wasm_shape_v1.cjs --self-test
+          node tests/callable_metadata_esm_gate_v1.cjs --self-test
           cargo test --locked --test callable_metadata_closed_guest_v1
           cargo test --locked --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
       - name: Execute contextual specialization guests and verify captured scalar values
