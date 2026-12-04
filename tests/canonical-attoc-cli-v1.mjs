@@ -8,6 +8,8 @@ import { spawnSync } from 'node:child_process';
 
 const compiler = resolve(process.env.ATTOC ?? 'target/debug/attoc');
 const llvm = process.env.ATTO_LLVM ? resolve(process.env.ATTO_LLVM) : null;
+const cranelift = process.env.ATTO_CRANELIFT ? resolve(process.env.ATTO_CRANELIFT) : null;
+const js = process.env.ATTO_JS ? resolve(process.env.ATTO_JS) : null;
 const scratch = mkdtempSync(join(tmpdir(), 'atto-cli-canonical-'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function run(args, executable = compiler) {
@@ -54,6 +56,25 @@ try {
       console.log(JSON.stringify({name, backend:'llvm', source_sha256:sha(Buffer.from(sourceText)),
         artifact_sha256:sha(readFileSync(native)), result:String(expected), guest_executed:true}));
     }
+    if (cranelift) {
+      const result = run(['run', source], cranelift);
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.equal(result.stdout.toString(), String(expected) + '\n');
+      console.log(JSON.stringify({name, backend:'cranelift', source_sha256:sha(Buffer.from(sourceText)),
+        result:String(expected), jit_execution:true}));
+    }
+    if (js) {
+      const outputJs = join(scratch, name + '.mjs');
+      const compiled = run([js, source, '--out=' + outputJs], process.execPath);
+      assert.equal(compiled.status, 0, compiled.stderr.toString());
+      const result = run(['--input-type=module', '-e',
+        "import {pathToFileURL} from 'node:url'; const m=await import(pathToFileURL(process.argv[1])); console.log(String(m.main()));",
+        outputJs], process.execPath);
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.equal(result.stdout.toString(), String(expected) + '\n');
+      console.log(JSON.stringify({name, backend:'js', source_sha256:sha(Buffer.from(sourceText)),
+        artifact_sha256:sha(readFileSync(outputJs)), result:String(expected), guest_executed:true}));
+    }
     console.log(JSON.stringify({name, source_sha256:sha(Buffer.from(sourceText)),
       artifact_sha256:sha(bytes), result:String(expected), guest_executed:true}));
   }
@@ -72,7 +93,17 @@ try {
       assert.notEqual(run([source, '-o', native], llvm).status, 0);
       assert.equal(existsSync(native), false);
     }
+    if (cranelift) assert.notEqual(run(['check', source], cranelift).status, 0);
+    if (js) {
+      const outputJs = join(scratch, name + '.mjs');
+      assert.notEqual(run([js, source, '--out=' + outputJs], process.execPath).status, 0);
+      assert.equal(existsSync(outputJs), false);
+    }
   }
+  if (cranelift) console.log('4/4 Cranelift JIT results and 2/2 rejection controls');
+  else console.log('CRANELIFT_NOT_EXECUTED: ATTO_CRANELIFT not provided');
+  if (js) console.log('4/4 JS generated module results and 2/2 no-publication controls');
+  else console.log('JS_NOT_EXECUTED: ATTO_JS not provided');
   if (llvm) console.log('4/4 LLVM native guest results and 2/2 native no-publication controls');
   else console.log('LLVM_NOT_EXECUTED: ATTO_LLVM not provided');
   console.log('4/4 actual guest results, 4/4 deterministic rebuilds, 2/2 malformed/unbound no-publication controls');
