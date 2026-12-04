@@ -163,8 +163,8 @@ struct Layout {
     catch_depth: Option<u32>,
     /// Module-private escalated-failure tag (index 1) exists.
     raise_tag: bool,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
-    task_globals: Option<(u32, u32, u32)>,
+    /// (current frame i32, wake value i64, frame free list i32, all frames i32) globals.
+    task_globals: Option<(u32, u32, u32, u32)>,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -402,10 +402,19 @@ impl Emit<'_> {
         }
     }
 
+    // Consume the frame-local activation before entering guest cleanup code.
+    // Both normal/exceptional defer paths and recovery delegation use this gate.
+    // Capture slots remain live until the owning synchronous frame exits.
+    fn open_active_cleanup(&mut self, flag: u32) {
+        self.get(flag);
+        self.open(0x04, 0x40, Frame::Other);
+        self.i32c(0);
+        self.set(flag);
+    }
+
     fn run_defers(&mut self, defers: &[(u32, &[TStmt])]) {
         for (flag, body) in defers.iter().rev() {
-            self.get(*flag);
-            self.open(0x04, 0x40, Frame::Other);
+            self.open_active_cleanup(*flag);
             self.stmts(body);
             self.close();
         }
@@ -487,8 +496,7 @@ impl Emit<'_> {
                 self.close();
                 // Phase two: newest registered callback first.
                 for (flag, handler) in recovers.iter().rev() {
-                    self.get(*flag);
-                    self.open(0x04, 0x40, Frame::Other);
+                    self.open_active_cleanup(*flag);
                     self.open(0x02, 0x40, Frame::RecoverNext);
                     self.in_recover = true;
                     self.stmts(handler);
@@ -1641,7 +1649,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
                 + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
-            (base, base + 1, base + 2)
+            (base, base + 1, base + 2, base + 3)
         }),
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
@@ -1797,7 +1805,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + if has_tasks { 4 } else { 0 } + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1958,7 +1966,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
+        + if has_tasks { 4 } else { 0 }
         + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
@@ -1982,6 +1990,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // all allocated task frames
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
@@ -2173,6 +2182,34 @@ mod allocator_safety_tests {
         assert!(!admitted(limit + 1, 0));
         assert!(!admitted(256, u32::MAX)); // i32(-1) interpreted unsigned
         assert!(!admitted(256, u32::MAX - 255)); // wrapped p + size
+    }
+}
+
+#[cfg(test)]
+mod cleanup_activation_tests {
+    use super::uleb;
+
+    #[test]
+    fn compiled_cleanup_gates_consume_the_same_local_before_dispatch() {
+        // The two defer paths (exceptional/normal) and the recovery path
+        // must each emit local.get flag; if; i32.const 0; local.set flag.
+        let source = r#"pub fnc main(): int {
+            defer (|int n| -> || -> { stdio.println(n); })(7);
+            recover |err, cursor| -> { return 42; };
+            raise Error("failure");
+        }"#;
+        let bytes = crate::compile(source).expect("synchronous cleanup guest");
+        let mut gates = 0;
+        // MAX_LOCALS bounds the compiler's typed local space. Require the
+        // identical local index on both sides of the activation gate.
+        for slot in 0..crate::check::MAX_LOCALS {
+            let mut gate = vec![0x20];
+            uleb(&mut gate, slot as u64);
+            gate.extend([0x04, 0x40, 0x41, 0x00, 0x21]);
+            uleb(&mut gate, slot as u64);
+            gates += bytes.windows(gate.len()).filter(|w| *w == gate.as_slice()).count();
+        }
+        assert_eq!(gates, 3, "expected two defer gates and one recover gate");
     }
 }
 
