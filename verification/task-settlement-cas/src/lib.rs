@@ -218,21 +218,20 @@ pub mod authority {
     // Serial driver only: wake delivery and callback selection are trusted.
     pub struct ManagedContext<T,const N:usize,const C:usize>{
         slot:Slot, records:crate::inline_cleanup::InlineCleanup<T,N,C>,
-        claim:Option<Ticket>, started:bool,
+        claim:Option<Ticket>,
     }
     impl<T,const N:usize,const C:usize> ManagedContext<T,N,C>{
         pub fn new(generation:u32)->Option<Self>{
-            Some(Self{slot:Slot::new(generation)?,records:crate::inline_cleanup::InlineCleanup::new(),claim:None,started:false})
+            Some(Self{slot:Slot::new(generation)?,records:crate::inline_cleanup::InlineCleanup::new(),claim:None})
         }
         pub fn snapshot(&self)->(Ticket,Phase){self.slot.snapshot()}
         pub fn cancellation(&self)->Cancel<'_>{self.slot.cancellation()}
-        pub fn start(&mut self)->Option<Execution<'_>>{
-            self.started=true;self.slot.start()
-        }
+        pub fn start(&self)->Option<Execution<'_>>{self.slot.start()}
         // This initial profile registers only before first execution.
         pub fn register<E>(&mut self,site:u32,count:usize,build:impl FnMut(usize)->Result<T,E>)
             ->Result<(),crate::inline_cleanup::RegisterError<E>>{
-            if self.started||self.snapshot().1!=Phase::Ready{
+            let (ticket,phase)=self.snapshot();
+            if ticket.sequence!=0||phase!=Phase::Ready{
                 return Err(crate::inline_cleanup::RegisterError::Closed);
             }
             self.records.register(site,count,build)
@@ -258,7 +257,7 @@ pub mod authority {
         }
         pub fn reuse(&mut self)->bool{
             if self.claim.is_some()||!self.records.drained()||!self.slot.reuse(){return false;}
-            self.records=crate::inline_cleanup::InlineCleanup::new();self.started=false;true
+            self.records=crate::inline_cleanup::InlineCleanup::new();true
         }
         pub fn pending_records(&self)->usize{self.records.len()}
     }
