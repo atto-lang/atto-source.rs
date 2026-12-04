@@ -637,3 +637,80 @@ mod fast_path_refinement {
         assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
     }
 }
+
+
+#[cfg(test)]
+mod immediate_boundary_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+
+    #[test]
+    fn pressure_defers_id_exhaustion_until_owned_admission() {
+        let mut q = BufferedStdio::new(1, 2, 2, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        q.next = u64::MAX;
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Ok(false));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, u64::MAX);
+        assert!(q.pending.is_empty() && q.ready.is_empty());
+        let (ticket, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(ticket, true).unwrap();
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn retained_receipt_counts_against_waiter_budget() {
+        let mut q = BufferedStdio::new(1, 2, 1, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(waiter)) = q.admit(A, "y") else { panic!("expected pending"); };
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(sink, true).unwrap();
+        let before = q.accounting();
+        let id = q.next;
+        assert_eq!(before.retained_receipts, 1);
+        assert_eq!(q.try_admit_immediate(A, "z"), Ok(false));
+        assert_eq!(q.admit(A, "z"), Err(Error::Quota));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, id);
+        assert_eq!(q.take_ready(A, waiter), Ok(Some(Ok(()))));
+        assert!(matches!(q.admit(A, "z"), Ok(Admission::Pending(_))));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "y");
+        q.finish_sink(sink, true).unwrap();
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "z");
+        q.finish_sink(sink, true).unwrap();
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn utf8_byte_limit_and_active_sink_charge() {
+        let mut q = BufferedStdio::new(2, 65_536, 2, 2).unwrap();
+        let exact = "é".repeat(32_768);
+        let too_big = "é".repeat(32_769);
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.admit(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 0);
+        assert_eq!(q.try_admit_immediate(A, &exact), Ok(true));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, exact);
+        let before = q.accounting();
+        assert_eq!(before.accepted_bytes, 65_536);
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(false));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 1);
+        q.finish_sink(sink, true).unwrap();
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(true));
+        assert_eq!(q.accounting().accepted_bytes, 1);
+    }
+}
