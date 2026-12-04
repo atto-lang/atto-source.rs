@@ -443,11 +443,10 @@ mod bounded_refinement {
             assert!(q.accounting().pending_bytes <= 3);
         }
     }
-    fn replay(mut code: usize, length: usize) {
+    fn replay_actions(actions: impl IntoIterator<Item=usize>) {
         let mut q = BufferedStdio::new(2, 3, 2, 3).unwrap();
         let mut m = Model { entries: Vec::new(), active: None, sealed: false, failed: false };
-        for _ in 0..length {
-            let op = code % 10; code /= 10;
+        for op in actions {
             match op {
                 0 | 1 => {
                     let owner = if op == 0 { A } else { B };
@@ -521,7 +520,197 @@ mod bounded_refinement {
     fn exhaustive_actual_queue_refinement() {
         // 100,000 length-five histories include every shorter prefix.
         // Each action is checked against the reference and concrete budgets.
-        for code in 0..100_000 { replay(code, 5); }
+        for mut code in 0..100_000 { replay_actions((0..5).map(|_| { let op=code%10;code/=10;op })); }
         println!("100000 bounded histories / 500000 transition comparisons");
+    }
+    #[test]
+    fn exhaustive_depth_six() {
+        for mut code in 0..1_000_000 { replay_actions((0..6).map(|_| { let op=code%10;code/=10;op })); }
+        println!("1000000 depth-six histories / 6000000 transition comparisons");
+    }
+    #[test]
+    fn deterministic_long_nonterminal_histories() {
+        // Fixed seeds, no dependency on wall clock or machine randomness.
+        // Exclude early seal/abort so real queue/receipt states keep evolving.
+        // Inject terminal cases near the end, and exercise post-close actions.
+        for seed in 1..=4096u64 {
+            let mut state=seed;
+            let mut next=||{
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut ops=Vec::with_capacity(128);
+            for i in 0..128 {
+                let n=next();
+                let op=if i==112 { 8+(n%2) as usize }
+                    else if i<112 { (n%8) as usize }
+                    else { (n%10) as usize };
+                ops.push(op);
+            }
+            replay_actions(ops);
+        }
+        println!("4096 seeded length-128 histories / 524288 transition comparisons");
+    }
+}
+
+
+#[cfg(test)]
+mod fast_path_refinement {
+    use super::*;
+    const A: Owner=Owner{execution:1,generation:1};
+    const B: Owner=Owner{execution:1,generation:2};
+    // Semantic snapshot intentionally excludes descriptor identity, but includes
+    // every mutable per-descriptor field relevant to the admission operation.
+    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+        (q.accounting(),q.next,q.sealed,q.failure,
+         q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
+         q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
+         q.ready.iter().map(|r|(r.ticket.id,r.ticket.owner,r.result)).collect(),
+         q.active)
+    }
+    fn prepare(n:usize,b:usize,w:usize,p:usize,mut code:usize)->BufferedStdio {
+        let mut q=BufferedStdio::new(n,b,w,p).unwrap();
+        let mut active=None;
+        for _ in 0..4 {
+            match code%8 {
+                0=>{let _=q.admit(A,"");},
+                1=>{let _=q.admit(B,"x");},
+                2=>{let _=q.admit(A,"é");},
+                3=>{if active.is_none(){active=q.take_sink().map(|(t,_)|t);}},
+                4=>{if let Some(t)=active.take(){let _=q.finish_sink(t,true);}},
+                5=>q.retire(A),
+                6=>q.seal(),
+                7=>q.abort(),
+                _=>unreachable!()
+            }
+            code/=8;
+        }
+        q
+    }
+    #[test]
+    fn exhaustive_immediate_refines_regular_admission() {
+        let mut count=0;
+        for n in 1..=2 { for b in 1..=3 { for w in 1..=2 { for p in 1..=2 {
+            for history in 0..4096 {
+                for text in ["","x","é","xyz"] {
+                    let mut fast=prepare(n,b,w,p,history);
+                    let mut regular=prepare(n,b,w,p,history);
+                    let before=snap(&fast);
+                    assert_eq!(before,snap(&regular));
+                    let result=fast.try_admit_immediate(B,text);
+                    let slow=regular.admit(B,text);
+                    match result {
+                        Ok(true)=>{assert_eq!(slow,Ok(Admission::Accepted));assert_eq!(snap(&fast),snap(&regular));},
+                        Ok(false)=>{assert!(matches!(slow,Ok(Admission::Pending(_))|Err(Error::Quota)));assert_eq!(snap(&fast),before);},
+                        Err(e)=>{assert_eq!(slow,Err(e));assert_eq!(snap(&fast),before);}
+                    }
+                    count+=1;
+                }
+            }
+        }}}}
+        assert_eq!(count,393216);
+        println!("{count} concrete fast-path refinement comparisons");
+    }
+    #[test]
+    fn exact_descriptor_generation_and_exhaustion_controls() {
+        let mut a=BufferedStdio::new(1,2,2,2).unwrap();
+        let mut b=BufferedStdio::new(1,2,2,2).unwrap();
+        for q in [&mut a,&mut b] {assert_eq!(q.admit(A,"x"),Ok(Admission::Accepted));}
+        let Ok(Admission::Pending(ta))=a.admit(A,"y") else {panic!()};
+        let Ok(Admission::Pending(tb))=b.admit(A,"y") else {panic!()};
+        assert_ne!(ta,tb);
+        let before=snap(&b);
+        assert!(!b.cancel(A,ta));assert_eq!(b.take_ready(A,ta),Err(Error::Stale));
+        assert!(!b.cancel(B,tb));assert_eq!(b.take_ready(B,tb),Err(Error::Stale));
+        assert_eq!(snap(&b),before);
+        let (sa,_)=a.take_sink().unwrap();let (sb,_)=b.take_sink().unwrap();
+        let before=snap(&b);assert_eq!(b.finish_sink(sa,true),Err(Error::Stale));assert_eq!(snap(&b),before);
+        b.finish_sink(sb,true).unwrap();
+        let mut q=BufferedStdio::new(1,2,1,2).unwrap();
+        q.next=u64::MAX;
+        let before=snap(&q);
+        assert_eq!(q.try_admit_immediate(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(Owner{execution:0,generation:1},"x"),Err(Error::InvalidOwner));assert_eq!(snap(&q),before);
+        assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
+    }
+}
+
+
+#[cfg(test)]
+mod immediate_boundary_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+
+    #[test]
+    fn pressure_defers_id_exhaustion_until_owned_admission() {
+        let mut q = BufferedStdio::new(1, 2, 2, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        q.next = u64::MAX;
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Ok(false));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, u64::MAX);
+        assert!(q.pending.is_empty() && q.ready.is_empty());
+        let (ticket, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(ticket, true).unwrap();
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn retained_receipt_counts_against_waiter_budget() {
+        let mut q = BufferedStdio::new(1, 2, 1, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(waiter)) = q.admit(A, "y") else { panic!("expected pending"); };
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(sink, true).unwrap();
+        let before = q.accounting();
+        let id = q.next;
+        assert_eq!(before.retained_receipts, 1);
+        assert_eq!(q.try_admit_immediate(A, "z"), Ok(false));
+        assert_eq!(q.admit(A, "z"), Err(Error::Quota));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, id);
+        assert_eq!(q.take_ready(A, waiter), Ok(Some(Ok(()))));
+        assert!(matches!(q.admit(A, "z"), Ok(Admission::Pending(_))));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "y");
+        q.finish_sink(sink, true).unwrap();
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "z");
+        q.finish_sink(sink, true).unwrap();
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn utf8_byte_limit_and_active_sink_charge() {
+        let mut q = BufferedStdio::new(2, 65_536, 2, 2).unwrap();
+        let exact = "é".repeat(32_768);
+        let too_big = "é".repeat(32_769);
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.admit(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 0);
+        assert_eq!(q.try_admit_immediate(A, &exact), Ok(true));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, exact);
+        let before = q.accounting();
+        assert_eq!(before.accepted_bytes, 65_536);
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(false));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 1);
+        q.finish_sink(sink, true).unwrap();
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(true));
+        assert_eq!(q.accounting().accepted_bytes, 1);
     }
 }
