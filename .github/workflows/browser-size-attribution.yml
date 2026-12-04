@@ -6,6 +6,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'tests/browser-size-*.mjs'
+      - 'tests/browser-size-*.sh'
       - '.github/workflows/browser-size-attribution.yml'
 permissions:
   contents: read
@@ -32,6 +33,8 @@ jobs:
           rustup target add wasm32-unknown-unknown --toolchain 1.85.1
           rustc +1.85.1 --version
           node --version
+      - name: Verify matrix failure aggregation (harness only)
+        run: bash tests/browser-size-matrix.test.sh
       - name: Build unchanged release baseline and opt-in host-census probe
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
@@ -84,13 +87,7 @@ jobs:
         env:
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          export ATTO_RUST_NATIVE_CLI="$PWD/target/release/attoc"
-          for name in full probe compact combined full-oz probe-oz compact-oz combined-oz; do
-            export ATTO_RUST_WASM_COMPILER="$RUNNER_TEMP/atto-size/$name.wasm"
-            export ATTO_COMPILER_WASM="$ATTO_RUST_WASM_COMPILER"
-            node --test tests/rust_browser_compiler_e2e.mjs tests/pointer_local_double_wasm.test.mjs tests/browser/checked-scalar-esm.test.mjs tests/browser_project_v1_wasm.test.mjs
-            node tests/browser-index-facts-v1.mjs "$ATTO_RUST_WASM_COMPILER" "$ATTO_RUST_NATIVE_CLI"
-          done
+          bash tests/browser-size-matrix.sh "$RUNNER_TEMP/atto-size" "$PWD/target/release/attoc"
       - name: Require attribution to have succeeded
         if: always()
         env:
