@@ -1,5 +1,6 @@
 // Actual compiler guest envelope. No claim about Wasm engine host allocation.
 import assert from 'node:assert/strict';
+import { checkReachable, selfTest } from './cleanup-reachable-wasm-check.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -37,6 +38,7 @@ function instantiate(mod) {
   }};
 }
 try {
+  assert.equal(selfTest().rejected, 10);
   const scalar = await build('scalar', `
     fnc leaf(int seed): int {
       defer (|int value| -> _ -> { stdio.println(value); })(seed);
@@ -55,6 +57,8 @@ try {
   // also rules out an unexported defined linear memory.
   assert.equal(a.instance.exports.memory, undefined);
   const scalarBytes = await readFile(join(dir, 'scalar.wasm'));
+  const scalarProof=checkReachable(scalarBytes, WebAssembly.Module.imports(scalar).length);
+  assert(scalarProof.functions>0 && scalarProof.locals>0);
   let i=8;
   while(i<scalarBytes.length) {
     const id=scalarBytes[i++]; let size=0, shift=0, b;
@@ -75,6 +79,9 @@ try {
       stdio.println(value);
       raise Error("outer");
     }`);
+  const recoverBytes=await readFile(join(dir,'recover.wasm'));
+  const recoveryProof=checkReachable(recoverBytes, WebAssembly.Module.imports(recover).length);
+  assert(recoveryProof.functions>0 && recoveryProof.locals>0);
   const r = instantiate(recover), mem = r.instance.exports.memory;
   assert(mem instanceof WebAssembly.Memory);
   assert.equal(mem.buffer.byteLength, 65536, 'expected one static-data page');
@@ -95,10 +102,13 @@ try {
       val c = new Counter(40);
       return c.next() + 1;
     }`);
+  const controlBytes=await readFile(join(dir,'heap-control.wasm'));
+  assert.throws(()=>checkReachable(controlBytes,WebAssembly.Module.imports(control).length), /forbidden or unsupported reachable opcode/);
   const h=instantiate(control), hm=h.instance.exports.memory;
   assert(hm instanceof WebAssembly.Memory);
   const initial=Buffer.from(new Uint8Array(hm.buffer));
   h.run(42n,'');
   assert.notDeepEqual(Buffer.from(new Uint8Array(hm.buffer)),initial,'allocation control must modify guest memory');
+  console.log('CLEANUP_WASM_REACHABLE_PROOF '+JSON.stringify({scalarProof,recoveryProof,scannerNegativeControls:10}));
   console.log('CLEANUP_WASM_ENVELOPE_PASS scalar_calls=128 recovery_calls=128 allocation_control=1');
 } finally { await rm(dir,{recursive:true,force:true}); }
