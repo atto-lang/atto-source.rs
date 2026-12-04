@@ -1,5 +1,6 @@
 // SOURCE_FREE_MODEL_ONLY. Two inline records, at most three registration attempts, two generations.
 // Linearized scalar captures and successful nonsuspending cleanup bodies; no recover, actual actor scheduling, destructors or allocator proof.
+// A pin retains the context backing allocation, not a borrow of an individual capture. Composition checks are by construction.
 function verifyMultiRecordDrain() {
  const assert=(b,m)=>{if(!b)throw Error(m)};
  const blank=g=>({g,phase:"free",serial:0,records:[],pending:null,trace:[],cause:"",result:0,pin:0});
@@ -70,6 +71,25 @@ function verifyMultiRecordDrain() {
  for(const x of q)for(const y of peers)for(const op of ops){
   const t=step(x,x.g,op);if(t){const pair=[x,y],out=[t,pair[1]];assert(key(out[1])===key(y),"other context changed");isolation++;}
  }
- return {states:seen.size,attempts,accepted,denied,negative_controls:controls,composition_checks:isolation};
+ // Compare complete drains against an independently constructed reverse-registration trace.
+ let drains=0;
+ for(const start of q) {
+  if(!["running","parked"].includes(start.phase)||start.pending)continue;
+  for(const cause of (start.phase==="parked"?["cancel"]:["return","cancel","fail"])) {
+   const expected=start.records.map(r=>r.id).reverse();
+   let x=step(start,start.g,cause);assert(x,"drain start");
+   for(const id of expected){
+    x=step(x,x.g,"begin");assert(x&&x.trace.at(-1)===id,"oracle invoke");
+    x=step(x,x.g,"complete");assert(x,"oracle complete");
+    x=step(x,x.g,"pop");assert(x,"oracle pop");
+   }
+   x=step(x,x.g,"finish");assert(x&&key(x.trace)===key(expected),"oracle complete trace");
+   assert(x.result===(cause==="return"?42:0),"oracle result");
+   if(start.pin===1){assert(!step(x,x.g,"release"),"oracle pin");x=step(x,x.g,"unpin");}
+   x=step(x,x.g,"release");assert(x&&x.phase==="free","oracle release");
+   drains++;
+  }
+ }
+ return {states:seen.size,attempts,accepted,denied,negative_controls:controls,composition_checks:isolation,complete_drain_oracle_cases:drains};
 }
 console.log(JSON.stringify(verifyMultiRecordDrain()));
