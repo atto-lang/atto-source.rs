@@ -24,6 +24,8 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     work.push(Work::Expr(obj)); work.push(Work::Expr(value));
                 }
                 TStmt::Return(v) => if let Some(v) = v { work.push(Work::Expr(v)); },
+                TStmt::Suspend { op, .. } =>
+                    work.extend(crate::check::suspend_operands(op).into_iter().map(Work::Expr)),
                 TStmt::Try { body, catch, finally, .. } => {
                     work.extend(body.iter().map(Work::Stmt));
                     if let Some(catch) = catch { work.extend(catch.iter().map(Work::Stmt)); }
@@ -59,11 +61,13 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     calls.push(*idx as usize);
                     work.extend(args.iter().map(Work::Expr));
                 }
+                TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |
                 TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::FieldGet { obj: v, .. } |
                 TExpr::StateFieldRead { obj: v, .. } |
                 TExpr::CollectionLoad { array: v, .. } |
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
+                TExpr::AdtExpect { source: v, .. } |
                 TExpr::Print { value: v, .. } | TExpr::PrintStrVal { value: v, .. } |
                 TExpr::Trap { value: v, .. } | TExpr::PrintObj { obj: v, .. } => {
                     work.push(Work::Expr(v));
@@ -102,12 +106,13 @@ fn reject(code: &'static str, detail: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, detail)
 }
 
-fn bound_root(actor_name: &str, root: usize, graph: &[Vec<usize>]) -> Result<(), Diagnostic> {
+fn bound_root(actor_name: &str, root: usize, graph: &[Vec<usize>], state: &mut [u8], depth: &mut [usize]) -> Result<usize, Diagnostic> {
     if root >= graph.len() {
         return Err(reject("E_ACTOR_STACK_CALL", "actor handler outside typed function table"));
     }
-    let mut state = vec![0u8; graph.len()]; // 0 unseen, 1 active, 2 complete
-    let mut depth = vec![0usize; graph.len()];
+    // Completed nodes have a verified longest suffix independent of the root.
+    // Reuse them across actor entries instead of rescanning the whole graph.
+    if state[root] == 2 { return Ok(depth[root]); }
     let mut traversal = vec![(root, 0usize)];
     state[root] = 1;
     while let Some(&(function, next)) = traversal.last() {
@@ -144,33 +149,33 @@ fn bound_root(actor_name: &str, root: usize, graph: &[Vec<usize>]) -> Result<(),
             format!("actor {} exceeds {} source call frames", actor_name,
                     MAX_ACTOR_STATIC_CALL_DEPTH)));
     }
-    Ok(())
+    Ok(depth[root])
 }
 
 /// Called after typing but before emitting any guest Wasm bytes.
 pub fn verify(program: &TProgram) -> Result<(), Diagnostic> {
     if program.actors.is_empty() { return Ok(()); }
-    let mut graph: Vec<_> = program.funcs.iter()
+    let graph: Vec<_> = program.funcs.iter()
         .map(|f| direct_calls(f.body.iter().map(Work::Stmt).collect())).collect();
-    let typed_count = graph.len();
+    let mut state = vec![0u8; graph.len()]; // 0 unseen, 1 active, 2 complete
+    let mut depth = vec![0usize; graph.len()];
     for actor in &program.actors {
         if let Some(root) = actor.receive {
-            bound_root(&actor.name, root as usize, &graph)?;
+            bound_root(&actor.name, root as usize, &graph, &mut state, &mut depth)?;
         }
         if !actor.inits.is_empty() {
-            // Initialization is a separate actor entry, including actors
-            // without receive. Charge one frame for the synthesized entry.
-            let calls = direct_calls(actor.inits.iter()
-                .map(|(_, value)| Work::Expr(value)).collect());
-            // Reject malformed indices before adding the synthetic root.
-            // Likewise reject malformed reachable indices into the new slot.
-            if calls.iter().any(|&i| i >= typed_count) {
-                return Err(reject("E_ACTOR_STACK_CALL", "invalid actor initializer call index"));
+            // A synthesized initializer consumes one frame, but it is not a
+            // typed function. Never append it to the real index namespace:
+            // a forged typed index must not alias an initializer entry.
+            for callee in direct_calls(actor.inits.iter()
+                .map(|(_, value)| Work::Expr(value)).collect()) {
+                let suffix = bound_root(&actor.name, callee, &graph, &mut state, &mut depth)?;
+                if suffix >= MAX_ACTOR_STATIC_CALL_DEPTH {
+                    return Err(reject("E_ACTOR_STACK_DEPTH",
+                        format!("actor {} initializer exceeds {} source call frames",
+                            actor.name, MAX_ACTOR_STATIC_CALL_DEPTH)));
+                }
             }
-            graph.push(calls);
-            let result = bound_root(&actor.name, typed_count, &graph);
-            graph.pop();
-            result?;
         }
     }
     Ok(())
@@ -190,14 +195,59 @@ mod tests {
     }
     fn program(bodies: Vec<Vec<TStmt>>, root: u32) -> TProgram {
         TProgram {
+            tasks: vec![], task_main: false,
             funcs: bodies.into_iter().map(function).collect(),
             generators: vec![], main: 0, imports: vec![], data: vec![],
             heap: false, globals: vec![], strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false,
-            actors: vec![TActor { name: "Worker".into(), inits: vec![],
+            actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
+                                 payload: Type::Int, inits: vec![],
                                  receive: Some(root) }],
         }
     }
+    #[test]
+    fn exhaustive_small_actor_call_graph_matches_root_path_oracle() {
+        fn rank(edges: u16, node: usize, path: u8) -> Option<usize> {
+            let bit = 1u8 << node;
+            if path & bit != 0 {
+                return None;
+            }
+            let mut maximum = 0;
+            for callee in 0..3 {
+                if edges & (1 << (node * 3 + callee)) != 0 {
+                    maximum = maximum.max(rank(edges, callee, path | bit)?);
+                }
+            }
+            Some(maximum + 1)
+        }
+
+        let mut accepted = 0;
+        let mut rejected = 0;
+        for edges in 0u16..512 {
+            let bodies: Vec<Vec<TStmt>> = (0..3)
+                .map(|node| {
+                    (0..3)
+                        .filter(|&callee| edges & (1 << (node * 3 + callee)) != 0)
+                        .map(|callee| call(callee as u32))
+                        .collect()
+                })
+                .collect();
+            for root in 0..3 {
+                let p = program(bodies.clone(), root as u32);
+                let expected = rank(edges, root, 0);
+                let actual = verify(&p);
+                assert_eq!(actual.is_ok(), expected.is_some(), "edges={edges} root={root}");
+                if expected.is_some() {
+                    accepted += 1;
+                } else {
+                    rejected += 1;
+                    assert_eq!(actual.unwrap_err().code, "E_ACTOR_STACK_RECURSION");
+                }
+            }
+        }
+        assert_eq!((accepted, rejected), (255, 1281));
+    }
+
     #[test] fn accepts_finite_calls() {
         let p = program(vec![vec![call(1)], vec![call(2)], vec![]], 0);
         assert!(verify(&p).is_ok());
@@ -212,8 +262,8 @@ mod tests {
     }
     #[test] fn accepts_exact_frame_limit() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1) {
+            body.push(call((i + 1) as u32));
         }
         assert!(verify(&program(bodies, 0)).is_ok());
     }
@@ -222,16 +272,36 @@ mod tests {
         // The cached tail depth must still be counted in the second path.
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
         bodies[0] = vec![call(1), call(MAX_ACTOR_STATIC_CALL_DEPTH as u32)];
-        for i in 1..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1).skip(1) {
+            body.push(call((i + 1) as u32));
         }
         bodies[MAX_ACTOR_STATIC_CALL_DEPTH].push(call(1));
         assert!(verify(&program(bodies, 0)).is_err());
     }
+    #[test]
+    fn shared_leaf_first_counts_exact_longest_path() {
+        for frames in [MAX_ACTOR_STATIC_CALL_DEPTH, MAX_ACTOR_STATIC_CALL_DEPTH + 1] {
+            let mut bodies = vec![vec![]; frames];
+            // Visit the shared leaf before the long chain. The final edge
+            // in the chain reaches a completed node, not a new DFS frame.
+            bodies[0] = vec![call(1), call(2)];
+            for (i, body) in bodies.iter_mut().enumerate().take(frames - 1).skip(2) {
+                body.push(call((i + 1) as u32));
+            }
+            bodies[frames - 1].push(call(1));
+            let result = verify(&program(bodies, 0));
+            if frames == MAX_ACTOR_STATIC_CALL_DEPTH {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().code, "E_ACTOR_STACK_DEPTH");
+            }
+        }
+    }
+
     #[test] fn rejects_deep_acyclic_chains() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH) {
+            body.push(call((i + 1) as u32));
         }
         assert!(verify(&program(bodies, 0)).is_err());
     }
@@ -247,8 +317,8 @@ mod tests {
     }
     #[test] fn initializer_charges_its_entry_frame() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
-        for i in 0..MAX_ACTOR_STATIC_CALL_DEPTH - 1 {
-            bodies[i].push(call((i + 1) as u32));
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1) {
+            body.push(call((i + 1) as u32));
         }
         let mut p = program(bodies, 0);
         p.actors[0].receive = None;
@@ -257,6 +327,61 @@ mod tests {
         p.actors[0].inits[0].1.e = TExpr::Call(0, vec![]);
         assert!(verify(&p).is_err());
     }
+    #[test] fn refinement_check_cannot_hide_recursive_call() {
+        let wrapped = TStmt::Expr(TE {
+            e: TExpr::RefinementCheck(Box::new(TE {
+                e: TExpr::Call(0, vec![]), ty: Type::Int,
+            }), 0, 100, 0),
+            ty: Type::Int,
+        });
+        assert!(verify(&program(vec![vec![wrapped]], 0)).is_err());
+    }
+    #[test] fn refinement_check_counts_finite_call() {
+        let wrapped = TStmt::Expr(TE {
+            e: TExpr::RefinementCheck(Box::new(TE {
+                e: TExpr::Call(1, vec![]), ty: Type::Int,
+            }), 0, 100, 0),
+            ty: Type::Int,
+        });
+        assert!(verify(&program(vec![vec![wrapped], vec![]], 0)).is_ok());
+    }
+    #[test]
+    fn cached_receive_suffix_cannot_hide_initializer_overdepth() {
+        let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH];
+        for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH - 1) {
+            body.push(call((i + 1) as u32));
+        }
+        let mut p = program(bodies, 0);
+        let mut other = p.actors[0].clone();
+        other.name = "Other".into();
+        other.receive = None;
+        other.inits.push((0, TE { e: TExpr::Call(0, vec![]), ty: Type::Void }));
+        p.actors.push(other);
+        assert_eq!(verify(&p).unwrap_err().code, "E_ACTOR_STACK_DEPTH");
+        p.actors[1].inits[0].1.e = TExpr::Call(1, vec![]);
+        assert!(verify(&p).is_ok());
+    }
+
+    #[test]
+    fn malformed_typed_index_cannot_alias_synthetic_initializer() {
+        let mut p = program(vec![vec![call(1)]], 0);
+        p.actors[0].receive = None;
+        p.actors[0].inits.push((0, TE { e: TExpr::Call(0, vec![]), ty: Type::Void }));
+        assert_eq!(verify(&p).unwrap_err().code, "E_ACTOR_STACK_CALL");
+    }
+
+    #[test]
+    fn repeated_actor_roots_share_verified_suffixes() {
+        let mut p = program(vec![vec![call(1)], vec![]], 0);
+        let actor = p.actors[0].clone();
+        for i in 0..1024 {
+            let mut other = actor.clone();
+            other.name = format!("Actor{i}");
+            p.actors.push(other);
+        }
+        assert!(verify(&p).is_ok());
+    }
+
     #[test] fn rejects_bad_typed_indices() {
         let p = program(vec![vec![call(999)]], 0);
         assert!(verify(&p).is_err());
