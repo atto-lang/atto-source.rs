@@ -351,3 +351,39 @@ mod persistent_cleanup_gate_tests {
         assert!(plan(&f, 0, pos).is_err());
     }
 }
+
+#[cfg(test)]
+mod cleanup_slot_plan_tests {
+    use super::*;
+
+    fn candidate() -> TFunc {
+        let pos = Pos { line: 1, col: 1 };
+        TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                         Type::Int, Type::Bool, Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
+                TStmt::Defer { flag: 8, args: vec![
+                    (6, TE { e: TExpr::I64(42), ty: Type::Int }),
+                    (7, TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                ], body: vec![], pos },
+            ],
+        }
+    }
+    #[test]
+    fn candidate_slots_are_typed_disjoint_and_within_budget() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = candidate();
+        assert!(cleanup_slots::layout(&f).is_ok());
+        assert!(plan(&f, 0, pos).is_err(), "layout validity must not enable execution");
+        for bad in [0, 1, 2, 7, 64, u32::MAX] {
+            let mut f = candidate();
+            if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = bad; }
+            assert!(cleanup_slots::layout(&f).is_err(), "bad capture slot {bad}");
+        }
+        let mut f = candidate();
+        if let TStmt::Defer { flag, .. } = &mut f.body[1] { *flag = 7; }
+        assert!(cleanup_slots::layout(&f).is_err(), "activation aliases capture");
+    }
+}
