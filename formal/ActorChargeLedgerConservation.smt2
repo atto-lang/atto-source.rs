@@ -24,7 +24,10 @@
 (define-fun nt () Int (ite commit (+ t delta) t))
 (define-fun ne () Int (ite commit (+ e delta) e))
 ; 1 base, 2 induction, 3 fault atomicity, 4 rejection atomicity.
-(push)(assert (not (valid ((as const (Array Int Int)) 0) 0 0 l)))(check-sat)(pop)
+; Only five legal categories contribute to valid; initialize each explicitly.
+; Avoid the constant-array extension rejected by older Z3 in QF_AUFLIA.
+(define-fun zero5 () (Array Int Int) (store (store (store (store (store b 0 0) 1 0) 2 0) 3 0) 4 0))
+(push)(assert (not (valid zero5 0 0 l)))(check-sat)(pop)
 (push)(assert (not (valid nb nt ne l)))(check-sat)(pop)
 (push)(assert fault)(assert (or (distinct nb b) (distinct nt t) (distinct ne e)))(check-sat)(pop)
 (push)(assert (not admit))(assert (or (distinct nb b) (distinct nt t) (distinct ne e)))(check-sat)(pop)
