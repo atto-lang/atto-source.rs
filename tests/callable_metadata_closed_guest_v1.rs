@@ -1,5 +1,5 @@
 //! Opt-in closed scalar metadata source qualification.
-use atto_compiler::callable_metadata_syntax_v1::compile_closed_scalar;
+use atto_compiler::callable_metadata_syntax_v1::{compile_closed_scalar, compile_closed_scalar_js};
 
 const SCHEMA: &str = "@bind(int scale ?= 2, int bias ?= 1) fnc configured(int x) -> int { return scale*x+bias; }";
 fn source(call: &str) -> String { named_source("", call) }
@@ -11,6 +11,12 @@ fn checked_source_emits_and_rejects() {
     let b = compile_closed_scalar(&source("configured::(scale=4,bias=2)(10)")).unwrap();
     assert_eq!(&a[..8], b"\0asm\x01\0\0\0");
     assert_eq!(a, b, "pure literal alias/order must produce identical bytes");
+    assert_eq!(
+        compile_closed_scalar_js(&source("configured::bind(bias=2,scale=4)(10)")).unwrap(),
+        compile_closed_scalar_js(&source("configured::(scale=4,bias=2)(10)")).unwrap(),
+        "ESM literal aliases and permutations must be deterministic",
+    );
+    assert!(atto_compiler::compile_js(&source("configured::()(1)")).is_err());
     assert!(atto_compiler::compile(&source("configured::(scale=4,bias=2)(10)")).is_err(), "default compiler must not implicitly enable this experimental profile");
     for call in [
         "configured::(scale=4,scale=2)(10)",
@@ -27,6 +33,7 @@ fn checked_source_emits_and_rejects() {
         "configured(10)",
     ] {
         assert!(compile_closed_scalar(&source(call)).is_err(), "{call}");
+        assert!(compile_closed_scalar_js(&source(call)).is_err(), "ESM: {call}");
     }
     let at_limit = (0..8).map(|_| "configured::()(1)").collect::<Vec<_>>().join("+");
     assert!(compile_closed_scalar(&source(&at_limit)).is_ok());
@@ -45,6 +52,7 @@ fn checked_source_emits_and_rejects() {
         "@bind(int k ?= 1) fnc f(int x) -> int { return x+k; } fnc other() -> int { return 0; } fnc main() -> int { return f::()(1); }",
     ] {
         assert!(compile_closed_scalar(program).is_err(), "{program}");
+        assert!(compile_closed_scalar_js(program).is_err(), "ESM: {program}");
     }
 }
 
@@ -73,6 +81,7 @@ fn named_static_wrappers() {
         ("const a = configured::(scale=missing);", "a(1)"),
     ] {
         assert!(compile_closed_scalar(&named_source(bindings,call)).is_err(), "{bindings} {call}");
+        assert!(compile_closed_scalar_js(&named_source(bindings,call)).is_err(), "ESM: {bindings} {call}");
     }
     assert!(compile_closed_scalar(&named_source("const a = 0;", "configured::()(1)")).is_err());
     let bindings = (0..9).map(|i| format!("const a{i} = configured::();")).collect::<String>();
@@ -106,7 +115,7 @@ fn repeated_static_alias_call_budget() {
 /// Missing Node or a failed Wasm validation/instantiation is an error.
 #[test]
 #[ignore = "requires Node WebAssembly runtime; run explicit guest gate"]
-fn execute_real_wasm() {
+fn execute_real_wasm_and_esm() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let immediate = [
@@ -135,14 +144,34 @@ fn execute_real_wasm() {
             named_source("const a = configured::();", &balanced_alias_calls(n)),
             3 * n as i64,
         )));
-    for (call, want) in cases {
-        let bytes = compile_closed_scalar(&call).unwrap();
+    fn execute(gate: &str, artifact: &[u8], program: &str) -> String {
         let mut child = Command::new("node")
-            .args(["-e", include_str!("callable_metadata_wasm_shape_v1.cjs")])
+            .args(["-e", gate])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node guest runtime");
-        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        child.stdin.take().unwrap().write_all(artifact).unwrap();
         let result = child.wait_with_output().unwrap();
-        assert!(result.status.success(), "guest execution failed: {call}");
-        assert_eq!(String::from_utf8(result.stdout).unwrap(), want.to_string(), "{call}");
+        assert!(result.status.success(), "guest execution failed: {program}");
+        String::from_utf8(result.stdout).unwrap()
+    }
+    fn compare(program: &str, expected: &str) {
+        let wasm = compile_closed_scalar(program).unwrap();
+        let esm = compile_closed_scalar_js(program).unwrap();
+        let a = execute(include_str!("callable_metadata_wasm_shape_v1.cjs"), &wasm, program);
+        let b = execute(include_str!("callable_metadata_esm_gate_v1.cjs"), esm.as_bytes(), program);
+        assert_eq!(a, expected, "Wasm: {program}");
+        assert_eq!(b, expected, "ESM: {program}");
+        assert_eq!(a, b, "target parity: {program}");
+    }
+    for (call, want) in cases {
+        compare(&call, &want.to_string());
+    }
+    for program in [
+        source("configured::(scale=2,bias=0)(9223372036854775807)"),
+        source("configured::(scale=1,bias=1)(9223372036854775807)"),
+        source("configured::(scale=-1,bias=0)(-9223372036854775808)"),
+        source("configured::(scale=1,bias=0)(9223372036854775807)+configured::(scale=0,bias=1)(0)"),
+        named_source("const a = configured::(scale=1,bias=0);", "a(-9223372036854775808)-a(1)"),
+    ] {
+        compare(&program, "trap:1");
     }
 }
