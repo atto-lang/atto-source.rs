@@ -360,3 +360,357 @@ mod tests {
     }
 
 }
+
+
+// Finite refinement check of the actual owner-lane queue, not a guest scheduler
+// proof. The reference tracks logical records and one active sink separately.
+#[cfg(test)]
+mod bounded_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 2, generation: 1 };
+    const TEXT: [&str; 2] = ["x", "é"];
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum State { Pending, Queued, Active, Done, Cancelled, Failed }
+    #[derive(Debug)]
+    struct Entry {
+        owner: Owner,
+        text: &'static str,
+        state: State,
+        ticket: Option<Ticket>,
+        receipt: Option<Result<(), Error>>,
+    }
+    struct Model {
+        entries: Vec<Entry>,
+        active: Option<(usize, SinkTicket)>,
+        sealed: bool,
+        failed: bool,
+    }
+    impl Model {
+        fn count(&self, state: State) -> usize {
+            self.entries.iter().filter(|e| e.state == state).count()
+        }
+        fn bytes(&self, state: State) -> usize {
+            self.entries.iter().filter(|e| e.state == state).map(|e| e.text.len()).sum()
+        }
+        fn accepted(&self) -> usize { self.count(State::Queued) + self.count(State::Active) }
+        fn accepted_bytes(&self) -> usize { self.bytes(State::Queued) + self.bytes(State::Active) }
+        fn receipts(&self) -> usize { self.entries.iter().filter(|e| e.receipt.is_some()).count() }
+        fn fits(&self, n: usize) -> bool { self.accepted() < 2 && self.accepted_bytes() + n <= 3 }
+        fn promote(&mut self) {
+            if self.sealed || self.failed { return; }
+            while let Some(i) = self.entries.iter().position(|e| e.state == State::Pending) {
+                if !self.fits(self.entries[i].text.len()) { break; }
+                self.entries[i].state = State::Queued;
+                self.entries[i].receipt = Some(Ok(()));
+            }
+        }
+        fn close(&mut self, failed: bool) {
+            if failed && self.failed { return; }
+            self.sealed = true;
+            self.failed |= failed;
+            for e in &mut self.entries {
+                if e.state == State::Pending {
+                    e.state = State::Failed;
+                    e.receipt = Some(Err(if failed { Error::SinkFailed } else { Error::Closed }));
+                } else if failed && e.state == State::Queued {
+                    e.state = State::Failed;
+                }
+            }
+        }
+        fn assert_matches(&self, q: &BufferedStdio) {
+            assert_eq!(q.accounting(), Accounting {
+                accepted_records: self.accepted(),
+                accepted_bytes: self.accepted_bytes(),
+                pending_records: self.count(State::Pending),
+                pending_bytes: self.bytes(State::Pending),
+                retained_receipts: self.receipts(),
+            });
+            assert_eq!(q.drained(), self.accepted() == 0);
+            assert_eq!(q.records.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+                self.entries.iter().filter(|e| e.state == State::Queued).map(|e| e.text).collect::<Vec<_>>());
+            assert_eq!(q.pending.iter().map(|e| (e.ticket, e.text.as_str())).collect::<Vec<_>>(),
+                self.entries.iter().filter(|e| e.state == State::Pending).map(|e| (e.ticket.unwrap(), e.text)).collect::<Vec<_>>());
+            for e in &self.entries {
+                if let Some(r) = e.receipt {
+                    assert!(q.ready.iter().any(|x| Some(x.ticket) == e.ticket && x.result == r));
+                }
+            }
+            assert_eq!(q.sealed, self.sealed);
+            assert_eq!(q.failure.is_some(), self.failed);
+            assert!(q.accounting().accepted_records <= 2 && q.accounting().accepted_bytes <= 3);
+            assert!(q.accounting().pending_records + q.accounting().retained_receipts <= 2);
+            assert!(q.accounting().pending_bytes <= 3);
+        }
+    }
+    fn replay_actions(actions: impl IntoIterator<Item=usize>) {
+        let mut q = BufferedStdio::new(2, 3, 2, 3).unwrap();
+        let mut m = Model { entries: Vec::new(), active: None, sealed: false, failed: false };
+        for op in actions {
+            match op {
+                0 | 1 => {
+                    let owner = if op == 0 { A } else { B };
+                    let text = TEXT[op];
+                    let result = q.admit(owner, text);
+                    if m.failed { assert_eq!(result, Err(Error::SinkFailed)); }
+                    else if m.sealed { assert_eq!(result, Err(Error::Closed)); }
+                    else if m.count(State::Pending) == 0 && m.fits(text.len()) {
+                        assert_eq!(result, Ok(Admission::Accepted));
+                        m.entries.push(Entry { owner, text, state: State::Queued, ticket: None, receipt: None });
+                    } else if m.count(State::Pending) + m.receipts() >= 2 || m.bytes(State::Pending) + text.len() > 3 {
+                        assert_eq!(result, Err(Error::Quota));
+                    } else {
+                        let Ok(Admission::Pending(ticket)) = result else { panic!("expected pending") };
+                        m.entries.push(Entry { owner, text, state: State::Pending, ticket: Some(ticket), receipt: None });
+                    }
+                }
+                2 => {
+                    let result = q.take_sink();
+                    let next = m.entries.iter().position(|e| e.state == State::Queued);
+                    if m.active.is_some() || m.failed || next.is_none() { assert!(result.is_none()); }
+                    else {
+                        let i = next.unwrap();
+                        let (ticket, text) = result.unwrap();
+                        assert_eq!(text, m.entries[i].text);
+                        m.entries[i].state = State::Active;
+                        m.active = Some((i, ticket));
+                    }
+                }
+                3 | 4 => if let Some((i, ticket)) = m.active.take() {
+                    let success = op == 3;
+                    assert_eq!(q.finish_sink(ticket, success), if success { Ok(()) } else { Err(Error::SinkFailed) });
+                    m.entries[i].state = if success { State::Done } else { State::Failed };
+                    if success { m.promote(); } else { m.close(true); }
+                    assert_eq!(q.finish_sink(ticket, success), Err(Error::Stale));
+                },
+                5 => if let Some(i) = m.entries.iter().position(|e| e.state == State::Pending) {
+                    let e = &m.entries[i];
+                    assert!(!q.cancel(if e.owner == A { B } else { A }, e.ticket.unwrap()));
+                    assert!(q.cancel(e.owner, e.ticket.unwrap()));
+                    m.entries[i].state = State::Cancelled;
+                    m.promote();
+                },
+                6 => {
+                    q.retire(A);
+                    for e in &mut m.entries {
+                        if e.owner == A {
+                            if e.state == State::Pending { e.state = State::Cancelled; }
+                            e.receipt = None;
+                        }
+                    }
+                    m.promote();
+                }
+                7 => {
+                    if let Some(i) = m.entries.iter().position(|e| e.receipt.is_some()) {
+                        let e = &mut m.entries[i];
+                        let t = e.ticket.unwrap();
+                        assert_eq!(q.take_ready(if e.owner == A { B } else { A }, t), Err(Error::Stale));
+                        assert_eq!(q.take_ready(e.owner, t), Ok(e.receipt.take()));
+                        assert_eq!(q.take_ready(e.owner, t), Err(Error::Stale));
+                    }
+                }
+                8 => { q.seal(); m.close(false); }
+                9 => { q.abort(); m.close(true); }
+                _ => unreachable!(),
+            }
+            m.assert_matches(&q);
+        }
+    }
+    #[test]
+    fn exhaustive_actual_queue_refinement() {
+        // 100,000 length-five histories include every shorter prefix.
+        // Each action is checked against the reference and concrete budgets.
+        for mut code in 0..100_000 { replay_actions((0..5).map(|_| { let op=code%10;code/=10;op })); }
+        println!("100000 bounded histories / 500000 transition comparisons");
+    }
+    #[test]
+    fn exhaustive_depth_six() {
+        for mut code in 0..1_000_000 { replay_actions((0..6).map(|_| { let op=code%10;code/=10;op })); }
+        println!("1000000 depth-six histories / 6000000 transition comparisons");
+    }
+    #[test]
+    fn deterministic_long_nonterminal_histories() {
+        // Fixed seeds, no dependency on wall clock or machine randomness.
+        // Exclude early seal/abort so real queue/receipt states keep evolving.
+        // Inject terminal cases near the end, and exercise post-close actions.
+        for seed in 1..=4096u64 {
+            let mut state=seed;
+            let mut next=||{
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut ops=Vec::with_capacity(128);
+            for i in 0..128 {
+                let n=next();
+                let op=if i==112 { 8+(n%2) as usize }
+                    else if i<112 { (n%8) as usize }
+                    else { (n%10) as usize };
+                ops.push(op);
+            }
+            replay_actions(ops);
+        }
+        println!("4096 seeded length-128 histories / 524288 transition comparisons");
+    }
+}
+
+
+#[cfg(test)]
+mod fast_path_refinement {
+    use super::*;
+    const A: Owner=Owner{execution:1,generation:1};
+    const B: Owner=Owner{execution:1,generation:2};
+    // Semantic snapshot intentionally excludes descriptor identity, but includes
+    // every mutable per-descriptor field relevant to the admission operation.
+    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+        (q.accounting(),q.next,q.sealed,q.failure,
+         q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
+         q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
+         q.ready.iter().map(|r|(r.ticket.id,r.ticket.owner,r.result)).collect(),
+         q.active)
+    }
+    fn prepare(n:usize,b:usize,w:usize,p:usize,mut code:usize)->BufferedStdio {
+        let mut q=BufferedStdio::new(n,b,w,p).unwrap();
+        let mut active=None;
+        for _ in 0..4 {
+            match code%8 {
+                0=>{let _=q.admit(A,"");},
+                1=>{let _=q.admit(B,"x");},
+                2=>{let _=q.admit(A,"é");},
+                3=>{if active.is_none(){active=q.take_sink().map(|(t,_)|t);}},
+                4=>{if let Some(t)=active.take(){let _=q.finish_sink(t,true);}},
+                5=>q.retire(A),
+                6=>q.seal(),
+                7=>q.abort(),
+                _=>unreachable!()
+            }
+            code/=8;
+        }
+        q
+    }
+    #[test]
+    fn exhaustive_immediate_refines_regular_admission() {
+        let mut count=0;
+        for n in 1..=2 { for b in 1..=3 { for w in 1..=2 { for p in 1..=2 {
+            for history in 0..4096 {
+                for text in ["","x","é","xyz"] {
+                    let mut fast=prepare(n,b,w,p,history);
+                    let mut regular=prepare(n,b,w,p,history);
+                    let before=snap(&fast);
+                    assert_eq!(before,snap(&regular));
+                    let result=fast.try_admit_immediate(B,text);
+                    let slow=regular.admit(B,text);
+                    match result {
+                        Ok(true)=>{assert_eq!(slow,Ok(Admission::Accepted));assert_eq!(snap(&fast),snap(&regular));},
+                        Ok(false)=>{assert!(matches!(slow,Ok(Admission::Pending(_))|Err(Error::Quota)));assert_eq!(snap(&fast),before);},
+                        Err(e)=>{assert_eq!(slow,Err(e));assert_eq!(snap(&fast),before);}
+                    }
+                    count+=1;
+                }
+            }
+        }}}}
+        assert_eq!(count,393216);
+        println!("{count} concrete fast-path refinement comparisons");
+    }
+    #[test]
+    fn exact_descriptor_generation_and_exhaustion_controls() {
+        let mut a=BufferedStdio::new(1,2,2,2).unwrap();
+        let mut b=BufferedStdio::new(1,2,2,2).unwrap();
+        for q in [&mut a,&mut b] {assert_eq!(q.admit(A,"x"),Ok(Admission::Accepted));}
+        let Ok(Admission::Pending(ta))=a.admit(A,"y") else {panic!()};
+        let Ok(Admission::Pending(tb))=b.admit(A,"y") else {panic!()};
+        assert_ne!(ta,tb);
+        let before=snap(&b);
+        assert!(!b.cancel(A,ta));assert_eq!(b.take_ready(A,ta),Err(Error::Stale));
+        assert!(!b.cancel(B,tb));assert_eq!(b.take_ready(B,tb),Err(Error::Stale));
+        assert_eq!(snap(&b),before);
+        let (sa,_)=a.take_sink().unwrap();let (sb,_)=b.take_sink().unwrap();
+        let before=snap(&b);assert_eq!(b.finish_sink(sa,true),Err(Error::Stale));assert_eq!(snap(&b),before);
+        b.finish_sink(sb,true).unwrap();
+        let mut q=BufferedStdio::new(1,2,1,2).unwrap();
+        q.next=u64::MAX;
+        let before=snap(&q);
+        assert_eq!(q.try_admit_immediate(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(Owner{execution:0,generation:1},"x"),Err(Error::InvalidOwner));assert_eq!(snap(&q),before);
+        assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
+    }
+}
+
+
+#[cfg(test)]
+mod immediate_boundary_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+
+    #[test]
+    fn pressure_defers_id_exhaustion_until_owned_admission() {
+        let mut q = BufferedStdio::new(1, 2, 2, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        q.next = u64::MAX;
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Ok(false));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, u64::MAX);
+        assert!(q.pending.is_empty() && q.ready.is_empty());
+        let (ticket, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(ticket, true).unwrap();
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn retained_receipt_counts_against_waiter_budget() {
+        let mut q = BufferedStdio::new(1, 2, 1, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(waiter)) = q.admit(A, "y") else { panic!("expected pending"); };
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(sink, true).unwrap();
+        let before = q.accounting();
+        let id = q.next;
+        assert_eq!(before.retained_receipts, 1);
+        assert_eq!(q.try_admit_immediate(A, "z"), Ok(false));
+        assert_eq!(q.admit(A, "z"), Err(Error::Quota));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, id);
+        assert_eq!(q.take_ready(A, waiter), Ok(Some(Ok(()))));
+        assert!(matches!(q.admit(A, "z"), Ok(Admission::Pending(_))));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "y");
+        q.finish_sink(sink, true).unwrap();
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "z");
+        q.finish_sink(sink, true).unwrap();
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn utf8_byte_limit_and_active_sink_charge() {
+        let mut q = BufferedStdio::new(2, 65_536, 2, 2).unwrap();
+        let exact = "é".repeat(32_768);
+        let too_big = "é".repeat(32_769);
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.admit(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 0);
+        assert_eq!(q.try_admit_immediate(A, &exact), Ok(true));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, exact);
+        let before = q.accounting();
+        assert_eq!(before.accepted_bytes, 65_536);
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(false));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 1);
+        q.finish_sink(sink, true).unwrap();
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(true));
+        assert_eq!(q.accounting().accepted_bytes, 1);
+    }
+}
