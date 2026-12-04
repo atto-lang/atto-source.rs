@@ -53,7 +53,7 @@ impl Counts {
         for f in alphabet {
             fields.push(*f);
             self.enumerate(req, fields, alphabet, left - 1);
-            fields.pop();
+            let _ = fields.pop();
         }
     }
 }
