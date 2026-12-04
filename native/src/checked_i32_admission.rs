@@ -321,11 +321,9 @@ mod production_differential {
                                     Condition::Or(left, right)
                                 };
                                 let (yes, no) = condition(&c, Some(env.clone())).unwrap();
-                                for p in [&yes, &no] {
-                                    if let Some(e) = p {
-                                        let r = e["x"];
-                                        assert!(lo <= r.lo && r.lo <= r.hi && r.hi <= hi);
-                                    }
+                                for e in [&yes, &no].into_iter().flatten() {
+                                    let r = e["x"];
+                                    assert!(lo <= r.lo && r.lo <= r.hi && r.hi <= hi);
                                 }
                                 for x in lo..=hi {
                                     let truth = if conjunction {
