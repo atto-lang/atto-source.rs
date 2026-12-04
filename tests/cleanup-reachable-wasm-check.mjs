@@ -43,3 +43,29 @@ export function selfTest(){
  expect(rejected===10,"mutants");
  return {good,rejected};
 }
+
+export function testValidatedModules(){
+ const check=(b,m)=>{if(!b)throw Error(m)};
+ const header=[0,97,115,109,1,0,0,0],section=(id,a)=>[id,a.length,...a];
+ const module=bodies=>Uint8Array.from([...header,...section(1,[1,0x60,0,0]),...section(3,[bodies.length,...bodies.map(()=>0)]),...section(5,[1,0,1]),...section(7,[1,4,109,97,105,110,0,0]),...section(10,[bodies.length,...bodies.flatMap(b=>[b.length,...b])])]);
+ const main=[0,0x10,1,0x0b], leaf=[1,1,0x7e,0x42,0x36,0x1a,0x0b], store=[0,0x41,0,0x41,42,0x36,2,0,0x0b];
+ const positive=module([main,leaf,store]);
+ check(WebAssembly.validate(positive),"positive must be valid Wasm");
+ new WebAssembly.Instance(new WebAssembly.Module(positive),{}).exports.main();
+ check(checkReachable(positive,0).functions===2,"unreachable memory writer excluded");
+ const negative=[
+   store,
+   [0,0x41,0,0x28,2,0,0x1a,0x0b],
+   [0,0x3f,0,0x1a,0x0b],
+   [0,0x41,1,0x40,0,0x1a,0x0b],
+   [0,0x41,0,0x41,0,0x41,1,0xfc,11,0,0x0b]
+ ];
+ let rejected=0;
+ for(const b of negative){
+   const actual=module([main,b]);
+   check(WebAssembly.validate(actual),"negative control must be valid Wasm");
+   try{checkReachable(actual,0)}catch(e){check(e.message.includes("forbidden"),e.message);rejected++}
+ }
+ check(rejected===negative.length,"all reachable memory operations rejected");
+ return {validPositive:1,validNegative:rejected};
+}
