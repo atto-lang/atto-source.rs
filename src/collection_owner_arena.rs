@@ -218,3 +218,151 @@ mod effect_tests {
         println!("ARENA_EFFECT_ADMISSION_PASS cases={cases} retired_control=1");
     }
 }
+
+
+/// Owned growable i64 buffer on the existing bump arena. One initial cell
+/// binds even an empty buffer to its arena/epoch. No raw handle escapes.
+/// Old blocks are scrubbed but remain charged until bulk reset; not a
+/// reclaiming allocator, guest lowering or actor concurrency admission.
+#[derive(Debug)]
+pub struct GrowingArenaSequence {
+    handle: ArenaHandle,
+    len: usize,
+    capacity: usize,
+}
+
+impl GrowingArenaSequence {
+    pub fn new(arena: &mut OwnerArena) -> Result<Self, Error> {
+        let handle = arena.allocate(8, 8)?;
+        Ok(Self { handle, len: 0, capacity: 1 })
+    }
+
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn capacity(&self) -> usize { self.capacity }
+
+    pub fn get(&self, arena: &OwnerArena, index: i64) -> Result<i64, Error> {
+        let bytes = arena.read(self.handle)?;
+        let start = slot(self.len, index)?.checked_mul(8).ok_or(Error::Extent)?;
+        let raw: [u8; 8] = bytes.get(start..start+8).ok_or(Error::Extent)?
+            .try_into().map_err(|_| Error::Extent)?;
+        Ok(i64::from_le_bytes(raw))
+    }
+
+    pub fn set(&mut self, arena: &mut OwnerArena, index: i64, value: i64) -> Result<(), Error> {
+        let bytes = arena.write(self.handle)?;
+        let start = slot(self.len, index)?.checked_mul(8).ok_or(Error::Extent)?;
+        bytes.get_mut(start..start+8).ok_or(Error::Extent)?.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    /// No allocation for spare capacity. Doubling charges the complete
+    /// replacement while old storage remains charged. All fallible arithmetic
+    /// and arena identity/epoch checks precede publication of length/capacity.
+    pub fn try_add(&mut self, arena: &mut OwnerArena, value: i64) -> Result<(), Error> {
+        let extent = self.capacity.checked_mul(8).ok_or(Error::Extent)?;
+        if arena.read(self.handle)?.len() != extent || self.len > self.capacity {
+            return Err(Error::Extent);
+        }
+        let next_len = self.len.checked_add(1).ok_or(Error::Extent)?;
+        let offset = self.len.checked_mul(8).ok_or(Error::Extent)?;
+        if self.len == self.capacity {
+            let next_capacity = self.capacity.checked_mul(2).ok_or(Error::Extent)?;
+            let next_bytes = next_capacity.checked_mul(8).ok_or(Error::Extent)?;
+            let handle = arena.grow_private_buffer(self.handle, next_bytes, 8)?;
+            self.handle = handle;
+            self.capacity = next_capacity;
+        }
+        // The handle is private, fresh/live and the offset is within the
+        // admitted capacity. Exclusive arena borrow forbids reset or another
+        // allocation between the checks and this write.
+        arena.write(self.handle).expect("validated private buffer")[offset..offset+8]
+            .copy_from_slice(&value.to_le_bytes());
+        self.len = next_len;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod growing_tests {
+    use super::*;
+
+    #[test]
+    fn growth_matches_vec_and_charges_every_bump_allocation() {
+        let mut attempts = 0;
+        let mut denied = 0;
+        for budget in 0..=320 {
+            let mut arena = OwnerArena::new(budget).unwrap();
+            if budget < 9 {
+                let result = GrowingArenaSequence::new(&mut arena);
+                assert_eq!(result.is_ok(), budget >= 8);
+                continue;
+            }
+            let sentinel = arena.allocate(1,1).unwrap();
+            arena.write(sentinel).unwrap()[0] = 0xa5;
+            if budget < 16 {
+                assert!(GrowingArenaSequence::new(&mut arena).is_err());
+                assert_eq!(arena.used_bytes(),1);
+                continue;
+            }
+            let mut seq = GrowingArenaSequence::new(&mut arena).unwrap();
+            let mut oracle = Vec::new();
+            let mut cap = 1usize;
+            let mut used = 16usize;
+            for n in 0..40 {
+                let value = if n % 3 == 0 { i64::MIN } else { n as i64 * 17 };
+                let extra = if oracle.len() == cap { cap * 16 } else { 0 };
+                let before = (seq.handle, seq.len(), seq.capacity(), arena.used_bytes());
+                let result = seq.try_add(&mut arena, value);
+                if used + extra <= budget {
+                    assert_eq!(result, Ok(()));
+                    if extra != 0 {
+                        assert!(arena.read(before.0).unwrap().iter().all(|b| *b == 0));
+                        cap *= 2;
+                        used += extra;
+                    }
+                    oracle.push(value);
+                } else {
+                    assert_eq!(result, Err(Error::Arena(ArenaError::OutOfSpace)));
+                    assert_eq!((seq.handle, seq.len(), seq.capacity(), arena.used_bytes()), before);
+                    denied += 1;
+                }
+                assert_eq!(seq.len(), oracle.len());
+                assert_eq!(seq.capacity(), cap);
+                assert_eq!(arena.used_bytes(), used);
+                assert_eq!(arena.read(sentinel).unwrap(), &[0xa5]);
+                for (i,v) in oracle.iter().enumerate() {
+                    assert_eq!(seq.get(&arena,i as i64),Ok(*v));
+                }
+                for i in [i64::MIN,-1,oracle.len() as i64,4294967296,i64::MAX] {
+                    assert_eq!(seq.get(&arena,i),Err(Error::IndexOutOfBounds));
+                    assert_eq!(seq.set(&mut arena,i,99),Err(Error::IndexOutOfBounds));
+                }
+                attempts += 1;
+            }
+        }
+        assert_eq!(attempts, 12200);
+        assert!(denied > 0);
+        println!("GROWING_ARENA_PASS attempts={attempts} denied={denied}");
+    }
+
+    #[test]
+    fn foreign_stale_and_retired_empty_and_nonempty_buffers_fail_closed() {
+        for filled in [false,true] {
+            let mut a=OwnerArena::new(128).unwrap();
+            let mut b=OwnerArena::new(128).unwrap();
+            let mut seq=GrowingArenaSequence::new(&mut a).unwrap();
+            if filled { seq.try_add(&mut a,42).unwrap(); }
+            assert_eq!(seq.try_add(&mut b,1),Err(Error::Arena(ArenaError::ForeignArena)));
+            assert_eq!(b.used_bytes(),0);
+            a.reset().unwrap();
+            let fresh=GrowingArenaSequence::new(&mut a).unwrap();
+            assert_eq!(seq.try_add(&mut a,1),Err(Error::Arena(ArenaError::StaleHandle)));
+            assert_eq!(fresh.len(),0);
+            assert_eq!(a.used_bytes(),8);
+            a.retire();
+            assert_eq!(seq.try_add(&mut a,1),Err(Error::Arena(ArenaError::Retired)));
+            assert_eq!(a.used_bytes(),0);
+        }
+    }
+}
