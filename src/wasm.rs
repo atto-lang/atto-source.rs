@@ -2184,5 +2184,33 @@ mod allocator_safety_tests {
     }
 }
 
+#[cfg(test)]
+mod cleanup_activation_tests {
+    use super::uleb;
+
+    #[test]
+    fn compiled_cleanup_gates_consume_the_same_local_before_dispatch() {
+        // The two defer paths (exceptional/normal) and the recovery path
+        // must each emit local.get flag; if; i32.const 0; local.set flag.
+        let source = r#"pub fnc main(): int {
+            defer (|int n| -> || -> { stdio.println(n); })(7);
+            recover |err, cursor| -> { return 42; };
+            raise Error("failure");
+        }"#;
+        let bytes = crate::compile(source).expect("synchronous cleanup guest");
+        let mut gates = 0;
+        // MAX_LOCALS bounds the compiler's typed local space. Require the
+        // identical local index on both sides of the activation gate.
+        for slot in 0..crate::check::MAX_LOCALS {
+            let mut gate = vec![0x20];
+            uleb(&mut gate, slot as u64);
+            gate.extend([0x04, 0x40, 0x41, 0x00, 0x21]);
+            uleb(&mut gate, slot as u64);
+            gates += bytes.windows(gate.len()).filter(|w| *w == gate.as_slice()).count();
+        }
+        assert_eq!(gates, 3, "expected two defer gates and one recover gate");
+    }
+}
+
 // Explicit isolated continuation ABI; ordinary emission remains unchanged.
 pub(crate) mod owned_unwind_v1;
