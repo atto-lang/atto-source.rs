@@ -4755,9 +4755,28 @@ impl Parser {
     }
 
     fn named_pattern_enum_ahead(&self) -> bool {
-        self.word_at(0) == Some("define") && self.word_at(1) == Some("enum")
-            && self.word_at(3) == Some("as") && self.word_at(4).is_some()
-            && matches!(self.peek_at(5), Tok::Arrow | Tok::LParen)
+        if self.word_at(0) != Some("define") || self.word_at(1) != Some("enum")
+            || self.word_at(3) != Some("as") || self.word_at(4).is_none() {
+            return false;
+        }
+        if *self.peek_at(5) == Tok::Arrow { return true; }
+        if *self.peek_at(5) != Tok::LParen { return false; }
+        // A parenthesized payload alone is not a named pattern. Require the
+        // arrow immediately after its closing parenthesis; the parser still
+        // validates the actual parameter grammar and all pattern bodies.
+        let mut depth = 0usize;
+        for i in 5..self.toks.len().saturating_sub(self.i) {
+            match self.peek_at(i) {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 { return *self.peek_at(i + 1) == Tok::Arrow; }
+                }
+                Tok::Eof | Tok::LBrace | Tok::RBrace | Tok::Semi => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn named_pattern_i64(&mut self) -> R<i64> {

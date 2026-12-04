@@ -342,6 +342,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    // The closed scoped runtime profile is compiler-owned, not a filesystem
+    // package. Reuse the browser's exact library preflight and checked lane.
+    if is_scoped_span_guest(&lexical) {
+        let expanded = library::expand(source)?;
+        return compile_inner(&expanded, Some(logical_path));
+    }
     // Flat Pair admission uses the original closed source, not linked tokens.
     if pair_local_lower::present(&lexical) {
         return compile_inner(source, Some(logical_path));

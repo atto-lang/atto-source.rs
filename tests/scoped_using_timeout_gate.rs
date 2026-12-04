@@ -74,3 +74,24 @@ fn original_scoped_fixtures_compile_deterministically() {
         assert_eq!(first, atto_compiler::compile(source).expect("repeat compilation"));
     }
 }
+
+#[test]
+fn closed_scoped_imports_match_file_linker_without_loader() {
+    for source in [
+        include_str!("fixtures/pass/205-play-scoped-span.atto"),
+        include_str!("fixtures/pass/206-play-nested-scoped-spans.atto"),
+    ] {
+        let ordinary = atto_compiler::compile(source).unwrap();
+        let linked = atto_compiler::compile_with_imports(
+            source, std::path::Path::new("main.atto"),
+            |_| panic!("closed scoped profile must never load a file"),
+        ).unwrap();
+        assert_eq!(ordinary, linked);
+    }
+}
+
+#[test]
+fn payload_enum_remains_unsupported_not_named_pattern() {
+    let source = include_str!("fixtures/fail/67-enum-payload.atto");
+    assert_eq!(atto_compiler::compile(source).unwrap_err().code, "E_UNSUPPORTED");
+}
