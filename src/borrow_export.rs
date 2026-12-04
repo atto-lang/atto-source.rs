@@ -44,6 +44,7 @@ const MAX_BLOCKS: usize = 1024;
 pub enum Ev {
     Init { owner: u32, copy: bool },
     Read { owner: u32 },
+    Write { owner: u32 },
     Borrow { owner: u32, loan: u32, mutable: bool },
     WriteThrough { owner: u32, loan: u32 },
     EndBorrow { loan: u32 },
@@ -59,6 +60,7 @@ impl Ev {
         match self {
             Ev::Init { owner, copy } => format!("Init({owner}{})", if *copy { ",copy" } else { "" }),
             Ev::Read { owner } => format!("Read({owner})"),
+            Ev::Write { owner } => format!("Write({owner})"),
             Ev::Borrow { owner, loan, mutable } =>
                 format!("Borrow({owner},{loan},{})", if *mutable { "mut" } else { "shared" }),
             Ev::WriteThrough { owner, loan } => format!("WriteThrough({owner},{loan})"),
@@ -75,6 +77,7 @@ impl Ev {
             Ev::Init { owner, copy } =>
                 format!(r#"{{"op":"Init","owner":{owner},"copy":{copy},"send":false}}"#),
             Ev::Read { owner } => format!(r#"{{"op":"Read","owner":{owner}}}"#),
+            Ev::Write { owner } => format!(r#"{{"op":"Write","owner":{owner}}}"#),
             Ev::Borrow { owner, loan, mutable } => format!(
                 r#"{{"op":"Borrow","owner":{owner},"loan":{loan},"kind":"{}"}}"#,
                 if *mutable { "Mutable" } else { "Shared" }),
@@ -282,6 +285,15 @@ impl FnTrace {
             Some(Loan { owner, loan, mutable: true, .. }) => self.push(Ev::WriteThrough { owner, loan }, pos),
             None => self.push(Ev::Read { owner: id }, pos),
         }
+    }
+
+    pub fn field_write(&mut self, slot: u32, loan_root: Option<u32>, pos: Pos) {
+        let id = owner_id(slot);
+        let event = match loan_root {
+            Some(root) => Ev::WriteThrough { owner: owner_id(root), loan: id },
+            None => Ev::Write { owner: id },
+        };
+        self.push(event, pos);
     }
 
     fn temp(&mut self) -> u32 {
