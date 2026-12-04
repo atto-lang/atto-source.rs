@@ -851,7 +851,10 @@ fn mixed_nominal_value_diagnostic(tokens: &[Token], templates: &[Template]) -> O
         i != template.name_offset && word(t) == Some(template.name.as_str())) {
         return None;
     }
-    let instance = specialize(template, "int", private_name).ok()?;
+    // This rejection-only probe is defined for exactly one type parameter.
+    // The current specializer indexes its type slice by parameter position.
+    if template.parameters.len() != 1 { return None; }
+    let instance = specialize(template, &["int".to_owned()], private_name).ok()?;
     let mut projected = Vec::with_capacity(tokens.len());
     let mut positions = Vec::new();
     let mut i = 0;
@@ -1244,6 +1247,7 @@ mod tests {
             "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val int Parcel = 42; return identity(Parcel); }",
             "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity<int>(42); }",
             "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity(42); }",
+            "define class Parcel as end fnc identity<T,U>(T item): U { return item as U; } pub fnc main(): int { return identity(Parcel); }",
             "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return other.identity(Parcel); }",
             "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val identity = 1; return identity(Parcel); }",
         ] {
