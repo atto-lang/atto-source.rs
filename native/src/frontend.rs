@@ -53,7 +53,14 @@ pub enum Expr {
 // Internal guarded-i32 profile: one forward terminal branch, no public AST
 // change or implicit conversion into the ordinary scalar compiler.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Compare { Lt, Le, Gt, Ge, Eq, Ne }
+pub(crate) enum Compare {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
 #[derive(Clone, Debug)]
 pub(crate) enum Condition {
     Compare(Compare, Expr, Expr),
@@ -61,7 +68,10 @@ pub(crate) enum Condition {
     Or(Box<Condition>, Box<Condition>),
 }
 #[derive(Clone, Debug)]
-pub(crate) struct Guard { pub condition: Condition, pub yes: Expr }
+pub(crate) struct Guard {
+    pub condition: Condition,
+    pub yes: Expr,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub offset: usize,
@@ -131,12 +141,18 @@ enum Kind {
     Minus,
     #[token("*")]
     Star,
-    #[token("<")] Lt,
-    #[token("<=")] Le,
-    #[token(">")] Gt,
-    #[token(">=")] Ge,
-    #[token("&&")] And,
-    #[token("||")] Or,
+    #[token("<")]
+    Lt,
+    #[token("<=")]
+    Le,
+    #[token(">")]
+    Gt,
+    #[token(">=")]
+    Ge,
+    #[token("&&")]
+    And,
+    #[token("||")]
+    Or,
     // Explicitly classify removed operators instead of letting a generic
     // lexer error obscure the canonical Java/LLVM diagnostic family.
     #[token("%")]
@@ -403,7 +419,12 @@ pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>)
     parse_scalar(source, false, true, true)
 }
 
-fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool, guarded: bool) -> Result<(Program, Option<Guard>), ParseError> {
+fn parse_scalar(
+    source: &str,
+    unsigned: bool,
+    narrow_i32: bool,
+    guarded: bool,
+) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
             offset: MAX_SOURCE_BYTES,
@@ -442,7 +463,11 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool, guarded: bool) -
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
                 reject_http_actor_declarations(&tokens)?;
-                return Err(ParseError { offset: range.start, class: "syntax_error", message: "unsupported token".into() });
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "syntax_error",
+                    message: "unsupported token".into(),
+                });
             }
             Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
                 return Err(ParseError {
@@ -490,7 +515,11 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool, guarded: bool) -
     let mut directives = Vec::new();
     while parser.peek().is_some() {
         if guarded && !functions.is_empty() {
-            return Err(ParseError { offset: parser.pos(), class: "guarded_i32_profile", message: "exactly one function required".into() });
+            return Err(ParseError {
+                offset: parser.pos(),
+                class: "guarded_i32_profile",
+                message: "exactly one function required".into(),
+            });
         }
         if parser.peek() == Some(Kind::Export) {
             directives.push(parser.export_directive()?);
@@ -620,7 +649,9 @@ impl Parser {
 
     fn scalar_type_ahead(&self) -> bool {
         if self.narrow_i32 {
-            self.tokens.get(self.cursor).is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
+            self.tokens
+                .get(self.cursor)
+                .is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
         } else if self.unsigned {
             self.tokens.get(self.cursor).is_some_and(|t| {
                 t.kind == Kind::Identifier && matches!(t.text.as_str(), "u64" | "uint")
@@ -632,7 +663,11 @@ impl Parser {
     fn scalar_type(&mut self) -> Result<(), ParseError> {
         if self.narrow_i32 {
             if !self.scalar_type_ahead() {
-                return Err(ParseError { offset: self.pos(), class: "i32_type_required", message: "explicit i32 required".into() });
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "i32_type_required",
+                    message: "explicit i32 required".into(),
+                });
             }
             self.expect(Kind::Identifier)?;
         } else if !self.unsigned {
@@ -796,11 +831,17 @@ impl Parser {
         })
     }
     fn word(&self, word: &str) -> bool {
-        self.tokens.get(self.cursor).is_some_and(|t| t.kind == Kind::Identifier && t.text == word)
+        self.tokens
+            .get(self.cursor)
+            .is_some_and(|t| t.kind == Kind::Identifier && t.text == word)
     }
     fn require_word(&mut self, word: &str) -> Result<(), ParseError> {
         if !self.word(word) {
-            return Err(ParseError { offset: self.pos(), class: "syntax_error", message: format!("expected {word}") });
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "syntax_error",
+                message: format!("expected {word}"),
+            });
         }
         self.expect(Kind::Identifier)?;
         Ok(())
@@ -815,11 +856,19 @@ impl Parser {
         let a = self.expression()?;
         self.charge_infix()?;
         let op = match self.peek() {
-            Some(Kind::Lt) => Compare::Lt, Some(Kind::Le) => Compare::Le,
-            Some(Kind::Gt) => Compare::Gt, Some(Kind::Ge) => Compare::Ge,
+            Some(Kind::Lt) => Compare::Lt,
+            Some(Kind::Le) => Compare::Le,
+            Some(Kind::Gt) => Compare::Gt,
+            Some(Kind::Ge) => Compare::Ge,
             Some(Kind::Identifier) if self.word("eq") => Compare::Eq,
             Some(Kind::Identifier) if self.word("neq") => Compare::Ne,
-            _ => return Err(ParseError { offset: self.pos(), class: "syntax_error", message: "expected signed comparison".into() }),
+            _ => {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "expected signed comparison".into(),
+                })
+            }
         };
         self.cursor += 1;
         let b = self.expression()?;
@@ -923,7 +972,11 @@ impl Parser {
                             message: "i64 integer literal overflow".into(),
                         })?;
                 if self.narrow_i32 && i32::try_from(integer).is_err() {
-                    return Err(ParseError { offset: t.start, class: "integer_overflow", message: "i32 integer literal overflow".into() });
+                    return Err(ParseError {
+                        offset: t.start,
+                        class: "integer_overflow",
+                        message: "i32 integer literal overflow".into(),
+                    });
                 }
                 Ok(Expr::Integer(integer))
             }
@@ -973,7 +1026,11 @@ impl Parser {
                 let expr = self.primary()?;
                 if let Expr::Integer(value) = expr {
                     if self.narrow_i32 && value == i64::from(i32::MIN) {
-                        return Err(ParseError { offset: minus.start, class: "integer_overflow", message: "negated literal cannot fit in i32".into() });
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "integer_overflow",
+                            message: "negated literal cannot fit in i32".into(),
+                        });
                     }
                     return value.checked_neg().map(Expr::Integer).ok_or(ParseError {
                         offset: minus.start,
