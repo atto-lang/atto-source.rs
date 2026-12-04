@@ -1,0 +1,36 @@
+name: Abstract cleanup ticket lifecycle proof
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/cleanup-ticket-lifecycle-v1.smt2'
+      - '.github/workflows/cleanup-ticket-lifecycle-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/formal/cleanup-ticket-lifecycle-v1.smt2'
+      - '.github/workflows/cleanup-ticket-lifecycle-v1.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact input and solve all obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/formal/cleanup-ticket-lifecycle-v1.smt2)" = "99da860d2dfb0889ec1d74d320aab68949e42841"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -T:30 verification/formal/cleanup-ticket-lifecycle-v1.smt2 | tee /tmp/cleanup-ticket.out
+          { for i in $(seq 1 12); do echo unsat; done; for i in $(seq 1 6); do echo sat; done; } > /tmp/cleanup-ticket.expected
+          diff -u /tmp/cleanup-ticket.expected /tmp/cleanup-ticket.out
