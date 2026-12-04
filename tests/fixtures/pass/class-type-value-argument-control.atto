@@ -1,5 +1,5 @@
 // expect-exit: 42
-// java: rejects
+// Java execution not yet qualified for this new positive case.
 // Positive control for fail/997: same public field and parameter,
 // but pass an instance, not the nominal type name.
 define class Parcel as
