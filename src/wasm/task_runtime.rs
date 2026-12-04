@@ -20,10 +20,12 @@
 //! 0 DONE, 1 CALL, 2 AWAIT, 3 SPAWN, 4 DETACH, 5 SLEEP, 6 COOPERATE.
 use super::*;
 use crate::check::{TSuspend, TTask, TTaskStep};
-use crate::check::MAX_TASK_SLOTS;
+use crate::check::{MAX_TASK_SLOTS, task_slot_offset};
 
 pub const PANIC_TASK: i32 = 7;
-const SLOTS: u32 = 40;
+fn slot_offset(index: usize) -> u32 {
+    task_slot_offset(index).expect("typed task frame slot in bounds")
+}
 // One bit per eight-byte-aligned address in the original 1 MiB memory.
 // Reserve the tail from ALL bump allocations in task modules, including
 // strings/classes. Static literals are capped at 32 KiB by the checker.
@@ -40,7 +42,7 @@ fn bitmap_mask(e: &mut Emit, ptr: u32) {
 }
 fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
 fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
-pub(super) const TASK_FRAME_BYTES: i32 = 40 + 8 * MAX_TASK_SLOTS as i32;
+pub(super) const TASK_FRAME_BYTES: i32 = crate::check::TASK_FRAME_BYTES as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
@@ -97,13 +99,13 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
     let save = |e: &mut Emit| {
         e.get(r.fp); e.get(r.pc); e.store_i32(4);
         for (i, t) in slots.iter().enumerate() {
-            e.get(r.fp); e.get(i as u32); slot_store(e, *t, SLOTS + 8 * i as u32);
+            e.get(r.fp); e.get(i as u32); slot_store(e, *t, slot_offset(i));
         }
     };
     e.global_get(frame); e.set(r.fp);
     e.get(r.fp); e.load_i32(4); e.set(r.pc);
     for (i, t) in slots.iter().enumerate() {
-        e.get(r.fp); slot_load(e, *t, SLOTS + 8 * i as u32); e.set(i as u32);
+        e.get(r.fp); slot_load(e, *t, slot_offset(i)); e.set(i as u32);
     }
     e.i32c(FUEL_PER_TURN); e.set(r.fuel);
     e.open(0x03, 0x40, Frame::Task);
@@ -146,7 +148,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                         e.call(rt(e.l, RT_NEW));
                         e.set(r.child);
                         for (j, a) in args.iter().enumerate() {
-                            e.get(r.child); e.expr(a); slot_store(e, a.ty, SLOTS + 8 * j as u32);
+                            e.get(r.child); e.expr(a); slot_store(e, a.ty, slot_offset(j));
                         }
                         e.get(r.fp);
                         e.get(r.child); e.call(rt(e.l, RT_HANDLE));
@@ -212,7 +214,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
         e.get(ptr); e.i64c(0); e.store_i64(16);
         e.get(ptr); e.i64c(0); e.store_i64(24);
         for n in 0..MAX_TASK_SLOTS as u32 {
-            e.get(ptr); e.i64c(0); e.store_i64(SLOTS + 8 * n);
+            e.get(ptr); e.i64c(0); e.store_i64(slot_offset(n as usize));
         }
     };
 
