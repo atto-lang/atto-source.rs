@@ -202,4 +202,41 @@ mod tests {
         f.locals.resize(64,Type::Int);
         assert!(layout(&f).is_err());
     }
+
+    #[test]
+    fn exhaustive_prefix_rollback_against_ordinal_scan() {
+        // Independently scan bits in lexical field order, not popcount or
+        // numeric slot order. Include every 16-bit mask for every extent.
+        let mut accepted = 0usize;
+        let mut denied = 0usize;
+        for extent in 0..=16usize {
+            let s = Site { recovery:false, activation:40,
+                captures:(0..extent).map(|i| (48+8*((i*7)%16) as u32, Type::Int)).collect() };
+            for mask in 0..=u16::MAX as u64 {
+                let count = (0..64).take_while(|i| mask & (1u64 << i) != 0).count();
+                let expected = if count <= extent && (count..64).all(|i| mask & (1u64 << i) == 0) {
+                    Some((0..count).rev().map(|i| 48+8*((i*7)%16) as u32).collect::<Vec<_>>())
+                } else { None };
+                assert_eq!(s.rollback_offsets(mask), expected, "extent {extent} mask {mask:#x}");
+                if expected.is_some() { accepted+=1; } else { denied+=1; }
+            }
+        }
+        assert_eq!(accepted,153);
+        assert_eq!(accepted+denied,1_114_112);
+        // Exercise full-width helper arithmetic independently of the actual
+        // frame metadata quota, which further limits admitted capture count.
+        let s=Site { recovery:true, activation:40,
+            captures:(0..64u32).map(|i| (48+8*((i*17)%64),Type::Bool)).collect() };
+        for count in 0..=64usize {
+            let mut mask=0u64;
+            for i in 0..count { mask |= 1u64<<i; }
+            let expected=(0..count).rev().map(|i| 48+8*((i*17)%64) as u32).collect::<Vec<_>>();
+            assert_eq!(s.rollback_offsets(mask),Some(expected));
+            if count>=2 && count<64 {
+                assert_eq!(s.rollback_offsets(mask & !1),None);
+                assert_eq!(s.rollback_offsets((mask & !1) | (1u64<<count)),None);
+            }
+        }
+        println!("CLEANUP_PREFIX_ACTUAL_PASS cases={} accepted={} denied={} full_width=65",accepted+denied,accepted,denied);
+    }
 }

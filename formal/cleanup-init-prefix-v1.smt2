@@ -63,3 +63,22 @@
 (assert (distinct (bvand (p k) (bvnot (bit (_ bv0 64)))) (p (bvsub k (_ bv1 64)))))
 (check-sat)
 (pop)
+
+; Completeness: if the consecutive-low-bits identity holds, no lower zero
+; may precede a higher one. This excludes arbitrary holes, not just 5.
+(declare-const i (_ BitVec 64))
+(push)
+(assert (= (bvand m (bvadd m (_ bv1 64))) (_ bv0 64)))
+(assert (bvult j i))
+(assert (bvult i (_ bv64 64)))
+(assert (= (bvand m (bit j)) (_ bv0 64)))
+(assert (distinct (bvand m (bit i)) (_ bv0 64)))
+(check-sat)
+(pop)
+; Nonvacuity: the all-ones 64-field prefix is representable and passes.
+(push)
+(assert (= m (p (_ bv64 64))))
+(assert (= m #xffffffffffffffff))
+(assert (= (bvand m (bvadd m (_ bv1 64))) (_ bv0 64)))
+(check-sat)
+(pop)

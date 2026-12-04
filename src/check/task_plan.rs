@@ -18,6 +18,7 @@ use super::*;
 /// Frame slots per task (parameters + locals); fixed so frames recycle.
 pub const MAX_TASK_SLOTS: usize = 64;
 pub(super) const MAX_TASK_STEPS: usize = 2048;
+
 pub(crate) const TASK_FRAME_HEADER_BYTES: u32 = 40;
 pub(crate) const TASK_SLOT_BYTES: u32 = 8;
 pub(crate) const TASK_FRAME_BYTES: u32 =
@@ -50,10 +51,11 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
-        validate_cleanup_slots(f, pos)?;
-        // Validate once, then reject even a valid candidate. Slot placement
-        // is not a proof of handler liveness or continuation unwind.
-        let detail = cleanup_slot_plan(f, pos)?.summary();
+        // Layout is a diagnostic preflight only; never admit suspended cleanup.
+        let detail = match cleanup_slots::layout(f) {
+            Ok(layout) => layout.summary(),
+            Err(reason) => format!("candidate layout unavailable: {reason}"),
+        };
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
             "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
@@ -64,7 +66,94 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' exceeds {MAX_TASK_STEPS} resumable steps", f.name)));
     }
+    audit_steps(&p.steps).map_err(|why| Diagnostic::new(pos, "E_TASK_PLAN", why))?;
     Ok(TTask { function, steps: p.steps })
+}
+
+/// Validate the actual emitted step graph. Unbudgeted edges inside a turn
+/// must advance strictly in PC order. Suspension and budgeted jumps are
+/// allowed to terminate a turn; this does not bound opaque Run statements
+/// or synchronous callees. A receive is legal only on a suspension's own
+/// fallthrough, never as a direct branch target.
+fn audit_steps(steps: &[TTaskStep]) -> Result<(), &'static str> {
+    if steps.is_empty() || steps.len() > MAX_TASK_STEPS {
+        return Err("invalid resumable step count");
+    }
+    for (pc, step) in steps.iter().enumerate() {
+        let branch = |to: u32, budgeted: bool| -> Result<(), &'static str> {
+            let target = to as usize;
+            if target >= steps.len() { return Err("task branch outside step inventory"); }
+            if !budgeted && target <= pc { return Err("unbudgeted non-forward task edge"); }
+            if matches!(steps[target], TTaskStep::Receive { .. }) {
+                return Err("task branch bypasses suspension receipt");
+            }
+            Ok(())
+        };
+        match step {
+            TTaskStep::Run(body) => {
+                if body.iter().any(needs_cooperative_loop) {
+                    return Err("ordinary loop hidden in opaque task segment");
+                }
+            }
+            TTaskStep::Guard { on_false, .. } => branch(*on_false, false)?,
+            TTaskStep::Jump { to, back } => {
+                branch(*to, *back)?;
+                continue;
+            }
+            TTaskStep::Return(_) | TTaskStep::Unreachable => continue,
+            TTaskStep::Receive { .. } => {
+                if pc == 0 || !matches!(steps[pc-1], TTaskStep::Suspend(_)) {
+                    return Err("task receive without preceding suspension");
+                }
+            }
+            TTaskStep::Suspend(_) => {}
+        }
+        if pc + 1 >= steps.len() { return Err("task fallthrough outside step inventory"); }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod step_graph_audit_tests {
+    use super::*;
+    fn scalar() -> TE { TE { e:TExpr::I64(1), ty:Type::Int } }
+    #[test]
+    fn actual_step_graph_rejects_bad_edges_and_unowned_receive() {
+        let stop = TTaskStep::Return(None);
+        let recv = TTaskStep::Receive { dest:0, ty:Type::Int };
+        let suspend = TTaskStep::Suspend(TSuspend::Sleep(scalar()));
+        assert!(audit_steps(&[suspend.clone(),recv.clone(),stop.clone()]).is_ok());
+        assert!(audit_steps(&[TTaskStep::Jump{to:0,back:true},stop.clone()]).is_ok());
+        for steps in [
+            vec![],
+            vec![TTaskStep::Jump{to:0,back:false},stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:true},stop.clone()],
+            vec![TTaskStep::Guard{condition:scalar(),on_false:0},stop.clone()],
+            vec![recv.clone(),stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:false},suspend.clone(),recv.clone(),stop.clone()],
+            vec![TTaskStep::Run(vec![TStmt::Loop{cond:None,body:vec![],update:vec![]}]),stop.clone()],
+            vec![suspend.clone()],
+            vec![TTaskStep::Run(vec![])],
+        ] { assert!(audit_steps(&steps).is_err()); }
+    }
+    #[test]
+    fn exhaustively_check_small_jump_graphs() {
+        let mut cases=0;
+        for n in 1usize..=5 {
+            for pc in 0..n {
+                for target in 0..=n {
+                    for back in [false,true] {
+                        let mut steps=vec![TTaskStep::Return(None);n];
+                        steps[pc]=TTaskStep::Jump{to:target as u32,back};
+                        assert_eq!(audit_steps(&steps).is_ok(),target<n&&(back||target>pc));
+                        cases+=1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases,140);
+        println!("TASK_STEP_GRAPH_AUDIT_PASS cases={cases}");
+    }
 }
 
 impl Planner<'_> {
@@ -178,7 +267,21 @@ impl Planner<'_> {
 /// or branches out of itself.
 fn must_flatten(s: &TStmt) -> bool {
     stmt_exists(std::slice::from_ref(s), &|t| matches!(t, TStmt::Suspend { .. } | TStmt::Return(_)))
-        || escapes(s, 0)
+        || escapes(s, 0) || needs_cooperative_loop(s)
+}
+
+// Ordinary loops inside a task must spend the same fuel as loops with
+// explicit awaits. Do not split iterator or critical-state scopes: their
+// owned iterator/lease lifetime still needs a separate suspension protocol.
+fn needs_cooperative_loop(s: &TStmt) -> bool {
+    match s {
+        TStmt::Loop { .. } => true,
+        TStmt::Block(b) => b.iter().any(needs_cooperative_loop),
+        TStmt::If(arms, otherwise) =>
+            arms.iter().any(|(_, b)| b.iter().any(needs_cooperative_loop))
+            || otherwise.as_ref().is_some_and(|b| b.iter().any(needs_cooperative_loop)),
+        _ => false,
+    }
 }
 
 fn escapes(s: &TStmt, depth: u32) -> bool {
@@ -201,55 +304,6 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
 // Keep the admission gate independent of the synthetic UnwindFrame marker.
 // Until the continuation ABI implements cancellation and failure unwinding,
 // no transformation may admit cleanup statements into an opaque Run segment.
-// Validate physical slot assignments from actual typed cleanup IR. This is
-// an admission preflight, not permission to emit resumable cleanup.
-fn validate_cleanup_slots(f: &TFunc, pos: Pos) -> R<()> {
-    let total = f.params.len() + f.locals.len();
-    let ty = |slot: u32| -> Option<Type> {
-        let i = slot as usize;
-        if i < f.params.len() { f.params.get(i).copied() }
-        else { f.locals.get(i - f.params.len()).copied() }
-    };
-    let mut occupied = [false; MAX_TASK_SLOTS];
-    let mut valid = true;
-    let mut claim = |slot: u32, expected: Type| {
-        let i = slot as usize;
-        if i >= total || i >= MAX_TASK_SLOTS || i < f.params.len()
-            || ty(slot) != Some(expected) || occupied[i] {
-            valid = false;
-        } else { occupied[i] = true; }
-    };
-    fn visit(body: &[TStmt], claim: &mut impl FnMut(u32, Type)) {
-        for s in body {
-            match s {
-                TStmt::Defer { flag, args, body, .. } |
-                TStmt::Recover { flag, args, body, .. } => {
-                    claim(*flag, Type::Bool);
-                    for (slot, value) in args { claim(*slot, value.ty); }
-                    visit(body, claim);
-                }
-                TStmt::If(arms, other) => {
-                    for (_, b) in arms { visit(b, claim); }
-                    if let Some(b) = other { visit(b, claim); }
-                }
-                TStmt::Loop { body, update, .. } => { visit(body, claim); visit(update, claim); }
-                TStmt::ForIn { body, .. } |
-                TStmt::Block(body) | TStmt::StateCriticalWrite(body) => visit(body, claim),
-                TStmt::Try { body, catch, finally, .. } => {
-                    visit(body, claim);
-                    if let Some(b) = catch { visit(b, claim); }
-                    if let Some(b) = finally { visit(b, claim); }
-                }
-                _ => {}
-            }
-        }
-    }
-    visit(&f.body, &mut claim);
-    if valid { Ok(()) } else {
-        Err(Diagnostic::new(pos, "E_UNSUPPORTED", "invalid persistent cleanup slot assignment"))
-    }
-}
-
 fn requires_continuation_unwind(body: &[TStmt]) -> bool {
     stmt_exists(body, &|s| matches!(s,
         TStmt::UnwindFrame { .. } | TStmt::Try { .. } |
@@ -279,11 +333,23 @@ mod cleanup_admission_tests {
     }
 }
 
-
-/// Single candidate layout implementation shared with the existing tests.
-fn cleanup_slot_plan(f: &TFunc, pos: Pos) -> R<cleanup_slots::Layout> {
-    cleanup_slots::layout(f).map_err(|reason| Diagnostic::new(pos, "E_UNSUPPORTED",
-        format!("try/defer/recover in a susp callable needs continuation-aware unwind lowering; candidate layout unavailable: {reason}")))
+#[cfg(test)]
+mod persistent_cleanup_gate_tests {
+    use super::*;
+    #[test]
+    fn well_formed_candidate_still_denied() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Int,Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved:2, msg:3, kind:4, pending:5 },
+                TStmt::Defer { flag:7, args:vec![(6,TE{e:TExpr::I64(42),ty:Type::Int})], body:vec![], pos }
+            ]
+        };
+        assert!(cleanup_slots::layout(&f).is_ok());
+        assert!(plan(&f, 0, pos).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -309,15 +375,15 @@ mod cleanup_slot_plan_tests {
     fn candidate_slots_are_typed_disjoint_and_within_budget() {
         let pos = Pos { line: 1, col: 1 };
         let f = candidate();
-        assert!(cleanup_slot_plan(&f, pos).is_ok());
+        assert!(cleanup_slots::layout(&f).is_ok());
         assert!(plan(&f, 0, pos).is_err(), "layout validity must not enable execution");
         for bad in [0, 1, 2, 7, 64, u32::MAX] {
             let mut f = candidate();
             if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = bad; }
-            assert!(cleanup_slot_plan(&f, pos).is_err(), "bad capture slot {bad}");
+            assert!(cleanup_slots::layout(&f).is_err(), "bad capture slot {bad}");
         }
         let mut f = candidate();
         if let TStmt::Defer { flag, .. } = &mut f.body[1] { *flag = 7; }
-        assert!(cleanup_slot_plan(&f, pos).is_err(), "activation aliases capture");
+        assert!(cleanup_slots::layout(&f).is_err(), "activation aliases capture");
     }
 }

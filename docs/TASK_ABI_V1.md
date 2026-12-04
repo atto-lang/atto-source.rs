@@ -44,7 +44,13 @@ segment emitted by the ordinary statement emitter. Each susp callable becomes
 `resume_k() -> i32`; all parameters and locals live in frame slots and are
 reloaded on every resume, so nothing depends on a discarded Wasm stack.
 Back-edges of flattened loops spend a per-turn fuel budget (4096) and then
-`COOPERATE`, so a long suspending loop cannot monopolize the tenant.
+`COOPERATE`. Ordinary loops directly in a task or nested under blocks/if
+also flatten even without explicit awaits. A live enclosing lexical loan
+is conservatively rejected at ordinary loop entry (including for initializer
+and update) in a susp callable; a loan whose lexical scope ends before the
+loop or each back edge remains admissible. This is not a whole-call-graph
+preemption guarantee: synchronous callees and opaque iterator/critical
+scopes still require separate bounded-work and lifetime qualification.
 
 ## Guest surface
 
