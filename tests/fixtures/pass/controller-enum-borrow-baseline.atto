@@ -1,0 +1,25 @@
+// expect-exit: 42
+// java: rejects
+define enum Capability as
+    Stripped
+    Dynamic
+end
+define class Controller as
+    pub final Capability capability;
+    pub let int count = 40;
+    constructor(Capability initial) { self.capability = initial; }
+    pub get_count(): int { return self.count; }
+end
+
+pub fnc main(): int {
+    let c = new Controller(Capability.Dynamic);
+    block {
+        val reader = borrow! c;
+        if reader.capability neq Capability.Dynamic then return 0; fi
+    }
+    block {
+        val writer = borrow! mut c;
+        writer.count = writer.count + 2;
+    }
+    return c.get_count();
+}
