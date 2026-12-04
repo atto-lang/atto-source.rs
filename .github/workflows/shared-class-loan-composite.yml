@@ -1,0 +1,32 @@
+name: Shared class independent loan diagnostics
+on:
+  pull_request:
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/shared-class-loan-composite.mjs','.github/workflows/shared-class-loan-composite.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --test shared_class_loan_wire
+          cargo build --locked --bin attoc --bin atto-shared-class-loan-wire
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1
+          git init "$RUNNER_TEMP/checker"
+          git -C "$RUNNER_TEMP/checker" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-borrow-checker.rs.git 3a732c26f6e836691adb0964ec409ecc2ef9c512
+          git -C "$RUNNER_TEMP/checker" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/checker" rev-parse HEAD)" = 3a732c26f6e836691adb0964ec409ecc2ef9c512
+          git -C "$RUNNER_TEMP/checker" log -1 --format='CHECKER_HEAD_TREE %H %T'
+          cargo build --locked --manifest-path "$RUNNER_TEMP/checker/Cargo.toml" --bin atto-cfg-ssa-check
+          node tests/shared-class-loan-composite.mjs target/debug/attoc target/debug/atto-shared-class-loan-wire "$RUNNER_TEMP/checker/target/debug/atto-cfg-ssa-check" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'SHARED_CLASS_COMPOSITE_PASS guests=2 manifests=2 denied=4' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --
