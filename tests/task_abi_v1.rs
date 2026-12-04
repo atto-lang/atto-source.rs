@@ -225,3 +225,42 @@ assert.equal(x.panic_code.value, 0);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "frame provenance regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn task_arena_has_fixed_stride_and_bounded_capacity() {
+    let wasm = compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }")
+        .expect("compile pending task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+const x = new WebAssembly.Instance(mod, {}).exports;
+const low = h => Number(h & 0xffffffffn);
+const limit = x.memory.buffer.byteLength, stride = 552;
+const count = Math.floor((limit-8)/stride);
+const handles = [];
+for(let i=0;i<count;i++){
+  const h = x.atto_task_main();
+  assert.equal(low(h),limit-stride*(i+1));
+  handles.push(h);
+}
+assert.throws(()=>x.atto_task_main(),WebAssembly.RuntimeError);
+// Failure must not move the frontier or damage existing frames.
+for(const i of [0,Math.floor(count/2),count-1]){
+  const h=handles[i];
+  assert.equal(x.atto_task_resume(h,0n),5);
+  assert.equal(x.atto_task_request(h),1n);
+  assert.equal(x.atto_task_resume(h,0n),0);
+  assert.equal(x.atto_task_result(h),42n);
+  x.atto_task_close(h);
+  const next=x.atto_task_main();
+  assert.equal(low(next),low(h)); assert.notEqual(next,h);
+  assert.equal(x.atto_task_resume(next,0n),5);
+}
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for actual Wasm arena capacity regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "frame arena capacity regression: {}", String::from_utf8_lossy(&output.stderr));
+}
