@@ -402,10 +402,19 @@ impl Emit<'_> {
         }
     }
 
+    // Consume the frame-local activation before entering guest cleanup code.
+    // Both normal/exceptional defer paths and recovery delegation use this gate.
+    // Capture slots remain live until the owning synchronous frame exits.
+    fn open_active_cleanup(&mut self, flag: u32) {
+        self.get(flag);
+        self.open(0x04, 0x40, Frame::Other);
+        self.i32c(0);
+        self.set(flag);
+    }
+
     fn run_defers(&mut self, defers: &[(u32, &[TStmt])]) {
         for (flag, body) in defers.iter().rev() {
-            self.get(*flag);
-            self.open(0x04, 0x40, Frame::Other);
+            self.open_active_cleanup(*flag);
             self.stmts(body);
             self.close();
         }
@@ -487,8 +496,7 @@ impl Emit<'_> {
                 self.close();
                 // Phase two: newest registered callback first.
                 for (flag, handler) in recovers.iter().rev() {
-                    self.get(*flag);
-                    self.open(0x04, 0x40, Frame::Other);
+                    self.open_active_cleanup(*flag);
                     self.open(0x02, 0x40, Frame::RecoverNext);
                     self.in_recover = true;
                     self.stmts(handler);
