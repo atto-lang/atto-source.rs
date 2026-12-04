@@ -11,6 +11,7 @@ const cases = [
   ['return 42 |> await;', 42n],
   ['return 42 |> await |> identity;', 42n],
   ['return await 42;', 42n],
+  ['val x = 3; return await x;', 3n],
   ['return identity(await 42);', 42n],
   ['return identity(41) + 1 |> await |> identity;', 42n],
   ['return 42 |> await |> await;', 42n],

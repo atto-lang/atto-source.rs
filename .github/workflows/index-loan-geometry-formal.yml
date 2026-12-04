@@ -4,7 +4,7 @@ on:
     paths:
       - 'src/index_loan_ranges_v1.rs'
       - 'src/buffered_stdio.rs'
-      - 'verification/kani-index-loan-ranges.rs'
+      - 'verification/kani-index-loan-ranges*.rs'
       - '.github/workflows/index-loan-geometry-formal.yml'
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [layout, field, disjoint, stdio-accounting, stdio-receipt]
+        target: [layout, field, disjoint, decomposed, stdio-accounting, stdio-receipt]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -38,6 +38,13 @@ jobs:
             layout|field|disjoint)
               test "$(git hash-object src/index_loan_ranges_v1.rs)" = ee4ff3a5996e0cc0f1955bddf1f4bd65017e5a4f
               cp src/index_loan_ranges_v1.rs "$work/src/"
+              cp verification/kani-index-loan-ranges-unrestricted.rs "$work/verification/"
+              lib=verification/kani-index-loan-ranges-unrestricted.rs ;;
+            decomposed)
+              test "$(git hash-object src/index_loan_ranges_v1.rs)" = ee4ff3a5996e0cc0f1955bddf1f4bd65017e5a4f
+              rustc --edition=2021 --test -O src/index_loan_ranges_v1.rs -o "$RUNNER_TEMP/geometry"
+              "$RUNNER_TEMP/geometry" --nocapture
+              cp src/index_loan_ranges_v1.rs "$work/src/"
               cp verification/kani-index-loan-ranges.rs "$work/verification/"
               lib=verification/kani-index-loan-ranges.rs ;;
             stdio-accounting|stdio-receipt)
@@ -48,6 +55,10 @@ jobs:
           test "$(git hash-object "$lib")" = "$(git hash-object "$work/$lib")"
           printf '%s\n' '[package]' 'name = "atto-kani-qualification"' 'version = "0.1.0"' 'edition = "2021"' '[workspace]' '[lib]' "path = \"$lib\"" > "$work/Cargo.toml"
           cd "$work"
+          if [ "$TARGET" = decomposed ]; then
+            timeout 600 cargo kani
+            exit 0
+          fi
           case "$TARGET" in
             layout) harness=checked_layout_admission ;;
             field) harness=admitted_field_geometry ;;
