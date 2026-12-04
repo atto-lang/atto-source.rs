@@ -473,6 +473,80 @@ fn implicit_cooperation_cannot_carry_an_enclosing_lexical_loan() {
 
 
 #[test]
+fn persistent_scalar_defer_normal_close_and_reuse() {
+    let src = r#"pub susp fnc main(): int {
+        val captured = 11;
+        defer (|int x| -> _ -> { stdio.println(x); })(captured);
+        await sleeper(1ms);
+        defer (|int x| -> _ -> { stdio.println(x); })(22);
+        await sleeper(2ms);
+        return 42;
+    }"#;
+    let wasm=compile(src).expect("persistent scalar cleanup slice");
+    assert_eq!(wasm,compile(src).unwrap());
+    let driver=r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+let log=[], fail=false;
+const x=new WebAssembly.Instance(mod,{atto:{
+  print_i64:v=>{if(fail)throw Error('observer failed');log.push(Number(v));},
+  print_newline:()=>{}
+}}).exports;
+const ptr=h=>Number(h&0xffffffffn);
+const bytes=h=>new Uint8Array(x.memory.buffer,ptr(h),552).slice();
+const scrubbed=h=>assert.ok(bytes(h).slice(40).every(v=>v===0));
+const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
+  for(let n=b;n;n>>>=1)count+=n&1;return count;
+},0);
+const never=x.atto_task_main();x.atto_task_close(never);assert.deepEqual(log,[]);scrubbed(never);
+const a=x.atto_task_main(),b=x.atto_task_main();
+assert.equal(ptr(a),ptr(never));assert.notEqual(a,never);
+assert.equal(x.atto_task_resume(a,0n),5);
+assert.equal(x.atto_task_resume(b,0n),5);
+assert.equal(bits(),2);
+const savedB=bytes(b);
+x.atto_task_close(a);
+assert.deepEqual(log,[11]);scrubbed(a);assert.deepEqual(bytes(b),savedB);
+const c=x.atto_task_main();assert.equal(ptr(c),ptr(a));assert.notEqual(c,a);scrubbed(c);
+assert.equal(x.atto_task_resume(c,0n),5);
+assert.equal(x.atto_task_resume(c,0n),5);
+x.atto_task_close(c);assert.deepEqual(log,[11,22,11]);scrubbed(c);
+assert.equal(x.atto_task_resume(b,0n),5);
+assert.equal(x.atto_task_resume(b,0n),0);
+assert.equal(x.atto_task_result(b),42n);
+assert.deepEqual(log,[11,22,11,22,11]);
+x.atto_task_close(b);scrubbed(b);
+assert.deepEqual(log,[11,22,11,22,11]);assert.equal(bits(),2);
+const d=x.atto_task_main();
+assert.equal(x.atto_task_resume(d,0n),5);
+fail=true;
+assert.throws(()=>x.atto_task_close(d),/observer failed/);
+assert.throws(()=>x.atto_task_close(d),WebAssembly.RuntimeError);
+const e=x.atto_task_main();assert.notEqual(ptr(e),ptr(d),'failed cleanup must not recycle running frame');
+console.log('PERSISTENT_SCALAR_DEFER_ACTUAL_PASS');
+"#;
+    let mut child=Command::new("node").args(["-e",driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"persistent defer: {}",String::from_utf8_lossy(&out.stderr));
+    println!("{}",String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
+fn persistent_scalar_defer_profile_denies_unlowered_effects() {
+    let cases=[
+      "pub susp fnc main(): int { defer { stdio.println(1); }; await sleeper(1ms); return 42; }",
+      "pub susp fnc main(): int { defer (|int x| -> _ -> { stdio.println(x + 1); })(1); await sleeper(1ms); return 42; }",
+      "pub susp fnc main(): int { defer (|int x| -> _ -> { stdio.println(x); })(1); await sleeper(1ms); return 40 + 2; }",
+      "pub susp fnc main(): int { defer (|int x| -> _ -> { stdio.println(x); })(1); recover |err, cursor| -> { return 42; }; await sleeper(1ms); return 42; }",
+      "pub susp fnc main(): int { defer (|int x| -> _ -> { stdio.println(x); })(1); await sleeper(60001ms); return 42; }"
+    ];
+    for src in cases { assert!(compile(src).is_err(),"unexpected admission: {src}"); }
+}
+
+
+#[test]
 fn final_task_generation_remains_usable_but_never_reissues() {
     // The only fault injection is a closed frame's generation frontier.
     // Each negative probe uses a fresh instance; a real fatal trap is not
