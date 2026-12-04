@@ -554,3 +554,86 @@ mod bounded_refinement {
         println!("4096 seeded length-128 histories / 524288 transition comparisons");
     }
 }
+
+
+#[cfg(test)]
+mod fast_path_refinement {
+    use super::*;
+    const A: Owner=Owner{execution:1,generation:1};
+    const B: Owner=Owner{execution:1,generation:2};
+    // Semantic snapshot intentionally excludes descriptor identity, but includes
+    // every mutable per-descriptor field relevant to the admission operation.
+    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+        (q.accounting(),q.next,q.sealed,q.failure,
+         q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
+         q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
+         q.ready.iter().map(|r|(r.ticket.id,r.ticket.owner,r.result)).collect(),
+         q.active)
+    }
+    fn prepare(n:usize,b:usize,w:usize,p:usize,mut code:usize)->BufferedStdio {
+        let mut q=BufferedStdio::new(n,b,w,p).unwrap();
+        let mut active=None;
+        for _ in 0..4 {
+            match code%8 {
+                0=>{let _=q.admit(A,"");},
+                1=>{let _=q.admit(B,"x");},
+                2=>{let _=q.admit(A,"é");},
+                3=>{if active.is_none(){active=q.take_sink().map(|(t,_)|t);}},
+                4=>{if let Some(t)=active.take(){let _=q.finish_sink(t,true);}},
+                5=>q.retire(A),
+                6=>q.seal(),
+                7=>q.abort(),
+                _=>unreachable!()
+            }
+            code/=8;
+        }
+        q
+    }
+    #[test]
+    fn exhaustive_immediate_refines_regular_admission() {
+        let mut count=0;
+        for n in 1..=2 { for b in 1..=3 { for w in 1..=2 { for p in 1..=2 {
+            for history in 0..4096 {
+                for text in ["","x","é","xyz"] {
+                    let mut fast=prepare(n,b,w,p,history);
+                    let mut regular=prepare(n,b,w,p,history);
+                    let before=snap(&fast);
+                    assert_eq!(before,snap(&regular));
+                    let result=fast.try_admit_immediate(B,text);
+                    let slow=regular.admit(B,text);
+                    match result {
+                        Ok(true)=>{assert_eq!(slow,Ok(Admission::Accepted));assert_eq!(snap(&fast),snap(&regular));},
+                        Ok(false)=>{assert!(matches!(slow,Ok(Admission::Pending(_))|Err(Error::Quota)));assert_eq!(snap(&fast),before);},
+                        Err(e)=>{assert_eq!(slow,Err(e));assert_eq!(snap(&fast),before);}
+                    }
+                    count+=1;
+                }
+            }
+        }}}}
+        assert_eq!(count,393216);
+        println!("{count} concrete fast-path refinement comparisons");
+    }
+    #[test]
+    fn exact_descriptor_generation_and_exhaustion_controls() {
+        let mut a=BufferedStdio::new(1,2,2,2).unwrap();
+        let mut b=BufferedStdio::new(1,2,2,2).unwrap();
+        for q in [&mut a,&mut b] {assert_eq!(q.admit(A,"x"),Ok(Admission::Accepted));}
+        let Ok(Admission::Pending(ta))=a.admit(A,"y") else {panic!()};
+        let Ok(Admission::Pending(tb))=b.admit(A,"y") else {panic!()};
+        assert_ne!(ta,tb);
+        let before=snap(&b);
+        assert!(!b.cancel(A,ta));assert_eq!(b.take_ready(A,ta),Err(Error::Stale));
+        assert!(!b.cancel(B,tb));assert_eq!(b.take_ready(B,tb),Err(Error::Stale));
+        assert_eq!(snap(&b),before);
+        let (sa,_)=a.take_sink().unwrap();let (sb,_)=b.take_sink().unwrap();
+        let before=snap(&b);assert_eq!(b.finish_sink(sa,true),Err(Error::Stale));assert_eq!(snap(&b),before);
+        b.finish_sink(sb,true).unwrap();
+        let mut q=BufferedStdio::new(1,2,1,2).unwrap();
+        q.next=u64::MAX;
+        let before=snap(&q);
+        assert_eq!(q.try_admit_immediate(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
+        assert_eq!(q.admit(Owner{execution:0,generation:1},"x"),Err(Error::InvalidOwner));assert_eq!(snap(&q),before);
+        assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
+    }
+}
