@@ -421,3 +421,118 @@ pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
     let mut code=vec![2];body(&mut code,run);body(&mut code,main);section(&mut module,10,code);
     Ok(module)
 }
+
+
+// Explicit private-page growable Array profile. Unlike scalar locals, guest
+// length/capacity/base/charge are live Wasm locals. No memory export, host
+// allocator, arbitrary calls, aliases or general class field lowering.
+// All replaced bump regions remain charged until synchronous runner exit.
+enum GrowOp { Add(i64), Read(Index), Write(Index,i64), Size }
+fn parse_growing(p:&mut Cursor<'_>)->R<(i64,Vec<GrowOp>)>{
+    p.need("fnc")?;
+    let selector=p.name()?;
+    if crate::check::reserved_top_level_function_name(&selector){return Err(denial(p.pos()));}
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.result("int")?;
+    p.expect(Tok::LBrace)?;p.need("return")?;let selected=p.integer()?;
+    p.expect(Tok::Semi)?;p.expect(Tok::RBrace)?;
+    p.need("pub")?;p.need("fnc")?;p.need("main")?;
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.result("void")?;p.expect(Tok::LBrace)?;
+    p.need("let")?;p.need("mut")?;p.need("Array")?;p.expect(Tok::Lt)?;p.need("int")?;p.expect(Tok::Gt)?;
+    let root=p.name()?;if root==selector{return Err(denial(p.pos()));}
+    p.expect(Tok::Assign)?;p.need("new")?;p.need("Array")?;p.expect(Tok::Lt)?;p.need("int")?;p.expect(Tok::Gt)?;
+    p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.expect(Tok::Semi)?;
+    p.need("val")?;p.need("int")?;let index=p.name()?;
+    if index==root||index==selector{return Err(denial(p.pos()));}
+    p.expect(Tok::Assign)?;p.need(&selector)?;p.expect(Tok::LParen)?;p.expect(Tok::RParen)?;p.expect(Tok::Semi)?;
+    let mut ops=Vec::new();
+    while !p.word("return"){
+        if ops.len()==MAX_OPS{return Err(denial(p.pos()));}
+        let print=p.word("stdio");
+        if print{p.expect(Tok::Dot)?;p.need("println")?;p.expect(Tok::LParen)?;}
+        p.need(&root)?;p.expect(Tok::Dot)?;
+        let op=if print&&p.word("size"){GrowOp::Size}
+        else if !print&&p.word("add"){p.expect(Tok::LParen)?;let v=p.integer()?;p.expect(Tok::RParen)?;GrowOp::Add(v)}
+        else{
+            p.need(if print{"get"}else{"set"})?;p.expect(Tok::LParen)?;
+            let i=if p.word(&index){Index::Local}else{Index::Literal(p.integer()?)};
+            let op=if print{GrowOp::Read(i)}else{p.expect(Tok::Comma)?;GrowOp::Write(i,p.integer()?)};
+            p.expect(Tok::RParen)?;op
+        };
+        if print{p.expect(Tok::RParen)?;}p.expect(Tok::Semi)?;ops.push(op);
+    }
+    p.expect(Tok::Semi)?;p.expect(Tok::RBrace)?;p.expect(Tok::Eof)?;
+    if ops.is_empty(){return Err(denial(p.pos()));}Ok((selected,ops))
+}
+
+pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
+    use crate::wasm::{name,section,sleb,uleb};
+    let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
+    // Param 0 i64; locals 1..6 i32: length, capacity, base, used, next capacity,
+    // next used; local 7 i64 checked index. All addresses <=248 bytes.
+    fn c(out:&mut Vec<u8>,v:i32){out.push(0x41);sleb(out,i64::from(v));}
+    fn v(out:&mut Vec<u8>,n:i64){out.push(0x42);sleb(out,n);}
+    fn get(out:&mut Vec<u8>,i:u8){out.extend([0x20,i]);}
+    fn set(out:&mut Vec<u8>,i:u8){out.extend([0x21,i]);}
+    fn call(out:&mut Vec<u8>,i:u8){out.extend([0x10,i]);}
+    fn fill(out:&mut Vec<u8>){out.extend([0xfc,11,0]);}
+    fn scrub(out:&mut Vec<u8>){
+        c(out,0);c(out,0);get(out,4);fill(out);
+        c(out,0);out.extend([0x24,1]);
+    }
+    fn exit(out:&mut Vec<u8>,status:i32){scrub(out);c(out,status);out.push(0x0f);}
+    fn addr(out:&mut Vec<u8>,i:u8){get(out,3);get(out,i);c(out,3);out.extend([0x74,0x6a]);}
+    fn checked_addr(out:&mut Vec<u8>,idx:Index){
+        match idx{Index::Local=>get(out,0),Index::Literal(n)=>v(out,n)}set(out,7);
+        get(out,7);v(out,0);out.push(0x53); // i64.lt_s
+        get(out,7);get(out,1);out.extend([0xad,0x59,0x72,0x04,0x40]); // ge_s, or
+        exit(out,10);out.push(0x0b);
+        get(out,3);get(out,7);out.push(0xa7);c(out,3);out.extend([0x74,0x6a]);
+    }
+    fn body(code:&mut Vec<u8>,b:Vec<u8>){uleb(code,b.len() as u64);code.extend(b);}
+    let mut module=b"\0asm\x01\0\0\0".to_vec();
+    section(&mut module,1,vec![4,0x60,1,0x7e,0,0x60,0,0,0x60,1,0x7e,1,0x7f,0x60,0,1,0x7f]);
+    let mut imports=vec![3];
+    for (symbol,ty) in [("print_i64",0u64),("print_newline",1)]{
+        name(&mut imports,"atto");name(&mut imports,symbol);imports.push(0);uleb(&mut imports,ty);
+    }
+    name(&mut imports,"atto");name(&mut imports,"sequence_heap32_budget");imports.extend([3,0x7f,0]);
+    section(&mut module,2,imports);section(&mut module,3,vec![2,2,3]);
+    section(&mut module,5,vec![1,1,1,1]); // private fixed 64KiB page
+    section(&mut module,6,vec![1,0x7f,1,0x41,0,0x0b]);
+    let mut exports=vec![2];name(&mut exports,"main");exports.extend([0,3]);
+    name(&mut exports,"__atto_sequence_run");exports.extend([0,2]);section(&mut module,7,exports);
+    let mut run=vec![2,6,0x7f,1,0x7e];
+    // Invalid budget and reentrant entry deny without touching occupied storage.
+    run.extend([0x23,1,0x23,0]);c(&mut run,8);run.push(0x48);
+    run.extend([0x23,0]);c(&mut run,248);run.extend([0x4a,0x72,0x72,0x04,0x40]);
+    c(&mut run,12);run.extend([0x0f,0x0b]);
+    c(&mut run,1);run.extend([0x24,1]);c(&mut run,1);set(&mut run,2);c(&mut run,8);set(&mut run,4);
+    for op in ops{
+        match op{
+            GrowOp::Size=>{get(&mut run,1);run.push(0xad);call(&mut run,0);call(&mut run,1);}
+            GrowOp::Read(i)=>{checked_addr(&mut run,i);run.extend([0x29,3,0]);call(&mut run,0);call(&mut run,1);}
+            GrowOp::Write(i,n)=>{checked_addr(&mut run,i);v(&mut run,n);run.extend([0x37,3,0]);}
+            GrowOp::Add(n)=>{
+                get(&mut run,1);get(&mut run,2);run.extend([0x46,0x04,0x40]);
+                // At full capacity, reserve complete replacement before any write.
+                get(&mut run,2);c(&mut run,16);run.extend([0x46,0x04,0x40]);
+                exit(&mut run,12);run.push(0x0b);
+                get(&mut run,2);c(&mut run,1);run.push(0x74);set(&mut run,5);
+                get(&mut run,4);get(&mut run,5);c(&mut run,3);run.extend([0x74,0x6a]);set(&mut run,6);
+                get(&mut run,6);run.extend([0x23,0,0x4b,0x04,0x40]); // i32.gt_u
+                exit(&mut run,12);run.push(0x0b);
+                get(&mut run,4);get(&mut run,3);get(&mut run,2);c(&mut run,3);run.push(0x74);
+                run.extend([0xfc,10,0,0]); // memory.copy dest,src,bytes
+                get(&mut run,3);c(&mut run,0);get(&mut run,2);c(&mut run,3);run.push(0x74);fill(&mut run);
+                get(&mut run,4);set(&mut run,3);get(&mut run,6);set(&mut run,4);get(&mut run,5);set(&mut run,2);
+                run.push(0x0b);
+                addr(&mut run,1);v(&mut run,n);run.extend([0x37,3,0]);
+                get(&mut run,1);c(&mut run,1);run.push(0x6a);set(&mut run,1);
+            }
+        }
+    }
+    scrub(&mut run);c(&mut run,0);run.push(0x0b);
+    // A throwing host print callback leaves busy set: fail closed thereafter.
+    let mut main=vec![0];v(&mut main,selected);call(&mut main,2);main.push(0x0b);
+    let mut code=vec![2];body(&mut code,run);body(&mut code,main);section(&mut module,10,code);Ok(module)
+}
