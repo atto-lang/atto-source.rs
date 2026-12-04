@@ -64,3 +64,63 @@ fn deny_aliases_and_unsupported_shapes(){
         assert!(compile(&source(ops)).is_err(),"{ops}");
     }
 }
+
+
+#[test]
+fn mixed_histories_match_independent_vector_oracle(){
+    // All guests share the same operation grammar but carry distinct signed
+    // values and histories. The JS oracle uses a vector and separate
+    // mathematical allocation accounting, not Wasm addresses or opcodes.
+    let mut state=0x5eed_u64;
+    for history in 0..32 {
+        let mut source=String::new();
+        let mut ops=Vec::new();
+        for i in 0..8 {
+            state=state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let value=state as i64;
+            source+=&format!("v.add({value});");
+            ops.push(format!("[0, \"{value}\"]"));
+            if i==0 || i==3 || i==7 {
+                source+="stdio.println(v.size);";
+                ops.push("[1]".into());
+            }
+            if i==2 || i==5 {
+                let slot=(history+i)% (i+1);
+                source+=&format!("v.set({slot},-9223372036854775808); stdio.println(v.get({slot}));");
+                ops.push(format!("[2,{slot},\"-9223372036854775808\"]"));
+                ops.push(format!("[3,{slot}]"));
+            }
+        }
+        source+="v.set(chosen,42); stdio.println(v.get(chosen)); v.add(99); stdio.println(v.size); stdio.println(v.get(8));";
+        ops.extend(["[2,null,\"42\"]","[3,null]","[0,\"99\"]","[1]","[3,8]"].map(String::from));
+        let script=format!("const ops=[{}];\n{}",ops.join(","),r#"
+for(const budget of [8,23,24,55,56,119,120,247,248]){
+ const h=instance(budget);
+ for(const index of [-1n,0n,1n,4294967296n]){
+  const values=[];let reserved=8,cap=1,expected='',status=0;
+  for(const [op,a,b] of ops){
+   if(op===0){
+    if(values.length===cap){
+     const replacement=2*cap;
+     if(reserved+replacement*8>budget){status=12;break;}
+     reserved+=replacement*8;cap=replacement;
+    }
+    values.push(BigInt(a));
+   }else if(op===1){expected+=values.length+'\n';}
+   else{
+    const i=a===null?index:BigInt(a);
+    if(i<0n||i>=BigInt(values.length)){status=10;break;}
+    if(op===2)values[Number(i)]=BigInt(b);
+    else expected+=values[Number(i)].toString()+'\n';
+   }
+  }
+  for(let repeat=0;repeat<2;repeat++){
+   assert.equal(h.x.__atto_sequence_run(index),status);
+   assert.equal(h.output(),expected);h.clear();
+  }
+ }
+}
+"#);
+        run(&source,&script);
+    }
+}
