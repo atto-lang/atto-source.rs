@@ -415,3 +415,37 @@ fn staged_child_arguments_preserve_order_and_mixed_scalar_bits() {
         pub susp fnc main(): int { return await child(first(), second(), third()); }"#);
     assert_eq!(got,r#"{"value":"42","stdout":"1\n2\n3\n","now":1}"#);
 }
+
+#[test]
+fn ordinary_task_loops_spend_fuel_and_preserve_locals_across_cooperation() {
+    let wasm=compile(r#"pub susp fnc main(): int {
+        let n = 0;
+        if true then
+            while n < 10000 do
+                n = n + 1;
+            done
+        fi
+        return n;
+    }"#).expect("compile actual ordinary task loop");
+    let driver=r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const x=new WebAssembly.Instance(mod,{}).exports;
+const a=x.atto_task_main(), b=x.atto_task_main();
+for(let turn=0;turn<2;turn++){
+  assert.equal(x.atto_task_resume(a,0n),6,'ordinary task loop did not cooperate');
+  assert.equal(x.atto_task_resume(b,0n),6,'peer ordinary task loop did not cooperate');
+}
+for(const h of [b,a]){
+  assert.equal(x.atto_task_resume(h,0n),0);
+  assert.equal(x.atto_task_result(h),10000n);
+  x.atto_task_close(h);
+}
+assert.equal(x.panic_code.value,0);
+"#;
+    let mut child=Command::new("node").args(["-e",driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"cooperative loop regression: {}",String::from_utf8_lossy(&out.stderr));
+}

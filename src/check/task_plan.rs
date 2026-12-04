@@ -180,7 +180,21 @@ impl Planner<'_> {
 /// or branches out of itself.
 fn must_flatten(s: &TStmt) -> bool {
     stmt_exists(std::slice::from_ref(s), &|t| matches!(t, TStmt::Suspend { .. } | TStmt::Return(_)))
-        || escapes(s, 0)
+        || escapes(s, 0) || needs_cooperative_loop(s)
+}
+
+// Ordinary loops inside a task must spend the same fuel as loops with
+// explicit awaits. Do not split iterator or critical-state scopes: their
+// owned iterator/lease lifetime still needs a separate suspension protocol.
+fn needs_cooperative_loop(s: &TStmt) -> bool {
+    match s {
+        TStmt::Loop { .. } => true,
+        TStmt::Block(b) => b.iter().any(needs_cooperative_loop),
+        TStmt::If(arms, otherwise) =>
+            arms.iter().any(|(_, b)| b.iter().any(needs_cooperative_loop))
+            || otherwise.as_ref().is_some_and(|b| b.iter().any(needs_cooperative_loop)),
+        _ => false,
+    }
 }
 
 fn escapes(s: &TStmt, depth: u32) -> bool {
