@@ -10,6 +10,7 @@ fn checked_source_emits_and_rejects() {
     let b = compile_closed_scalar(&source("configured::(scale=4,bias=2)(10)")).unwrap();
     assert_eq!(&a[..8], b"\0asm\x01\0\0\0");
     assert_eq!(a, b, "pure literal alias/order must produce identical bytes");
+    assert!(atto_compiler::compile(&source("configured::(scale=4,bias=2)(10)")).is_err(), "default compiler must not implicitly enable this experimental profile");
     for call in [
         "configured::(scale=4,scale=2)(10)",
         "configured::(x=4)(10)",
@@ -25,6 +26,7 @@ fn checked_source_emits_and_rejects() {
         assert!(compile_closed_scalar(&source(call)).is_err(), "{call}");
     }
     for program in [
+        "@bind(int return ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
         "@bind(int x ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
         "@bind(int k) fnc f(int x) -> int { return x+k; } fnc main() -> int { return f::()(1); }",
         "@bind(int k ?= 1) fnc f(int x) -> int { val y=x; return y+k; } fnc main() -> int { return f::()(1); }",
@@ -52,6 +54,8 @@ fn execute_real_wasm() {
         ("configured::(bias=-3)(20)", 37),
         ("configured::(scale=0,bias=42)(0)", 42),
         ("configured::(scale=-2,bias=2)(-20)", 42),
+        ("configured::(scale=1,bias=0)(-9223372036854775808)", i64::MIN),
+        ("configured::(scale=0,bias=-9223372036854775808)(0)", i64::MIN),
     ] {
         let bytes = compile_closed_scalar(&source(call)).unwrap();
         let mut child = Command::new("node")
