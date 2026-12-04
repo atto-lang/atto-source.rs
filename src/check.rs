@@ -1886,6 +1886,40 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
             _ => {},
         }
     }
+    // Registration slots are private to their handler. Factory arguments
+    // execute in the enclosing scope, never in a published handler's scope.
+    // Preserve the separate unwind metadata (e.g. ErrorView message/kind and
+    // catch prologues); this check concerns only capture and activation slots.
+    let mut capture_slots = BTreeSet::new();
+    let mut activation_slots = BTreeSet::new();
+    for stmt in &f.body[1..] {
+        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
+            activation_slots.insert(*flag);
+            capture_slots.extend(args.iter().map(|(slot, _)| *slot));
+        }
+    }
+    let private_slot = |e: &TE| matches!(&e.e, TExpr::Local(slot)
+        if capture_slots.contains(slot) || activation_slots.contains(slot));
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { args, body, pos, .. } |
+            TStmt::Recover { args, body, pos, .. } => {
+                if args.iter().any(|(_, e)| any_in(e, &private_slot)) {
+                    return Err(fail(*pos, "factory reads private cleanup storage"));
+                }
+                let owned: BTreeSet<u32> = args.iter().map(|(slot, _)| *slot).collect();
+                if any_in_stmts(body, &|e| matches!(&e.e, TExpr::Local(slot)
+                    if activation_slots.contains(slot)
+                        || (capture_slots.contains(slot) && !owned.contains(slot)))) {
+                    return Err(fail(*pos, "handler reads foreign cleanup storage"));
+                }
+            }
+            _ if any_in_stmts(std::slice::from_ref(stmt), &private_slot) => {
+                return Err(fail(frame_pos, "ordinary statement reads private cleanup storage"));
+            }
+            _ => {}
+        }
+    }
     // Source assignments and unrelated loop/try metadata may not alias the
     // compiler-owned registration/activation/unwind destinations.
     if stmt_exists(&f.body[1..], &|s| match s {
@@ -1951,6 +1985,40 @@ mod cleanup_slot_integrity_tests {
         let mut f = valid();
         if let TStmt::Defer { args, .. } = &mut f.body[1] { args.push((7, integer())); }
         rejected(&f);
+    }
+
+    #[test]
+    fn private_capture_reads_are_scoped_to_their_own_handler() {
+        let local = |slot, ty| TE { e: TExpr::Local(slot), ty };
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Expr(local(7, Type::Int)));
+        }
+        assert!(audit_cleanup_slots(&f).is_ok());
+        let mut f = valid();
+        if let TStmt::Recover { body, .. } = &mut f.body[2] {
+            body.push(TStmt::Expr(local(7, Type::Int)));
+        }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Expr(local(6, Type::Bool)));
+        }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { args, .. } = &mut f.body[1] {
+            args[0].1 = local(7, Type::Int);
+        }
+        rejected(&f);
+        let mut f = valid();
+        f.body.insert(2, TStmt::Block(vec![TStmt::Expr(local(7, Type::Int))]));
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Recover { body, .. } = &mut f.body[2] {
+            body.push(TStmt::Expr(local(3, Type::Str)));
+            body.push(TStmt::Expr(local(4, Type::Bool)));
+        }
+        assert!(audit_cleanup_slots(&f).is_ok()); // compiler-issued ErrorView
     }
 
     #[test]
