@@ -1,5 +1,5 @@
 //! Literal-only metadata fragment parser using the compiler lexer.
-//! Does not admit full source or executable lowering.
+//! Opt-in closed scalar source lowering is separately gated below.
 use crate::callable_metadata_plan_v1::{build, Item, Slot, Type, CAP};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{lex, Tok, Token};
@@ -147,7 +147,12 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let (relative, _) = candidates.next().ok_or_else(bad)?;
     if candidates.next().is_some() { return Err(bad()); }
     let start = schema_end + 1 + relative;
-    if start == 0 || word(start - 1) != Some(target.as_str()) { return Err(bad()); }
+    // Require the binding to belong to the actual direct return-call
+    // expression. A name-adjacent annotation in a declaration header must
+    // never be stripped and mistaken for a binding on an unbound call.
+    if start < 2 || word(start - 2) != Some("return")
+        || word(start - 1) != Some(target.as_str()) { return Err(bad()); }
+    let call_pos = tokens[start - 1].pos;
     let end = (start + 1..tokens.len()).find(|&i| token(i) == Some(&Tok::RParen)).ok_or_else(bad)?;
     let items = fragment(start, end + 1).binding()?;
     if token(end + 1) != Some(&Tok::LParen) { return Err(bad()); }
@@ -191,8 +196,8 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         _ => return Err(bad()),
     }
     let argc = match p.funcs[1].body.as_slice() {
-        [Stmt::Return(Some(Expr { kind: ExprKind::Call(name, args), .. }), _)]
-            if name == &target && args.len() == names.len() && args.iter().all(|e| scalar(e, &[], 32)) => args.len(),
+        [Stmt::Return(Some(Expr { kind: ExprKind::Call(name, args), pos }), _)]
+            if name == &target && *pos == call_pos && args.len() == names.len() && args.iter().all(|e| scalar(e, &[], 32)) => args.len(),
         _ => return Err(bad()),
     };
     let pos = p.funcs[0].pos;
