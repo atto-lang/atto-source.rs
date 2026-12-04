@@ -2559,6 +2559,7 @@ fn body_check(
         if let Some((ret, saved, msg, kind, pending)) = unwind {
             tbody.insert(0, TStmt::UnwindFrame { ret, saved, msg, kind, pending });
         }
+        verify_cleanup_local_slots(&tbody, cx.nparams, &cx.locals, ret, pos)?;
         if ret != Type::Void && !returns(&tbody) {
             let what = if matches!(owner, Owner::TopLevel) { "fnc" } else { "method" };
             return Err(Diagnostic::new(
@@ -2601,6 +2602,98 @@ fn body_check(
         crate::loan_binding_census::record(r);
     }
     Ok((tbody, cx.locals))
+}
+
+
+/// Verify the synchronous Wasm cleanup profile's reserved local slots after
+/// typed lowering. This is a structural guard, not a physical stack or
+/// allocation guarantee for the Wasm engine. Expression ownership and
+/// effects are established separately by the source checker.
+fn verify_cleanup_local_slots(
+    body: &[TStmt], nparams: u32, locals: &[Type], ret_ty: Type, pos: Pos,
+) -> R<()> {
+    let bad = || Diagnostic::new(pos, "E_CLEANUP_IR",
+        "invalid cleanup local reservation in typed IR");
+    let mut occupied = BTreeSet::new();
+    let mut claim = |slot: u32, ty: Type| -> R<()> {
+        let index = slot.checked_sub(nparams).ok_or_else(&bad)? as usize;
+        if locals.get(index) != Some(&ty) || !occupied.insert(slot) {
+            return Err(bad());
+        }
+        Ok(())
+    };
+    let registration = |s: &TStmt| matches!(s,
+        TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::UnwindFrame { .. });
+    let mut frame = false;
+    for (i, stmt) in body.iter().enumerate() {
+        match stmt {
+            TStmt::UnwindFrame { ret, saved, msg, kind, pending } => {
+                if i != 0 || frame || ret.is_some() != (ret_ty != Type::Void) {
+                    return Err(bad());
+                }
+                if let Some(slot) = ret { claim(*slot, ret_ty)?; }
+                claim(*saved, Type::Bool)?;
+                claim(*msg, Type::Int)?;
+                claim(*kind, Type::Bool)?;
+                claim(*pending, Type::Bool)?;
+                frame = true;
+            }
+            TStmt::Defer { flag, args, body, .. } |
+            TStmt::Recover { flag, args, body, .. } => {
+                if !frame || stmt_exists(body, &registration) {
+                    return Err(bad());
+                }
+                claim(*flag, Type::Bool)?;
+                for (slot, value) in args {
+                    if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::Float) {
+                        return Err(bad());
+                    }
+                    claim(*slot, value.ty)?;
+                }
+            }
+            _ if stmt_exists(std::slice::from_ref(stmt), &registration) => {
+                return Err(bad());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cleanup_local_slot_tests {
+    use super::*;
+
+    fn frame() -> TStmt {
+        TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 }
+    }
+    fn handler(flag: u32, slot: u32, ty: Type) -> TStmt {
+        TStmt::Defer {
+            flag, args: vec![(slot, TE { e: TExpr::Local(0), ty })],
+            body: vec![], pos: Pos::default(),
+        }
+    }
+    #[test]
+    fn cleanup_reservation_rejects_parameter_metadata_and_cross_handler_aliases() {
+        let locals = [Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                      Type::Bool, Type::Int, Type::Bool, Type::Int];
+        let check = |body: Vec<TStmt>| verify_cleanup_local_slots(
+            &body, 1, &locals, Type::Int, Pos::default());
+        assert!(check(vec![frame(), handler(6, 7, Type::Int), handler(8, 9, Type::Int)]).is_ok());
+        for body in [
+            vec![frame(), handler(6, 0, Type::Int)],
+            vec![frame(), handler(6, 3, Type::Int)],
+            vec![frame(), handler(4, 7, Type::Int)],
+            vec![frame(), handler(6, 7, Type::Bool)],
+            vec![frame(), handler(6, 10, Type::Int)],
+            vec![frame(), handler(6, 7, Type::Int), handler(8, 7, Type::Int)],
+            vec![frame(), handler(6, 7, Type::Int), handler(6, 9, Type::Int)],
+            vec![handler(6, 7, Type::Int)],
+            vec![frame(), TStmt::Block(vec![handler(6, 7, Type::Int)])],
+        ] {
+            assert_eq!(check(body).unwrap_err().code, "E_CLEANUP_IR");
+        }
+    }
 }
 
 /// Definite-return analysis matching the Java reference: an `if` returns
