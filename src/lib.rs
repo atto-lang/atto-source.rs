@@ -67,6 +67,7 @@ pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+mod pair_local_lower;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
@@ -368,6 +369,16 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    // The closed scoped runtime profile is compiler-owned, not a filesystem
+    // package. Reuse the browser's exact library preflight and checked lane.
+    if scoped_span_profile(&lexical)? {
+        let expanded = library::expand(source)?;
+        return compile_inner(&expanded, Some(logical_path));
+    }
+    // Flat Pair admission uses the original closed source, not linked tokens.
+    if pair_local_lower::present(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -454,6 +465,9 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
         ));
     }
     let tokens = lexer::lex(source)?;
+    if pair_local_lower::present(&tokens) {
+        return compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture);
+    }
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -496,7 +510,14 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+    matches!(scoped_span_profile(tokens), Ok(true))
+}
+
+/// Validate the closed runtime profile without admitting arbitrary package
+/// graphs. Shape failures fall through; named-import errors retain their
+/// diagnostic before any ordinary package resolver or source loader runs.
+pub(crate) fn scoped_span_profile(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -512,14 +533,62 @@ fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    has_main && has_package && has_timeout
+    let shape = has_main && has_package && has_timeout
         && tokens.iter().any(|t| word(t, "using"))
         && tokens.iter().any(|t| word(t, "await"))
         && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
         && !tokens.iter().any(|t| match &t.tok {
             Tok::Ident(s) => BANNED.contains(&s.as_str()),
             _ => false,
-        })
+        });
+    if !shape { return Ok(false); }
+    let mut i = 0usize;
+    let mut imports = Vec::new();
+    // Precisely two leading named package clauses. Parse the same simple
+    // alias/list grammar as v2, but publish nothing until the full inventory
+    // is validated. Never admit a wildcard, external unit or extra clause.
+    for _ in 0..2 {
+        if !tokens.get(i).is_some_and(|t| word(t, "import")) { return Ok(false); }
+        let pos = tokens[i].pos;
+        i += 1;
+        let mut names = Vec::new();
+        loop {
+            let Some(lexer::Token { tok: Tok::Ident(export), .. }) = tokens.get(i) else { return Ok(false); };
+            i += 1;
+            let local = if tokens.get(i).is_some_and(|t| word(t, "as")) {
+                i += 1;
+                let Some(lexer::Token { tok: Tok::Ident(local), .. }) = tokens.get(i) else { return Ok(false); };
+                i += 1;
+                local.clone()
+            } else { export.clone() };
+            names.push((export.clone(), local));
+            if !tokens.get(i).is_some_and(|t| t.tok == Tok::Comma) { break; }
+            i += 1;
+        }
+        if !tokens.get(i).is_some_and(|t| word(t, "from"))
+            || !tokens.get(i+1).is_some_and(|t| word(t, "pkg")) { return Ok(false); }
+        let Some(lexer::Token { tok: Tok::Str(package), .. }) = tokens.get(i+2) else { return Ok(false); };
+        if !tokens.get(i+3).is_some_and(|t| t.tok == Tok::Semi) { return Ok(false); }
+        i += 4;
+        for (export, local) in names {
+            imports.push((package.clone(), export, local, pos));
+        }
+    }
+    if tokens[i..].iter().any(|t| word(t, "import") || word(t, "use")) { return Ok(false); }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeSet::new();
+    for (package, export, local, pos) in imports {
+        let kind = match (package.as_str(), export.as_str()) {
+            ("core.telemetry", "span") => 1,
+            ("std.time", "sleep") => 2,
+            _ => return Err(Diagnostic::new(pos, "E_MODULE", "unsupported scoped package export")),
+        };
+        if matches!(local.as_str(), "stdio" | "time" | "telemetry" | "timeout")
+            || !seen.insert(local) || !kinds.insert(kind) {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate or reserved scoped import binding"));
+        }
+    }
+    Ok(kinds.len() == 2)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
@@ -534,6 +603,13 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    // Preserve the ordinary checker and emitter; do not enable unqualified
+    // alternate target, coverage or checked-IR export for the Pair profile.
+    let tokens = if pair_local_lower::present(&tokens) {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
+        pair_local_lower::lower(tokens)?
+    } else { tokens };
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -802,7 +878,8 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks) {
-        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
