@@ -231,6 +231,16 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     const denied=compile(alias+' fnc main(): int { return 42; }');
     assert.notEqual(denied.status,0,alias);
     assert.equal(denied.bytes.length,0,alias);
+    // A valid task entrypoint must remain supported by the Wasm target.
+    const source='pub '+alias+' fnc main(): int { return 42; }';
+    const task=compile(source,'compile');
+    assert.equal(task.status,0,alias+': '+task.diagnostic);
+    assert.ok(WebAssembly.validate(task.bytes),alias);
+    const js=compile(source,'compile_js');
+    assert.notEqual(js.status,0,alias);
+    assert.match(js.diagnostic,/E_JS_UNSUPPORTED/,alias);
+    assert.equal(js.bytes.length,0,alias);
+    assert.equal((await run('pub fnc main(): int { return 42; }')).main(),42n);
   }
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
