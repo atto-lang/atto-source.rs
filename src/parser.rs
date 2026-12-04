@@ -3117,7 +3117,7 @@ impl Parser {
                 continue;
             }
             match first {
-                Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name, .. }
+                Stmt::Bind { kind: BindKind::Val | BindKind::Const, ty: Some(Type::Int), name, .. }
                     if !name.starts_with('\0') => {
                     prefix = &prefix[1..];
                 }
@@ -3173,7 +3173,7 @@ impl Parser {
             };
             if !Self::closed_int_match_prefix(&arm.body) {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
-                    "value match prefix supports typed val int bindings, closed int matches and at most eight literal stdout defers"));
+                    "value match prefix supports typed val or const int bindings, closed int matches and at most eight literal stdout defers"));
             }
             arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
             arm.body = Self::lower_closed_match_cleanups(std::mem::take(&mut arm.body));
