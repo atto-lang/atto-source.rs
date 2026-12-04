@@ -1557,7 +1557,12 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None)
+    emit_inner(p, false, false, None, None)
+}
+
+/// Only called after the compiler's narrow checked mobile admission.
+pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, false, false, None, Some(index))
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1566,12 +1571,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2))
+    emit_inner(p, true, false, Some(2), None)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None)
+    emit_inner(p, true, false, None, None)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1587,7 +1592,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None);
+    let bytes = emit_inner(p, false, true, None, None);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1622,7 +1627,7 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1999,7 +2004,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2016,6 +2021,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         name(&mut exp,"__atto_sequence_run");
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
+    }
+    if let Some(index) = mobile_counter {
+        name(&mut exp, "atto_mobile_counter_step_v1");
+        exp.push(0x00);
+        uleb(&mut exp, layout.func(index) as u64);
     }
     name(&mut exp, "panic_code");
     exp.push(0x03);
