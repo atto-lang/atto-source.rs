@@ -232,11 +232,13 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.global_get(free); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(CLOSED); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.load_i32(32); e.global_set(free);
     e.get(1); e.load_i32(12); e.set(2);
     e.get(2); e.i32c(-1); e.op(0x46);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close(); // no generation wrap
     e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
+    // Do not unlink a closed frame before all reuse admission checks pass.
+    // Generation exhaustion remains a terminal admission failure.
+    e.get(1); e.load_i32(32); e.global_set(free);
     e.close();
     e.get(1); e.get(0); e.store_i32(0);
     e.get(1); e.i32c(0); e.store_i32(4);
