@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 assert.equal(process.argv.length,5);
-const [compiler,producer,checker]=process.argv.slice(2).map(realpathSync);
+const [compiler,producer,checker]=process.argv.slice(2).map(path=>realpathSync(path));
 const inputs=[
  'define class C as pub let int value = 21; end pub fnc main(): int { val x = new C(); val a = borrow! x; return a.value + a.value; }',
  'define class C as pub let int value = 21; end fnc id<T, lt! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> { return x; } pub fnc main(): int { val x = new C(); val a = id(x); return a.value + a.value; }'
