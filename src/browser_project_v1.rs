@@ -3,7 +3,7 @@
 //! then count records of u16 path length, u32 source length, UTF-8 path,
 //! UTF-8 source. No trailing bytes. All lengths include bytes, not characters.
 //! Only the existing checked direct-import linker is executable.
-use crate::{compile_with_imports, Diagnostic, Pos, SOURCE_CAP};
+use crate::{compile_with_import_origin, Diagnostic, Pos, SOURCE_CAP};
 use std::{collections::BTreeMap, io, path::Path};
 
 const MAX_FILES: usize = 16;
@@ -42,36 +42,112 @@ fn valid_path(path: &str) -> bool {
 /// Parse and validate the entire request before invoking the compiler. Only
 /// exact canonical logical paths from the supplied file map may be loaded.
 /// Never use ambient filesystem, package registry, or network resolution.
-pub fn compile_request(mut input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
-    if input.len() > SOURCE_CAP {
-        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity"));
+pub fn compile_request(input: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+    compile_request_located(input).map_err(|e| e.diagnostic)
+}
+
+/// Conservative pre-link file provenance. Ordinals are zero-based input
+/// record indices, not sorted map order. None is deliberately unattributed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectDiagnostic {
+    pub diagnostic: Diagnostic,
+    pub file_index: Option<u16>,
+}
+
+impl From<Diagnostic> for ProjectDiagnostic {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self { diagnostic, file_index: None }
     }
-    if take(&mut input, 4)? != b"ATP1" { return Err(malformed()); }
+}
+
+type FileMap<'a> = BTreeMap<&'a str, (&'a str, u16)>;
+
+fn decode_request(mut input: &[u8]) -> Result<(&str, FileMap<'_>), ProjectDiagnostic> {
+    if input.len() > SOURCE_CAP {
+        return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity").into());
+    }
+    if take(&mut input, 4)? != b"ATP1" { return Err(malformed().into()); }
     let count = u16le(&mut input)?;
     let entry = u16le(&mut input)?;
-    if count == 0 || count > MAX_FILES || entry >= count { return Err(malformed()); }
+    if count == 0 || count > MAX_FILES || entry >= count { return Err(malformed().into()); }
     let mut files = BTreeMap::new();
     let mut entry_file = "";
     for i in 0..count {
         let path_len = u16le(&mut input)?;
         let source_len = u32le(&mut input)?;
         if path_len == 0 || path_len > MAX_PATH {
-            return Err(error("E_IMPORT_PATH", "invalid project file path length"));
+            return Err(error("E_IMPORT_PATH", "invalid project file path length").into());
         }
         let path = utf8(take(&mut input, path_len)?)?;
         let source = utf8(take(&mut input, source_len)?)?;
         if !valid_path(path) {
-            return Err(error("E_IMPORT_PATH", "invalid canonical project file path"));
+            return Err(error("E_IMPORT_PATH", "invalid canonical project file path").into());
         }
-        if files.insert(path, source).is_some() {
-            return Err(error("E_DUPLICATE", "duplicate project file path"));
+        if files.insert(path, (source, i as u16)).is_some() {
+            return Err(error("E_DUPLICATE", "duplicate project file path").into());
         }
         if i == entry { entry_file = path; }
     }
-    if !input.is_empty() { return Err(malformed()); }
-    let source = files.get(entry_file).ok_or_else(malformed)?;
-    compile_with_imports(source, Path::new(entry_file), |path| {
-        path.to_str().and_then(|p| files.get(p)).map(|s| (*s).to_owned())
+    if !input.is_empty() { return Err(malformed().into()); }
+    Ok((entry_file, files))
+}
+
+/// An immediate import edge with its original caller coordinates.
+/// File indices are zero-based ATP1 record ordinals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectEdge {
+    pub importer: u16,
+    pub dependency: u16,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectGraphPlan {
+    pub entry: u16,
+    /// Reachable units in dependency-first order. Shared units appear once.
+    pub postorder: Vec<u16>,
+    /// Each immediate edge is retained, even for previously visited targets.
+    pub edges: Vec<ProjectEdge>,
+}
+
+/// Plan the reachable direct-function graph from the same bounded ATP1 frame.
+/// This is a native planning API only: it does not emit a guest or enable
+/// transitive compilation. Unused records retain existing ATP1 semantics.
+pub fn plan_request(input: &[u8]) -> Result<ProjectGraphPlan, ProjectDiagnostic> {
+    let (entry, files) = decode_request(input)?;
+    crate::import_link::plan_project_graph(entry, &files)
+}
+
+pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let (entry_file, files) = decode_request(input)?;
+    let (source, _) = files.get(entry_file).ok_or_else(malformed)?;
+    let mut origin = None;
+    compile_with_import_origin(source, Path::new(entry_file), |path| {
+        path.to_str().and_then(|p| files.get(p)).map(|(s, _)| (*s).to_owned())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "project file not supplied"))
+    }, &mut origin).map_err(|diagnostic| {
+        let file_index = origin.as_deref().and_then(Path::to_str)
+            .and_then(|p| files.get(p)).map(|(_, i)| *i);
+        ProjectDiagnostic { diagnostic, file_index }
+    })
+}
+
+
+/// Opt-in transitive direct-function profile; existing compile_request keeps
+/// the one-hop contract. The same ATP1 frame and diagnostic ordinals apply.
+pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let (entry, files) = decode_request(input)?;
+    let linked = crate::import_link::link_project_graph(entry,&files)?;
+    let mut checked_origin = None;
+    let result = crate::compile_prelexed_mode(linked.tokens,Some(Path::new(entry)),false,false,None,
+        Some((&linked.bodies,&mut checked_origin)));
+    result.map_err(|diagnostic| {
+        let file_index = match checked_origin {
+            Some((name,pos,true)) if pos == diagnostic.pos => linked.bodies.get(&name)
+                .and_then(|(path,_,_)| path.to_str())
+                .and_then(|path| files.get(path)).map(|(_,i)| *i),
+            _ => None,
+        };
+        ProjectDiagnostic { diagnostic,file_index }
     })
 }
