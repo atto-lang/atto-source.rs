@@ -175,3 +175,53 @@ assert.equal(x.panic_code.value, 0);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "request lifecycle regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn task_handle_requires_an_allocated_frame_start() {
+    let wasm = compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }")
+        .expect("compile pending task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+const fresh = () => new WebAssembly.Instance(mod, {}).exports;
+const low = h => Number(h & 0xffffffffn);
+for (const method of ['atto_task_request', 'atto_task_resume', 'atto_task_result', 'atto_task_close']) {
+  const x = fresh();
+  const first = x.atto_task_main(), second = x.atto_task_main();
+  assert.equal(x.atto_task_resume(first, 0n), 5);
+  assert.equal(x.atto_task_request(first), 1n); // genuine older frame
+  assert.equal(x.atto_task_resume(second, 0n), 5);
+  const p = low(first) + 40;
+  // Populate only ordinary frame payload slots, never allocation metadata.
+  // A matching header in payload bytes must not make it an allocated frame.
+  const v = new DataView(x.memory.buffer);
+  v.setInt32(p + 8, method === 'atto_task_result' ? 3 : 1, true);
+  v.setInt32(p + 12, 1, true);
+  v.setBigInt64(p + 24, 123n, true);
+  const forged = (1n << 32n) | BigInt(p);
+  assert.throws(() => x[method](forged, 0n), WebAssembly.RuntimeError, method);
+  assert.equal(x.panic_code.value, 7, method);
+}
+const x = fresh(), first = x.atto_task_main(), second = x.atto_task_main();
+assert.equal(x.atto_task_resume(first, 0n), 5);
+assert.equal(x.atto_task_resume(second, 0n), 5);
+x.atto_task_close(first);
+const recycled = x.atto_task_main();
+assert.equal(low(recycled), low(first));
+assert.notEqual(recycled, first);
+assert.equal(x.atto_task_resume(recycled, 0n), 5);
+assert.equal(x.atto_task_request(recycled), 1n);
+assert.equal(x.atto_task_resume(second, 0n), 0);
+assert.equal(x.atto_task_result(second), 42n);
+assert.equal(x.atto_task_resume(recycled, 0n), 0);
+assert.equal(x.atto_task_result(recycled), 42n);
+x.atto_task_close(second); x.atto_task_close(recycled);
+assert.equal(x.panic_code.value, 0);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for actual Wasm provenance regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "frame provenance regression: {}", String::from_utf8_lossy(&output.stderr));
+}
