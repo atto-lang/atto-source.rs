@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tests/cleanup-wasm-allocation-envelope.mjs'
+      - 'tests/cleanup-reachable-wasm-check.mjs'
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -25,11 +26,13 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
-          test "$(git hash-object tests/cleanup-wasm-allocation-envelope.mjs)" = "50f7d25ba3773bdd54c001cd8774120cdd857cd1"
+          test "$(git hash-object tests/cleanup-wasm-allocation-envelope.mjs)" = "b3474bede097f2b0926c2a5428419cf5e3991cbc"
+          test "$(git hash-object tests/cleanup-reachable-wasm-check.mjs)" = "e1bff4779c742f329c9543a12dca2e64d5f6eb56"
           rustc --version
           cargo --version
           node --version
           cargo build --locked --bin attoc
           ATTOC="$PWD/target/debug/attoc" node tests/cleanup-wasm-allocation-envelope.mjs | tee "$RUNNER_TEMP/cleanup-envelope.log"
+          grep -E '^CLEANUP_WASM_REACHABLE_PROOF ' "$RUNNER_TEMP/cleanup-envelope.log"
           grep -Fx 'CLEANUP_WASM_ENVELOPE_PASS scalar_calls=128 recovery_calls=128 allocation_control=1' "$RUNNER_TEMP/cleanup-envelope.log"
           git diff --exit-code HEAD --
