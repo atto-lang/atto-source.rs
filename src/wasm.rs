@@ -163,8 +163,8 @@ struct Layout {
     catch_depth: Option<u32>,
     /// Module-private escalated-failure tag (index 1) exists.
     raise_tag: bool,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
-    task_globals: Option<(u32, u32, u32)>,
+    /// (current frame i32, wake value i64, frame free list i32, all frames i32) globals.
+    task_globals: Option<(u32, u32, u32, u32)>,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -1641,7 +1641,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
                 + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
-            (base, base + 1, base + 2)
+            (base, base + 1, base + 2, base + 3)
         }),
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
@@ -1797,7 +1797,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + if has_tasks { 4 } else { 0 } + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1958,7 +1958,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
+        + if has_tasks { 4 } else { 0 }
         + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
@@ -1982,6 +1982,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // all allocated task frames
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
