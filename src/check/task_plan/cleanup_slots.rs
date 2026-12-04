@@ -97,6 +97,22 @@ mod tests {
             ] }
     }
     #[test]
+    fn all_fixed_slots_are_aligned_and_disjoint() {
+        assert_eq!(TASK_FRAME_BYTES, 552);
+        for slot in 0..MAX_TASK_SLOTS {
+            let offset=task_slot_offset(slot).unwrap();
+            assert_eq!(offset, 40 + 8 * slot as u32);
+            assert_eq!(offset % 8, 0);
+            assert!(offset + 8 <= TASK_FRAME_BYTES);
+            if slot > 0 {
+                assert_eq!(task_slot_offset(slot-1).unwrap()+8, offset);
+            }
+        }
+        assert_eq!(task_slot_offset(MAX_TASK_SLOTS), None);
+        assert_eq!(task_slot_offset(usize::MAX), None);
+    }
+
+    #[test]
     fn typed_sites_share_the_runtime_frame_addressing() {
         let f=fixture();
         let p=layout(&f).unwrap();
