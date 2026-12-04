@@ -10,6 +10,9 @@ on:
       - 'tests/core-borrow-inventory.mjs'
       - 'tests/core-borrow-inventory.test.mjs'
       - 'tests/core-borrow-guest-*.mjs'
+      - 'tests/borrow_pending_suspension.rs'
+      - 'tests/borrow_export_l3.rs'
+      - 'formal/pending-loan-boundary.smt2'
       - '.github/workflows/atto-core-borrow-real-guest.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +28,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Prove exact checkout identity
+        id: identity
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -55,6 +59,9 @@ jobs:
           test -s core-borrow-candidate-receipt.json
           echo 'ATTO_CORE_BORROW_REAL_GUEST_CANDIDATE=EXECUTED'
           echo 'ATTO_CORE_BORROW_INDEPENDENTLY_CERTIFIED=NO'
+      - name: Execute suspension and borrow-export compiler regressions
+        if: always() && steps.identity.outcome == 'success'
+        run: cargo test --locked --test borrow_pending_suspension --test borrow_export_l3
       - name: State exact evidence limits
         if: always()
         run: |
