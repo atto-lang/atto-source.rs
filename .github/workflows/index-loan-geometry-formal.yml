@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [geometry, stdio]
+        target: [layout, field, disjoint, stdio-accounting, stdio-receipt]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,12 +35,12 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           mkdir -p "$work/src" "$work/verification"
           case "$TARGET" in
-            geometry)
+            layout|field|disjoint)
               test "$(git hash-object src/index_loan_ranges_v1.rs)" = ee4ff3a5996e0cc0f1955bddf1f4bd65017e5a4f
               cp src/index_loan_ranges_v1.rs "$work/src/"
               cp verification/kani-index-loan-ranges.rs "$work/verification/"
               lib=verification/kani-index-loan-ranges.rs ;;
-            stdio)
+            stdio-accounting|stdio-receipt)
               cp src/buffered_stdio.rs "$work/src/"
               lib=src/buffered_stdio.rs ;;
             *) exit 2 ;;
@@ -48,9 +48,12 @@ jobs:
           test "$(git hash-object "$lib")" = "$(git hash-object "$work/$lib")"
           printf '%s\n' '[package]' 'name = "atto-kani-qualification"' 'version = "0.1.0"' 'edition = "2021"' '[workspace]' '[lib]' "path = \"$lib\"" > "$work/Cargo.toml"
           cd "$work"
-          if [ "$TARGET" = geometry ]; then
-            timeout 1800 cargo kani
-          else
-            timeout 1200 cargo kani --harness immediate_failure_atomicity_and_accounting
-            timeout 1200 cargo kani --harness exact_generation_receipt_consumed_at_most_once
-          fi
+          case "$TARGET" in
+            layout) harness=checked_layout_admission ;;
+            field) harness=admitted_field_geometry ;;
+            disjoint) harness=range_disjointness_matches_byte_footprints ;;
+            stdio-accounting) harness=immediate_failure_atomicity_and_accounting ;;
+            stdio-receipt) harness=exact_generation_receipt_consumed_at_most_once ;;
+            *) exit 2 ;;
+          esac
+          timeout 1800 cargo kani --harness "$harness"
