@@ -66,7 +66,94 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' exceeds {MAX_TASK_STEPS} resumable steps", f.name)));
     }
+    audit_steps(&p.steps).map_err(|why| Diagnostic::new(pos, "E_TASK_PLAN", why))?;
     Ok(TTask { function, steps: p.steps })
+}
+
+/// Validate the actual emitted step graph. Unbudgeted edges inside a turn
+/// must advance strictly in PC order. Suspension and budgeted jumps are
+/// allowed to terminate a turn; this does not bound opaque Run statements
+/// or synchronous callees. A receive is legal only on a suspension's own
+/// fallthrough, never as a direct branch target.
+fn audit_steps(steps: &[TTaskStep]) -> Result<(), &'static str> {
+    if steps.is_empty() || steps.len() > MAX_TASK_STEPS {
+        return Err("invalid resumable step count");
+    }
+    for (pc, step) in steps.iter().enumerate() {
+        let branch = |to: u32, budgeted: bool| -> Result<(), &'static str> {
+            let target = to as usize;
+            if target >= steps.len() { return Err("task branch outside step inventory"); }
+            if !budgeted && target <= pc { return Err("unbudgeted non-forward task edge"); }
+            if matches!(steps[target], TTaskStep::Receive { .. }) {
+                return Err("task branch bypasses suspension receipt");
+            }
+            Ok(())
+        };
+        match step {
+            TTaskStep::Run(body) => {
+                if body.iter().any(needs_cooperative_loop) {
+                    return Err("ordinary loop hidden in opaque task segment");
+                }
+            }
+            TTaskStep::Guard { on_false, .. } => branch(*on_false, false)?,
+            TTaskStep::Jump { to, back } => {
+                branch(*to, *back)?;
+                continue;
+            }
+            TTaskStep::Return(_) | TTaskStep::Unreachable => continue,
+            TTaskStep::Receive { .. } => {
+                if pc == 0 || !matches!(steps[pc-1], TTaskStep::Suspend(_)) {
+                    return Err("task receive without preceding suspension");
+                }
+            }
+            TTaskStep::Suspend(_) => {}
+        }
+        if pc + 1 >= steps.len() { return Err("task fallthrough outside step inventory"); }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod step_graph_audit_tests {
+    use super::*;
+    fn scalar() -> TE { TE { e:TExpr::I64(1), ty:Type::Int } }
+    #[test]
+    fn actual_step_graph_rejects_bad_edges_and_unowned_receive() {
+        let stop = TTaskStep::Return(None);
+        let recv = TTaskStep::Receive { dest:0, ty:Type::Int };
+        let suspend = TTaskStep::Suspend(TSuspend::Sleep(scalar()));
+        assert!(audit_steps(&[suspend.clone(),recv.clone(),stop.clone()]).is_ok());
+        assert!(audit_steps(&[TTaskStep::Jump{to:0,back:true},stop.clone()]).is_ok());
+        for steps in [
+            vec![],
+            vec![TTaskStep::Jump{to:0,back:false},stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:true},stop.clone()],
+            vec![TTaskStep::Guard{condition:scalar(),on_false:0},stop.clone()],
+            vec![recv.clone(),stop.clone()],
+            vec![TTaskStep::Jump{to:2,back:false},suspend.clone(),recv.clone(),stop.clone()],
+            vec![TTaskStep::Run(vec![TStmt::Loop{cond:None,body:vec![],update:vec![]}]),stop.clone()],
+            vec![suspend.clone()],
+            vec![TTaskStep::Run(vec![])],
+        ] { assert!(audit_steps(&steps).is_err()); }
+    }
+    #[test]
+    fn exhaustively_check_small_jump_graphs() {
+        let mut cases=0;
+        for n in 1usize..=5 {
+            for pc in 0..n {
+                for target in 0..=n {
+                    for back in [false,true] {
+                        let mut steps=vec![TTaskStep::Return(None);n];
+                        steps[pc]=TTaskStep::Jump{to:target as u32,back};
+                        assert_eq!(audit_steps(&steps).is_ok(),target<n&&(back||target>pc));
+                        cases+=1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases,140);
+        println!("TASK_STEP_GRAPH_AUDIT_PASS cases={cases}");
+    }
 }
 
 impl Planner<'_> {

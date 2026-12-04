@@ -439,3 +439,70 @@ mod production_differential {
         println!("PRODUCTION_I32_ARITHMETIC_PASS configs={configs} concrete={points}");
     }
 }
+
+#[cfg(test)]
+mod negation_and_lazy_path_proof {
+    use super::*;
+
+    // The i128 oracle is independent of the production i64 interval transfer.
+    #[test]
+    fn negation_transfer_covers_signed_boundary_intervals() {
+        let points = [MIN, MIN + 1, -1, 0, 1, MAX - 1, MAX];
+        let mut intervals = 0;
+        for (i, &lo) in points.iter().enumerate() {
+            for &hi in &points[i..] {
+                let env = Env::from([("x".into(), Range { lo, hi })]);
+                let expr = Expr::Negate(Box::new(Expr::Name("x".into())));
+                let result = range(&expr, &env);
+                let low = -i128::from(hi);
+                let high = -i128::from(lo);
+                if low < i128::from(MIN) || high > i128::from(MAX) {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(
+                        result.unwrap(),
+                        Range {
+                            lo: low as i64,
+                            hi: high as i64,
+                        }
+                    );
+                }
+                intervals += 1;
+            }
+        }
+        assert_eq!(intervals, 28);
+    }
+
+    #[test]
+    fn nested_lazy_conditions_admit_only_reachable_safe_arithmetic() {
+        fn x() -> Expr {
+            Expr::Name("x".into())
+        }
+        fn c(op: Compare, a: Expr, b: Expr) -> Condition {
+            Condition::Compare(op, a, b)
+        }
+        fn inc() -> Expr {
+            Expr::Add(Box::new(x()), Box::new(Expr::Integer(1)))
+        }
+        let full = Env::from([("x".into(), Range { lo: MIN, hi: MAX })]);
+        let safe = Condition::And(
+            Box::new(c(Compare::Lt, x(), Expr::Integer(MAX))),
+            Box::new(Condition::Or(
+                Box::new(c(Compare::Eq, x(), Expr::Integer(MIN))),
+                Box::new(c(Compare::Gt, inc(), Expr::Integer(0))),
+            )),
+        );
+        let (yes, no) = condition(&safe, Some(full.clone())).unwrap();
+        for v in [MIN, MIN + 1, -1, 0, 1, MAX - 1, MAX] {
+            let truth = v < MAX && (v == MIN || i128::from(v) + 1 > 0);
+            let selected = if truth { &yes } else { &no };
+            let r = selected.as_ref().expect("reachable path lost")["x"];
+            assert!(r.lo <= v && v <= r.hi);
+        }
+        let unsafe_order = Condition::And(
+            Box::new(c(Compare::Gt, inc(), Expr::Integer(0))),
+            Box::new(c(Compare::Lt, x(), Expr::Integer(MAX))),
+        );
+        assert!(condition(&unsafe_order, Some(full)).is_err());
+    }
+}
