@@ -6,7 +6,7 @@
 //! ```text
 //!   0 i32 task type      4 i32 resume PC      8 i32 state
 //!  12 i32 generation    16 i64 result        24 i64 request
-//!  32 i32 free link     36 i32 allocation-list link
+//!  32 i32 free link     36 i32 reserved
 //!  40 .. 40+8*64 frame slots (params, then locals)
 //! ```
 //!
@@ -174,7 +174,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
 
 /// Runtime functions appended after every other function (see RT_*).
 pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
-    let (frame, wake, free, all) = l.task_globals.expect("task globals");
+    let (frame, wake, free, frontier) = l.task_globals.expect("task globals");
     let mut out = Vec::with_capacity(TASK_RUNTIME_FUNCS as usize);
     let make = |locals: &[Type]| Emit {
         l,
@@ -204,14 +204,15 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     let mut e = make(&[Type::Bool, Type::Bool]);
     e.global_get(free); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other);
-    // 8-byte align the shared bump allocator, then take a fresh frame.
-    e.global_get(1); e.i32c(7); e.op(0x6A); e.i32c(-8); e.op(0x71); e.global_set(1);
-    e.i32c(TASK_FRAME_BYTES); e.call(l.helper(H_ALLOC)); e.set(1);
-    // Fresh frames are monotonically allocated. Keep the exact starts in a
-    // separate list (offset 36 is padding in the original frame layout).
-    // The free-list and frame clearing never mutate this link.
-    e.get(1); e.global_get(all); e.store_i32(36);
-    e.get(1); e.global_set(all);
+    // The task arena grows downward in fixed strides from the memory end;
+    // other objects grow upward. Check remaining capacity before subtraction.
+    e.global_get(1); e.global_get(frontier); e.op(0x4B);
+    e.open(0x04, 0x40, Frame::Other); panic(&mut e.code, PANIC_HEAP); e.close();
+    e.global_get(frontier); e.global_get(1); e.op(0x6B);
+    e.i32c(TASK_FRAME_BYTES); e.op(0x49);
+    e.open(0x04, 0x40, Frame::Other); panic(&mut e.code, PANIC_HEAP); e.close();
+    e.global_get(frontier); e.i32c(TASK_FRAME_BYTES); e.op(0x6B); e.set(1);
+    e.get(1); e.global_set(frontier);
     e.i32c(1); e.set(2);
     e.op(0x05);
     e.global_get(free); e.set(1);
@@ -228,13 +229,14 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.i32c(LIVE); e.store_i32(8);
     e.get(1); e.get(2); e.store_i32(12);
     e.get(1); e.i32c(0); e.store_i32(32);
+    e.get(1); e.i32c(0); e.store_i32(36);
     clear(&mut e, 1);
     e.get(1);
     e.op(0x0B);
     out.push((Sig(vec![I32], vec![I32]), e.code));
 
-    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen, 3=cursor, 4=next.
-    let mut e = make(&[Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen.
+    let mut e = make(&[Type::Bool, Type::Bool]);
     e.get(0); e.op(0xA7); e.set(1);
     e.get(1); e.i32c(8); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
@@ -242,26 +244,13 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(7); e.op(0x71);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(TASK_FRAME_BYTES); e.op(0x6A); e.global_get(1); e.op(0x4B);
+    // Membership is exact: frontier <= ptr <= end-frame and
+    // (end - ptr) % frame == 0. No allocation-count-dependent traversal.
+    e.get(1); e.global_get(frontier); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    // Bounds and a matching generation are not proof of an allocated start.
-    // Walk newest-to-oldest; decreasing aligned links bound the walk and
-    // avoid reading outside the validated heap extent. This is not protection
-    // against an embedder with arbitrary writes to exported linear memory.
-    e.global_get(all); e.set(3);
-    e.open(0x02, 0x40, Frame::Break);
-    e.open(0x03, 0x40, Frame::Top);
-    e.get(3); e.get(1); e.op(0x49); // cursor <u target (also rejects zero)
+    e.i32c(HEAP_PAGES as i32 * 65536); e.get(1); e.op(0x6B);
+    e.i32c(TASK_FRAME_BYTES); e.op(0x70); // i32.rem_u
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(3); e.i32c(7); e.op(0x71);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(3); e.get(1); e.op(0x46);
-    e.open(0x04, 0x40, Frame::Other); e.br_to(Frame::Break); e.close();
-    e.get(3); e.load_i32(36); e.set(4);
-    e.get(4); e.get(3); e.op(0x4F); // next >=u cursor: corrupt link
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(4); e.set(3); e.br_to(Frame::Top);
-    e.close(); e.close();
     e.get(0); e.i64c(32); e.op(0x88); e.op(0xA7); e.set(2);
     e.get(2); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
