@@ -83,3 +83,27 @@ fn canonical_unit_shared_between_cli_facts_and_checked_cfg() {
     assert_eq!(count,1_112_064);
     println!("RUST_SHARED_INDEX_UNIT_PASS unicode_scalars={count} actual_positive=7 actual_negative=9");
 }
+
+#[test]
+fn terminal_conditional_expression_keeps_lazy_branch_boundaries() {
+    for flag in ["true","false"] {
+        let src=format!("fnc pick(bool enabled,int a,int b): int {{ return if enabled then a else b fi; }}\nfnc main(): int {{ return pick({flag},42,7); }}\n");
+        let (bytes,cfg)=compile_with_scalar_cfg(&src,"src/branch.atto").unwrap();
+        assert_eq!(bytes,compile(&src).unwrap());
+        assert_eq!(cfg,compile_with_scalar_cfg(&src,"src/branch.atto").unwrap().1);
+        assert_eq!(cfg.matches(r#""op":"branch""#).count(),1);
+        assert_eq!(cfg.matches(r#""op":"return""#).count(),3);
+    }
+    // The unselected arm must remain a separate block, not an eagerly
+    // evaluated select operand. Ordinary guest emission is authoritative.
+    let src="fnc pick(bool enabled,int a,int b): int { return if enabled then a else a / b fi; } fnc main(): int { return pick(true,42,0); }";
+    let (bytes,cfg)=compile_with_scalar_cfg(src,"src/lazy.atto").unwrap();
+    assert_eq!(bytes,compile(src).unwrap());
+    assert!(cfg.contains(r#""op":"CheckedDivide""#));
+    assert_eq!(cfg.matches(r#""op":"branch""#).count(),1);
+    for src in [
+        "fnc main():int { return if true then 42 else missing fi; }",
+        "fnc main():int { return if 1 then 42 else 7 fi; }",
+        "fnc main():int { return if true then 42 else false fi; }",
+    ] { assert!(compile_with_scalar_cfg(src,"src/invalid.atto").is_err(),"{src}"); }
+}
