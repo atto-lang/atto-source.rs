@@ -37,7 +37,7 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
-    if stmt_exists(&f.body, &|s| matches!(s, TStmt::UnwindFrame { .. })) {
+    if requires_continuation_unwind(&f.body) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
             "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
     }
@@ -179,5 +179,37 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
             body.iter().chain(catch.iter().flatten()).chain(finally.iter().flatten())
                 .any(|t| escapes(t, depth)),
         _ => false,
+    }
+}
+
+// Keep the admission gate independent of the synthetic UnwindFrame marker.
+// Until the continuation ABI implements cancellation and failure unwinding,
+// no transformation may admit cleanup statements into an opaque Run segment.
+fn requires_continuation_unwind(body: &[TStmt]) -> bool {
+    stmt_exists(body, &|s| matches!(s,
+        TStmt::UnwindFrame { .. } | TStmt::Try { .. } |
+        TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::RecoverNext))
+}
+
+#[cfg(test)]
+mod cleanup_admission_tests {
+    use super::*;
+
+    #[test]
+    fn missing_marker_does_not_admit_nested_cleanup() {
+        let pos = Pos { line: 1, col: 1 };
+        let cases = [
+            TStmt::Defer { flag: 0, args: vec![], body: vec![], pos },
+            TStmt::Recover { flag: 0, args: vec![], body: vec![], pos },
+            TStmt::Try { saved: 0, body: vec![], catch: None, finally: Some(vec![]), pos },
+            TStmt::RecoverNext,
+            TStmt::UnwindFrame { ret: None, saved: 0, msg: 1, kind: 2, pending: 3 },
+        ];
+        for s in cases {
+            assert!(requires_continuation_unwind(&[s.clone()]));
+            assert!(requires_continuation_unwind(&[TStmt::Block(vec![s])]));
+        }
+        assert!(!requires_continuation_unwind(&[TStmt::Return(None)]));
+        assert!(!requires_continuation_unwind(&[TStmt::Block(vec![TStmt::Return(None)])]));
     }
 }
