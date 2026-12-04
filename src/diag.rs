@@ -17,11 +17,15 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn new(pos: Pos, code: &'static str, message: impl Into<String>) -> Self {
-        Diagnostic {
-            pos,
-            code,
-            message: message.into(),
-        }
+        Self::from_message(pos, code, message.into())
+    }
+
+    // Share construction after conversion. Native and default builds are
+    // unchanged in behavior; only the opt-in browser experiment forces a
+    // non-inlined helper to measure duplicated diagnostic construction.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "browser-compact-diagnostics"), inline(never))]
+    fn from_message(pos: Pos, code: &'static str, message: String) -> Self {
+        Self { pos, code, message }
     }
 
     /// `E_CODE: message`, the format the playground displays.
