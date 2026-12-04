@@ -212,6 +212,55 @@ pub mod authority {
             else{Err(self)}
         }
     }
+
+    // This managed candidate owns both the atomic gate and its actual capture
+    // storage. Neither the raw gate nor a standalone Cleanup claim escapes.
+    // Serial driver only: wake delivery and callback selection are trusted.
+    pub struct ManagedContext<T,const N:usize,const C:usize>{
+        slot:Slot, records:crate::inline_cleanup::InlineCleanup<T,N,C>,
+        claim:Option<Ticket>,
+    }
+    impl<T,const N:usize,const C:usize> ManagedContext<T,N,C>{
+        pub fn new(generation:u32)->Option<Self>{
+            Some(Self{slot:Slot::new(generation)?,records:crate::inline_cleanup::InlineCleanup::new(),claim:None})
+        }
+        pub fn snapshot(&self)->(Ticket,Phase){self.slot.snapshot()}
+        pub fn cancellation(&self)->Cancel<'_>{self.slot.cancellation()}
+        pub fn start(&self)->Option<Execution<'_>>{self.slot.start()}
+        // This initial profile registers only before first execution.
+        pub fn register<E>(&mut self,site:u32,count:usize,build:impl FnMut(usize)->Result<T,E>)
+            ->Result<(),crate::inline_cleanup::RegisterError<E>>{
+            let (ticket,phase)=self.snapshot();
+            if ticket.sequence!=0||phase!=Phase::Ready{
+                return Err(crate::inline_cleanup::RegisterError::Closed);
+            }
+            self.records.register(site,count,build)
+        }
+        pub fn drive_cleanup<E>(&mut self,resume:bool,handler:impl FnOnce(u32,&[Option<T>])->crate::inline_cleanup::HandlerStep<E>)
+            ->crate::inline_cleanup::Drain<E>{
+            use crate::inline_cleanup::Drain;
+            if self.claim.is_none(){
+                if resume{return Drain::WrongTurn;}
+                let t=self.snapshot().0;
+                if !self.slot.gate.claim_cleanup(t){return Drain::NotSealed;}
+                self.claim=Some(t);self.records.seal();
+            }
+            let outcome=self.records.drive(resume,handler);
+            if self.records.drained(){
+                let t=self.claim.take().expect("owned cleanup claim");
+                assert!(self.slot.gate.finish_cleanup(t),"managed cleanup authority lost");
+            }
+            outcome
+        }
+        pub fn retire(&self)->bool{
+            self.claim.is_none()&&self.records.drained()&&self.slot.retire()
+        }
+        pub fn reuse(&mut self)->bool{
+            if self.claim.is_some()||!self.records.drained()||!self.slot.reuse(){return false;}
+            self.records=crate::inline_cleanup::InlineCleanup::new();true
+        }
+        pub fn pending_records(&self)->usize{self.records.len()}
+    }
     impl Wake<'_>{pub fn deliver(self)->bool{self.slot.gate.wake(self.ticket)}}
     impl Cancel<'_>{pub fn request(self)->bool{self.slot.gate.cancel(self.generation)}}
     impl Cleanup<'_>{
@@ -297,3 +346,69 @@ mod authority_tests {
 }
 
 pub mod inline_cleanup;
+
+#[cfg(test)]
+mod managed_cleanup_tests{
+    use super::{authority::ManagedContext,Phase};
+    use crate::inline_cleanup::{Drain,HandlerStep,RegisterError};
+    use std::cell::RefCell;
+    struct Capture<'a>{id:u32,log:&'a RefCell<Vec<u32>>}
+    impl Drop for Capture<'_>{fn drop(&mut self){self.log.borrow_mut().push(self.id);}}
+    fn model(f:impl Fn()+Send+Sync+'static){
+        #[cfg(feature="loom")] loom::model(f);
+        #[cfg(not(feature="loom"))] f();
+    }
+    #[test] fn pending_final_record_prevents_retirement_and_preserves_capture(){
+        model(||{
+            let log=RefCell::new(vec![]);
+            let mut c=ManagedContext::<Capture<'_>,2,2>::new(1).unwrap();
+            for site in [1,2]{c.register(site,2,|i|Ok::<_,()>(Capture{id:site*10+i as u32,log:&log})).unwrap();}
+            assert_eq!(c.drive_cleanup(false,|_,_|panic!("early")),Drain::<()>::NotSealed);
+            let w=c.start().unwrap().park().ok().unwrap();
+            assert!(c.cancellation().request());assert!(!w.deliver());
+            assert_eq!(c.register(3,0,|_|panic!("late")),Err(RegisterError::<()>::Closed));
+            assert_eq!(c.drive_cleanup(false,|site,f|{
+                assert_eq!(site,2);assert_eq!(f[1].as_ref().unwrap().id,21);HandlerStep::<()>::Pending
+            }),Drain::Pending);
+            assert_eq!(c.snapshot().1,Phase::CleaningCancelled);
+            assert_eq!(c.pending_records(),2);assert!(!c.retire());assert!(!c.reuse());
+            assert!(log.borrow().is_empty());
+            assert_eq!(c.drive_cleanup(false,|_,_|panic!("duplicate initial")),Drain::<()>::WrongTurn);
+            assert_eq!(c.drive_cleanup(true,|site,f|{
+                assert_eq!(site,2);assert_eq!(f[1].as_ref().unwrap().id,21);HandlerStep::<()>::Done
+            }),Drain::Progress);
+            assert_eq!(*log.borrow(),vec![21,20]);
+            assert_eq!(c.drive_cleanup(false,|site,_|{assert_eq!(site,1);HandlerStep::<()>::Pending}),Drain::Pending);
+            assert_eq!(c.pending_records(),1);assert!(!c.retire());
+            assert_eq!(c.drive_cleanup(true,|_,_|HandlerStep::<()>::Pending),Drain::Pending);
+            assert!(!c.retire());assert_eq!(*log.borrow(),vec![21,20]);
+            assert_eq!(c.drive_cleanup(true,|site,f|{
+                assert_eq!(site,1);assert_eq!(f[0].as_ref().unwrap().id,10);HandlerStep::<()>::Done
+            }),Drain::Progress);
+            assert_eq!(*log.borrow(),vec![21,20,11,10]);assert_eq!(c.snapshot().1,Phase::DrainedCancelled);
+            assert!(c.retire());assert!(c.reuse());assert_eq!(c.snapshot().0.generation,2);
+            assert!(c.start().unwrap().complete());
+            assert_eq!(c.drive_cleanup(false,|_,_|panic!("empty")),Drain::<()>::Empty);assert!(c.retire());
+        });
+    }
+    #[test] fn failure_and_unwind_cannot_publish_drain(){
+        model(||{
+            for unwind in [false,true]{
+                let mut c=ManagedContext::<u64,2,1>::new(1).unwrap();
+                c.register(1,1,|_|Ok::<_,()>(1)).unwrap();
+                c.register(2,1,|_|Ok::<_,()>(2)).unwrap();
+                assert!(c.start().unwrap().complete());
+                assert_eq!(c.drive_cleanup(false,|_,_|HandlerStep::<()>::Pending),Drain::Pending);
+                if unwind{
+                    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+                        c.drive_cleanup::<()>(true,|_,_|panic!("fatal handler"));
+                    })).is_err());
+                }else{
+                    assert_eq!(c.drive_cleanup(true,|_,_|HandlerStep::Failed("fatal")),Drain::Failed("fatal"));
+                }
+                assert_eq!(c.snapshot().1,Phase::CleaningDone);assert!(!c.retire());assert!(!c.reuse());
+                assert_eq!(c.drive_cleanup(false,|_,_|panic!("quarantine reentry")),Drain::<()>::Quarantined);
+            }
+        });
+    }
+}

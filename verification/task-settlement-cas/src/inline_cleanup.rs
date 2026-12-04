@@ -5,7 +5,9 @@
 #[derive(Debug,PartialEq,Eq)]
 pub enum RegisterError<E>{ Closed, Full, Duplicate, CaptureQuota, Build(E) }
 #[derive(Debug,PartialEq,Eq)]
-pub enum Drain<E>{ Empty, Progress, Failed(E), Quarantined, NotSealed }
+pub enum Drain<E>{ Empty, Progress, Pending, WrongTurn, Failed(E), Quarantined, NotSealed }
+#[derive(Debug,PartialEq,Eq)]
+pub enum HandlerStep<E>{ Done, Pending, Failed(E) }
 struct Record<T,const C:usize>{
     site:u32, count:usize, fields:[Option<T>;C],
 }
@@ -20,11 +22,11 @@ impl<T,const C:usize> Record<T,C>{
 }
 impl<T,const C:usize> Drop for Record<T,C>{fn drop(&mut self){self.clear();}}
 pub struct InlineCleanup<T,const N:usize,const C:usize>{
-    records:[Option<Record<T,C>>;N],len:usize,sealed:bool,quarantined:bool,
+    records:[Option<Record<T,C>>;N],len:usize,sealed:bool,quarantined:bool,pending:bool,
 }
 impl<T,const N:usize,const C:usize> InlineCleanup<T,N,C>{
     pub fn new()->Self{
-        Self{records:std::array::from_fn(|_|None),len:0,sealed:false,quarantined:false}
+        Self{records:std::array::from_fn(|_|None),len:0,sealed:false,quarantined:false,pending:false}
     }
     pub fn len(&self)->usize{self.len}
     pub fn is_empty(&self)->bool{self.len==0}
@@ -59,22 +61,38 @@ impl<T,const N:usize,const C:usize> InlineCleanup<T,N,C>{
         guard.committed=true;drop(guard);self.len+=1;
         Ok(())
     }
-    // Claim once before invoking handler. A fatal handler error or unwind
-    // quarantines the remaining stack; it never produces a drained receipt.
-    // Remaining captures are retained until the caller disposes the context.
-    pub fn drain_one<E>(&mut self,handler:impl FnOnce(u32,&[Option<T>])->Result<(),E>)->Drain<E>{
+    // Keep the active record in its original inline slot during suspension.
+    // Only a trusted driver supplies resume=true after its external wake.
+    // Quarantine is set before callback entry, so unwind cannot certify drain.
+    pub(crate) fn drive<E>(&mut self,resume:bool,handler:impl FnOnce(u32,&[Option<T>])->HandlerStep<E>)->Drain<E>{
         if self.quarantined{return Drain::Quarantined;}
         if !self.sealed{return Drain::NotSealed;}
+        if resume!=self.pending{return Drain::WrongTurn;}
         if self.len==0{return Drain::Empty;}
         self.quarantined=true;
-        self.len-=1;
-        let mut record=self.records[self.len].take().unwrap();
+        let record=self.records[self.len-1].as_ref().unwrap();
         let result=handler(record.site,&record.fields[..record.count]);
-        record.clear();
         match result{
-            Ok(())=>{self.quarantined=false;Drain::Progress},
-            Err(error)=>Drain::Failed(error),
+            HandlerStep::Pending=>{
+                self.pending=true;self.quarantined=false;Drain::Pending
+            },
+            HandlerStep::Done|HandlerStep::Failed(_)=>{
+                self.pending=false;
+                self.len-=1;
+                // All capture drops finish before successful drain is visible.
+                drop(self.records[self.len].take());
+                match result{
+                    HandlerStep::Done=>{self.quarantined=false;Drain::Progress},
+                    HandlerStep::Failed(error)=>Drain::Failed(error),
+                    HandlerStep::Pending=>unreachable!(),
+                }
+            }
         }
+    }
+    pub fn drain_one<E>(&mut self,handler:impl FnOnce(u32,&[Option<T>])->Result<(),E>)->Drain<E>{
+        self.drive(false,|site,fields|match handler(site,fields){
+            Ok(())=>HandlerStep::Done,Err(e)=>HandlerStep::Failed(e),
+        })
     }
 }
 impl<T,const N:usize,const C:usize> Drop for InlineCleanup<T,N,C>{
