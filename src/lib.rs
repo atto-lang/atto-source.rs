@@ -15,14 +15,24 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+/// Trusted synchronized host temporal slab adapter; not guest lowering.
+pub mod actor_slab_temporal_heap;
+/// Restricted compiler-host identity-aware temporal CFG analysis.
+pub mod temporal_identity_plan_v2;
+/// Restricted compiler-host temporal CFG analysis, not guest lowering.
+pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
+/// Opt-in checked scalar task work bounds, not physical execution time.
+pub mod task_turn_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
 pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
+pub mod collection_storage_placement;
+pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
 /// Bounded source-compiled immutable List<int> pattern guest.
@@ -45,6 +55,8 @@ mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
+/// Bounded compiler-host lifetime region solver; not guest admission.
+pub mod lifetime_regions_v1;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -136,6 +148,9 @@ pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
+/// Bounded scalar slot admission; not yet wired to executable indexing.
+pub mod sequence_index_plan;
+mod sequence_index_guest;
 pub mod target_typed;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
@@ -154,16 +169,51 @@ pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
     wasm::owned_unwind_v1::compile(source)
 }
 
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
+    }
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
+}
+
+/// Opt-in bounded growable Array guest using private bump storage within one page.
+/// Returns status 0, 10 (index), or 12 (budget/reentry). No default ABI change.
+pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
+/// Compile a closed scalar task and return an opt-in typed-node work bound.
+// Rejects unproven synchronous work; ordinary compile remains unchanged.
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
+}
+
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
 }
 
+/// Canonical lossless logical unit identity shared by CLI facts, browser facts,
+/// and scalar CFG receipts. Transport limits are enforced separately.
+pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
+
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
     let expanded = library::expand(source)?;
@@ -180,7 +230,7 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
 /// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
     let expanded = library::expand(source)?;
@@ -216,6 +266,21 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
     let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
     Ok((bytes,bindings))
+}
+
+/// Current-main diagnostic export for closed straight-line shared-class loans.
+/// This returns the same guest bytes as ordinary compilation. The manifest
+/// is not a production safety certificate or a complete program effect census.
+pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
+    Ok((bytes,wire))
 }
 
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
@@ -564,6 +629,21 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_contract_admission::preflight(&original_tokens)?;
         original_tokens
     };
+    // Closed scalar sequence source profile; no aggregate identity or escape.
+    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if capture.is_some() {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
+                "bounded sequence compiler facts are not enabled"));
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit_checked_range_program(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
@@ -926,15 +1006,10 @@ mod abi {
         compile_mode(length, 4, 0)
     }
 
-    fn valid_index_unit(unit: &str) -> bool {
-        !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
-            && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
-    }
-
     fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
         use crate::index_export::{self, FactsContext};
         let pos = Pos { line: 1, col: 1 };
-        if !valid_index_unit(unit) {
+        if !super::valid_index_unit(unit) {
             return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
         }
         // Root-only source identity: builtin library expansion may append

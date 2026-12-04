@@ -27,14 +27,26 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn valid_index_unit(path: &str) -> bool {
-    !path.is_empty() && !path.contains(':') && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
-}
-
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
+        if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
+        // Do not open directories, symlinks, or named pipes as source input.
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
+        return match atto_compiler::compile_sequence_heap32_v1(&source){
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[3]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
     if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
         if raw.len()!=2{return usage();}
         let mut source=String::new();
@@ -212,7 +224,7 @@ fn main() -> ExitCode {
             Input::Single(p) | Input::Check(p) => p.as_str(),
             _ => return usage(),
         };
-        if !valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
+        if !atto_compiler::valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
             eprintln!("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path; no facts published");
             return ExitCode::from(2);
         }
