@@ -99,6 +99,10 @@ impl Parser {
 pub fn prepare(schema_text: &str, binding_text: &str, ordinary: &[&str]) -> Result<Vec<Literal>, Diagnostic> {
     let fields = Parser::new(schema_text)?.schema()?;
     let items = Parser::new(binding_text)?.binding()?;
+    materialize(&fields, &items, ordinary)
+}
+
+fn materialize(fields: &[Field], items: &[Supplied], ordinary: &[&str]) -> Result<Vec<Literal>, Diagnostic> {
     let schema: Vec<_> = fields.iter().map(|f| Slot { name: &f.name, ty: f.ty, has_default: f.default.is_some() }).collect();
     let supplied: Vec<_> = items.iter().map(|i| Item { name: &i.name, ty: i.value.ty() }).collect();
     let plan = build(&schema, &supplied, ordinary).map_err(|e| Diagnostic::new(Pos::default(), "E_METADATA_FRAGMENT", format!("{e:?}")))?;
@@ -108,6 +112,121 @@ pub fn prepare(schema_text: &str, binding_text: &str, ordinary: &[&str]) -> Resu
         if plan.default_mask() & (1u32 << i) != 0 { values[i] = f.default.clone(); }
     }
     values.into_iter().map(|v| v.ok_or_else(|| Diagnostic::new(Pos::default(), "E_METADATA_FRAGMENT", "unfilled slot"))).collect()
+}
+
+/// Parse exactly one bounded, explicitly annotated, closed scalar callable
+/// and one main invoking it immediately with literal metadata. No general
+/// compiler syntax admission, runtime contexts, or escaping callable ABI.
+/// This profile uses the production parser/checker and native Wasm emitter.
+/// Unsupported inputs return an error, never fall back to ordinary compilation.
+pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    use crate::ast::{self, BindKind, Expr, ExprKind, Stmt, UnOp};
+    let bad = || Diagnostic::new(Pos::default(), "E_METADATA_CLOSED", "unsupported closed scalar metadata program");
+    if source.len() > 4096 { return Err(bad()); }
+    let tokens = lex(source)?;
+    let token = |i: usize| tokens.get(i).map(|t| &t.tok);
+    let word = |i: usize| match token(i) { Some(Tok::Ident(s)) => Some(s.as_str()), _ => None };
+    if token(0) != Some(&Tok::At) || word(1) != Some("bind") || token(2) != Some(&Tok::LParen) {
+        return Err(bad());
+    }
+    let schema_end = tokens.iter().position(|t| t.tok == Tok::RParen).ok_or_else(bad)?;
+    let fragment = |start: usize, end: usize| {
+        let mut out = tokens[start..end].to_vec();
+        out.push(Token { tok: Tok::Eof, pos: tokens[end - 1].pos });
+        Parser { tokens: out, i: 0 }
+    };
+    let fields = fragment(0, schema_end + 1).schema()?;
+    // Deliberately no pub/namespace/module/overload/method header in this profile.
+    if word(schema_end + 1) != Some("fnc") { return Err(bad()); }
+    let target = word(schema_end + 2).ok_or_else(bad)?.to_owned();
+    if target == "main" || crate::check::reserved_top_level_function_name(&target) { return Err(bad()); }
+    let body = &tokens[schema_end + 1..];
+    if body.iter().any(|t| t.tok == Tok::At) { return Err(bad()); }
+    let mut candidates = body.iter().enumerate().filter(|(_,t)| t.tok == Tok::ColonColon);
+    let (relative, _) = candidates.next().ok_or_else(bad)?;
+    if candidates.next().is_some() { return Err(bad()); }
+    let start = schema_end + 1 + relative;
+    if start == 0 || word(start - 1) != Some(target.as_str()) { return Err(bad()); }
+    let end = (start + 1..tokens.len()).find(|&i| token(i) == Some(&Tok::RParen)).ok_or_else(bad)?;
+    let items = fragment(start, end + 1).binding()?;
+    if token(end + 1) != Some(&Tok::LParen) { return Err(bad()); }
+    // Strip only the two checked fragment ranges; all remaining source is
+    // consumed by the existing grammar, not a second function-body parser.
+    let mut ordinary = tokens[schema_end + 1..start].to_vec();
+    ordinary.extend_from_slice(&tokens[end + 1..]);
+    let mut p = crate::parser::Parser::new(ordinary).parse_program()?;
+    if p.funcs.len() != 2 || !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
+        || p.actor_interface.is_some() || !p.type_names.is_empty() || !p.array_types.is_empty() {
+        return Err(bad());
+    }
+    if p.funcs[0].name != target || p.funcs[1].name != "main" || !p.funcs[1].params.is_empty()
+        || p.funcs.iter().any(|f| f.ret != ast::Type::Int || f.is_generator || f.is_suspending
+            || f.declared_effects.is_some() || f.params.iter().any(|a| a.ty != ast::Type::Int
+                || a.mutable || a.omittable || a.none_default.is_some() || a.omission_default.is_some())) {
+        return Err(bad());
+    }
+    if p.funcs[0].params.len() > CAP || fields.iter().any(|f| f.ty != Type::I64) { return Err(bad()); }
+    let names: Vec<_> = p.funcs[0].params.iter().map(|a| a.name.as_str()).collect();
+    let values = materialize(&fields, &items, &names)?;
+    // The initial profile allows pure scalar expression trees and exactly
+    // one direct call. No nested calls, hidden ownership/effectful expressions,
+    // or declaration shadowing can enter the source-to-AST rewrite.
+    fn scalar(e: &Expr, allowed: &[&str], budget: usize) -> bool {
+        if budget == 0 { return false; }
+        match &e.kind {
+            ExprKind::Int(Some(n)) => *n <= i64::MAX as u64,
+            ExprKind::Var(n) => allowed.contains(&n.as_str()),
+            ExprKind::Unary(UnOp::Neg, v) => matches!(&v.kind, ExprKind::Int(Some(n)) if *n == (1u64 << 63))
+                || scalar(v, allowed, budget - 1),
+            ExprKind::Binary(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
+                scalar(l, allowed, budget - 1) && scalar(r, allowed, budget - 1),
+            _ => false,
+        }
+    }
+    let mut allowed = names.clone();
+    allowed.extend(fields.iter().map(|f| f.name.as_str()));
+    match p.funcs[0].body.as_slice() {
+        [Stmt::Return(Some(e), _)] if scalar(e, &allowed, 32) => (),
+        _ => return Err(bad()),
+    }
+    let argc = match p.funcs[1].body.as_slice() {
+        [Stmt::Return(Some(Expr { kind: ExprKind::Call(name, args), .. }), _)]
+            if name == &target && args.len() == names.len() && args.iter().all(|e| scalar(e, &[], 32)) => args.len(),
+        _ => return Err(bad()),
+    };
+    let pos = p.funcs[0].pos;
+    let mut bindings = Vec::with_capacity(fields.len());
+    for (field, value) in fields.iter().zip(values) {
+        let Literal::Int(v) = value else { return Err(bad()); };
+        let atom = Expr { kind: ExprKind::Int(Some(v.unsigned_abs())), pos };
+        let init = if v < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(atom)), pos } } else { atom };
+        // The literal-only single-call specialization is materialized as
+        // immutable lexical locals, not as source or ABI formal parameters.
+        bindings.push(Stmt::Bind { kind: BindKind::Val, name: field.name.clone(), ty: Some(ast::Type::Int), init, pos });
+    }
+    bindings.append(&mut p.funcs[0].body);
+    p.funcs[0].body = bindings;
+    let typed = crate::check::check(&p)?;
+    if typed.heap || typed.strings || typed.task_main || typed.guest_eh || typed.raise_tag || typed.catch_depth
+        || !typed.imports.is_empty() || !typed.globals.is_empty() || !typed.actors.is_empty()
+        || !typed.generators.is_empty() || !typed.tasks.is_empty() || !typed.data.is_empty()
+        || typed.funcs.len() != 2 {
+        return Err(bad());
+    }
+    let callee = typed.funcs.iter().position(|f| f.name == target).ok_or_else(bad)?;
+    let main = typed.funcs.get(typed.main as usize).ok_or_else(bad)?;
+    if main.name != "main" || !main.params.is_empty() || typed.funcs[callee].params.len() != argc {
+        return Err(bad());
+    }
+    match main.body.as_slice() {
+        [crate::check::TStmt::Return(Some(te))] =>
+            if !matches!(&te.e, crate::check::TExpr::Call(i, args) if *i as usize == callee && args.len() == argc) { return Err(bad()); },
+        _ => return Err(bad()),
+    }
+    crate::actor_stack_bound::verify(&typed)?;
+    let bytes = crate::wasm::emit(&typed);
+    if bytes.len() > crate::wasm::MAX_OUTPUT { return Err(bad()); }
+    Ok(bytes)
 }
 
 #[cfg(test)]
