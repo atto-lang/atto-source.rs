@@ -344,7 +344,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     let lexical = lexer::lex(source)?;
     // The closed scoped runtime profile is compiler-owned, not a filesystem
     // package. Reuse the browser's exact library preflight and checked lane.
-    if is_scoped_span_guest(&lexical) {
+    if scoped_span_profile(&lexical)? {
         let expanded = library::expand(source)?;
         return compile_inner(&expanded, Some(logical_path));
     }
@@ -484,6 +484,13 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
 pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+    matches!(scoped_span_profile(tokens), Ok(true))
+}
+
+/// Validate the closed runtime profile without admitting arbitrary package
+/// graphs. Shape failures fall through; named-import errors retain their
+/// diagnostic before any ordinary package resolver or source loader runs.
+pub(crate) fn scoped_span_profile(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -499,36 +506,62 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    // This is a closed, compiler-owned guest-runtime profile, not a general
-    // package resolver. Require precisely the two named imports at the start
-    // of the file, in either order; no alias, wildcard or additional import.
-    let import_kind = |w: &[lexer::Token]| -> Option<u8> {
-        if w.len() != 6 || !word(&w[0], "import") || !word(&w[2], "from")
-            || !word(&w[3], "pkg") || w[5].tok != Tok::Semi {
-            return None;
-        }
-        match (&w[1].tok, &w[4].tok) {
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "span" && package == "core.telemetry" => Some(1),
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "sleep" && package == "std.time" => Some(2),
-            _ => None,
-        }
-    };
-    let exact_imports = match (tokens.get(..6).and_then(import_kind),
-                               tokens.get(6..12).and_then(import_kind)) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    } && tokens.get(12..).is_some_and(|body| !body.iter().any(|t|
-        word(t, "import") || word(t, "use")));
-    exact_imports && has_main && has_package && has_timeout
+    let shape = has_main && has_package && has_timeout
         && tokens.iter().any(|t| word(t, "using"))
         && tokens.iter().any(|t| word(t, "await"))
         && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
         && !tokens.iter().any(|t| match &t.tok {
             Tok::Ident(s) => BANNED.contains(&s.as_str()),
             _ => false,
-        })
+        });
+    if !shape { return Ok(false); }
+    let mut i = 0usize;
+    let mut imports = Vec::new();
+    // Precisely two leading named package clauses. Parse the same simple
+    // alias/list grammar as v2, but publish nothing until the full inventory
+    // is validated. Never admit a wildcard, external unit or extra clause.
+    for _ in 0..2 {
+        if !tokens.get(i).is_some_and(|t| word(t, "import")) { return Ok(false); }
+        let pos = tokens[i].pos;
+        i += 1;
+        let mut names = Vec::new();
+        loop {
+            let Some(lexer::Token { tok: Tok::Ident(export), .. }) = tokens.get(i) else { return Ok(false); };
+            i += 1;
+            let local = if tokens.get(i).is_some_and(|t| word(t, "as")) {
+                i += 1;
+                let Some(lexer::Token { tok: Tok::Ident(local), .. }) = tokens.get(i) else { return Ok(false); };
+                i += 1;
+                local.clone()
+            } else { export.clone() };
+            names.push((export.clone(), local));
+            if !tokens.get(i).is_some_and(|t| t.tok == Tok::Comma) { break; }
+            i += 1;
+        }
+        if !tokens.get(i).is_some_and(|t| word(t, "from"))
+            || !tokens.get(i+1).is_some_and(|t| word(t, "pkg")) { return Ok(false); }
+        let Some(lexer::Token { tok: Tok::Str(package), .. }) = tokens.get(i+2) else { return Ok(false); };
+        if !tokens.get(i+3).is_some_and(|t| t.tok == Tok::Semi) { return Ok(false); }
+        i += 4;
+        for (export, local) in names {
+            imports.push((package.clone(), export, local, pos));
+        }
+    }
+    if tokens[i..].iter().any(|t| word(t, "import") || word(t, "use")) { return Ok(false); }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeSet::new();
+    for (package, export, local, pos) in imports {
+        let kind = match (package.as_str(), export.as_str()) {
+            ("core.telemetry", "span") => 1,
+            ("std.time", "sleep") => 2,
+            _ => return Err(Diagnostic::new(pos, "E_MODULE", "unsupported scoped package export")),
+        };
+        if matches!(local.as_str(), "stdio" | "time" | "telemetry" | "timeout")
+            || !seen.insert(local) || !kinds.insert(kind) {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate or reserved scoped import binding"));
+        }
+    }
+    Ok(kinds.len() == 2)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
