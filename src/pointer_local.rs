@@ -2,19 +2,27 @@
 //!
 //! This is a compiler lowering, not a raw-pointer interpreter or an allocation
 //! ABI. The *production lexer* supplies tokens; the verifier recognizes only
-//! one straight-line source-local scalar place, one readonly handle, one copy
-//! read, exactly one consuming release and the scalar return. It then erases
-//! the nonescaping handle and sends ordinary scalar source tokens through the
+//! one to eight independent source-local scalar places, each with one readonly
+//! handle, one copy read and exactly one consuming release, then bounded
+//! scalar expressions for printing and return. One total comparison may select
+//! between two complete release orders. It then erases the nonescaping handles and sends ordinary scalar source tokens through the
 //! canonical production parser, type checker and real Wasm generator.
 //!
 //! Other Pointer<T> programs fail closed. In particular this does not borrow
 //! the ownership-moving CheckedRef<Class> semantics, does not grant write or
 //! close authority, and cannot extend local references across calls, actors,
-//! exceptions, branches, loops, threads, FFI, or suspension.
+//! exceptions, arbitrary branches, loops, threads, FFI, or suspension.
 //!
 //! Conformance: atto-spec#18 and atto-platform-conformance PRL-001/002.
 //! This subset is *not* a general typed Pointer<T> HIR/MIR implementation.
 
+mod lifetime;
+mod checked;
+mod multiple;
+mod expression;
+use checked::{Assignment, Guard, Receipt};
+use crate::ast::BinOp;
+use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
@@ -67,8 +75,8 @@ impl Cursor<'_> {
             && !matches!(name.as_str(), "val" | "let" | "const" | "rt" |
                 "ref" | "deref" | "unref" | "Pointer" | "int" |
                 "pub" | "fnc" | "main" | "return" | "mut" |
-                "drop" | "copy" | "share");
-        if !valid {
+                "drop" | "copy" | "share" | "stdio");
+        if !valid || crate::parser::is_reserved(name) || matches!(name.as_str(), "null" | "to" | "empty" | "true" | "false") {
             return Err(failure(t.pos, "E_POINTER_PROFILE", "unsupported local identifier in bounded pointer profile"));
         }
         self.at += 1;
@@ -89,6 +97,61 @@ impl Cursor<'_> {
         } else {
             self.ident()
         }
+    }
+
+    // A capability-free expression over the copied int and integer literals.
+    // This is an iterative admission check only: original tokens are retained
+    // and precedence, integer ranges and checked arithmetic remain the job
+    // of the production parser/checker/emitter. No calls, names besides the
+    // copied scalar, casts, assignment, dereference or pointer syntax survive.
+    fn copied_scalar_expr(&mut self, result: &str, end: Tok, code: &'static str) -> R<Vec<expression::Atom>> {
+        self.copied_scalars_expr(&[result], end, code).map(|(_, expr)| expr)
+    }
+
+    fn copied_scalars_expr(&mut self, results: &[&str], end: Tok, code: &'static str) -> R<(u8, Vec<expression::Atom>)> {
+        let start = self.at;
+        let mut depth = 0usize;
+        let mut need_operand = true;
+        let mut used = 0u8;
+        for _ in 0..=128 {
+            let token = self.token();
+            if token.tok == end && depth == 0 {
+                if !need_operand && used != 0 {
+                    let expr = expression::source(&self.tokens[start..self.at], results)
+                        .ok_or_else(|| failure(token.pos, "E_POINTER_TYPED_PROOF", "scalar expression receipt construction failed"))?;
+                    return Ok((used, expr));
+                }
+                return Err(failure(token.pos, code, "expected expression using the copied integer"));
+            }
+            match &token.tok {
+                Tok::Ident(name) if need_operand && results.contains(&name.as_str()) => {
+                    let index = results.iter().position(|n| *n == name.as_str()).unwrap();
+                    used |= 1 << index;
+                    need_operand = false;
+                }
+                Tok::Int(Some(_)) if need_operand => need_operand = false,
+                Tok::Minus if need_operand => {}
+                Tok::LParen if need_operand && depth < 16 => depth += 1,
+                Tok::RParen if !need_operand && depth > 0 => depth -= 1,
+                Tok::Plus | Tok::Minus | Tok::Star | Tok::Slash if !need_operand => {
+                    need_operand = true;
+                }
+                _ => return Err(failure(token.pos, code,
+                    "only checked arithmetic over the copied integer is admitted after release")),
+            }
+            self.at += 1;
+        }
+        Err(failure(self.token().pos, "E_POINTER_PROFILE", "copied scalar expression token limit"))
+    }
+
+    fn release_local(&mut self, expected: &str) -> R<()> {
+        self.operation("unref")?;
+        let released = self.place()?;
+        if Cursor::name_of(&released) != expected {
+            return Err(failure(released.pos, "E_POINTER_AUTHORITY", "unref must consume the same live local handle"));
+        }
+        self.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
+        Ok(())
     }
 
     fn operation(&mut self, op: &str) -> R<Pos> {
@@ -112,18 +175,25 @@ impl Cursor<'_> {
 /// production pipeline, including its fail-closed generic pointer gate.
 /// No source-text substring search can accidentally admit code in comments.
 pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
+    lower_with_receipt(tokens).map(|(tokens, _)| tokens)
+}
+
+pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Receipt>)> {
     if tokens.len() < 2 {
-        return Ok(tokens);
+        return Ok((tokens, None));
     }
-    let requests = tokens.windows(3).any(|w| {
+    let requests = tokens.windows(3).filter(|w| {
         is_word(&w[0].tok, "val") && is_word(&w[1].tok, "Pointer") && w[2].tok == Tok::Lt
-    });
-    if !requests {
-        return Ok(tokens);
+    }).count();
+    if requests == 0 {
+        return Ok((tokens, None));
     }
 
+    if requests > 1 {
+        return multiple::lower(&tokens, requests);
+    }
     let mut c = Cursor { tokens: &tokens, at: 0 };
-    // No imports, source-local functions, callbacks, actors, effects, or
+    // No imports, source-local functions, callbacks, actors, live-handle effects, or
     // alternate entry points: the backend can prove *every* exit is release.
     c.word("pub", "E_POINTER_PROFILE")?;
     c.word("fnc", "E_POINTER_PROFILE")?;
@@ -142,13 +212,20 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     c.eat(Tok::Colon, "E_POINTER_PLACE")?;
     c.word("int", "E_POINTER_TYPE")?;
     c.eat(Tok::Assign, "E_POINTER_PLACE")?;
-    if !matches!(c.token().tok, Tok::Int(Some(_))) {
+    let owner_literal = if let Tok::Int(Some(v)) = &c.token().tok {
+        *v
+    } else {
         return Err(failure(c.token().pos, "E_POINTER_UNINITIALIZED",
             "local place must have a statically valid initialized int"));
-    }
+    };
     c.at += 1;
     c.eat(Tok::Semi, "E_POINTER_PLACE")?;
     let owner_end = c.at;
+    // Distinct source declaration ordinals, not machine addresses or final MIR slots.
+    let owner_id = Place(0);
+    let handle_id = Handle(1);
+    let copy_id = CopySlot(2);
+    let mut proof = vec![Event::Init(owner_id)];
 
     c.word("val", "E_POINTER_PROFILE")?;
     c.word("Pointer", "E_POINTER_TYPE")?;
@@ -167,6 +244,7 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
 
+    proof.push(Event::Acquire(owner_id, handle_id));
     let answer_start = c.at;
     c.word("val", "E_POINTER_PROFILE")?;
     let result = c.ident()?;
@@ -183,22 +261,76 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     }
     c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
     let answer_end = c.at;
+    proof.push(Event::Read(handle_id, copy_id));
 
-    c.operation("unref")?;
-    let released = c.place()?;
-    if Cursor::name_of(&released) != Cursor::name_of(&handle) {
-        return Err(failure(released.pos, "E_POINTER_AUTHORITY", "unref must consume the same live local handle"));
+    // Only a total comparison of the already-copied int is allowed to
+    // branch while the handle is live. Preserve the exact guard and braces
+    // in the scalar projection; each arm contains exactly one release.
+    let mut branch_tokens = Vec::new();
+    let guard = if is_word(&c.token().tok, "if") {
+        let start = c.at;
+        c.word("if", "E_POINTER_LIFETIME")?;
+        let tested = c.ident()?;
+        if Cursor::name_of(&tested) != Cursor::name_of(&result) {
+            return Err(failure(tested.pos, "E_POINTER_AUTHORITY", "guard must read the copied integer"));
+        }
+        let op = match &c.token().tok {
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
+            _ => return Err(failure(c.token().pos, "E_POINTER_PROFILE", "guard requires a total integer comparison")),
+        };
+        c.at += 1;
+        let limit = match &c.token().tok {
+            Tok::Int(Some(n)) if *n <= i64::MAX as u64 => *n as i64,
+            _ => return Err(failure(c.token().pos, "E_POINTER_PROFILE", "guard requires a nonnegative signed int literal")),
+        };
+        c.at += 1;
+        c.eat(Tok::LBrace, "E_POINTER_LIFETIME")?;
+        branch_tokens.extend_from_slice(&tokens[start..c.at]);
+        for arm in 0..2 {
+            c.release_local(Cursor::name_of(&handle))?;
+            branch_tokens.push(c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?);
+            if arm == 0 {
+                branch_tokens.push(c.word("else", "E_POINTER_LIFETIME")?);
+                branch_tokens.push(c.eat(Tok::LBrace, "E_POINTER_LIFETIME")?);
+            }
+        }
+        proof.push(Event::GuardCopy(copy_id));
+        Some(Guard { copy_index: 0, op, limit })
+    } else {
+        c.release_local(Cursor::name_of(&handle))?;
+        proof.push(Event::Release(handle_id));
+        None
+    };
+    let mut tail_proof = Vec::new();
+
+    // Release is proven before the scalar tail is admitted. No pointer
+    // operation or name lookup can be introduced by this bounded grammar.
+    let tail_start = c.at;
+    let mut prints = 0;
+    let mut tail_exprs = Vec::new();
+    while is_word(&c.token().tok, "stdio") {
+        if prints == 8 {
+            return Err(failure(c.token().pos, "E_POINTER_PROFILE", "post-release print limit"));
+        }
+        prints += 1;
+        c.word("stdio", "E_POINTER_PROFILE")?;
+        c.eat(Tok::Dot, "E_POINTER_PROFILE")?;
+        c.word("println", "E_POINTER_PROFILE")?;
+        c.eat(Tok::LParen, "E_POINTER_PROFILE")?;
+        tail_exprs.push(c.copied_scalar_expr(Cursor::name_of(&result), Tok::RParen, "E_POINTER_AUTHORITY")?);
+        c.eat(Tok::RParen, "E_POINTER_PROFILE")?;
+        c.eat(Tok::Semi, "E_POINTER_PROFILE")?;
+        tail_proof.push(Event::UseCopy(copy_id));
+        tail_proof.push(Event::Effect);
     }
-    c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
 
-    // The only control-flow exit occurs *after* the release. No other use
-    // or copy of either handle or referent is possible in this profile.
-    let return_start = c.at;
+    // The only exit follows release; only the copied integer may contribute
+    // to the scalar expression, never the original place or erased handle.
     c.word("return", "E_POINTER_LIFETIME")?;
-    let returned = c.ident()?;
-    if Cursor::name_of(&returned) != Cursor::name_of(&result) {
-        return Err(failure(returned.pos, "E_POINTER_ESCAPE", "return only the copied integer, never the handle"));
-    }
+    tail_exprs.push(c.copied_scalar_expr(Cursor::name_of(&result), Tok::Semi, "E_POINTER_ESCAPE")?);
     c.eat(Tok::Semi, "E_POINTER_LIFETIME")?;
     c.eat(Tok::RBrace, "E_POINTER_LIFETIME")?;
     c.eat(Tok::Eof, "E_POINTER_LIFETIME")?;
@@ -206,6 +338,21 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
         return Err(failure(c.token().pos, "E_POINTER_ESCAPE",
             "pointer-local profile cannot contain additional source declarations"));
     }
+
+    tail_proof.push(Event::UseCopy(copy_id));
+    let verification = if guard.is_some() {
+        let release = [Event::Release(handle_id)];
+        lifetime::verify(owner_id, handle_id, copy_id, &[
+            Block { events: &proof, exit: Exit::Branch(1, 2) },
+            Block { events: &release, exit: Exit::Jump(3) },
+            Block { events: &release, exit: Exit::Jump(3) },
+            Block { events: &tail_proof, exit: Exit::Return },
+        ])
+    } else {
+        proof.extend(tail_proof);
+        lifetime::verify(owner_id, handle_id, copy_id, &[Block { events: &proof, exit: Exit::Return }])
+    };
+    verification.map_err(|_| failure(handle.pos, "E_POINTER_LIFETIME", "local pointer proof IR failed before erasure"))?;
 
     // Nonallocating proven stack promotion: the pointer exists only as a
     // statically verified lexical access path and never as guest bytes.
@@ -216,6 +363,7 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     lowered.extend_from_slice(&tokens[answer_start..answer_start + 3]); // val result =
     lowered.push(Token { tok: Tok::Ident(Cursor::name_of(&place).to_string()), pos: rhs_pos });
     lowered.push(tokens[answer_end - 1].clone()); // ;
-    lowered.extend_from_slice(&tokens[return_start..]);
-    Ok(lowered)
+    lowered.extend(branch_tokens);
+    lowered.extend_from_slice(&tokens[tail_start..]);
+    Ok((lowered, Some(Receipt { owner_literals: vec![owner_literal], read_owners: vec![0], assignments: vec![Assignment::Owner(0), Assignment::Copy(0)], tail_copy_masks: vec![1; prints + 1], tail_exprs, prints, guard, pos: handle.pos })))
 }
