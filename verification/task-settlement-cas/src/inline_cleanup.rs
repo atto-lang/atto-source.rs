@@ -5,7 +5,7 @@
 #[derive(Debug,PartialEq,Eq)]
 pub enum RegisterError<E>{ Closed, Full, Duplicate, CaptureQuota, Build(E) }
 #[derive(Debug,PartialEq,Eq)]
-pub enum Drain<E>{ Empty, Progress, Pending, WrongTurn, Failed(E), Quarantined, NotSealed }
+pub enum Drain<E>{ Empty, Progress, Pending, WrongTurn, WakeExhausted, Failed(E), Quarantined, NotSealed }
 #[derive(Debug,PartialEq,Eq)]
 pub enum HandlerStep<E>{ Done, Pending, Failed(E) }
 struct Record<T,const C:usize>{
@@ -31,6 +31,7 @@ impl<T,const N:usize,const C:usize> InlineCleanup<T,N,C>{
     pub fn len(&self)->usize{self.len}
     pub fn is_empty(&self)->bool{self.len==0}
     pub fn is_quarantined(&self)->bool{self.quarantined}
+    pub(crate) fn quarantine(&mut self){self.quarantined=true;}
     pub fn seal(&mut self){self.sealed=true;}
     pub fn drained(&self)->bool{self.sealed&&!self.quarantined&&self.len==0}
     // Admission precedes ANY capture construction. Build directly into the
