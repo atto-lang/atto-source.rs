@@ -60,7 +60,7 @@ jobs:
             cat "$dir/test.log"
             test "$rc" = 101
             grep -F "test $test_name ... FAILED" "$dir/test.log"
-            grep -F "assertion `left == right` failed" "$dir/test.log"
+            grep -F 'assertion `left == right` failed' "$dir/test.log"
             grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$dir/test.log"
             echo "ACTUAL_MUTANT_DETECTED $name"
           }
