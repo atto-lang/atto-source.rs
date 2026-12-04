@@ -60,6 +60,10 @@ impl Cursor<'_> {
             _ => Err(Diagnostic::new(pos, "E_INTEGER_RANGE", "expected signed i64 literal")),
         }
     }
+    fn cell(&mut self, boolean_cells: bool) -> R<i64> {
+        if !boolean_cells { return self.integer(); }
+        if self.word("false") { Ok(0) } else if self.word("true") { Ok(1) } else { Err(denial(self.pos())) }
+    }
     fn result(&mut self, ty: &str) -> R<()> {
         if !self.eat(Tok::Colon) { self.expect(Tok::Arrow)?; }
         self.need(ty)
@@ -73,9 +77,9 @@ impl Cursor<'_> {
 }
 #[derive(Clone,Copy)]
 enum Index { Local, Literal(i64) }
-enum Op { Read(Index), Write(Index,i64) }
+enum Op { Read(Index), Write(Index,i64), Sort { descending: bool } }
 struct Closed {
-    selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>
+    selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>, boolean_cells: bool
 }
 fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     // An ordinary private zero-argument selector; source main calls it once.
@@ -93,8 +97,10 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     p.need("pub")?; p.need("fnc")?; p.need("main")?;
     p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.result("void")?;
     p.expect(Tok::LBrace)?;
+    let mut boolean_cells=false;
     let array = if p.word("val") {
-        p.need("Array")?; p.expect(Tok::Lt)?; p.need("int")?; p.expect(Tok::Gt)?;
+        p.need("Array")?; p.expect(Tok::Lt)?; boolean_cells=p.word("bool");
+        if !boolean_cells { p.need("int")?; } p.expect(Tok::Gt)?;
         true
     } else { p.need("const")?; false };
     let root = p.name()?;
@@ -105,7 +111,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     let mut cells = Vec::new();
     loop {
         if cells.len() == MAX_CELLS { return Err(denial(p.pos())); }
-        cells.push(p.integer()?);
+        cells.push(p.cell(boolean_cells)?);
         if p.eat(close.clone()) { break; }
         p.expect(Tok::Comma)?;
     }
@@ -115,6 +121,7 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
     if index == root || index == selector { return Err(denial(p.pos())); }
     p.expect(Tok::Assign)?; p.need(&selector)?;
     p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+    let namespace=if boolean_cells { "Boolean" } else { "Integer" };
     let mut ops = Vec::new();
     while !p.word("return") {
         if ops.len() == MAX_OPS { return Err(denial(p.pos())); }
@@ -124,17 +131,23 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
+        } else if array && selector != namespace && root != namespace && index != namespace && p.word(namespace) {
+            p.expect(Tok::Dot)?; p.need("sort")?; p.expect(Tok::LParen)?; p.need(&root)?;
+            p.expect(Tok::RParen)?; p.expect(Tok::Semi)?; ops.push(Op::Sort{descending:false});
         } else if array && p.word(&root) {
-            let i = p.index(&index)?;
-            p.expect(Tok::Assign)?;
-            let v = p.integer()?;
-            p.expect(Tok::Semi)?;
-            ops.push(Op::Write(i,v));
+            if p.eat(Tok::Dot) {
+                let descending=if p.word("sort") {false} else if p.word("sort_desc") {true} else {return Err(denial(p.pos()));};
+                p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+                ops.push(Op::Sort{descending});
+            } else {
+                let i=p.index(&index)?; p.expect(Tok::Assign)?; let v=p.cell(boolean_cells)?;
+                p.expect(Tok::Semi)?; ops.push(Op::Write(i,v));
+            }
         } else { return Err(denial(p.pos())); }
     }
     p.expect(Tok::Semi)?; p.expect(Tok::RBrace)?; p.expect(Tok::Eof)?;
     if ops.is_empty() { return Err(denial(p.pos())); }
-    Ok(Closed{selector,selected,cells,ops})
+    Ok(Closed{selector,selected,cells,ops,boolean_cells})
 }
 fn num(v:i64)->TE { TE{e:TExpr::I64(v),ty:Type::Int} }
 fn local(i:u32)->TE { TE{e:TExpr::Local(i),ty:Type::Int} }
@@ -176,21 +189,43 @@ fn build(c:Closed)->R<TProgram> {
     let n=admit_scalar_frame(c.cells.len(), LOGICAL_FRAME_BYTES)?;
     let selector_slot=0;
     let scratch=n as u32+1;
+    let boolean_cells=c.boolean_cells;
+    let cell_ty=if boolean_cells {Type::Bool} else {Type::Int};
+    let cell=|v:i64| if boolean_cells {TE{e:TExpr::Bool(v!=0),ty:Type::Bool}} else {num(v)};
+    let cell_local=|i:u32| TE{e:TExpr::Local(i),ty:cell_ty};
     let mut body:Vec<TStmt>=c.cells.iter().enumerate()
-        .map(|(i,v)|TStmt::Set(i as u32+1,num(*v))).collect();
+        .map(|(i,v)|TStmt::Set(i as u32+1,cell(*v))).collect();
     let mut prints=false;
     for op in c.ops {
         let (index,write)=match op {
             Op::Read(i)=>{prints=true;(i,None)},
             Op::Write(i,v)=>(i,Some(v)),
+            Op::Sort{descending}=>{
+                for pass in 1..n { for j in 0..n-pass {
+                    let l=j as u32+1; let r=l+1;
+                    let (cond,actions)=if boolean_cells {
+                        // A strict Boolean inversion uniquely determines both output values.
+                        // No Boolean scratch or mixed-type local is needed.
+                        let a=eq(cell_local(l),cell(if descending {0}else{1}));
+                        let b=eq(cell_local(r),cell(if descending {1}else{0}));
+                        (TE{e:TExpr::Bin(BinOp::And,Box::new(a),Box::new(b)),ty:Type::Bool},
+                         vec![TStmt::Set(l,cell(if descending {1}else{0})),TStmt::Set(r,cell(if descending {0}else{1}))])
+                    } else {
+                        (TE{e:TExpr::Bin(if descending {BinOp::Lt}else{BinOp::Gt},Box::new(local(l)),Box::new(local(r))),ty:Type::Bool},
+                         vec![TStmt::Set(scratch,local(l)),TStmt::Set(l,local(r)),TStmt::Set(r,local(scratch))])
+                    };
+                    body.push(TStmt::If(vec![(cond,actions)],None));
+                }}
+                continue;
+            }
         };
         // Check once, before any observable output or write. Do not narrow
         // the original i64, and never select an unguarded default cell.
         body.push(TStmt::Set(scratch,checked(index,n,selector_slot)));
         let arms=(0..n).map(|i|{
             let action=match write {
-                Some(v)=>TStmt::Set(i as u32+1,num(v)),
-                None=>print(local(i as u32+1)),
+                Some(v)=>TStmt::Set(i as u32+1,cell(v)),
+                None=>print(cell_local(i as u32+1)),
             };
             (eq(local(scratch),num(i as i64)),vec![action])
         }).collect();
@@ -203,10 +238,10 @@ fn build(c:Closed)->R<TProgram> {
                 body:vec![TStmt::Return(Some(num(c.selected)))]},
             TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals:vec![],
                 body:vec![TStmt::Expr(TE{e:TExpr::Call(2,vec![TE{e:TExpr::Call(0,vec![]),ty:Type::Int}]),ty:Type::Void}),TStmt::Return(None)]},
-            TFunc{name:"__atto_sequence_run".into(),params:vec![Type::Int],ret:Type::Void,locals:vec![Type::Int;n+1],body}
+            TFunc{name:"__atto_sequence_run".into(),params:vec![Type::Int],ret:Type::Void,locals:{let mut l=vec![cell_ty;n];l.push(Type::Int);l},body}
         ],
         generators:vec![],tasks:vec![],task_main:false,main:1,
-        imports:if prints{vec![Import::PrintI64,Import::PrintNewline]}else{vec![]},
+        imports:if prints{vec![if boolean_cells {Import::PrintBool}else{Import::PrintI64},Import::PrintNewline]}else{vec![]},
         data:vec![],heap:false,globals:vec![],actors:vec![],
         strings:false,guest_eh:false,raise_tag:false,catch_depth:false
     })
@@ -304,7 +339,7 @@ fn parse_empty_array(p: &mut Cursor<'_>) -> R<TProgram> {
     p.expect(Tok::Semi)?; p.expect(Tok::RBrace)?; p.expect(Tok::Eof)?;
     if operations == 0 { return Err(denial(p.pos())); }
     body.push(TStmt::Return(None));
-    let mut result=build(Closed{selector,selected,cells:vec![0;MAX_CELLS],ops:vec![]})?;
+    let mut result=build(Closed{selector,selected,cells:vec![0;MAX_CELLS],ops:vec![],boolean_cells:false})?;
     result.funcs[2].body=body;
     result.imports=if prints {vec![Import::PrintI64,Import::PrintNewline]} else {vec![]};
     Ok(result)
@@ -358,6 +393,7 @@ pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
     use crate::wasm::{name,section,sleb,uleb};
     use crate::collection_storage_placement::{plan_strict,Facts,Lifetime,StrictFacts,StrictKind,StrictPlacement};
     let c=parse(&mut Cursor{tokens,at:0})?;
+    if c.boolean_cells || c.ops.iter().any(|op|matches!(op,Op::Sort{..})) {return Err(denial(Pos::default()));}
     let n=c.cells.len();
     let bytes=(n*8) as u64;
     let placement=plan_strict(StrictFacts{
@@ -406,7 +442,7 @@ pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
         i32c(&mut run,(8+j*8) as i32);i64c(&mut run,*v);run.extend([0x37,3,0]);
     }
     for op in c.ops {
-        let (idx,value)=match op{Op::Read(i)=>(i,None),Op::Write(i,v)=>(i,Some(v))};
+        let (idx,value)=match op{Op::Read(i)=>(i,None),Op::Write(i,v)=>(i,Some(v)),Op::Sort{..}=>return Err(denial(Pos::default()))};
         match idx{Index::Local=>run.extend([0x20,0]),Index::Literal(v)=>i64c(&mut run,v)}
         run.extend([0x21,1,0x20,1]);i64c(&mut run,0);run.push(0x53);
         run.extend([0x20,1]);i64c(&mut run,n as i64);run.extend([0x59,0x72,0x04,0x40]);

@@ -185,14 +185,14 @@ or actor messages in this compiler.
 
 Candidate normative contract: atto-lang/atto-spec PR #39. Canonical
 type-graph admission and the nonproduction GraphCopyContext model:
-ores-truffle-oreslang/atto-borrow-checker.rs PR #32.
+ores-truffle-oreslang/atto-borrow-checker.rs PR #32 (historical Oreslang provenance; current project: [atto-lang/atto-borrow-checker.rs](https://github.com/atto-lang/atto-borrow-checker.rs)).
 Shared conformance candidates: atto-lang/atto-platform-conformance PR #64.
 
 A Rust compiler from `.atto` source to WebAssembly. Its browser compiler build targets `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
 
 ## Canonical AttoLang naming and specification
 
-This is the canonical [atto-source.rs](https://github.com/atto-lang/atto-source.rs) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.rs.git` for Git remotes. Historical naming is not part of current usage documentation.
+This is the canonical [atto-source.rs](https://github.com/atto-lang/atto-source.rs) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.rs.git` for Git remotes. AttoLang (formerly Oreslang / ores-lang) is the current name; use `attoc` for this compiler and `atto` for the developer CLI. Historical names are provenance or explicit compatibility identifiers only.
 
 - **Normative contract:** [atto-spec](https://github.com/atto-lang/atto-spec), including the versioned ownership, borrowing, equality, lifetime, effects and module-constant contracts. New implementation work must use these specs, not old backend examples.
 - **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin the exact source/tree and toolchain; distinguish passed, failed, unsupported and not-executed outcomes.
