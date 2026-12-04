@@ -3760,10 +3760,12 @@ impl<'a> FnCx<'a> {
                 self.moved = after;
                 TStmt::If(out, other)
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, pos } => {
+                self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
                 let c = self.repeated_cond(cond, "while")?;
+                self.check_cooperative_loop_loan(*pos)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
                 let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
                 let body = self.looped(body)?;
@@ -3775,7 +3777,8 @@ impl<'a> FnCx<'a> {
                     update: Vec::new(),
                 }
             }
-            Stmt::Loop { body, .. } => {
+            Stmt::Loop { body, pos } => {
+                self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() {
                     t.loop_begin(depth);
@@ -3790,7 +3793,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             Stmt::For {
-                init, cond, update, body, ..
+                init, cond, update, body, pos
             } => {
                 self.scopes.push(Vec::new());
                 let r = (|| {
@@ -3798,6 +3801,7 @@ impl<'a> FnCx<'a> {
                     if let Some(i) = init {
                         out.push(self.stmt(i)?);
                     }
+                    self.check_cooperative_loop_loan(*pos)?;
                     // The initializer executes once. By contrast the
                     // condition and update are re-evaluated every iteration,
                     // including after continue; they must not transfer
@@ -3809,6 +3813,7 @@ impl<'a> FnCx<'a> {
                         Some(c) => Some(self.repeated_cond(c, "for")?),
                         None => None,
                     };
+                    self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
                     let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
                     let b = self.looped(body)?;
@@ -3824,6 +3829,7 @@ impl<'a> FnCx<'a> {
                     };
                     self.loop_floors.pop();
                     let u = update_result?;
+                    self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                     out.push(TStmt::Loop {
                         cond: c,
@@ -5808,6 +5814,17 @@ impl<'a> FnCx<'a> {
             }
             _ => Ok(None),
         }
+    }
+
+    // Budgeted ordinary loops may now yield without a source await.
+    // Conservative lexical admission: a loan from an enclosing scope (or
+    // the for initializer/update) cannot survive that implicit turn boundary.
+    fn check_cooperative_loop_loan(&self, pos: Pos) -> R<()> {
+        if self.suspending && !self.loans.is_empty() {
+            return Err(Diagnostic::new(pos, "E_LOAN_SUSPEND",
+                "live lexical loan crosses a potential cooperative loop suspension without pinned-frame and cleanup proof"));
+        }
+        Ok(())
     }
 
     fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {

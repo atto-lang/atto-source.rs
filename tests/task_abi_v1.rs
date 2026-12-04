@@ -449,3 +449,24 @@ assert.equal(x.panic_code.value,0);
     let out=child.wait_with_output().unwrap();
     assert!(out.status.success(),"cooperative loop regression: {}",String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn implicit_cooperation_cannot_carry_an_enclosing_lexical_loan() {
+    let prefix = "define class Payload as pub let int value = 42; end\n";
+    for loop_src in [
+        "while n < 10000 do n = n + 1; done",
+        "loop { n = n + 1; if n eq 10000 then break; fi }",
+        "for (let i = 0; i < 10000; i++) { n = n + 1; }",
+    ] {
+        let src=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); val view = borrow! payload; let n = 0; {loop_src} return view.value; }}");
+        let err=compile(&src).expect_err("implicit cooperation must reject live lexical loan");
+        assert_eq!(err.code,"E_LOAN_SUSPEND","{loop_src}: {err:?}");
+        // Ordinary functions do not get an implicit task yield.
+        let sync=src.replace("pub susp fnc","pub fnc");
+        assert!(compile(&sync).is_ok(),"ordinary loop with same lexical loan");
+    }
+    let closed=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; block {{ val view = borrow! payload; n = view.value; }} while n < 10000 do n = n + 1; done return n; }}");
+    assert_eq!(run(&closed),r#"{"value":"10000","stdout":"","now":0}"#);
+    let local=format!("{prefix} pub susp fnc main(): int {{ val payload = new Payload(); let n = 0; while n < 10000 do block {{ val view = borrow! payload; n = n + view.value; }} done return n; }}");
+    assert_eq!(run(&local),r#"{"value":"10038","stdout":"","now":0}"#);
+}
