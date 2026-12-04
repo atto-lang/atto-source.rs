@@ -50,7 +50,7 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
-    if requires_continuation_unwind(&f.body) {
+    if requires_continuation_unwind(&f.body) && !scalar_cleanup_profile(f) {
         // Layout is a diagnostic preflight only; never admit suspended cleanup.
         let detail = match cleanup_slots::layout(f) {
             Ok(layout) => layout.summary(),
@@ -299,6 +299,40 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
                 .any(|t| escapes(t, depth)),
         _ => false,
     }
+}
+
+// First persistent cleanup slice: no guest failure edges or dynamically
+// repeated sites. Only explicitly captured identity-free scalars, literal
+// timer requests and static print observations. General failure/recovery,
+// actor receivers, owned values, child waits and arbitrary calls remain denied.
+pub(super) fn scalar_cleanup_profile(f: &TFunc) -> bool {
+    if !matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })) ||
+        !matches!(f.body.last(), Some(TStmt::Return(_))) ||
+        cleanup_slots::layout(f).is_err() ||
+        !f.params.iter().chain(&f.locals).all(|t| matches!(t, Type::Int | Type::Bool | Type::Float))
+    { return false; }
+    fn scalar(e: &TE) -> bool {
+        matches!(e.ty, Type::Int | Type::Bool | Type::Float) &&
+            matches!(&e.e, TExpr::I64(_) | TExpr::Bool(_) | TExpr::F64(_) | TExpr::Local(_))
+    }
+    let mut sites = 0;
+    let mut sleeps = 0;
+    for (i, stmt) in f.body[1..].iter().enumerate() {
+        match stmt {
+            TStmt::Set(_, value) if scalar(value) => {},
+            TStmt::Defer { args, body, .. } if !args.is_empty() && !body.is_empty()
+                && args.iter().all(|(_, value)| scalar(value)) &&
+                body.iter().all(|s| matches!(s, TStmt::Expr(TE {
+                    e:TExpr::Print { value, .. }, ..
+                }) if scalar(value))) => { sites += 1; },
+            TStmt::Suspend { op:TSuspend::Sleep(TE { e:TExpr::I64(ms), ty:Type::Int }), dest:None }
+                if (0..=60_000).contains(ms) => { sleeps += 1; },
+            TStmt::Return(value) if i + 2 == f.body.len() &&
+                value.as_ref().is_none_or(scalar) => {},
+            _ => return false,
+        }
+    }
+    sites > 0 && sleeps > 0
 }
 
 // Keep the admission gate independent of the synthetic UnwindFrame marker.
