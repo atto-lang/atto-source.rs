@@ -96,11 +96,16 @@ fn terminal_conditional_expression_keeps_lazy_branch_boundaries() {
     }
     // The unselected arm must remain a separate block, not an eagerly
     // evaluated select operand. Ordinary guest emission is authoritative.
-    let src="fnc pick(bool enabled,int a,int b): int { return if enabled then a else a / b fi; } fnc main(): int { return pick(true,42,0); }";
+    let src="fnc pick(bool enabled,int a,int b): int { return if enabled then a else a + b fi; } fnc main(): int { return pick(true,42,7); }";
     let (bytes,cfg)=compile_with_scalar_cfg(src,"src/lazy.atto").unwrap();
     assert_eq!(bytes,compile(src).unwrap());
-    assert!(cfg.contains(r#""op":"CheckedDivide""#));
+    assert!(cfg.contains(r#""op":"CheckedAdd""#));
     assert_eq!(cfg.matches(r#""op":"branch""#).count(),1);
+    // The ordinary compiler rejects an unproven division even in an
+    // unselected arm. Indexing must not weaken ordinary admission.
+    let denied="fnc pick(bool enabled,int a,int b): int { return if enabled then a else a / b fi; } fnc main(): int { return pick(true,42,0); }";
+    assert!(compile(denied).is_err());
+    assert!(compile_with_scalar_cfg(denied,"src/denied.atto").is_err());
     for src in [
         "fnc main():int { return if true then 42 else missing fi; }",
         "fnc main():int { return if 1 then 42 else 7 fi; }",
