@@ -372,3 +372,46 @@ assert.equal(x.panic_code.value,0);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "frame lifetime regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn failed_child_argument_does_not_allocate_an_unpublished_frame() {
+    let source = r#"fnc bad(int n): int { return n * n; }
+        susp fnc child(int a, int b): int { await sleeper(1ms); return a + b; }
+        pub susp fnc main(): int { return await child(40, bad(4611686018427387904)); }"#;
+    let wasm=compile(source).expect("actual fallible argument task");
+    let driver=r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(mod),[]);
+const x=new WebAssembly.Instance(mod,{}).exports;
+const ptr=h=>Number(h&0xffffffffn);
+const a=x.atto_task_main();
+assert.throws(()=>x.atto_task_resume(a,0n),WebAssembly.RuntimeError);
+const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
+  for(let n=b;n;n>>>=1)count+=n&1;return count;
+},0);
+assert.equal(bits(),1,'failed argument allocated an unpublished child');
+const b=x.atto_task_main();
+assert.equal(ptr(b),ptr(a)+552,'failed argument consumed a child frame');
+assert.equal(bits(),2);
+"#;
+    let mut child=Command::new("node").args(["-e",driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"child admission regression: {}",String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn staged_child_arguments_preserve_order_and_mixed_scalar_bits() {
+    let got=run(r#"fnc first(): int { stdio.println(1); return 40; }
+        fnc second(): bool { stdio.println(2); return true; }
+        fnc third(): float { stdio.println(3); return -0.5; }
+        susp fnc child(int a, bool b, float c): int {
+            await sleeper(1ms);
+            if b then if c eq -0.5 then return a + 2; fi fi
+            return 0;
+        }
+        pub susp fnc main(): int { return await child(first(), second(), third()); }"#);
+    assert_eq!(got,r#"{"value":"42","stdout":"1\n2\n3\n","now":1}"#);
+}
