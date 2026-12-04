@@ -618,6 +618,8 @@ struct FnCx<'a> {
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
     consuming_future: bool,
+    // Exact original scalar return literal mismatch, not a guessed global span.
+    project_return_mismatch: Option<Pos>,
 }
 
 type R<T> = Result<T, Diagnostic>;
@@ -938,19 +940,28 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    check_with_return_origin(p, &BTreeMap::new(), &mut None)
+}
+
+/// Preserve ordinary inline-factory optimization; only fallback checker errors
+/// may carry original project provenance.
+pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    *origin = None;
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
-        if let Ok(candidate) = check_lowered(&inline) {
+        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
             if !candidate.heap { return Ok(candidate); }
         }
     }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered)
+    check_lowered(&lowered, bodies, origin)
 }
 
-fn check_lowered(p: &Program) -> R<TProgram> {
+fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1479,14 +1490,23 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
             .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
         named.extend(hidden_names.iter().map(|n| (n.as_str(), Type::Bool, false)));
-        let mut body = body_check(
+        let mut return_origin = None;
+        let mut body = body_check_with_return_origin(
             &g,
             BodyCheckInput {
                 owner: Owner::TopLevel, index: i as u32, named: &named, mail: None,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
-            &mut imports, &mut data,
-        )?;
+            &mut imports, &mut data, &mut return_origin,
+        ).map_err(|d| {
+            if bodies.get(&f.name).is_some_and(|(_, original, calls)|
+                crate::project_body_origin::proves_body_error(original, f, &d, calls)) {
+                *origin = Some((f.name.clone(), d.pos, true));
+            } else if let Some(pos) = return_origin {
+                *origin = Some((f.name.clone(), pos, false));
+            }
+            d
+        })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.
         let mut prelude = Vec::new();
@@ -2745,6 +2765,17 @@ fn body_check(
     imports: &mut Vec<Import>,
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
+    body_check_with_return_origin(g, input, imports, data, &mut None)
+}
+
+fn body_check_with_return_origin(
+    g: &Globals,
+    input: BodyCheckInput<'_>,
+    imports: &mut Vec<Import>,
+    data: &mut Vec<u8>,
+    return_origin: &mut Option<Pos>,
+) -> R<(Vec<TStmt>, Vec<Type>)> {
+    *return_origin = None;
     let BodyCheckInput { owner, index, named, mail, ret, body, label, pos } = input;
     // This is shared by inline class constructors and out-of-line headers
     // after they are lowered to the same production ClassDecl AST.
@@ -2797,6 +2828,9 @@ fn body_check(
     }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
+    if let (Some(p), Err(d)) = (cx.project_return_mismatch, &checked) {
+        if d.code == "E_TYPE" && d.pos == p { *return_origin = Some(p); }
+    }
     let unwind = cx.unwind;
     let checked = checked.and_then(|mut tbody| {
         if let Some((ret, saved, msg, kind, pending)) = unwind {
@@ -3080,6 +3114,7 @@ impl<'a> FnCx<'a> {
             ix: None,
             suspending: false,
             consuming_future: false,
+            project_return_mismatch: None,
         }
     }
 
@@ -3707,6 +3742,9 @@ impl<'a> FnCx<'a> {
                 (Some(e), t) => {
                     let v = self.consume_expected(e, t)?;
                     if v.ty != t {
+                        if matches!(&e.kind, ExprKind::Bool(_) | ExprKind::Int(Some(_)) | ExprKind::Float(_) | ExprKind::Str(_)) {
+                            self.project_return_mismatch = Some(e.pos);
+                        }
                         return Err(type_err(
                             e.pos,
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
