@@ -152,6 +152,8 @@ pub mod tuple_ownership_ir;
 pub mod sequence_index_plan;
 mod sequence_index_guest;
 pub mod target_typed;
+/// Restricted lexer-backed actor contract header witness; no execution authority.
+pub mod actor_scalar_signature;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
