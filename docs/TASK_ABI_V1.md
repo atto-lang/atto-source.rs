@@ -31,7 +31,7 @@ Task bodies capture enclosing **immutable** bindings by value (`val`,
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
 susp methods / actor receive handlers, `try`/`defer`/`recover` in susp
-callables, await inside generator `for-in` bodies, `Future<T>` other than
+callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.
 
 ## Lowering
@@ -88,3 +88,7 @@ or cross-actor authentication guarantee. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
+
+## Restricted persistent scalar defer slice
+
+Only top-level explicit identity-free scalar capture factories with non-suspending scalar print handlers, straight-line scalar assignments, literal 0–60000ms timer waits and final scalar return are admitted. No actor receive, recover, try, arbitrary calls or failure edges, child waits, borrowed/owned values, dynamic registration or suspending handlers. Captures and activation slots use existing fixed frame storage, not separate closure allocations. On normal return the result is stored before LIFO drain. Trusted host close of LIVE runs the same static LIFO handlers using a reserved internal PC, after the host has established physical quiescence. DONE close never invokes handlers again. A host observer trap leaves the frame RUNNING and ineligible for recycling. This does not implement general cancellation, physical callback pins, no-allocation admission or guest-wide zero-GC. The host must not resume a closed frame or invoke close from an unquiesced callback. Existing scalar tasks without cleanup retain their previous behavior.
