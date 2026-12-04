@@ -50,6 +50,9 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
+        // Validate the candidate persistent layout before rejecting the
+        // currently unsupported continuation unwind execution profile.
+        cleanup_slot_plan(f, pos)?;
         // Exercise the actual typed layout path without admitting execution.
         // Layout validation alone cannot prove liveness or unwind semantics.
         let detail = match cleanup_slots::layout(f) {
@@ -229,5 +232,87 @@ mod cleanup_admission_tests {
         }
         assert!(!requires_continuation_unwind(&[TStmt::Return(None)]));
         assert!(!requires_continuation_unwind(&[TStmt::Block(vec![TStmt::Return(None)])]));
+    }
+}
+
+
+/// Validate compiler-owned cleanup capture destinations in the current
+/// fixed task slot envelope. This does not admit suspending cleanup or
+/// certify handler effects/liveness. Existing synchronous string captures
+/// are intentionally outside this candidate scalar-only frame profile.
+fn cleanup_slot_plan(f: &TFunc, pos: Pos) -> R<()> {
+    use std::collections::BTreeSet;
+    let err = |message: &str| Diagnostic::new(pos, "E_UNSUPPORTED", message);
+    let mut reserved = BTreeSet::new();
+    let slot_type = |slot: u32| {
+        let i = slot as usize;
+        if i < f.params.len() { return None; }
+        f.locals.get(i - f.params.len()).copied()
+    };
+    let mut claim = |slot: u32, ty: Type| -> R<()> {
+        if slot as usize >= MAX_TASK_SLOTS || slot_type(slot) != Some(ty)
+            || !reserved.insert(slot) {
+            return Err(err("invalid or overlapping compiler-owned cleanup frame slot"));
+        }
+        Ok(())
+    };
+    // Reserve unwind metadata before capture destinations irrespective of
+    // lexical statement order; the marker itself is not an admission proof.
+    for stmt in &f.body {
+        if let TStmt::UnwindFrame { ret, saved, msg, kind, pending } = stmt {
+            if let Some(slot) = ret { claim(*slot, f.ret)?; }
+            claim(*saved, Type::Bool)?;
+            claim(*msg, Type::Int)?;
+            claim(*kind, Type::Bool)?;
+            claim(*pending, Type::Bool)?;
+        }
+    }
+    for stmt in &f.body {
+        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
+            claim(*flag, Type::Bool)?;
+            for (slot, value) in args {
+                if !matches!(value.ty, Type::Int | Type::Bool | Type::Float) {
+                    return Err(err("persistent cleanup capture requires a supported scalar slot"));
+                }
+                claim(*slot, value.ty)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cleanup_slot_plan_tests {
+    use super::*;
+
+    fn candidate() -> TFunc {
+        let pos = Pos { line: 1, col: 1 };
+        TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                         Type::Int, Type::Bool, Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
+                TStmt::Defer { flag: 8, args: vec![
+                    (6, TE { e: TExpr::I64(42), ty: Type::Int }),
+                    (7, TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                ], body: vec![], pos },
+            ],
+        }
+    }
+    #[test]
+    fn candidate_slots_are_typed_disjoint_and_within_budget() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = candidate();
+        assert!(cleanup_slot_plan(&f, pos).is_ok());
+        assert!(plan(&f, 0, pos).is_err(), "layout validity must not enable execution");
+        for bad in [0, 1, 2, 7, 64, u32::MAX] {
+            let mut f = candidate();
+            if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = bad; }
+            assert!(cleanup_slot_plan(&f, pos).is_err(), "bad capture slot {bad}");
+        }
+        let mut f = candidate();
+        if let TStmt::Defer { flag, .. } = &mut f.body[1] { *flag = 7; }
+        assert!(cleanup_slot_plan(&f, pos).is_err(), "activation aliases capture");
     }
 }
