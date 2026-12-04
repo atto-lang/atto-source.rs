@@ -6527,7 +6527,7 @@ impl<'a> FnCx<'a> {
                 return Ok(accumulated);
             }
         }
-        if matches!(name, "stdio.print" | "stdio.println" | "stdio.stdout.write" | "process.stdout.write") {
+        if matches!(name, "stdio.print" | "stdio.println" | "stdio.log" | "stdio.stdout.write" | "process.stdout.write") {
             // The parser desugars `stdio.out << value` and the explicit
             // `writech stdio.out, value` through this checked builtin.
             // Never let a lexical binding named `stdio` be silently bypassed
@@ -6538,6 +6538,42 @@ impl<'a> FnCx<'a> {
             if self.lookup(capability).is_some() || self.cleanup_io_shadow[usize::from(capability == "process")] || (name.ends_with(".write") && (self.g.names.contains_key(capability) || self.g.class(capability).is_some() || self.g.actor(capability).is_some() || self.g.enum_(capability).is_some())) {
                 return Err(Diagnostic::new(pos, "E_IO_SHADOW",
                     "the builtin stdio capability is shadowed by a local binding; use an unshadowed handle"));
+            }
+            // New literal-record profile; preserve the existing single-value
+            // print/println path (including dynamic values and legacy ABI).
+            if name == "stdio.log" || (!name.ends_with(".write") && args.len() != 1) {
+                use crate::static_stdio_display::{format_record, Literal, Mode, MAX_ARGUMENTS};
+                let mode = match name {
+                    "stdio.print" => Mode::Print,
+                    "stdio.println" => Mode::Println,
+                    _ => Mode::Log,
+                };
+                if args.len() > MAX_ARGUMENTS {
+                    return Err(Diagnostic::new(pos, "E_ARITY", "stdio accepts at most 32 positional values"));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let value = match &arg.kind {
+                        ExprKind::Str(s) => Literal::Text(s),
+                        ExprKind::Bool(b) => Literal::Bool(*b),
+                        ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(*n as i64),
+                        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+                            ExprKind::Int(None) => Literal::Int(i64::MIN),
+                            ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(-(*n as i64)),
+                            _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL", "literal signed i64 required")),
+                        },
+                        _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL",
+                            "new static stdio record profile requires string, bool or signed i64 literals")),
+                    };
+                    values.push(value);
+                }
+                let text = format_record(mode, &values, MAX_STRING_DATA)
+                    .map_err(|_| Diagnostic::new(pos, "E_SOURCE_LIMIT", "static stdio record exceeds byte budget"))?;
+                let (offset, len) = self.string(&text, pos)?;
+                self.imports.push(Import::PrintStr);
+                // Complete LF/separators in one immutable data segment. The
+                // empty print profile emits a zero-byte import, not a newline.
+                return Ok(TE { e: TExpr::PrintStr { offset, len, newline: false }, ty: Type::Void });
             }
             let newline = name == "stdio.println";
             if args.len() != 1 {
