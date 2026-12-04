@@ -22,28 +22,49 @@ function execute(bytes) {
         p += size;
     }
     const instance = new WebAssembly.Instance(mod, {});
-    const result = instance.exports.main();
-    if (typeof result !== 'bigint') throw Error('unexpected main result type');
-    return result;
+    assert.deepEqual(Object.keys(instance.exports).sort(), ['main', 'panic_code']);
+    const {main, panic_code} = instance.exports;
+    assert.equal(typeof main, 'function');
+    assert(panic_code instanceof WebAssembly.Global);
+    assert.equal(panic_code.value, 0);
+    let result;
+    try { result = main(); }
+    catch (error) {
+        if (error instanceof WebAssembly.RuntimeError && panic_code.value === 1) return 'trap:1';
+        throw error;
+    }
+    assert.equal(typeof result, 'bigint');
+    assert.equal(panic_code.value, 0);
+    return String(result);
 }
 
 if (process.argv.includes('--self-test')) {
     const header = [0,97,115,109,1,0,0,0];
     const type = [1,5,1,0x60,0,1,0x7e];
     const func = [3,2,1,0];
-    const exp = [7,8,1,4,109,97,105,110,0,0];
-    const code = [10,6,1,4,0,0x42,42,0x0b];
-    const module = (...sections) => Uint8Array.from([...header,...type,...func,...sections.flat(),...exp,...code]);
-    const plain = module();
-    const memory = module([5,3,1,0,1]);
-    const table = module([4,4,1,0x70,0,1]);
-    assert.equal(execute(plain),42n);
+    const global = [6,6,1,0x7f,1,0x41,0,0x0b];
+    const exp = [7,21,2,4,109,97,105,110,0,0,10,112,97,110,105,99,95,99,111,100,101,3,0];
+    const module = (body, ...sections) => {
+        const code = [10,body.length+2,1,body.length,...body];
+        return Uint8Array.from([...header,...type,...func,...sections.flat(),...global,...exp,...code]);
+    };
+    const normal = [0,0x42,42,0x0b];
+    const plain = module(normal);
+    const memory = module(normal,[5,3,1,0,1]);
+    const table = module(normal,[4,4,1,0x70,0,1]);
+    const trap = module([0,0x41,1,0x24,0,0,0x0b]);
+    const uncoded = module([0,0,0x0b]);
+    const stale = module([0,0x41,1,0x24,0,0x42,42,0x0b]);
+    assert.equal(execute(plain),'42');
+    assert.equal(execute(trap),'trap:1');
     for (const b of [memory,table]) {
         assert(WebAssembly.validate(b));
         assert.throws(() => execute(b),/unexpected table or memory section/);
     }
     assert.throws(() => execute(plain.subarray(0,plain.length-1)),/invalid wasm/);
-    console.log('METADATA_WASM_SHAPE_SELF_TEST positive=1 negative=3');
+    assert.throws(() => execute(uncoded),WebAssembly.RuntimeError);
+    assert.throws(() => execute(stale),assert.AssertionError);
+    console.log('METADATA_WASM_SHAPE_SELF_TEST positive=2 negative=5');
 } else {
-    process.stdout.write(String(execute(fs.readFileSync(0))));
+    process.stdout.write(execute(fs.readFileSync(0)));
 }
