@@ -1,0 +1,12 @@
+// expect-exit: 42
+// Legacy profile only: val fixes the binding, not the writable referent.
+// java: rejects
+define class Parcel as
+  pub let int value = 40;
+end
+pub fnc main(): int {
+  val parcel = new Parcel();
+  val writer = borrow! mut parcel;
+  writer.value = 42;
+  return writer.value;
+}

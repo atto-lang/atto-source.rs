@@ -4741,6 +4741,16 @@ impl<'a> FnCx<'a> {
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
+            OwnershipOp::BindingTransfer => {
+                // Phase one: checked intrinsic by-value scalars only. Do not
+                // infer owner retirement or move permission from this spelling.
+                let value = self.value(inner)?;
+                if !matches!(value.ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                        "binding transfer requires an intrinsic int/bool value in this profile"));
+                }
+                Ok(value)
+            }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a named owned local"));
@@ -5568,7 +5578,11 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
         }
-        match &e.kind {
+        // Operand checking may consume a future or evaluate a scalar, but
+        // cannot establish a pinned-frame/cancellation proof for an active
+        // lexical loan. Preserve the entry state as well as the checked state.
+        let live_at_entry = !self.loans.is_empty();
+        let checked: R<(CheckedSuspension, Type)> = match &e.kind {
             ExprKind::Await(op) => match &op.kind {
                 ExprKind::Call(name, args) if name == "sleeper"
                     && !self.g.sigs.contains_key(&(name.clone(), args.len())) => {
@@ -5626,7 +5640,23 @@ impl<'a> FnCx<'a> {
                 Ok((CheckedSuspension::Pending(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
             _ => unreachable!("caller checked the suspension form"),
+        };
+        let checked = checked?;
+        if matches!(&checked.0, CheckedSuspension::Pending(_)) {
+            // The L3 event-stream profile has no suspension/resume/cancel
+            // edges. Never export a partial ownership graph for this effect.
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("pending suspension requires continuation ownership proof");
+            }
+            if let Some(census) = self.loan_census.as_mut() {
+                census.valid = false;
+            }
+            if live_at_entry || !self.loans.is_empty() {
+                return Err(Diagnostic::new(e.pos, "E_LOAN_SUSPEND",
+                    "live lexical loan crosses a pending suspension without pinned-frame and cleanup proof"));
+            }
         }
+        Ok(checked)
     }
 
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {

@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/vrtl-dsp-actor/**'
       - 'tests/vrtl_dsp_actor.rs'
+      - 'formal/dsp-signed-quotient-exhaustive.mjs'
       - '.github/workflows/vrtl-dsp-actor.yml'
 permissions:
   contents: read
@@ -43,5 +44,11 @@ jobs:
           cat "$observed"
           diff -u "$expected" "$observed"
           echo 'ACTOR_ARITHMETIC_MODEL_PASS obligations=10 mutations=2 scope=integer-model-only'
+      - name: Exhaust signed quotient parity and detect floor/unsigned mutations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/dsp-signed-quotient-exhaustive.mjs)" = "b6a4df46f1c01a0d27e03d4f8c54613bebce2e07"
+          node --version
+          node formal/dsp-signed-quotient-exhaustive.mjs
       - name: Compile and execute real actor guest against independent oracle
         run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_dsp_actor -- --nocapture

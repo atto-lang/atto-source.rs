@@ -40,6 +40,10 @@ jobs:
         env:
           RUST_MIN_STACK: "16777216"
         run: cargo test --locked --verbose
+      - name: Execute scalar ownership-arrow guest tests (including ignored Node-dependent cases)
+        run: |
+          cargo test --locked --test ownership_arrow_scalar
+          cargo test --locked --test ownership_arrow_wasm_guest -- --ignored --nocapture
       - name: Execute contextual specialization guests and verify captured scalar values
         env:
           RUST_MIN_STACK: "16777216"

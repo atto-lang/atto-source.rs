@@ -417,6 +417,25 @@ fn compiler_limits_export_a_faithful_witness() {
 }
 
 #[test]
+fn legacy_val_exclusive_loan_retains_non_rebinding_referent_authority() {
+    // Legacy parser treats val as const mut. Do not conflate the binding
+    // bit with referent authority before the coordinated four-way migration.
+    let r = main_record(
+        "pub fnc main(): int { val c = new C(); val w = borrow! mut c; return w.x; }",
+    );
+    assert_eq!(code(&r), None);
+    assert!(!r.prefix_at_error);
+    assert_eq!(ops(&r), [
+        "Init(1)", "Borrow(1,2,mut)", "WriteThrough(1,2)", "EndBorrow(2)", "Return",
+    ]);
+    let shared = main_record(
+        "pub fnc main(): int { val c = new C(); val r = borrow! c; return r.x; }",
+    );
+    assert_eq!(code(&shared), None);
+    assert!(!shared.prefix_at_error);
+}
+
+#[test]
 fn unused_exclusive_loan_ends_before_owner_read_in_export() {
     let r = main_record("pub fnc main(): int { let c = new C(); val w = borrow! mut c; return c.x; }");
     assert_eq!(code(&r), None);
