@@ -35,7 +35,15 @@ try {
     ['grouping', '(2 + 3) * 4', 20n],
     ['subtraction', '50 - 8', 42n],
   ];
+  const fullWidth = process.env.ATTO_I64_BOUNDARY === '1';
+  if (fullWidth) programs.push(
+    ['i64-max', '9223372036854775806 + 1', 9223372036854775807n],
+    ['i64-min', '(0 - 9223372036854775807) - 1', -9223372036854775808n],
+    ['above-js-safe', '9007199254740992 + 1', 9007199254740993n],
+    ['wide-product', '3037000499 * 3037000499', 9223372030926249001n],
+  );
   for (const [name, expression, expected] of programs) {
+    const exitComparable = expected >= 0n && expected <= 255n;
     const source = join(scratch, name + ' é.atto');
     const output = join(scratch, name + '.wasm');
     const sourceText = 'pub fnc main(): int { return ' + expression + '; }\n';
@@ -53,7 +61,7 @@ try {
     rmSync(output);
     assert.equal(run([source, '-o', output]).status, 0);
     assert.deepEqual(readFileSync(output), bytes);
-    if (llvm) {
+    if (llvm && exitComparable) {
       const native = join(scratch, name + '.native');
       const compiled = run([source, '-o', native], llvm);
       assert.equal(compiled.status, 0, compiled.stderr.toString());
@@ -98,12 +106,16 @@ try {
       console.log(JSON.stringify({name, backend:'forge', source_sha256:sha(Buffer.from(sourceText)),
         artifact_sha256:sha(readFileSync(native)), result:String(expected), guest_executed:true}));
     }
-    if (javaCp) {
+    if (javaCp && exitComparable) {
       assert.equal(run([...javaArgs, '--check', source], javaExe).status, 0);
       const result = run([...javaArgs, source], javaExe);
       assert.equal(result.status, Number(expected), result.stderr.toString());
       console.log(JSON.stringify({name, backend:'java', source_sha256:sha(Buffer.from(sourceText)),
         result:String(expected), jvm_guest_executed:true}));
+    }
+    if (!exitComparable) {
+      if (llvm) console.log(JSON.stringify({name,backend:'llvm',status:'NOT_VERIFIED_FULL_I64',reason:'process exit is not a full-width result'}));
+      if (javaCp) console.log(JSON.stringify({name,backend:'java',status:'NOT_VERIFIED_FULL_I64',reason:'process exit is not a full-width result'}));
     }
     if (netRoot) {
       const appRoot = 'artifacts/parity-' + name;
@@ -125,6 +137,27 @@ try {
     }
     console.log(JSON.stringify({name, source_sha256:sha(Buffer.from(sourceText)),
       artifact_sha256:sha(bytes), result:String(expected), guest_executed:true}));
+  }
+  if (fullWidth) {
+    // Actual generated Wasm guest: a compile failure is NOT a runtime trap receipt.
+    for (const [name, expression] of [
+      ['overflow-add', '9223372036854775807 + 1'],
+      ['overflow-sub', '(0 - 9223372036854775807 - 1) - 1'],
+      ['overflow-mul', '3037000500 * 3037000500'],
+    ]) {
+      const source = join(scratch, name + '.atto');
+      const output = join(scratch, name + '.wasm');
+      writeFileSync(source, 'pub fnc main(): int { return ' + expression + '; }');
+      const result = run([source, '-o', output]);
+      assert.equal(result.status, 0, result.stderr.toString());
+      const bytes = readFileSync(output);
+      assert.ok(WebAssembly.validate(bytes));
+      const guest = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
+      assert.throws(() => guest.exports.main(), WebAssembly.RuntimeError);
+      assert.equal(guest.exports.panic_code.value, 1);
+      console.log(JSON.stringify({name,backend:'rust-wasm',artifact_sha256:sha(bytes),status:'OVERFLOW_TRAP',panic_code:1}));
+    }
+    console.log('3/3 Rust/Wasm checked overflow runtime traps');
   }
   for (const [name, content] of [
     ['missing-return', 'pub fnc main(): int { return ; }'],
@@ -161,19 +194,19 @@ try {
       assert.equal(existsSync(artifact), false);
     }
   }
-  if (netRoot) console.log('4/4 .NET native AOT guest results and 2/2 no-publication controls');
+  if (netRoot) console.log(`${programs.length}/${programs.length} .NET native AOT guest results and 2/2 no-publication controls`);
   else console.log('NET_NOT_EXECUTED: ATTO_NET_ROOT not provided');
-  if (forge) console.log('4/4 Forge linked native guest results and 2/2 emission refusal controls');
+  if (forge) console.log(`${programs.length}/${programs.length} Forge linked native guest results and 2/2 emission refusal controls`);
   else console.log('FORGE_NOT_EXECUTED: ATTO_FORGE not provided');
   if (javaCp) console.log('4/4 Java JVM guest exit observations and 2/2 rejection controls');
   else console.log('JAVA_NOT_EXECUTED: ATTO_JAVA_CP not provided');
-  if (cranelift) console.log('4/4 Cranelift JIT results and 2/2 rejection controls');
+  if (cranelift) console.log(`${programs.length}/${programs.length} Cranelift JIT results and 2/2 rejection controls`);
   else console.log('CRANELIFT_NOT_EXECUTED: ATTO_CRANELIFT not provided');
-  if (js) console.log('4/4 JS generated module results and 2/2 no-publication controls');
+  if (js) console.log(`${programs.length}/${programs.length} JS generated module results and 2/2 no-publication controls`);
   else console.log('JS_NOT_EXECUTED: ATTO_JS not provided');
   if (llvm) console.log('4/4 LLVM native guest results and 2/2 native no-publication controls');
   else console.log('LLVM_NOT_EXECUTED: ATTO_LLVM not provided');
-  console.log('4/4 actual guest results, 4/4 deterministic rebuilds, 2/2 malformed/unbound no-publication controls');
+  console.log(`${programs.length}/${programs.length} actual guest results, ${programs.length}/${programs.length} deterministic rebuilds, 2/2 malformed/unbound no-publication controls`);
 } finally {
   rmSync(scratch, {recursive:true, force:true});
 }
