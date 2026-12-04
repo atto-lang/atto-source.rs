@@ -13,7 +13,7 @@ const compile=source=>{
 };
 const wrap=body=>'pub fnc main(): int { '+body+' return 7; }';
 try {
-  const body='stdio.print("a",42,true);stdio.println("a",42,true);stdio.log("a",42,true);stdio.print();stdio.println();stdio.log();stdio.log("a","","b");stdio.log(-9223372036854775808,9223372036854775807);';
+  const body='stdio.print("a",42,true);stdio.println("a",42,true);stdio.log("a",42,true);stdio.print();stdio.print("");stdio.print("","");stdio.println();stdio.log();stdio.log("a","","b");stdio.log(-9223372036854775808,9223372036854775807);';
   const r=compile(wrap(body));assert.equal(r.status,0,r.stderr.toString());
   assert.ok(WebAssembly.validate(r.stdout));
   const mod=new WebAssembly.Module(r.stdout);
@@ -21,9 +21,9 @@ try {
   const records=[];let instance;
   instance=new WebAssembly.Instance(mod,{atto:{print_str(ptr,len){records.push(decode.decode(new Uint8Array(instance.exports.memory.buffer,ptr,len)))}}});
   assert.equal(instance.exports.main(),7n);
-  assert.deepEqual(records,['a42true','a42true\n','a 42 true\n','','\n','\n','a  b\n','-9223372036854775808 9223372036854775807\n']);
+  assert.deepEqual(records,['a42true','a42true\n','a 42 true\n','\n','\n','a  b\n','-9223372036854775808 9223372036854775807\n']);
   for(const src of [wrap('stdio.log(1+2);'),wrap('stdio.log('+Array(33).fill('1').join(',')+');'),'pub pure fnc main(): int { stdio.log("a","b"); return 7; }']){
     const n=compile(src);assert.equal(n.status,1,n.stderr.toString());assert.equal(n.stdout.length,0);
   }
-  console.log('PASS actual Wasm guest: 8 record calls, 3 negative programs');
+  console.log('PASS actual Wasm guest: 7 nonempty record calls; 3 empty prints suppressed, 3 negative programs');
 } finally {rmSync(dir,{recursive:true,force:true});}
