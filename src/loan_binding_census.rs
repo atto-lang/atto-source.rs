@@ -27,10 +27,19 @@ impl Record{
  }
 }
 thread_local!{static CAPTURE:RefCell<Option<Option<Record>>>=const{RefCell::new(None)};}
-pub(crate) fn enabled()->bool{CAPTURE.with(|c|c.borrow().is_some())}
+#[inline]
+pub(crate) fn enabled()->bool {
+ #[cfg(all(target_arch="wasm32",feature="browser-no-host-census"))]
+ { false }
+ #[cfg(not(all(target_arch="wasm32",feature="browser-no-host-census")))]
+ { CAPTURE.with(|c|c.borrow().is_some()) }
+}
 pub(crate) fn record(mut r:Record){CAPTURE.with(|c|{if let Some(slot)=c.borrow_mut().as_mut(){if slot.is_some(){r.valid=false;}*slot=Some(r);}})}
 pub(crate) struct Guard;
 impl Guard{
+ #[cfg(all(target_arch="wasm32",feature="browser-no-host-census"))]
+ pub(crate) fn begin()->R<Self>{Err(deny("host loan census unavailable in browser size probe"))}
+ #[cfg(not(all(target_arch="wasm32",feature="browser-no-host-census")))]
  pub(crate) fn begin()->R<Self>{
   if enabled(){return Err(deny("nested loan census"))}
   CAPTURE.with(|c|*c.borrow_mut()=Some(None));Ok(Self)

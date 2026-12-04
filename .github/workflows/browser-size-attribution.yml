@@ -1,0 +1,108 @@
+name: Browser compiler size attribution (non-release)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/browser-size-*.mjs'
+      - 'tests/browser-size-*.sh'
+      - '.github/workflows/browser-size-attribution.yml'
+permissions:
+  contents: read
+jobs:
+  browser-size-candidates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Bind exact source and toolchain
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+          rustc +1.85.1 --version
+          node --version
+      - name: Verify matrix failure aggregation (harness only)
+        run: bash tests/browser-size-matrix.test.sh
+      - name: Build unchanged release baseline and opt-in host-census probe
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/atto-size"
+          cargo +1.85.1 build --locked --offline --release --bin attoc
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/full.wasm"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-no-host-census -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/probe.wasm"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-compact-diagnostics -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/compact.wasm"
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown --features browser-no-host-census,browser-compact-diagnostics -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/combined.wasm"
+      - name: Attribute largest function bodies using diagnostic named build
+        id: attribution
+        continue-on-error: true
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm "$RUNNER_TEMP/atto-size/full-named.wasm"
+          node tests/browser-size-functions.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/full-named.wasm"
+          node --test tests/browser-size-functions.test.mjs
+      - name: Verify same ABI and exact artifact outputs before post-link optimization
+        run: |
+          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/probe.wasm" "$RUNNER_TEMP/atto-size/compact.wasm" "$RUNNER_TEMP/atto-size/combined.wasm"
+      - name: Measure deterministic Binaryen post-link optimization
+        run: |
+          sudo apt-get update
+          # Ubuntu Noble archive version, not the mutable apt candidate.
+          version=108-1
+          sudo apt-get install -y --no-install-recommends "binaryen=$version"
+          test "$(dpkg-query -W -f='${Version}' binaryen)" = "$version"
+          dpkg-query -W binaryen
+          sha256sum "$(command -v wasm-opt)"
+          wasm-opt --version
+          for name in full probe compact combined; do
+            in="$RUNNER_TEMP/atto-size/$name.wasm"
+            out="$RUNNER_TEMP/atto-size/$name-oz.wasm"
+            wasm-opt -Oz --enable-bulk-memory --enable-reference-types --enable-multivalue --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug "$in" -o "$out"
+            wasm-opt -Oz --enable-bulk-memory --enable-reference-types --enable-multivalue --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug "$in" -o "$out.repeat"
+            cmp "$out" "$out.repeat"
+          done
+          node tests/browser-size-qualification.mjs "$RUNNER_TEMP/atto-size/full.wasm" "$RUNNER_TEMP/atto-size/"{full,probe,compact,combined}-oz.wasm
+      - name: Execute actual native and browser compiler differential suites on each candidate
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash tests/browser-size-matrix.sh "$RUNNER_TEMP/atto-size" "$PWD/target/release/attoc"
+      - name: Require attribution to have succeeded
+        if: always()
+        env:
+          ATTRIBUTION_OUTCOME: ${{ steps.attribution.outcome }}
+        run: test "$ATTRIBUTION_OUTCOME" = success
+      - name: Record measured sizes without granting release eligibility
+        if: always()
+        run: |
+          echo 'Non-release size attribution only; ci/verify-rust-browser-wasm.sh retains the mandatory 1 MiB gate.' >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP"/atto-size/*.wasm; do
+            test -f "$f" || continue
+            [[ "$f" != *-named.wasm ]] || continue
+            size="$(wc -c < "$f")"
+            state=OVER_BUDGET
+            if (( size <= 1048576 )); then state=WITHIN_BUDGET; fi
+            echo "$(basename "$f") $size bytes $state" >> "$GITHUB_STEP_SUMMARY"
+            sha256sum "$f"
+          done

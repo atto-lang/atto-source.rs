@@ -130,3 +130,15 @@ fn direct_call_suspending_lambdas_lower_to_susp_callables() {
     let got = run(include_str!("fixtures/task/susp-shorthand.atto"));
     assert_eq!(got, r#"{"value":"43","stdout":"","now":0}"#);
 }
+
+#[test]
+fn suspension_aliases_preserve_task_execution_and_reject_synchronous_esm() {
+    for spelling in ["suspends", "susp", "⧖", "∂"] {
+        let source = format!("pub {spelling} fnc main(): int {{ return 42; }}");
+        assert_eq!(run(&source), r#"{"value":"42","stdout":"","now":0}"#, "{spelling}");
+        let d = atto_compiler::compile_js(&source)
+            .expect_err("synchronous ESM cannot represent a task entrypoint");
+        assert_eq!(d.code, "E_JS_UNSUPPORTED", "{spelling}: {d}");
+        assert!(atto_compiler::compile_js("pub fnc main(): int { return 42; }").is_ok());
+    }
+}

@@ -164,7 +164,8 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    // This synchronous ABI cannot represent a task entrypoint or continuation plan.
+    if p.task_main || !p.tasks.is_empty() || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());
@@ -259,4 +260,32 @@ function print_value(a){host_print_str(ptr(a),len(a))}
     out.push_str("export const actorNames=Object.freeze([]);\n");
     if out.len() > crate::wasm::MAX_OUTPUT { return Err(unsupported()); }
     Ok(out)
+}
+
+#[cfg(test)]
+mod suspension_boundary_tests {
+    use super::*;
+    use crate::check::{TFunc, TTask};
+
+    #[test]
+    fn synchronous_esm_rejects_each_task_marker_independently() {
+        let mut p = TProgram {
+            funcs: vec![TFunc {
+                name: "main".into(), params: vec![], ret: Type::Int, locals: vec![],
+                body: vec![TStmt::Return(Some(TE { ty: Type::Int, e: TExpr::I64(42) }))],
+            }],
+            generators: vec![], tasks: vec![], task_main: false, main: 0,
+            imports: vec![], data: vec![], heap: false, globals: vec![], actors: vec![],
+            strings: false, guest_eh: false, raise_tag: false, catch_depth: false,
+        };
+        assert!(emit(&p).is_ok());
+        p.task_main = true;
+        assert_eq!(emit(&p).unwrap_err().code, "E_JS_UNSUPPORTED");
+        p.tasks.push(TTask { function: 0, steps: vec![] });
+        assert_eq!(emit(&p).unwrap_err().code, "E_JS_UNSUPPORTED");
+        p.task_main = false;
+        assert_eq!(emit(&p).unwrap_err().code, "E_JS_UNSUPPORTED");
+        p.tasks.clear();
+        assert!(emit(&p).is_ok());
+    }
 }
