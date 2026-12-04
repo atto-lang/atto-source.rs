@@ -121,8 +121,9 @@ fn materialize(fields: &[Field], items: &[Supplied], ordinary: &[&str]) -> Resul
 pub const MAX_STATIC_WRAPPERS: usize = 8;
 
 /// One annotated scalar function and one main returning a bounded expression
-/// of immediately invoked static bindings. No general macro syntax, function
-/// values, escaping captures, methods, variadics or dynamic metadata.
+/// of immediately invoked static bindings and reusable local const aliases.
+/// No general macro syntax, first-class/escaping function values, methods,
+/// variadics or dynamic metadata.
 /// Unsupported inputs return an error rather than falling back.
 pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     use crate::ast::{self, BindKind, Expr, ExprKind, Stmt, UnOp};
@@ -152,9 +153,13 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let target = word(schema_end + 2).ok_or_else(bad)?.to_owned();
     if target == "main" || crate::check::reserved_top_level_function_name(&target) { return Err(bad()); }
 
-    struct Site { pos: Pos, items: Vec<Supplied>, used: bool }
+    struct Site {
+        pos: Pos, items: Vec<Supplied>, used: bool,
+        // Name and exact declaration position of an optional local const alias.
+        alias: Option<(String, Pos)>, declared: bool,
+    }
     let mut sites = Vec::new();
-    let mut ordinary = Vec::new();
+    let mut ordinary: Vec<Token> = Vec::new();
     let mut i = schema_end + 1;
     while i < tokens.len() {
         match token(i) {
@@ -165,8 +170,29 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
                 }
                 let end = (i + 1..tokens.len()).find(|&j| token(j) == Some(&Tok::RParen)).ok_or_else(bad)?;
                 let items = fragment(i, end + 1).binding()?;
-                if token(end + 1) != Some(&Tok::LParen) { return Err(bad()); }
-                sites.push(Site { pos: tokens[i - 1].pos, items, used: false });
+                let alias = if token(end + 1) == Some(&Tok::Semi) {
+                    if i < 4 || word(i - 4) != Some("const") || token(i - 2) != Some(&Tok::Assign) {
+                        return Err(bad());
+                    }
+                    let name = word(i - 3).ok_or_else(bad)?;
+                    if name == target || name == "main" || crate::parser::is_reserved(name)
+                        || crate::check::reserved_top_level_function_name(name)
+                        || sites.iter().any(|s: &Site| s.alias.as_ref().is_some_and(|(n, _)| n == name)) {
+                        return Err(bad());
+                    }
+                    // Retain a position-bound, ordinary parseable declaration
+                    // marker. It can only be removed from the main prefix after
+                    // the production parser verifies the exact statement shape.
+                    let last: &mut Token = ordinary.last_mut().ok_or_else(bad)?;
+                    if last.pos != tokens[i - 1].pos || last.tok != Tok::Ident(target.clone()) {
+                        return Err(bad());
+                    }
+                    last.tok = Tok::Int(Some(0));
+                    Some((name.to_owned(), tokens[i - 4].pos))
+                } else if token(end + 1) == Some(&Tok::LParen) {
+                    None
+                } else { return Err(bad()); };
+                sites.push(Site { pos: tokens[i - 1].pos, items, used: false, alias, declared: false });
                 i = end + 1;
             }
             _ => { ordinary.push(tokens[i].clone()); i += 1; }
@@ -207,15 +233,46 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         _ => return Err(bad()),
     }
     let wrapper_name = |i| format!("{PREFIX}{i}");
+    // A const binding is admitted only as a complete declaration in main's
+    // straight-line prefix. Ordinary declaration markers are never erased.
+    let main_body = &mut p.funcs[1].body;
+    let prefix_len = main_body.len().checked_sub(1).ok_or_else(bad)?;
+    for stmt in &main_body[..prefix_len] {
+        let Stmt::Bind { kind: BindKind::Const, name, ty: None, init, pos } = stmt else { return Err(bad()); };
+        let Some(site) = sites.iter_mut().find(|s| !s.declared
+            && s.alias.as_ref().is_some_and(|(n, p)| n == name && p == pos)
+            && s.pos == init.pos && matches!(&init.kind, ExprKind::Int(Some(0)))) else { return Err(bad()); };
+        if allowed.contains(&name.as_str()) { return Err(bad()); }
+        site.declared = true;
+    }
+    if sites.iter().any(|s| s.alias.is_some() && !s.declared) { return Err(bad()); }
+    let ret = main_body.pop().ok_or_else(bad)?;
+    main_body.clear();
+    main_body.push(ret);
+    // Restrict alias references to literal source call sites, not synthetic
+    // calls from pipeline desugaring or a value use of an alias.
+    let direct_calls: Vec<_> = tokens.windows(2).filter_map(|w| {
+        match (&w[0].tok, &w[1].tok) {
+            (Tok::Ident(n), Tok::LParen) => Some((n.as_str(), w[0].pos)),
+            _ => None,
+        }
+    }).collect();
     // A site can only authorize an actual matching AST call in main, once.
     // All ordinary arguments are checked and left in their original AST slots.
+    #[allow(clippy::too_many_arguments)]
     fn rewrite(e: &mut Expr, target: &str, sites: &mut [Site], argc: usize,
-        names: &impl Fn(usize) -> String, order: &mut Vec<usize>, depth: usize) -> bool {
+        names: &impl Fn(usize) -> String, order: &mut Vec<usize>, direct_calls: &[(&str, Pos)], depth: usize) -> bool {
         if depth == 0 { return false; }
         match &mut e.kind {
-            ExprKind::Call(name, args) if name.as_str() == target && args.len() == argc
+            ExprKind::Call(name, args) if args.len() == argc
                 && args.iter().all(|a| scalar(a, &[], 32)) => {
-                let Some(j) = sites.iter().position(|s| !s.used && s.pos == e.pos) else { return false; };
+                let j = if name.as_str() == target {
+                    sites.iter().position(|s| s.alias.is_none() && !s.used && s.pos == e.pos)
+                } else if direct_calls.iter().any(|(n, p)| *n == name.as_str() && *p == e.pos) {
+                    sites.iter().position(|s| s.declared && s.alias.as_ref().is_some_and(|(n, _)| n == name.as_str()))
+                } else { None };
+                let Some(j) = j else { return false; };
+                if order.len() == 32 { return false; }
                 sites[j].used = true;
                 order.push(j);
                 *name = names(j);
@@ -223,21 +280,21 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
             }
             ExprKind::Int(Some(n)) => *n <= i64::MAX as u64,
             ExprKind::Unary(UnOp::Neg, v) => matches!(&v.kind, ExprKind::Int(None))
-                || rewrite(v, target, sites, argc, names, order, depth - 1),
+                || rewrite(v, target, sites, argc, names, order, direct_calls, depth - 1),
             ExprKind::Binary(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
-                rewrite(l, target, sites, argc, names, order, depth - 1)
-                && rewrite(r, target, sites, argc, names, order, depth - 1),
+                rewrite(l, target, sites, argc, names, order, direct_calls, depth - 1)
+                && rewrite(r, target, sites, argc, names, order, direct_calls, depth - 1),
             _ => false,
         }
     }
     let mut order = Vec::new();
     match p.funcs[1].body.as_mut_slice() {
         [Stmt::Return(Some(e), _)] => {
-            if !rewrite(e, &target, &mut sites, argc, &wrapper_name, &mut order, 32) { return Err(bad()); }
+            if !rewrite(e, &target, &mut sites, argc, &wrapper_name, &mut order, &direct_calls, 32) { return Err(bad()); }
         }
         _ => return Err(bad()),
     }
-    if sites.iter().any(|s| !s.used) || order.len() != sites.len() { return Err(bad()); }
+    if sites.iter().any(|s| !s.used) { return Err(bad()); }
 
     // Generate one private wrapper AST per static binding site. The source
     // template is never emitted unconfigured. Cloned parameter declarations
