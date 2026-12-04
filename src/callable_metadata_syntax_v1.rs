@@ -39,7 +39,7 @@ impl Parser {
     fn literal(&mut self) -> Result<Literal, Diagnostic> {
         let negative = self.eat(&Tok::Minus);
         let result = match self.peek() {
-            Some(Tok::Int(Some(n))) if negative && *n == (1u64 << 63) => Literal::Int(i64::MIN),
+            Some(Tok::Int(None)) if negative => Literal::Int(i64::MIN),
             Some(Tok::Int(Some(n))) if *n <= i64::MAX as u64 => Literal::Int(if negative { -(*n as i64) } else { *n as i64 }),
             Some(Tok::Ident(s)) if !negative && s == "true" => Literal::Bool(true),
             Some(Tok::Ident(s)) if !negative && s == "false" => Literal::Bool(false),
@@ -61,6 +61,7 @@ impl Parser {
                 _ => return Err(self.bad()),
             };
             let name = self.name()?;
+            if crate::parser::is_reserved(&name) { return Err(self.bad()); }
             let default = if self.eat(&Tok::Question) {
                 self.need(&Tok::Assign)?;
                 let v = self.literal()?;
@@ -176,7 +177,7 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
         match &e.kind {
             ExprKind::Int(Some(n)) => *n <= i64::MAX as u64,
             ExprKind::Var(n) => allowed.contains(&n.as_str()),
-            ExprKind::Unary(UnOp::Neg, v) => matches!(&v.kind, ExprKind::Int(Some(n)) if *n == (1u64 << 63))
+            ExprKind::Unary(UnOp::Neg, v) => matches!(&v.kind, ExprKind::Int(None))
                 || scalar(v, allowed, budget - 1),
             ExprKind::Binary(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
                 scalar(l, allowed, budget - 1) && scalar(r, allowed, budget - 1),
@@ -198,7 +199,7 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let mut bindings = Vec::with_capacity(fields.len());
     for (field, value) in fields.iter().zip(values) {
         let Literal::Int(v) = value else { return Err(bad()); };
-        let atom = Expr { kind: ExprKind::Int(Some(v.unsigned_abs())), pos };
+        let atom = Expr { kind: ExprKind::Int(if v == i64::MIN { None } else { Some(v.unsigned_abs()) }), pos };
         let init = if v < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(atom)), pos } } else { atom };
         // The literal-only single-call specialization is materialized as
         // immutable lexical locals, not as source or ABI formal parameters.
@@ -244,5 +245,9 @@ mod tests {
         }
         assert!(prepare("@bind(int args ?= 0)", "::()", &["args"]).is_err());
         assert!(prepare("@bind(int count)", "::()", &["args"]).is_err());
+        assert_eq!(prepare("@bind(int count)", "::(count=-9223372036854775808)", &[]).unwrap(), vec![Literal::Int(i64::MIN)]);
+        assert_eq!(prepare("@bind(int count ?= -9223372036854775808)", "::()", &[]).unwrap(), vec![Literal::Int(i64::MIN)]);
+        assert!(prepare("@bind(int count)", "::(count=9223372036854775808)", &[]).is_err());
+        assert!(prepare("@bind(int return ?= 1)", "::()", &[]).is_err());
     }
 }
