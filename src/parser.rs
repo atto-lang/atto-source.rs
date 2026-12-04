@@ -5030,6 +5030,11 @@ impl Parser {
             self.advance();
             parts.push(Pattern::Int(value));
             if !(*self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe) { break; }
+            let left = self.toks[self.i].pos;
+            let right = self.toks[self.i + 1].pos;
+            if left.line != right.line || left.col.checked_add(1) != Some(right.col) {
+                return Err(Diagnostic::new(left, "E_SYNTAX", "matcher requires contiguous ||"));
+            }
             self.advance(); self.advance();
         }
         Self::combine_patterns(parts, pos)
