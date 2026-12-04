@@ -114,23 +114,19 @@ fn stored_pair_binding(ts: &[Token]) -> bool {
         }
         let tail = &ts[i+1..];
         if !matches!(tail.first().map(|t| &t.tok), Some(Tok::Ident(_))) { continue; }
-        if word(tail.first(), "Pair") && is(tail.get(1), &Tok::Lt) { return true; }
+        // A prefix-typed local alias or adjacent := spelling selects the
+        // stored scalar profile. Ordinary factory bindings retain the
+        // established product-shape checker and its original diagnostics.
+        if word(tail.first(), "Pair") && is(tail.get(1), &Tok::Lt)
+            && word(tail.get(2), "int") && is(tail.get(3), &Tok::Gt)
+            && matches!(tail.get(4).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && is(tail.get(5), &Tok::Assign)
+            && matches!(tail.get(6).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && is(tail.get(7), &Tok::Semi) { return true; }
         if pair_at(tail, 1) { return true; }
         if !is(tail.get(1), &Tok::Assign) { continue; }
         if matches!(tail.get(2).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::Str(_)))
             && pair_at(tail, 3) { return true; }
-        if !factory(&tail[2..]) || !is(tail.get(5), &Tok::LParen) { continue; }
-        let mut depth = 0usize;
-        for (j, t) in tail[5..].iter().enumerate() {
-            if t.tok == Tok::LParen { depth += 1; }
-            else if t.tok == Tok::RParen {
-                depth -= 1;
-                if depth == 0 {
-                    if is(tail.get(6+j), &Tok::Semi) { return true; }
-                    break;
-                }
-            }
-        }
     }
     false
 }
@@ -263,6 +259,19 @@ mod tests {
         let c = compile(&format!("const x = Pair.of(\"x\", 5); {tail}")).unwrap();
         assert_eq!(&a[..4], b"\0asm");
         assert_eq!(a,b); assert_eq!(b,c);
+    }
+    #[test]
+    fn ordinary_pair_factories_do_not_select_scalar_replacement() {
+        for body in [
+            "val p: Pair<int> = Pair.of(\"x\", 42); return p.second;",
+            "val p = Pair.of(42, 5); return 0;",
+            "val p = Pair.of(true, 5); return 0;",
+        ] {
+            assert!(!present(&crate::lexer::lex(&source(body)).unwrap()));
+        }
+        assert!(compile("val p: Pair<int> = Pair.of(\"x\", 42); return p.second;").is_ok());
+        assert_eq!(compile("val p = Pair.of(42, 5); return 0;").unwrap_err().code, "E_TYPE");
+        assert_eq!(compile("val p = Pair.of(true, 5); return 0;").unwrap_err().code, "E_TYPE");
     }
     #[test]
     fn runtime_local_payload_and_fresh_shadow_compile() {
