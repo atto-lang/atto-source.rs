@@ -47,6 +47,8 @@ const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
 const CLOSED: i32 = 5;
+// Internal close-only PC; no normal step graph can reach it.
+const CLOSE_CLEANUP_PC: i32 = -1;
 /// Back-edge budget per turn before a task cooperates (status 6).
 const FUEL_PER_TURN: i32 = 4096;
 /// Number of runtime functions appended by [`bodies`].
@@ -99,6 +101,29 @@ pub(super) fn max_child_args(task: &TTask) -> usize {
     }).max().unwrap_or(0)
 }
 
+// All admitted persistent sites are top-level and statically ordered.
+// Consume the persisted activation before calling a trusted observer.
+// A host trap leaves RUNNING, which cannot be recycled by the close ABI.
+fn task_defers(e: &mut Emit, body: &[TStmt], fp: u32) {
+    for stmt in body.iter().rev() {
+        if let TStmt::Defer { flag, args, body, .. } = stmt {
+            e.get(*flag);
+            e.open(0x04, 0x40, Frame::Other);
+            e.i32c(0); e.set(*flag);
+            e.get(fp); e.i64c(0); e.store_i64(slot_offset(*flag as usize));
+            e.stmts(body);
+            for (slot, _) in args.iter().rev() {
+                e.get(fp); e.i64c(0); e.store_i64(slot_offset(*slot as usize));
+            }
+            e.close();
+        }
+    }
+}
+
+fn has_task_defers(body: &[TStmt]) -> bool {
+    body.iter().any(|s| matches!(s, TStmt::Defer { .. }))
+}
+
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
 pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Type], r: ResumeLocals) {
@@ -113,6 +138,15 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
     e.get(r.fp); e.load_i32(4); e.set(r.pc);
     for (i, t) in slots.iter().enumerate() {
         e.get(r.fp); slot_load(e, *t, slot_offset(i)); e.set(i as u32);
+    }
+    let body = &p.funcs[task.function as usize].body;
+    let cleanup = has_task_defers(body);
+    if cleanup {
+        e.get(r.pc); e.i32c(CLOSE_CLEANUP_PC); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        task_defers(e, body, r.fp);
+        e.i32c(0); e.op(0x0F);
+        e.close();
     }
     e.i32c(FUEL_PER_TURN); e.set(r.fuel);
     e.open(0x03, 0x40, Frame::Task);
@@ -204,6 +238,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     if vt(v.ty) == Some(I32) { e.op(0xAD); } // i64.extend_i32_u
                     e.store_i64(16);
                 }
+                if cleanup { task_defers(e, body, r.fp); }
                 e.i32c(0); e.op(0x0F); // DONE
             }
             TTaskStep::Unreachable => task_panic(e),
@@ -363,6 +398,20 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.load_i32(8); e.i32c(DONE); e.op(0x46);
     e.op(0x72); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // For the admitted persistent scalar slice, closing a LIVE frame is
+    // a trusted cancellation turn after the host has quiesced its callbacks.
+    // A never-started frame has no active flags; DONE has already drained.
+    for (ty, task) in p.tasks.iter().enumerate() {
+        if !has_task_defers(&p.funcs[task.function as usize].body) { continue; }
+        e.get(1); e.load_i32(8); e.i32c(LIVE); e.op(0x46);
+        e.get(1); e.load_i32(0); e.i32c(ty as i32); e.op(0x46); e.op(0x71);
+        e.open(0x04, 0x40, Frame::Other);
+        e.get(1); e.i32c(RUNNING); e.store_i32(8);
+        e.get(1); e.i32c(CLOSE_CLEANUP_PC); e.store_i32(4);
+        e.get(1); e.global_set(frame);
+        e.call(l.func(task.function)); e.op(0x1A); // close-only branch returns DONE
+        e.close();
+    }
     clear(&mut e, 1);
     e.get(1); e.i32c(0); e.store_i32(4);
     e.get(1); e.i32c(CLOSED); e.store_i32(8);
