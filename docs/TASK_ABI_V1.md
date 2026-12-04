@@ -54,7 +54,7 @@ Custom section `atto.task.v1` = one byte `01`. Exports (no new imports):
 | --- | --- | --- |
 | `atto_task_main` | `() -> i64` | Frame handle of the root task (main). |
 | `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Run one turn; `wake` is the value the previous suspension resolved to. |
-| `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension (child frame handle, Future token or milliseconds). |
+| `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension on a LIVE frame (child frame handle, Future token or milliseconds). DONE/CLOSED/RUNNING handles trap. |
 | `atto_task_result` | `(i64 handle) -> i64` | Result of a DONE task (`bool` widened, `void` = 0). |
 | `atto_task_close` | `(i64 handle)` | Recycle a LIVE/DONE frame. |
 

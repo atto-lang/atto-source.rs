@@ -282,9 +282,14 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.op(0x0B);
     out.push((Sig(vec![I64, I64], vec![I32]), e.code));
 
-    // RT_REQUEST(handle) -> i64.
-    let mut e = make(&[]);
-    e.get(0); e.call(rt(l, RT_CHECK)); e.load_i64(24);
+    // RT_REQUEST(handle) -> i64: only LIVE frames can expose a request.
+    // RT_CHECK validates the generation, but a closed slot retains its
+    // generation until reuse. Reject CLOSED (and DONE/RUNNING) before loading.
+    let mut e = make(&[Type::Bool]);
+    e.get(0); e.call(rt(l, RT_CHECK)); e.set(1);
+    e.get(1); e.load_i32(8); e.i32c(LIVE); e.op(0x47);
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    e.get(1); e.load_i64(24);
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![I64]), e.code));
 
