@@ -1,6 +1,6 @@
 // Actual compiler guest envelope. No claim about Wasm engine host allocation.
 import assert from 'node:assert/strict';
-import { checkReachable, selfTest } from './cleanup-reachable-wasm-check.mjs';
+import { checkReachable, selfTest, testValidatedModules } from './cleanup-reachable-wasm-check.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -39,6 +39,7 @@ function instantiate(mod) {
 }
 try {
   assert.equal(selfTest().rejected, 10);
+  assert.deepEqual(testValidatedModules(), {validPositive:1,validNegative:5});
   const scalar = await build('scalar', `
     fnc leaf(int seed): int {
       defer (|int value| -> _ -> { stdio.println(value); })(seed);
@@ -109,6 +110,6 @@ try {
   const initial=Buffer.from(new Uint8Array(hm.buffer));
   h.run(42n,'');
   assert.notDeepEqual(Buffer.from(new Uint8Array(hm.buffer)),initial,'allocation control must modify guest memory');
-  console.log('CLEANUP_WASM_REACHABLE_PROOF '+JSON.stringify({scalarProof,recoveryProof,scannerNegativeControls:10}));
+  console.log('CLEANUP_WASM_REACHABLE_PROOF '+JSON.stringify({scalarProof,recoveryProof,scannerNegativeControls:10,validWasmNegativeControls:5}));
   console.log('CLEANUP_WASM_ENVELOPE_PASS scalar_calls=128 recovery_calls=128 allocation_control=1');
 } finally { await rm(dir,{recursive:true,force:true}); }
