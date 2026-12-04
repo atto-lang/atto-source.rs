@@ -1,0 +1,46 @@
+name: Actual rs host refinement
+on:
+  pull_request:
+    paths:
+      - 'src/buffered_stdio.rs'
+      - '.github/workflows/buffered-stdio-actual-refinement.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/buffered_stdio.rs'
+      - '.github/workflows/buffered-stdio-actual-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [debug, optimized]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual host implementation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/buffered_stdio.rs)" = "$(git rev-parse HEAD:src/buffered_stdio.rs)"
+          rustc --version
+          flags=()
+          if [ "$OPT" = optimized ]; then flags=(-O); fi
+          rustc --edition=2024 -D warnings --test -C overflow-checks=yes "${flags[@]}" src/buffered_stdio.rs -o "$RUNNER_TEMP/host-tests"
+          timeout 180s "$RUNNER_TEMP/host-tests" --nocapture | tee "$RUNNER_TEMP/host.log"
+          grep -E '^test result: ok\. 15 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/host.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo ACTUAL_HOST_REFINEMENT_PASS
