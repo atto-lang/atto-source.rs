@@ -231,6 +231,76 @@ impl Scope {
         Ok(NominalId(target))
     }
 
+    /// Canonical incremental metadata for a checked external nominal declaration
+    /// in a named namespace. The view supplies the already authenticated lock.
+    /// Do not infer a file scope or enclosing type from an ambiguous dotted path.
+    /// No runtime ABI, cache authorization or external package acquisition.
+    pub fn resolve_incremental_nominal_decl_id(&self, reference: &str, view: &ExportView) -> R<Vec<u8>> {
+        let NominalId(target) = self.resolve_nominal(reference, view)?;
+        let Origin::External(package) = &target.origin else {
+            return Err(err("E_IMPORT_KIND", "incremental identity requires pinned external package"));
+        };
+        // Re-check the actual canonical declaration, not just its exported alias.
+        if view.lookup(&target.declaration)? != target {
+            return Err(err("E_IMPORT_KIND", "canonical nominal declaration view mismatch"));
+        }
+        let (scope, name) = target.declaration.rsplit_once('.')
+            .ok_or_else(|| err("E_IMPORT_KIND", "incremental identity requires named namespace metadata"))?;
+        // Every canonical prefix must be a true named namespace, not a module
+        // or remapped alias. Unnamespaced and nested owners need richer facts.
+        for end in scope.match_indices('.').map(|(i,_)| i).chain(std::iter::once(scope.len())) {
+            let prefix = &scope[..end];
+            let parent = view.lookup(prefix)?;
+            if parent.kind != Kind::Namespace || parent.declaration != prefix || parent.origin != target.origin {
+                return Err(err("E_IMPORT_KIND", "incremental identity requires canonical namespace prefixes"));
+            }
+        }
+        // PackageId restricts name/version separators and the digest to hex.
+        // This external-instance representation is conservative, snapshot-bound.
+        let instance = format!("package:{}@{}#{}", package.name, package.version, package.digest);
+        let kind = if target.kind == Kind::Actor { "actor" } else { "type" };
+        crate::incremental_declaration_id::DeclId {
+            package_instance: &instance, scope_kind: "namespace", scope, enclosing: &[],
+            kind, name, overload: &[],
+        }.canonical().map_err(|message| err("E_IMPORT_PATH", message))
+    }
+
+    /// Fingerprint the supplied complete set of successful nominal bindings
+    /// in a single verified external export view. The caller supplies the
+    /// resolver/profile context digest and reference inventory. Missing,
+    /// private or unsupported bindings fail; no partial digest is returned.
+    /// Not a negative-lookup witness, overload resolver or cache admission.
+    pub fn incremental_nominal_binding_digest(&self, references: &[&str],
+        view: &ExportView, context: &str) -> R<String> {
+        if references.is_empty() || references.len() > 128 || context.len() != 64
+            || !context.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(err("E_INCREMENTAL_FACTS", "invalid nominal binding inventory or context"));
+        }
+        let ordered: BTreeSet<_> = references.iter().copied().collect();
+        if ordered.len() != references.len() {
+            return Err(err("E_INCREMENTAL_FACTS", "duplicate nominal binding reference"));
+        }
+        fn frame(out: &mut Vec<u8>, data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        let mut bytes = b"atto.nominal-binding-facts.v1\0".to_vec();
+        frame(&mut bytes, context.as_bytes());
+        bytes.extend_from_slice(&(ordered.len() as u32).to_be_bytes());
+        for reference in ordered {
+            let NominalId(target) = self.resolve_nominal(reference, view)?;
+            let kind: &[u8] = match target.kind {
+                Kind::Class => b"class", Kind::Enum => b"enum", Kind::Actor => b"actor",
+                _ => return Err(err("E_IMPORT_KIND", "unsupported nominal binding")),
+            };
+            let canonical = self.resolve_incremental_nominal_decl_id(reference, view)?;
+            frame(&mut bytes, reference.as_bytes());
+            frame(&mut bytes, kind);
+            frame(&mut bytes, &canonical);
+        }
+        Ok(crate::sha256::hex_digest(&bytes))
+    }
+
     /// Create a namespace alias after resolution of a checked namespace node.
     /// Chains of already resolved constants work; forward/cyclic references
     /// fail closed pending a separate graph-wide alias topological pass.

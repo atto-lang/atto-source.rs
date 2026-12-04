@@ -144,6 +144,9 @@ pub mod runtime_parking_effects;
 pub mod target_syntax;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
+/// Opt-in tagged namespace recheck planning over checked interface facts.
+pub mod namespace_recheck;
+pub mod incremental_declaration_id;
 pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
