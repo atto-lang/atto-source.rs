@@ -439,6 +439,9 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool, guarded: bool) -
         }
         match kind {
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
+                // These were formerly lexer errors. Preserve the earlier typed
+                // HTTP actor header denial before the scalar token rejection.
+                reject_http_actor_declarations(&tokens)?;
                 return Err(ParseError { offset: range.start, class: "syntax_error", message: "unsupported token".into() });
             }
             Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
