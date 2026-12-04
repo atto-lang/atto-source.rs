@@ -177,6 +177,15 @@ pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     sequence_index_guest::emit_heap32(&tokens)
 }
 
+/// Opt-in bounded growable Array guest using private bump storage within one page.
+/// Returns status 0, 10 (index), or 12 (budget/reentry). No default ABI change.
+pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
