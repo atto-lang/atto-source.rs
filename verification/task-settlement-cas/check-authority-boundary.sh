@@ -78,4 +78,8 @@ fn escape<'a>() -> Execution<'a> {
 }
 fn main() {}
 RS
-echo 'TASK_AUTHORITY_TYPE_BOUNDARY_PASS accepted=1 denied=6'
+deny forge_cleanup_wake 'error[E0451]' <<'RS'
+use task_gate::authority::CleanupWake;
+fn main(){let _=CleanupWake{context:1,generation:1,sequence:1};}
+RS
+echo 'TASK_AUTHORITY_TYPE_BOUNDARY_PASS accepted=1 denied=7'

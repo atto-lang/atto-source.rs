@@ -36,7 +36,7 @@ fn main(){
         let w=ctx.start().unwrap().park().ok().unwrap();
         assert!(ctx.cancellation().request());assert!(!w.deliver());
         for site in (1..=3).rev(){
-            assert_eq!(ctx.drive_cleanup(false,|s,fields|{
+            assert_eq!(ctx.drive_cleanup(None,|s,fields|{
                 assert_eq!(s,site);
                 for (i,v) in fields.iter().enumerate(){
                     let v=v.as_ref().unwrap();
@@ -48,7 +48,7 @@ fn main(){
                 HandlerStep::<()>::Pending
             }),Drain::Pending);
             assert!(!ctx.retire());
-            assert_eq!(ctx.drive_cleanup(true,|s,fields|{
+            assert_eq!(ctx.drive_cleanup(ctx.pending_wake(),|s,fields|{
                 assert_eq!(s,site);
                 for (i,v) in fields.iter().enumerate(){
                     let v=v.as_ref().unwrap();
