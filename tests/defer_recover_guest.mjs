@@ -12,6 +12,28 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
+  // Every proper prefix of a four-field capture constructor fails before
+  // registration. Successful full construction is the nonvacuity control.
+  ...Array.from({length:5},(_,fail)=>({
+    name: "four-capture partial initialization prefix "+fail,
+    src: `fnc capture(int n): int {
+      stdio.println(n);
+      if n eq ${fail} then raise Error("capture failure"); fi
+      return n + 10;
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("prior"); };
+      defer (|int a, int b, int c, int d| -> _ -> {
+        stdio.println(a); stdio.println(b); stdio.println(c); stdio.println(d);
+      })(capture(0),capture(1),capture(2),capture(3));
+      return 7;
+    }`,
+    stdout: Array.from({length:Math.min(fail+1,4)},(_,i)=>i+"\n").join("")+
+      (fail<4?"prior\ncapture failure\n":"10\n11\n12\n13\nprior\n"),
+    value: fail<4?42n:7n,
+  })),
+
   {
     name: "accepted inner recovery retires remaining inner handlers and resumes caller",
     src: "fnc inner(int n): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED older\"); return 99; };\n  recover (|int v| -> |err, cursor| -> { stdio.println(v); return v; })(n);\n  defer { stdio.println(\"inner cleanup\"); };\n  raise Error(\"inner\");\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  const v = inner(20);\n  stdio.println(\"caller resumed\");\n  return v + inner(22);\n}",

@@ -178,16 +178,29 @@ pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     sequence_index_guest::emit_heap32(&tokens)
 }
 
+/// Opt-in bounded growable Array guest using private bump storage within one page.
+/// Returns status 0, 10 (index), or 12 (budget/reentry). No default ABI change.
+pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
 }
 
+/// Canonical lossless logical unit identity shared by CLI facts, browser facts,
+/// and scalar CFG receipts. Transport limits are enforced separately.
+pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
+
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
     let expanded = library::expand(source)?;
@@ -204,7 +217,7 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
 /// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !index_scalar_cfg::valid_unit(unit) {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
     let expanded = library::expand(source)?;
@@ -1056,15 +1069,10 @@ mod abi {
         compile_mode(length, 4, 0)
     }
 
-    fn valid_index_unit(unit: &str) -> bool {
-        !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
-            && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
-    }
-
     fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
         use crate::index_export::{self, FactsContext};
         let pos = Pos { line: 1, col: 1 };
-        if !valid_index_unit(unit) {
+        if !super::valid_index_unit(unit) {
             return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
         }
         // Root-only source identity: builtin library expansion may append
