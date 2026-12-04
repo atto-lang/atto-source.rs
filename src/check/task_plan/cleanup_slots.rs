@@ -10,6 +10,33 @@ struct Site {
     captures: Vec<(u32, Type)>,
 }
 
+impl Site {
+    // Bit positions are field ordinals, NOT physical slot numbers. The
+    // emitter must separately retain the lexical initialization order.
+    fn capture_mask(&self) -> u64 {
+        prefix_mask(self.captures.len()).expect("bounded capture layout")
+    }
+
+    // A partially built scalar environment may only contain a prefix of
+    // the declared fields. Produce the reverse-order clearing plan; owned
+    // captures will additionally need verified typed drop identities.
+    fn rollback_offsets(&self, initialized: u64) -> Option<Vec<u32>> {
+        let count = initialized.count_ones() as usize;
+        if prefix_mask(count)? != initialized || initialized & !self.capture_mask() != 0 {
+            return None;
+        }
+        Some(self.captures[..count].iter().rev().map(|(offset, _)| *offset).collect())
+    }
+}
+
+fn prefix_mask(count: usize) -> Option<u64> {
+    match count {
+        0..=63 => Some((1u64 << count) - 1),
+        64 => Some(u64::MAX),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     sites: Vec<Site>,
@@ -78,7 +105,15 @@ pub(super) fn layout(f: &TFunc) -> Result<Layout, &'static str> {
             }
             captures.push((claim(*slot, value.ty)?, value.ty));
         }
-        sites.push(Site {recovery,activation,captures});
+        let site = Site {recovery,activation,captures};
+        // Preflight the complete clearing plan and each legal partial
+        // prefix. This does not execute or publish any cleanup record.
+        for n in 0..=site.captures.len() {
+            let initialized = prefix_mask(n).ok_or("capture mask capacity")?;
+            let rollback = site.rollback_offsets(initialized).ok_or("invalid initialization prefix")?;
+            if rollback.len() != n { return Err("incomplete capture clearing plan"); }
+        }
+        sites.push(site);
     }
     Ok(Layout {sites})
 }
@@ -121,6 +156,28 @@ mod tests {
             Site {recovery:true,activation:112,captures:vec![(104,Type::Bool)]},
         ]);
     }
+    #[test]
+    fn capture_masks_cover_full_word_without_shift_overflow() {
+        assert_eq!(prefix_mask(0), Some(0));
+        assert_eq!(prefix_mask(63), Some(u64::MAX >> 1));
+        assert_eq!(prefix_mask(64), Some(u64::MAX));
+        assert_eq!(prefix_mask(65), None);
+    }
+
+    #[test]
+    fn rollback_uses_lexical_order_not_physical_offset_order() {
+        let s = Site {recovery:false, activation:40,
+            captures:vec![(112,Type::Int),(48,Type::Bool),(88,Type::Float)]};
+        assert_eq!(s.capture_mask(), 7);
+        assert_eq!(s.rollback_offsets(0), Some(vec![]));
+        assert_eq!(s.rollback_offsets(1), Some(vec![112]));
+        assert_eq!(s.rollback_offsets(3), Some(vec![48,112]));
+        assert_eq!(s.rollback_offsets(7), Some(vec![88,48,112]));
+        for bad in [2,4,5,6,8,15,u64::MAX] {
+            assert_eq!(s.rollback_offsets(bad), None);
+        }
+    }
+
     #[test]
     fn denies_bad_slots_types_shapes_and_overlap() {
         for bad in [0,1,2,7,9,64,u32::MAX] {
