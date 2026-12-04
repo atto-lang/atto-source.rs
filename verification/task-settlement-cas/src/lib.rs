@@ -28,7 +28,7 @@ fn decode(w: u64) -> (Ticket, Phase) {
     };
     (Ticket{generation:(w>>32) as u32,sequence:((w>>4)&u64::from(MAX_SEQ)) as u32},p)
 }
-pub struct Gate { state: AtomicU64 }
+struct Gate { state: AtomicU64 }
 impl Gate {
     pub fn new(generation: u32) -> Option<Self> {
         if generation==0 {return None;}
@@ -153,6 +153,145 @@ mod tests{
             let end=Ticket{generation:1,sequence:MAX_SEQ};
             let g=Gate{state:AtomicU64::new(word(end,Phase::Running))};
             assert!(g.park(end).is_none());assert_eq!(g.snapshot(),(end,Phase::Running));
+        });
+    }
+}
+
+// Public candidate interface: raw numeric transitions are encapsulated.
+// Stable Rust borrows prevent moving/destroying a gate while its authority
+// objects exist. These are local references, never serialized wire tickets.
+pub mod authority {
+    use super::{Gate, Phase, Ticket};
+    pub struct Slot { gate: Gate }
+    pub struct Execution<'a> { slot: &'a Slot, ticket: Ticket }
+    pub struct Cleanup<'a> { slot: &'a Slot, ticket: Ticket }
+    #[derive(Clone, Copy)]
+    pub struct Wake<'a> { slot: &'a Slot, ticket: Ticket }
+    #[derive(Clone, Copy)]
+    pub struct Cancel<'a> { slot: &'a Slot, generation: u32 }
+
+    impl Slot {
+        pub fn new(generation:u32)->Option<Self>{Some(Self{gate:Gate::new(generation)?})}
+        pub fn snapshot(&self)->(Ticket,Phase){self.gate.snapshot()}
+        pub fn cancellation(&self)->Cancel<'_>{
+            Cancel{slot:self,generation:self.snapshot().0.generation}
+        }
+        pub fn start(&self)->Option<Execution<'_>>{
+            let t=self.snapshot().0;
+            self.gate.start(t).then_some(Execution{slot:self,ticket:t})
+        }
+        pub fn claim_cleanup(&self)->Option<Cleanup<'_>>{
+            let t=self.snapshot().0;
+            self.gate.claim_cleanup(t).then_some(Cleanup{slot:self,ticket:t})
+        }
+        pub fn retire(&self)->bool{self.gate.retire(self.snapshot().0)}
+        // Only the trusted slot owner should call reuse after retirement.
+        pub fn reuse(&mut self)->bool{self.gate.reuse(self.snapshot().0).is_some()}
+    }
+    impl<'a> Execution<'a>{
+        // Failure returns the unique execution authority; cancellation may
+        // have won, and sequence exhaustion must not silently discard a pin.
+        pub fn park(self)->Result<Wake<'a>,Self>{
+            match self.slot.gate.park(self.ticket){
+                Some(ticket)=>Ok(Wake{slot:self.slot,ticket}),
+                None=>Err(self),
+            }
+        }
+        // Only this execution may release its pin. Publish terminal state
+        // then release after the caller has finished all frame accesses.
+        // False means cancellation won. Both paths release exactly once.
+        pub fn complete(self)->bool{
+            let won=self.slot.gate.complete(self.ticket);
+            assert!(self.slot.gate.release(self.ticket),"execution pin lost");
+            won
+        }
+        // Explicitly abandon a cancelled execution; failed attempt retains
+        // authority. Dropping a token instead conservatively strands the pin.
+        pub fn release_cancelled(self)->Result<(),Self>{
+            if self.slot.gate.step(self.ticket,Phase::CancelPinned,Phase::Cancelled){Ok(())}
+            else{Err(self)}
+        }
+    }
+    impl Wake<'_>{pub fn deliver(self)->bool{self.slot.gate.wake(self.ticket)}}
+    impl Cancel<'_>{pub fn request(self)->bool{self.slot.gate.cancel(self.generation)}}
+    impl Cleanup<'_>{
+        // Only the unique claimant may signal completion of its cleanup.
+        // Actual cleanup body and failure/quarantine remain caller obligations.
+        pub fn finish(self){assert!(self.slot.gate.finish_cleanup(self.ticket),"cleanup pin lost");}
+    }
+}
+
+#[cfg(test)]
+mod authority_tests {
+    use super::*;
+    use authority::Slot;
+    #[cfg(feature="loom")] use loom::{sync::{Arc,atomic::AtomicUsize},thread};
+    #[cfg(not(feature="loom"))] use std::{sync::{Arc,atomic::AtomicUsize},thread};
+    fn model(f:impl Fn()+Send+Sync+'static){
+        #[cfg(feature="loom")] loom::model(f);
+        #[cfg(not(feature="loom"))] for _ in 0..100 {f();}
+    }
+    #[test] fn authority_bound_to_slot_and_wait(){
+        model(||{
+            let a=Slot::new(1).unwrap();let b=Slot::new(1).unwrap();
+            let w=a.start().unwrap().park().ok().unwrap();
+            let peer=b.start().unwrap().park().ok().unwrap();
+            assert!(w.deliver());assert!(!w.deliver());
+            assert_eq!(b.snapshot().1,Phase::Waiting);
+            assert!(peer.deliver());
+            let newer=a.start().unwrap().park().ok().unwrap();
+            assert!(!w.deliver());assert!(newer.deliver());
+            assert!(a.start().unwrap().complete());
+            assert!(b.start().unwrap().complete());
+            let cleanup=a.claim_cleanup().unwrap();
+            assert!(a.claim_cleanup().is_none());assert!(!a.retire());
+            cleanup.finish();assert!(a.retire());
+            assert!(!b.retire());b.claim_cleanup().unwrap().finish();assert!(b.retire());
+        });
+    }
+    #[test] fn cancellation_retains_execution_authority(){
+        model(||{
+            let a=Arc::new(Slot::new(1).unwrap());
+            let exec=a.start().unwrap();
+            let other=a.clone();let t=thread::spawn(move||other.cancellation().request());
+            let won=exec.complete();assert_ne!(won,t.join().unwrap());
+            let cleanup=a.claim_cleanup().unwrap();assert!(!a.retire());
+            cleanup.finish();assert!(a.retire());
+        });
+    }
+    #[test] fn publication_before_cleanup_observation(){
+        model(||{
+            let a=Arc::new(Slot::new(1).unwrap());let value=Arc::new(AtomicUsize::new(0));
+            let producer=a.clone();let data=value.clone();
+            let p=thread::spawn(move||{
+                let exec=producer.start().unwrap();
+                data.store(42,Ordering::Relaxed);
+                assert!(exec.complete());
+            });
+            // If this observer wins before the producer exits, acquiring
+            // the terminal phase must also observe the earlier payload store.
+            if let Some(c)=a.claim_cleanup(){
+                assert_eq!(value.load(Ordering::Relaxed),42);c.finish();
+            }
+            p.join().unwrap();
+            if let Some(c)=a.claim_cleanup(){
+                assert_eq!(value.load(Ordering::Relaxed),42);c.finish();
+            }
+            assert!(a.retire());
+        });
+    }
+    #[test] fn failed_park_returns_pin_and_lost_cleanup_fails_closed(){
+        model(||{
+            let mut a=Slot::new(1).unwrap();
+            let exec=a.start().unwrap();assert!(a.cancellation().request());
+            let exec=exec.park().err().unwrap();
+            assert!(!a.retire());assert!(a.claim_cleanup().is_none());
+            assert!(exec.release_cancelled().is_ok());
+            let c=a.claim_cleanup().unwrap();c.finish();assert!(a.retire());
+            assert!(a.reuse());assert_eq!(a.snapshot().0.generation,2);
+            assert!(a.start().unwrap().complete());
+            let _lost=a.claim_cleanup().unwrap();
+            assert!(!a.retire());assert!(a.claim_cleanup().is_none());
         });
     }
 }
