@@ -80,6 +80,26 @@ fn named_static_wrappers() {
     assert!(compile_closed_scalar(&named_source(&bindings,&call)).is_err());
 }
 
+// Balanced syntax isolates the invocation-count limit from the depth limit.
+fn balanced_alias_calls(n: usize) -> String {
+    assert!(n > 0);
+    if n == 1 { return "a(1)".to_owned(); }
+    format!("({}+{})", balanced_alias_calls(n / 2), balanced_alias_calls(n - n / 2))
+}
+
+#[test]
+fn repeated_static_alias_call_budget() {
+    let bindings = "const a = configured::();";
+    for n in [1, 8, 16, 31, 32] {
+        let program = named_source(bindings, &balanced_alias_calls(n));
+        assert!(compile_closed_scalar(&program).is_ok(), "admission at {n} calls");
+    }
+    for n in [33, 64] {
+        let program = named_source(bindings, &balanced_alias_calls(n));
+        assert!(compile_closed_scalar(&program).is_err(), "reject {n} calls");
+    }
+}
+
 /// Real compiled guest execution, not a host arithmetic substitute.
 /// Explicitly invoke with:
 /// cargo test --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
@@ -110,7 +130,11 @@ fn execute_real_wasm() {
         ("const a = configured::(scale=3);", "a(10)+configured::()(1)+a(2)", 41),
     ];
     let cases = immediate.into_iter().map(|(call,want)| (source(call),want))
-        .chain(named.into_iter().map(|(bindings,call,want)| (named_source(bindings,call),want)));
+        .chain(named.into_iter().map(|(bindings,call,want)| (named_source(bindings,call),want)))
+        .chain([31usize, 32].into_iter().map(|n| (
+            named_source("const a = configured::();", &balanced_alias_calls(n)),
+            3 * n as i64,
+        )));
     for (call, want) in cases {
         let bytes = compile_closed_scalar(&call).unwrap();
         let mut child = Command::new("node")
