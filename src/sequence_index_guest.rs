@@ -146,9 +146,34 @@ fn checked(index:Index,n:usize,selector_slot:u32)->TE {
 fn print(value:TE)->TStmt {
     TStmt::Expr(TE{e:TExpr::Print{value:Box::new(value),newline:true},ty:Type::Void})
 }
-fn build(c:Closed)->R<TProgram> {
-    let n=c.cells.len();
+// Profile-local logical scalar-local budget, NOT a native machine-stack bound.
+// Includes the selector parameter and checked-index scratch. Closed parser
+// excludes escaping aliases, suspension and arbitrary calls; those shapes
+// must go through a different compiler profile with its own lifetime proof.
+const LOGICAL_FRAME_BYTES: u64 = (MAX_CELLS as u64 + 2) * 8;
+fn admit_scalar_frame(n: usize, budget: u64) -> R<usize> {
+    use crate::collection_storage_placement::{
+        plan_strict, Facts, Lifetime, StrictFacts, StrictKind, StrictPlacement,
+    };
+    let rejected = || Diagnostic::new(Pos::default(), "E_SEQUENCE_PLACEMENT",
+        "bounded scalar sequence exceeds its logical local budget");
     if checked_slot(0,n).is_err() { return Err(denial(Pos::default())); }
+    let len = u64::try_from(n).map_err(|_| rejected())?;
+    let remaining = budget.checked_sub(16).ok_or_else(rejected)?;
+    let plan = plan_strict(StrictFacts {
+        kind: StrictKind::Inline,
+        facts: Facts { static_len: Some(len), len, lifetime: Lifetime::Frame,
+            ownership_proved: true, identity_observable: false,
+            stack_remaining: remaining, heap_remaining: 0 },
+        provided_inline: None, region_proved: false, allocation_allowed: false,
+    }).map_err(|_| rejected())?;
+    match plan {
+        StrictPlacement::Frame { bytes } if bytes == len * 8 => Ok(n),
+        _ => Err(rejected()),
+    }
+}
+fn build(c:Closed)->R<TProgram> {
+    let n=admit_scalar_frame(c.cells.len(), LOGICAL_FRAME_BYTES)?;
     let selector_slot=0;
     let scratch=n as u32+1;
     let mut body:Vec<TStmt>=c.cells.iter().enumerate()
@@ -205,4 +230,94 @@ pub fn try_lower(tokens:&[Token])->R<Option<TProgram>> {
         Tok::Ident(w) if matches!(w.as_str(), "try"|"catch"|"finally")));
     if recovery || !has_index||!has_sequence||!void_main { return Ok(None); }
     build(parse(&mut Cursor{tokens,at:0})?).map(Some)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    #[test]
+    fn logical_frame_admission_matches_closed_profile_budget() {
+        let mut cases = 0;
+        for n in 0..=MAX_CELLS+1 {
+            for budget in 0..=LOGICAL_FRAME_BYTES+8 {
+                let expected = (1..=MAX_CELLS).contains(&n) && (n as u64+2)*8 <= budget;
+                assert_eq!(admit_scalar_frame(n,budget).ok(), expected.then_some(n));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 2754);
+        assert!(admit_scalar_frame(usize::MAX,u64::MAX).is_err());
+        println!("CLOSED_SEQUENCE_PLACEMENT_PASS cases={cases} oversized_control=1");
+    }
+}
+
+// Explicit closed profile: one pre-admitted private linear-memory slot.
+// No exported pointer, no memory growth, no general slab allocator claim.
+// The immutable host budget is an admission ceiling, not ownership authority.
+pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
+    use crate::wasm::{name,section,sleb,uleb};
+    use crate::collection_storage_placement::{plan_strict,Facts,Lifetime,StrictFacts,StrictKind,StrictPlacement};
+    let c=parse(&mut Cursor{tokens,at:0})?;
+    let n=c.cells.len();
+    let bytes=(n*8) as u64;
+    let placement=plan_strict(StrictFacts{
+        kind:StrictKind::Inline,
+        facts:Facts{static_len:Some(n as u64),len:n as u64,lifetime:Lifetime::Frame,
+            ownership_proved:true,identity_observable:false,stack_remaining:0,heap_remaining:0},
+        provided_inline:Some(128),region_proved:false,allocation_allowed:false,
+    });
+    if placement!=Ok(StrictPlacement::ProvidedInline{bytes}){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_PLACEMENT","invalid provided linear slot"));
+    }
+    fn i32c(out:&mut Vec<u8>,n:i32){out.push(0x41);sleb(out,i64::from(n));}
+    fn i64c(out:&mut Vec<u8>,n:i64){out.push(0x42);sleb(out,n);}
+    fn call(out:&mut Vec<u8>,f:u64){out.push(0x10);uleb(out,f);}
+    fn scrub(out:&mut Vec<u8>,n:usize){
+        for j in 0..n {
+            i32c(out,(8+j*8) as i32);i64c(out,0);out.extend([0x37,3,0]);
+        }
+        i32c(out,0);out.extend([0x24,1]); // clear busy only after scrub
+    }
+    fn body(code:&mut Vec<u8>,b:Vec<u8>){uleb(code,b.len() as u64);code.extend(b);}
+    let mut module=b"\0asm\x01\0\0\0".to_vec();
+    // Types: printer, newline, external runner, closed runner.
+    section(&mut module,1,vec![4,0x60,1,0x7e,0,0x60,0,0,0x60,1,0x7e,1,0x7f,0x60,0,1,0x7f]);
+    let mut imports=vec![3];
+    for (symbol,ty) in [("print_i64",0u64),("print_newline",1)]{
+        name(&mut imports,"atto");name(&mut imports,symbol);imports.push(0);uleb(&mut imports,ty);
+    }
+    name(&mut imports,"atto");name(&mut imports,"sequence_heap32_budget");
+    imports.extend([3,0x7f,0]); // immutable i32 import
+    section(&mut module,2,imports);
+    section(&mut module,3,vec![2,2,3]);
+    section(&mut module,5,vec![1,1,1,1]); // exactly one private 64 KiB page
+    section(&mut module,6,vec![1,0x7f,1,0x41,0,0x0b]); // busy, global index 1
+    let mut exports=vec![2];
+    name(&mut exports,"main");exports.extend([0,3]);
+    name(&mut exports,"__atto_sequence_run");exports.extend([0,2]);
+    section(&mut module,7,exports);
+    let mut run=vec![1,1,0x7e]; // one i64 scratch local
+    // Deny reentry or insufficient/invalid host budget without modifying memory.
+    run.extend([0x23,1,0x23,0]);i32c(&mut run,bytes as i32);run.push(0x48); // signed lt
+    run.extend([0x23,0]);i32c(&mut run,128);run.extend([0x4a,0x72,0x72,0x04,0x40]);
+    i32c(&mut run,12);run.extend([0x0f,0x0b]);
+    i32c(&mut run,1);run.extend([0x24,1]);
+    for (j,v) in c.cells.iter().enumerate(){
+        i32c(&mut run,(8+j*8) as i32);i64c(&mut run,*v);run.extend([0x37,3,0]);
+    }
+    for op in c.ops {
+        let (idx,value)=match op{Op::Read(i)=>(i,None),Op::Write(i,v)=>(i,Some(v))};
+        match idx{Index::Local=>run.extend([0x20,0]),Index::Literal(v)=>i64c(&mut run,v)}
+        run.extend([0x21,1,0x20,1]);i64c(&mut run,0);run.push(0x53);
+        run.extend([0x20,1]);i64c(&mut run,n as i64);run.extend([0x59,0x72,0x04,0x40]);
+        scrub(&mut run,n);i32c(&mut run,10);run.extend([0x0f,0x0b]);
+        // Only after signed i64 admission: lossless wrap, bounded byte offset.
+        i32c(&mut run,8);run.extend([0x20,1,0xa7]);i32c(&mut run,3);run.extend([0x74,0x6a]);
+        if let Some(v)=value{i64c(&mut run,v);run.extend([0x37,3,0]);}
+        else{run.extend([0x29,3,0]);call(&mut run,0);call(&mut run,1);}
+    }
+    scrub(&mut run,n);i32c(&mut run,0);run.push(0x0b);
+    let mut main=vec![0];i64c(&mut main,c.selected);call(&mut main,2);main.push(0x0b);
+    let mut code=vec![2];body(&mut code,run);body(&mut code,main);section(&mut module,10,code);
+    Ok(module)
 }

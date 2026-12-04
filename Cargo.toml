@@ -34,3 +34,7 @@ codegen-units = 256
 incremental = true
 debug-assertions = true
 overflow-checks = true
+
+[[bin]]
+name = "atto-shared-class-loan-wire"
+path = "src/bin/atto-shared-class-loan-wire.rs"

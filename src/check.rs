@@ -21,6 +21,7 @@ mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod lambda_types;
 mod direct_lambda;
+mod inline_factory;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
@@ -328,6 +329,24 @@ pub enum TSuspend {
     Spawn { function: u32, args: Vec<TE>, detached: bool },
     /// `await sleeper(ms)`: park on a host reactor timer.
     Sleep(TE),
+}
+
+// A typed immediately-ready scalar await is an ordinary value evaluation,
+// not a host request. Keep this internal to checking; no new task ABI status.
+enum CheckedSuspension {
+    Ready(TE),
+    Pending(TSuspend),
+}
+impl CheckedSuspension {
+    fn into_stmt(self, dest: Option<u32>) -> TStmt {
+        match self {
+            Self::Ready(value) => match dest {
+                Some(slot) => TStmt::Set(slot, value),
+                None => TStmt::Expr(value),
+            },
+            Self::Pending(op) => TStmt::Suspend { op, dest },
+        }
+    }
 }
 
 /// One step of a planned task state machine; addressed by its resume PC.
@@ -918,6 +937,13 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
+    // Strict complete source-shape admission, then production typed checking.
+    // Unsupported forms follow the unchanged checker path.
+    if let Some(inline) = inline_factory::inline_scalar_returns(p) {
+        if let Ok(candidate) = check_lowered(&inline) {
+            if !candidate.heap { return Ok(candidate); }
+        }
+    }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     check_lowered(&lowered)
@@ -1487,6 +1513,13 @@ fn check_lowered(p: &Program) -> R<TProgram> {
                     TStmt::If(vec![(supplied, vec![branch])], None)
                 } else { branch });
             }
+        }
+        // UnwindFrame is function metadata, not an executable statement.
+        // The emitter recognizes it only at index zero. Keep it before the
+        // callee default-value prelude so early return/raise still routes
+        // through the cleanup epilogue.
+        if matches!(body.0.first(), Some(TStmt::UnwindFrame { .. })) {
+            prelude.insert(0, body.0.remove(0));
         }
         prelude.append(&mut body.0);
         body.0 = prelude;
@@ -4010,11 +4043,24 @@ impl<'a> FnCx<'a> {
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
-        let mut out = Vec::new();
-        // Guards run in the If condition, before their arm body. Stage each
-        // guarded binding beforehand, but read tagged payloads ONLY after
-        // confirming the corresponding variant discriminant.
-        let mut match_setup = vec![TStmt::Set(tmp, subj)];
+        // A value-returning exhaustive match is a definite function exit.
+        // Non-returning statement matches must retain normal continuation.
+        let mut all_exiting = true;
+        // A previous arm's successful body must suppress every later arm.
+        // Keep dispatch linear in the number of cases; do not hoist payload
+        // reads for later candidates ahead of first-match selection.
+        let selected = self.temp(Type::Bool, pos)?;
+        let not_selected = || TE {
+            e: TExpr::Not(Box::new(TE {
+                e: TExpr::Local(selected),
+                ty: Type::Bool,
+            })),
+            ty: Type::Bool,
+        };
+        let mut out = vec![
+            TStmt::Set(tmp, subj),
+            TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
+        ];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -4037,9 +4083,13 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    if bind.is_some() != needed.is_some() {
+                    // A tagged variant can be tested without extracting its
+                    // payload: Ok() / Err() / Some() and their (_) spellings.
+                    // Only *binding* a non-existent payload is an arity error.
+                    // No implicit 'value' or 'error' local is manufactured.
+                    if needed.is_none() && bind.is_some() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
-                            format!("pattern '{name}' has incorrect payload arity")));
+                            format!("pattern '{name}' has no payload to bind")));
                     }
                     (Some(tag), bind.as_deref(), needed)
                 }
@@ -4056,7 +4106,7 @@ impl<'a> FnCx<'a> {
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
-                let mut body = Vec::new();
+                let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
                     let ty = payload_ty.expect("the pattern binds a value");
                     let slot = self.declare(name, ty, false, arm.pos)?;
@@ -4065,47 +4115,48 @@ impl<'a> FnCx<'a> {
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
-                    let assignment = TStmt::Set(slot, value);
-                    if arm.guard.is_some() {
-                        if let Some(tag_test) = test.as_ref() {
-                            // Reading Some/Ok/Err payload before checking its
-                            // tag would be unsound (and can read uninitialized
-                            // storage for the opposite variant).
-                            match_setup.push(TStmt::If(
-                                vec![(tag_test.clone(), vec![assignment])], None,
-                            ));
-                        } else {
-                            // A whole-value binding is always safe to copy.
-                            match_setup.push(assignment);
-                        }
-                    } else {
-                        body.push(assignment);
-                    }
+                    // Binding takes place only when this candidate is reached
+                    // and its variant was confirmed by the outer If. Guarded
+                    // values must be available *before* the guard is called.
+                    candidate_body.push(TStmt::Set(slot, value));
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
+                let checked_body = self.stmts(&arm.body)?;
+                let exits = returns(&checked_body);
+                all_exiting &= exits;
+                if !exits {
                     after.extend(self.moved.iter().copied());
                 }
                 self.moved = at_arm;
-                let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
-                let cond = match (test, guard) {
-                    (None, None) => truth,
-                    (Some(t), None) => t,
-                    (None, Some(g)) => g,
-                    (Some(t), Some(g)) => TE {
+                let mut chosen_body = vec![TStmt::Set(selected, TE {
+                    e: TExpr::Bool(true),
+                    ty: Type::Bool,
+                })];
+                chosen_body.extend(checked_body);
+                if let Some(g) = guard {
+                    // A failed guard leaves 'selected' false so the next arm
+                    // is tried. A successful guard selects before entering a
+                    // possibly non-returning body.
+                    candidate_body.push(TStmt::If(vec![(g, chosen_body)], None));
+                } else {
+                    candidate_body.extend(chosen_body);
+                }
+                let cond = match test {
+                    None => not_selected(),
+                    Some(tag_test) => TE {
                         e: TExpr::Ternary(
-                            Box::new(t), Box::new(g),
+                            Box::new(not_selected()),
+                            Box::new(tag_test),
                             Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool }),
                         ),
                         ty: Type::Bool,
                     },
                 };
-                Ok((cond, body))
+                Ok((cond, candidate_body))
             })();
             self.pop_scope();
             let (cond, body) = r?;
@@ -4118,15 +4169,27 @@ impl<'a> FnCx<'a> {
                     None => covered = true,
                 }
             }
-            out.push((cond, body));
+            out.push(TStmt::If(vec![(cond, body)], None));
         }
         if !covered {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
-        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
-        Ok(TStmt::Block(match_setup))
+        // The static exhaustiveness proof guarantees selection.  When
+        // every chosen arm definitely exits, reaching the end is impossible,
+        // and the unconditional trap also preserves the function-level
+        // definite-return proof.  Otherwise, successful statement arms must
+        // continue after the match; trap only if no arm was selected.
+        if all_exiting {
+            out.push(TStmt::Unreachable);
+        } else {
+            out.push(TStmt::If(
+                vec![(not_selected(), vec![TStmt::Unreachable])],
+                None,
+            ));
+        }
+        Ok(TStmt::Block(out))
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
@@ -5472,7 +5535,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
                 let (op, got) = self.suspend_op(value)?;
@@ -5486,11 +5549,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(value.pos, format!(
                         "cannot assign {} to '{name}' of type {}", self.tn(got), self.tn(ty))));
                 }
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Expr(e) if is_suspension(e) => {
                 let (op, _) = self.suspend_op(e)?;
-                Ok(Some(TStmt::Suspend { op, dest: None }))
+                Ok(Some(op.into_stmt(None)))
             }
             Stmt::Return(Some(e), pos) if is_suspension(e) => {
                 let (op, got) = self.suspend_op(e)?;
@@ -5499,11 +5562,11 @@ impl<'a> FnCx<'a> {
                         "return of {} from a callable returning {}", self.tn(got), self.tn(self.ret))));
                 }
                 if got == Type::Void {
-                    return Ok(Some(TStmt::Block(vec![TStmt::Suspend { op, dest: None }, TStmt::Return(None)])));
+                    return Ok(Some(TStmt::Block(vec![op.into_stmt(None), TStmt::Return(None)])));
                 }
                 let tmp = self.temp(got, *pos)?;
                 Ok(Some(TStmt::Block(vec![
-                    TStmt::Suspend { op, dest: Some(tmp) },
+                    op.into_stmt(Some(tmp)),
                     TStmt::Return(Some(TE { e: TExpr::Local(tmp), ty: got })),
                 ])))
             }
@@ -5511,7 +5574,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn suspend_op(&mut self, e: &Expr) -> R<(TSuspend, Type)> {
+    fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
@@ -5533,21 +5596,27 @@ impl<'a> FnCx<'a> {
                             v
                         }
                     };
-                    Ok((TSuspend::Sleep(ms), Type::Void))
+                    Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
                 }
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;
-                    Ok((TSuspend::Call { function: idx, args: targs }, ret))
+                    Ok((CheckedSuspension::Pending(TSuspend::Call { function: idx, args: targs }), ret))
                 }
                 _ => {
                     self.consuming_future = matches!(op.kind, ExprKind::Var(_));
                     let v = self.value(op);
                     self.consuming_future = false;
                     let v = v?;
+                    // The normative suspension-alias contract admits await
+                    // of an immediately-ready int. Evaluate once in place;
+                    // retain all static effect/cleanup/critical checks above.
+                    if v.ty == Type::Int {
+                        return Ok((CheckedSuspension::Ready(v), Type::Int));
+                    }
                     if v.ty != Type::FutureInt {
                         return Err(type_err(op.pos, format!(
-                            "await needs a Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
+                            "await needs an int, Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
                     }
                     // Affine receipt (core_future_ownership): consumed exactly once.
                     if let TExpr::Local(slot) = v.e {
@@ -5557,7 +5626,7 @@ impl<'a> FnCx<'a> {
                         }
                         self.moved.insert(slot);
                     }
-                    Ok((TSuspend::Await(v), Type::Int))
+                    Ok((CheckedSuspension::Pending(TSuspend::Await(v)), Type::Int))
                 }
             },
             ExprKind::SpawnTask { func, args, detached } => {
@@ -5565,7 +5634,7 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| Diagnostic::new(e.pos, "E_UNBOUND", "unknown task body"))?;
                 let targs = self.args(func, args, &params)?;
                 let ty = if *detached { Type::Void } else { Type::FutureInt };
-                Ok((TSuspend::Spawn { function: idx, args: targs, detached: *detached }, ty))
+                Ok((CheckedSuspension::Pending(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
             _ => unreachable!("caller checked the suspension form"),
         }
