@@ -191,7 +191,7 @@ for (const method of ['atto_task_request', 'atto_task_resume', 'atto_task_result
   assert.equal(x.atto_task_resume(first, 0n), 5);
   assert.equal(x.atto_task_request(first), 1n); // genuine older frame
   assert.equal(x.atto_task_resume(second, 0n), 5);
-  const p = low(first) + 40;
+  const p = Math.min(low(first), low(second)) + 40; // interior with room before memory end
   // Populate only ordinary frame payload slots, never allocation metadata.
   // A matching header in payload bytes must not make it an allocated frame.
   const v = new DataView(x.memory.buffer);
