@@ -18,6 +18,18 @@ use super::*;
 /// Frame slots per task (parameters + locals); fixed so frames recycle.
 pub const MAX_TASK_SLOTS: usize = 64;
 pub(super) const MAX_TASK_STEPS: usize = 2048;
+pub(crate) const TASK_FRAME_HEADER_BYTES: u32 = 40;
+pub(crate) const TASK_SLOT_BYTES: u32 = 8;
+pub(crate) const TASK_FRAME_BYTES: u32 =
+    TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * MAX_TASK_SLOTS as u32;
+
+pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
+    if index < MAX_TASK_SLOTS {
+        Some(TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * index as u32)
+    } else { None }
+}
+
+mod cleanup_slots;
 
 struct LoopCx {
     breaks: Vec<usize>,
@@ -38,8 +50,14 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
-        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-            "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
+        // Exercise the actual typed layout path without admitting execution.
+        // Layout validation alone cannot prove liveness or unwind semantics.
+        let detail = match cleanup_slots::layout(f) {
+            Ok(layout) => layout.summary(),
+            Err(reason) => format!("candidate layout unavailable: {reason}"),
+        };
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+            "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
     let mut p = Planner { f, steps: Vec::new(), open_run: false, loops: Vec::new(), pos };
     p.block(&f.body)?;
