@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {gzipSync,brotliCompressSync} from 'node:zlib';
+const [profile,path]=process.argv.slice(2);
+const optional=['compile_strict_i64','compile_js','compile_index_facts_v1'];
+const expected={full:optional,core:[],strict:[optional[0]],js:[optional[1]],index:[optional[2]]};
+assert.ok(Object.hasOwn(expected,profile));
+const bytes=await readFile(path);
+assert.ok(WebAssembly.validate(bytes));
+const module=new WebAssembly.Module(bytes);
+assert.deepEqual(WebAssembly.Module.imports(module),[]);
+const exports=WebAssembly.Module.exports(module).map(x=>x.name);
+for(const required of ['memory','abi_version','compile','input_ptr','input_capacity','result_ptr','result_length','error_ptr','error_line_number','error_column_number'])assert.ok(exports.includes(required),required);
+for(const name of optional)assert.equal(exports.includes(name),expected[profile].includes(name),name);
+assert.equal(new WebAssembly.Instance(module,{}).exports.abi_version(),2);
+console.log(JSON.stringify({profile,raw_bytes:bytes.length,gzip_bytes:gzipSync(bytes).length,brotli_bytes:brotliCompressSync(bytes).length,sha256:createHash('sha256').update(bytes).digest('hex'),release_size_pass:bytes.length<=1048576,optional_exports:expected[profile]}));

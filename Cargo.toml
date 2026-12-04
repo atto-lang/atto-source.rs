@@ -13,6 +13,14 @@ description = "AttoLang subset compiler targeting browser WebAssembly, itself bu
 name = "atto_compiler"
 crate-type = ["cdylib", "rlib"]
 
+# Preserve the complete existing ABI by default. Reduced profiles are explicit
+# measurement candidates only, not compatible replacements for full artifacts.
+[features]
+default = ["browser-strict-export", "browser-js-export", "browser-index-export"]
+browser-strict-export = []
+browser-js-export = []
+browser-index-export = []
+
 [profile.release]
 opt-level = "s"
 lto = true
