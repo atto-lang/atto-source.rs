@@ -375,9 +375,9 @@ assert.equal(x.panic_code.value,0);
 
 #[test]
 fn failed_child_argument_does_not_allocate_an_unpublished_frame() {
-    let source = r#"fnc bad(int n): int { return 10 / n; }
+    let source = r#"fnc bad(int n): int { return n * n; }
         susp fnc child(int a, int b): int { await sleeper(1ms); return a + b; }
-        pub susp fnc main(): int { return await child(40, bad(0)); }"#;
+        pub susp fnc main(): int { return await child(40, bad(4611686018427387904)); }"#;
     let wasm=compile(source).expect("actual fallible argument task");
     let driver=r#"
 const assert=require('node:assert/strict');
@@ -409,7 +409,7 @@ fn staged_child_arguments_preserve_order_and_mixed_scalar_bits() {
         fnc third(): float { stdio.println(3); return -0.5; }
         susp fnc child(int a, bool b, float c): int {
             await sleeper(1ms);
-            if b and c eq -0.5 then return a + 2; fi
+            if b then if c eq -0.5 then return a + 2; fi fi
             return 0;
         }
         pub susp fnc main(): int { return await child(first(), second(), third()); }"#);
