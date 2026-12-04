@@ -217,10 +217,14 @@ fn build(c:Closed)->R<TProgram> {
 // No field storage, aliases, escaping identity, growth allocation or calls
 // are implied. Reserve all 16 scalar cells before any guest side effect.
 fn empty_array_candidate(t: &[Token]) -> bool {
-    t.windows(8).any(|w| matches!(
-        (&w[0].tok,&w[1].tok,&w[2].tok,&w[3].tok,&w[4].tok,&w[5].tok,&w[6].tok,&w[7].tok),
-        (Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::Lt,Tok::Ident(d),Tok::Gt,Tok::Ident(_),Tok::Assign)
-        if a=="let" && b=="mut" && c=="Array" && d=="int"))
+    // Only the explicit empty-constructor spelling; preserve existing
+    // literal, recovery and unrelated collection profiles.
+    t.windows(16).any(|w| matches!(
+        (&w[0].tok,&w[1].tok,&w[2].tok,&w[3].tok,&w[4].tok,&w[5].tok,&w[6].tok,&w[7].tok,
+         &w[8].tok,&w[9].tok,&w[10].tok,&w[11].tok,&w[12].tok,&w[13].tok,&w[14].tok,&w[15].tok),
+        (Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::Lt,Tok::Ident(d),Tok::Gt,Tok::Ident(_),Tok::Assign,
+         Tok::Ident(e),Tok::Ident(f),Tok::Lt,Tok::Ident(_),Tok::Gt,Tok::LParen,Tok::RParen,Tok::Semi)
+        if a=="let" && b=="mut" && c=="Array" && d=="int" && e=="new" && f=="Array"))
     && matches!(t.first().map(|x| &x.tok),Some(Tok::Ident(w)) if w=="fnc")
 }
 fn parse_empty_array(p: &mut Cursor<'_>) -> R<TProgram> {
