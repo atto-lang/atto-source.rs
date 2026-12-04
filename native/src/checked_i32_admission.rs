@@ -145,3 +145,94 @@ mod tests {
         assert_eq!(count,10890);
     }
 }
+
+#[cfg(test)]
+mod production_differential {
+    use super::*;
+
+    // Independent concrete oracle: no reuse of abstract restrict, possible,
+    // flip, reverse, join, or arithmetic transfer helpers.
+    fn concrete_cmp(a:i64, op:Compare, b:i64)->bool {
+        match op {
+            Compare::Lt=>a<b, Compare::Le=>a<=b, Compare::Gt=>a>b,
+            Compare::Ge=>a>=b, Compare::Eq=>a==b, Compare::Ne=>a!=b,
+        }
+    }
+    fn atom(op:Compare,k:i64,reversed:bool)->Condition {
+        let x=Expr::Name("x".into());let k=Expr::Integer(k);
+        if reversed { Condition::Compare(op,k,x) } else { Condition::Compare(op,x,k) }
+    }
+    fn concrete_atom(x:i64,op:Compare,k:i64,reversed:bool)->bool {
+        if reversed {concrete_cmp(k,op,x)} else {concrete_cmp(x,op,k)}
+    }
+    #[test]
+    fn actual_compound_transfer_contains_selected_concrete_paths() {
+        let ops=[Compare::Lt,Compare::Le,Compare::Gt,Compare::Ge,Compare::Eq,Compare::Ne];
+        let ks=[MIN,MIN+1,-1,0,1,MAX-1,MAX];
+        let mut atoms=Vec::new();
+        for op in ops {for k in ks {for reversed in [false,true] {
+            atoms.push((op,k,reversed));
+        }}}
+        let mut configs=0usize;let mut points=0usize;
+        for start in [MIN,-2,MAX-4] {
+            for lo in start..=start+4 {for hi in lo..=start+4 {
+                let env=Env::from([("x".into(),Range{lo,hi})]);
+                for &(a,ak,ar) in &atoms {for &(b,bk,br) in &atoms {
+                    for conjunction in [false,true] {
+                        let left=Box::new(atom(a,ak,ar));let right=Box::new(atom(b,bk,br));
+                        let c=if conjunction {Condition::And(left,right)} else {Condition::Or(left,right)};
+                        let (yes,no)=condition(&c,Some(env.clone())).unwrap();
+                        for p in [&yes,&no] {
+                            if let Some(e)=p {
+                                let r=e["x"];assert!(lo<=r.lo&&r.lo<=r.hi&&r.hi<=hi);
+                            }
+                        }
+                        for x in lo..=hi {
+                            let truth=if conjunction {concrete_atom(x,a,ak,ar)&&concrete_atom(x,b,bk,br)}
+                                else {concrete_atom(x,a,ak,ar)||concrete_atom(x,b,bk,br)};
+                            let selected=if truth {&yes} else {&no};
+                            let r=selected.as_ref().expect("feasible path discarded")["x"];
+                            assert!(r.lo<=x&&x<=r.hi,"concrete value lost: {c:?}, {x}");
+                            points+=1;
+                        }
+                        configs+=1;
+                    }
+                }}
+            }}
+        }
+        assert_eq!(configs,635040);
+        assert_eq!(points,1481760);
+        println!("PRODUCTION_I32_COMPOUND_PASS configs={configs} concrete={points}");
+    }
+
+    #[test]
+    fn actual_arithmetic_transfer_matches_independent_wide_corner_domain() {
+        let sample=[MIN,MIN+1,-46341,-46340,-1,0,1,46340,46341,MAX-1,MAX];
+        let mut intervals=Vec::new();
+        for i in 0..sample.len() {for j in i..sample.len() {intervals.push((i,j));}}
+        let mut configs=0usize;let mut points=0usize;
+        for &(i,j) in &intervals {for &(k,l) in &intervals {
+            let env=Env::from([("a".into(),Range{lo:sample[i],hi:sample[j]}),("b".into(),Range{lo:sample[k],hi:sample[l]})]);
+            for op in 0..3 {
+                let a=Box::new(Expr::Name("a".into()));let b=Box::new(Expr::Name("b".into()));
+                let e=match op {0=>Expr::Add(a,b),1=>Expr::Subtract(a,b),_=>Expr::Multiply(a,b)};
+                let mut lo=i128::MAX;let mut hi=i128::MIN;
+                for &x in &sample[i..=j] {for &y in &sample[k..=l] {
+                    let (x,y)=(i128::from(x),i128::from(y));
+                    let v=match op {0=>x+y,1=>x-y,_=>x*y};
+                    lo=lo.min(v);hi=hi.max(v);points+=1;
+                }}
+                let actual=range(&e,&env);
+                if lo<i128::from(MIN)||hi>i128::from(MAX) {
+                    assert!(actual.is_err(),"unsafe arithmetic interval admitted");
+                } else {
+                    assert_eq!(actual.unwrap(),Range{lo:lo as i64,hi:hi as i64});
+                }
+                configs+=1;
+            }
+        }}
+        assert_eq!(configs,13068);
+        assert_eq!(points,245388);
+        println!("PRODUCTION_I32_ARITHMETIC_PASS configs={configs} concrete={points}");
+    }
+}
