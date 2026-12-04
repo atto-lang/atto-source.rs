@@ -51,6 +51,8 @@ pub enum Builtin {
     And,
     Or,
     Xor,
+    IntRem,
+    IntMod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -600,7 +602,7 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
-    cleanup_io_shadow: [bool; 2],
+    cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
     recover_cursor: Option<String>,
@@ -2892,7 +2894,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor => true,
+                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -2989,7 +2991,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     })
 }
 
-fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
+pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     if f(e) {
         return true;
     }
@@ -3069,7 +3071,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
-            cleanup_io_shadow: [false; 2],
+            cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
@@ -3150,7 +3152,7 @@ impl<'a> FnCx<'a> {
     fn isolated(&mut self, bound: Vec<Local>, cursor: Option<String>,
                 error: Option<String>, body: &[Stmt]) -> R<Vec<TStmt>> {
         let outer_shadow = self.cleanup_io_shadow;
-        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some()];
+        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
@@ -6146,6 +6148,35 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // The sealed named integer operations are not infix operators or
+        // arbitrary static dispatch. A shadowed receiver cannot grant access.
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+            if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
+                || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
+                || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
+                || self.g.type_names.iter().any(|(n, _)| n == "Integer")
+                || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+            }
+            if matches!(self.owner, Owner::FieldInit { .. }) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+            }
+            self.arity(name, 2, args.len(), pos)?;
+            let left = self.value(&args[0])?;
+            if left.ty != Type::Int {
+                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            let right = self.value(&args[1])?;
+            if right.ty != Type::Int {
+                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
+            return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
             if self.catch_views.iter().any(|(binder, _)| binder == n) {
