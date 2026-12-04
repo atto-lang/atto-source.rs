@@ -1864,6 +1864,7 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
                        (*kind, Type::Bool), (*pending, Type::Bool)] {
         reserve(slot, ty, frame_pos)?;
     }
+    let persistent_scalar = task_plan::scalar_cleanup_profile(f);
     let forbidden = |s: &TStmt| registration(s) ||
         matches!(s, TStmt::UnwindFrame { .. } | TStmt::Suspend { .. });
     for stmt in &f.body[1..] {
@@ -1881,7 +1882,9 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
                     return Err(fail(*pos, "nested cleanup frame or suspension in handler"));
                 }
             }
-            _ if stmt_exists(std::slice::from_ref(stmt), &forbidden) => {
+            _ if stmt_exists(std::slice::from_ref(stmt), &|s| registration(s) ||
+                matches!(s, TStmt::UnwindFrame { .. }) ||
+                (!persistent_scalar && matches!(s, TStmt::Suspend { .. }))) => {
                 return Err(fail(frame_pos, "nested registration, frame or suspension outside synchronous profile"));
             }
             _ => {},
@@ -1925,6 +1928,7 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
     // compiler-owned registration/activation/unwind destinations.
     if stmt_exists(&f.body[1..], &|s| match s {
         TStmt::Set(slot, _) => reserved.contains(slot),
+        TStmt::Suspend { dest:Some(slot), .. } => reserved.contains(slot),
         TStmt::Try { saved, .. } => reserved.contains(saved),
         TStmt::ForIn { handle_slot, value_slot, .. } =>
             reserved.contains(handle_slot) || reserved.contains(value_slot),
