@@ -73,7 +73,7 @@ impl Cursor<'_> {
 }
 #[derive(Clone,Copy)]
 enum Index { Local, Literal(i64) }
-enum Op { Read(Index), Write(Index,i64) }
+enum Op { Read(Index), Write(Index,i64), Sort { descending: bool } }
 struct Closed {
     selector: String, selected: i64, cells: Vec<i64>, ops: Vec<Op>
 }
@@ -124,12 +124,25 @@ fn parse(p: &mut Cursor<'_>) -> R<Closed> {
             let i = p.index(&index)?;
             p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
             ops.push(Op::Read(i));
+        } else if array && selector != "Integer" && root != "Integer" && index != "Integer" && p.word("Integer") {
+            p.expect(Tok::Dot)?; p.need("sort")?;
+            p.expect(Tok::LParen)?; p.need(&root)?;
+            p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+            ops.push(Op::Sort { descending: false });
         } else if array && p.word(&root) {
-            let i = p.index(&index)?;
-            p.expect(Tok::Assign)?;
-            let v = p.integer()?;
-            p.expect(Tok::Semi)?;
-            ops.push(Op::Write(i,v));
+            if p.eat(Tok::Dot) {
+                let descending = if p.word("sort") { false }
+                    else if p.word("sort_desc") { true }
+                    else { return Err(denial(p.pos())); };
+                p.expect(Tok::LParen)?; p.expect(Tok::RParen)?; p.expect(Tok::Semi)?;
+                ops.push(Op::Sort { descending });
+            } else {
+                let i = p.index(&index)?;
+                p.expect(Tok::Assign)?;
+                let v = p.integer()?;
+                p.expect(Tok::Semi)?;
+                ops.push(Op::Write(i,v));
+            }
         } else { return Err(denial(p.pos())); }
     }
     p.expect(Tok::Semi)?; p.expect(Tok::RBrace)?; p.expect(Tok::Eof)?;
@@ -183,6 +196,24 @@ fn build(c:Closed)->R<TProgram> {
         let (index,write)=match op {
             Op::Read(i)=>{prints=true;(i,None)},
             Op::Write(i,v)=>(i,Some(v)),
+            Op::Sort { descending } => {
+                // Reuse the existing scalar scratch; no additional logical
+                // frame charge. Strict signed comparison keeps ties in order.
+                let pred = if descending { BinOp::Lt } else { BinOp::Gt };
+                for pass in 1..n {
+                    for j in 0..n-pass {
+                        let left=j as u32+1;
+                        let right=left+1;
+                        let condition=TE{e:TExpr::Bin(pred,Box::new(local(left)),Box::new(local(right))),ty:Type::Bool};
+                        body.push(TStmt::If(vec![(condition,vec![
+                            TStmt::Set(scratch,local(left)),
+                            TStmt::Set(left,local(right)),
+                            TStmt::Set(right,local(scratch)),
+                        ])],None));
+                    }
+                }
+                continue;
+            }
         };
         // Check once, before any observable output or write. Do not narrow
         // the original i64, and never select an unguarded default cell.
@@ -258,6 +289,11 @@ pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
     use crate::wasm::{name,section,sleb,uleb};
     use crate::collection_storage_placement::{plan_strict,Facts,Lifetime,StrictFacts,StrictKind,StrictPlacement};
     let c=parse(&mut Cursor{tokens,at:0})?;
+    // Sorting is currently qualified only for scalar locals. Do not
+    // silently claim support in the separately admitted memory profile.
+    if c.ops.iter().any(|op| matches!(op,Op::Sort{..})) {
+        return Err(denial(Pos::default()));
+    }
     let n=c.cells.len();
     let bytes=(n*8) as u64;
     let placement=plan_strict(StrictFacts{
@@ -306,7 +342,7 @@ pub(crate) fn emit_heap32(tokens:&[Token])->R<Vec<u8>> {
         i32c(&mut run,(8+j*8) as i32);i64c(&mut run,*v);run.extend([0x37,3,0]);
     }
     for op in c.ops {
-        let (idx,value)=match op{Op::Read(i)=>(i,None),Op::Write(i,v)=>(i,Some(v))};
+        let (idx,value)=match op{Op::Read(i)=>(i,None),Op::Write(i,v)=>(i,Some(v)),Op::Sort{..}=>return Err(denial(Pos::default()))};
         match idx{Index::Local=>run.extend([0x20,0]),Index::Literal(v)=>i64c(&mut run,v)}
         run.extend([0x21,1,0x20,1]);i64c(&mut run,0);run.push(0x53);
         run.extend([0x20,1]);i64c(&mut run,n as i64);run.extend([0x59,0x72,0x04,0x40]);
