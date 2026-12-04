@@ -1514,6 +1514,13 @@ fn check_lowered(p: &Program) -> R<TProgram> {
                 } else { branch });
             }
         }
+        // UnwindFrame is function metadata, not an executable statement.
+        // The emitter recognizes it only at index zero. Keep it before the
+        // callee default-value prelude so early return/raise still routes
+        // through the cleanup epilogue.
+        if matches!(body.0.first(), Some(TStmt::UnwindFrame { .. })) {
+            prelude.insert(0, body.0.remove(0));
+        }
         prelude.append(&mut body.0);
         body.0 = prelude;
         let tfunc = TFunc {
