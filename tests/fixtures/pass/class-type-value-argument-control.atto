@@ -1,0 +1,13 @@
+// expect-exit: 42
+// Java execution not yet qualified for this new positive case.
+// Positive control for fail/997: same public field and parameter,
+// but pass an instance, not the nominal type name.
+define class Parcel as
+  pub let int value = 42;
+end
+
+fnc read(Parcel item): int { return item.value; }
+pub fnc main(): int {
+  val item = new Parcel();
+  return read(item);
+}

@@ -42,3 +42,27 @@ fn ordinary_lambda_annotations_and_nested_expressions_still_parse() {
         parse(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
     }
 }
+
+#[test]
+fn nested_lambda_budget_preserves_shallow_and_rejects_deep_heads() {
+    for head in ["|x| -> ", "-> "] {
+        let valid=format!("{}1",head.repeat(8));
+        parse(&valid).unwrap_or_else(|e|panic!("{head}: {e}"));
+        assert_eq!(parse(&format!("{}1",head.repeat(9))).unwrap_err().code,"E_NESTING","{head}");
+    }
+    // A bare '<T>' after a typed lambda arrow denotes a competing result
+    // annotation, not a nested expression. Delimit nested typed bodies.
+    for head in ["<int> |int x| -> ", "int • |int x| -> "] {
+        let nested=|n:usize|(0..n).fold("1".to_string(),|body,_|format!("{head}({body})"));
+        parse(&nested(3)).unwrap_or_else(|e|panic!("{head}: {e}"));
+        assert_eq!(parse(&nested(9)).unwrap_err().code,"E_NESTING","{head}");
+    }
+    assert!(parse("<int> |int x| -> <int> |int y| -> 1").is_err());
+    for depth in [8,9,40,150] {
+        let source=format!("pub suspends fnc main(): int {{ val f = {}1; return 0; }}",
+            "susp |x| -> ".repeat(depth));
+        let result=Parser::new(lexer::lex(&source).unwrap()).parse_program();
+        if depth==8 {assert!(result.is_ok(),"{result:?}");}
+        else {assert_eq!(result.unwrap_err().code,"E_NESTING");}
+    }
+}

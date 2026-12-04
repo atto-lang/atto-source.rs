@@ -37,3 +37,39 @@ fn exact_scoped_resource_demo_emits_real_wasm_guest() {
         .expect("scoped span demo must compile into real guest Wasm");
     assert!(guest.starts_with(b"\0asm\x01\0\0\0"), "must emit Wasm header");
 }
+
+#[test]
+fn scoped_profile_preserves_imports_and_checks_export_authority() {
+    assert_eq!(atto_compiler::library::expand(PREVIEW).unwrap(), PREVIEW);
+    let reversed = PREVIEW.replace(
+        "import span from pkg \"core.telemetry\";\nimport sleep from pkg \"std.time\";",
+        "import sleep from pkg \"std.time\";\nimport span from pkg \"core.telemetry\";"
+    );
+    assert_eq!(atto_compiler::library::expand(&reversed).unwrap(), reversed);
+    for source in [
+        PREVIEW.replace("import span", "import foo"),
+        PREVIEW.replace("core.telemetry", "core.num"),
+        PREVIEW.replace("import sleep", "import span"),
+        PREVIEW.replace("import span", "import span as renamed"),
+        PREVIEW.replace("pub suspends", "import other from pkg \"external.test\";\npub suspends"),
+        PREVIEW.replace("with timeout(2000)", "with another(2000)"),
+        PREVIEW.replace("pub suspends", "pub"),
+        PREVIEW.replace("return 0;", "import foo from pkg \"external.test\"; return 0;"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "{source}");
+    }
+    assert!(atto_compiler::compile_js(PREVIEW).is_err());
+    assert!(atto_compiler::compile_function_coverage(PREVIEW).is_err());
+}
+
+#[test]
+fn linked_entry_preserves_closed_profile_and_never_loads_external_files(){
+    use std::path::Path;
+    let direct=atto_compiler::compile(PREVIEW).unwrap();
+    let linked=atto_compiler::compile_with_imports(PREVIEW,Path::new("main.atto"),|_|panic!("closed scoped profile called external loader")).unwrap();
+    assert_eq!(direct,linked);
+    let alias=PREVIEW.replace("import span from","import span as start_span from").replace("using span(","using start_span(");
+    assert!(atto_compiler::compile_with_imports(&alias,Path::new("main.atto"),|_|panic!("alias called external loader")).is_ok());
+    let bad=PREVIEW.replace("core.telemetry","other.module");
+    assert_eq!(atto_compiler::compile_with_imports(&bad,Path::new("main.atto"),|_|panic!("invalid export called external loader")).unwrap_err().code,"E_MODULE");
+}

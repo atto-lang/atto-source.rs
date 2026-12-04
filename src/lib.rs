@@ -355,6 +355,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // A closed scoped runtime profile has no external file dependencies.
+    // Run the same library preflight and checked pipeline as the in-memory API,
+    // never invoke the caller's file loader for these named runtime exports.
+    if is_scoped_span_guest(&lexical) {
+        let preserved=library::expand(source)?;
+        return compile_inner(&preserved,Some(logical_path));
+    }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
@@ -469,7 +476,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -485,7 +492,28 @@ fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    has_main && has_package && has_timeout
+    // Route exactly two leading named-package declarations to the existing
+    // closed runtime checker. It owns export/alias semantics and diagnostics.
+    // This gate recognizes syntax only: it never resolves a filesystem package.
+    let mut at = 0;
+    let mut leading = true;
+    for _ in 0..2 {
+        let Some(tail) = tokens.get(at..) else { leading=false; break };
+        if !tail.first().is_some_and(|t|word(t,"import")) { leading=false; break; }
+        let Some(stop) = tail.iter().take(32).position(|t|t.tok==Tok::Semi) else { leading=false; break };
+        let Some(header) = tail.get(..stop) else { leading=false; break };
+        if header.len()<5 || !word(&header[header.len()-3],"from")
+            || !word(&header[header.len()-2],"pkg")
+            || !matches!(header.last().map(|t|&t.tok),Some(Tok::Str(_)))
+            || !header[1..header.len()-3].iter().all(|t|
+                matches!(&t.tok,Tok::Ident(_) | Tok::Comma)) {
+            leading=false; break;
+        }
+        at+=stop+1;
+    }
+    let exact_imports=leading && tokens.get(at..).is_some_and(|body| !body.iter().any(|t|
+        word(t,"import") || word(t,"use")));
+    exact_imports && has_main && has_package && has_timeout
         && tokens.iter().any(|t| word(t, "using"))
         && tokens.iter().any(|t| word(t, "await"))
         && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
@@ -775,7 +803,8 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks) {
-        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
