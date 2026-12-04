@@ -276,3 +276,33 @@ assert.deepEqual(Buffer.from(new Uint8Array(y.memory.buffer,cap,16384)),before);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "bitmap capacity regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn exhausted_task_generation_rejects_without_consuming_free_list_head() {
+    let wasm = compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }")
+        .expect("compile actual task guest");
+    // Trusted test-only boundary injection avoids billions of reuse cycles.
+    // Guest code cannot modify the generation field through this test.
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+const x = new WebAssembly.Instance(mod, {}).exports;
+const older = x.atto_task_main(), newer = x.atto_task_main();
+x.atto_task_close(older); x.atto_task_close(newer);
+const offset = Number(newer & 0xffffffffn);
+const memory = new DataView(x.memory.buffer);
+memory.setUint32(offset + 12, 0xffffffff, true);
+const before = Buffer.from(new Uint8Array(x.memory.buffer));
+for (let i = 0; i < 2; i++) {
+    assert.throws(() => x.atto_task_main(), WebAssembly.RuntimeError);
+    assert.equal(x.panic_code.value, 7);
+    assert.deepEqual(Buffer.from(new Uint8Array(x.memory.buffer)), before);
+}
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for actual Wasm frame retirement regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "generation exhaustion regression: {}", String::from_utf8_lossy(&output.stderr));
+}
