@@ -1,0 +1,21 @@
+fnc selector(): int { return -4294967296; }
+pub fnc main(): void {
+    val Array<int> slots = [11, 22, 33];
+    val int index = selector();
+    try {
+        slots[index] = 42;
+        stdio.println("accepted");
+    } catch (err) {
+        stdio.println("caught");
+    } finally {
+        stdio.println("finally");
+    }
+    stdio.println(slots[0]);
+    stdio.println(slots[1]);
+    stdio.println(slots[2]);
+    slots[1] = 99;
+    stdio.println(slots[0]);
+    stdio.println(slots[1]);
+    stdio.println(slots[2]);
+    return;
+}

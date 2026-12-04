@@ -15,6 +15,12 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+/// Trusted synchronized host temporal slab adapter; not guest lowering.
+pub mod actor_slab_temporal_heap;
+/// Restricted compiler-host identity-aware temporal CFG analysis.
+pub mod temporal_identity_plan_v2;
+/// Restricted compiler-host temporal CFG analysis, not guest lowering.
+pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
@@ -23,6 +29,8 @@ pub mod collection_layout;
 pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
+pub mod collection_storage_placement;
+pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
 /// Bounded source-compiled immutable List<int> pattern guest.
@@ -45,6 +53,8 @@ mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
+/// Bounded compiler-host lifetime region solver; not guest admission.
+pub mod lifetime_regions_v1;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -136,6 +146,9 @@ pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
+/// Bounded scalar slot admission; not yet wired to executable indexing.
+pub mod sequence_index_plan;
+mod sequence_index_guest;
 pub mod target_typed;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
@@ -152,6 +165,16 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Compile the opt-in owned Future cleanup/recovery continuation profile.
 pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
     wasm::owned_unwind_v1::compile(source)
+}
+
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
+    }
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
@@ -216,6 +239,21 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
     let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
     Ok((bytes,bindings))
+}
+
+/// Current-main diagnostic export for closed straight-line shared-class loans.
+/// This returns the same guest bytes as ordinary compilation. The manifest
+/// is not a production safety certificate or a complete program effect census.
+pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
+    Ok((bytes,wire))
 }
 
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
@@ -564,6 +602,21 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_contract_admission::preflight(&original_tokens)?;
         original_tokens
     };
+    // Closed scalar sequence source profile; no aggregate identity or escape.
+    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        if capture.is_some() {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
+                "bounded sequence compiler facts are not enabled"));
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit_checked_range_program(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(source_tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
