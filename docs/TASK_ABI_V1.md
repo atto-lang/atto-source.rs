@@ -72,8 +72,13 @@ Step status from `atto_task_resume`:
 
 Frames are fixed 552-byte, 8-aligned, generation-fenced arena blocks
 (handle = `generation << 32 | offset`); every export revalidates the
-handle and state, so a stale, forged or recycled handle traps with
-`panic_code = 7` (invalid task handle/state). Future tokens are host-issued;
+handle, exact allocated frame start and state, so a stale or interior
+handle traps with `panic_code = 7` (invalid task handle/state). An internal
+monotonically descending allocation-start list uses the formerly unused four
+bytes at offset 36, preserving size and exported signatures. Checking is linear
+in allocated frame count, bounded by the fixed heap. This does not authenticate
+another genuine handle or protect against arbitrary host writes to exported
+linear memory; concurrent access and hard-real-time WCET are not certified. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
