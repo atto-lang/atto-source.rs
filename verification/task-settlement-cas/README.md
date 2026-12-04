@@ -21,3 +21,7 @@ lock digest are evidence, not a release dependency. No wait-free or WCET claim.
 
 Run `rustc --edition=2021 --test src/lib.rs -o /tmp/task-gate && /tmp/task-gate`
 from this directory; `cargo test --features loom` explores interleavings.
+
+## Slot-bound authority layer
+
+`authority::Slot` hides raw transitions. Execution and cleanup capabilities are non-Copy, non-Clone borrowed references; wake and cancellation tokens are bound to their issuing slot. A failed park returns its execution authority. A lost execution/cleanup token deliberately prevents reclamation rather than fabricating quiescence. A successful completion releases only after caller frame access is finished. Loom checks cross-slot/delayed wake, cancellation, cleanup and relaxed payload observation under SeqCst publication. Slot identity is local Rust reference provenance, not a serialized actor capability; no actual frame payload or scheduler integration. Reuse requires exclusive mutable access. No wait-free or physical allocation guarantee.
