@@ -6,7 +6,7 @@
 //! ```text
 //!   0 i32 task type      4 i32 resume PC      8 i32 state
 //!  12 i32 generation    16 i64 result        24 i64 request
-//!  32 i32 free link     36 i32 allocation-list link
+//!  32 i32 free link     36 unused padding
 //!  40 .. 40+8*64 frame slots (params, then locals)
 //! ```
 //!
@@ -24,6 +24,22 @@ use crate::check::MAX_TASK_SLOTS;
 
 pub const PANIC_TASK: i32 = 7;
 const SLOTS: u32 = 40;
+// One bit per eight-byte-aligned address in the original 1 MiB memory.
+// Reserve the tail from ALL bump allocations in task modules, including
+// strings/classes. Static literals are capped at 32 KiB by the checker.
+const TASK_BITMAP_BYTES: i32 = (HEAP_PAGES as i32 * 65536) / 64;
+pub(super) const TASK_HEAP_LIMIT: i32 = HEAP_PAGES as i32 * 65536 - TASK_BITMAP_BYTES;
+
+fn bitmap_addr(e: &mut Emit, ptr: u32) {
+    e.get(ptr); e.i32c(6); e.op(0x76); // ptr >>u 6
+    e.i32c(TASK_HEAP_LIMIT); e.op(0x6A);
+}
+fn bitmap_mask(e: &mut Emit, ptr: u32) {
+    e.i32c(1); e.get(ptr); e.i32c(3); e.op(0x76);
+    e.i32c(7); e.op(0x71); e.op(0x74); // 1 << ((ptr >>u 3) & 7)
+}
+fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
+fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
 pub(super) const TASK_FRAME_BYTES: i32 = 40 + 8 * MAX_TASK_SLOTS as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
@@ -77,7 +93,7 @@ pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub ch
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
 pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Type], r: ResumeLocals) {
-    let (frame, wake, _, _) = e.l.task_globals.expect("task globals");
+    let (frame, wake, _) = e.l.task_globals.expect("task globals");
     let save = |e: &mut Emit| {
         e.get(r.fp); e.get(r.pc); e.store_i32(4);
         for (i, t) in slots.iter().enumerate() {
@@ -174,7 +190,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
 
 /// Runtime functions appended after every other function (see RT_*).
 pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
-    let (frame, wake, free, all) = l.task_globals.expect("task globals");
+    let (frame, wake, free) = l.task_globals.expect("task globals");
     let mut out = Vec::with_capacity(TASK_RUNTIME_FUNCS as usize);
     let make = |locals: &[Type]| Emit {
         l,
@@ -207,11 +223,10 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     // 8-byte align the shared bump allocator, then take a fresh frame.
     e.global_get(1); e.i32c(7); e.op(0x6A); e.i32c(-8); e.op(0x71); e.global_set(1);
     e.i32c(TASK_FRAME_BYTES); e.call(l.helper(H_ALLOC)); e.set(1);
-    // Fresh frames are monotonically allocated. Keep the exact starts in a
-    // separate list (offset 36 is padding in the original frame layout).
-    // The free-list and frame clearing never mutate this link.
-    e.get(1); e.global_get(all); e.store_i32(36);
-    e.get(1); e.global_set(all);
+    // Mark an actual fresh allocation. The bit survives close/reuse; state
+    // and generation remain separate guards. No scan of prior allocations.
+    bitmap_addr(&mut e, 1); bitmap_addr(&mut e, 1); bitmap_load(&mut e);
+    bitmap_mask(&mut e, 1); e.op(0x72); bitmap_store(&mut e);
     e.i32c(1); e.set(2);
     e.op(0x05);
     e.global_get(free); e.set(1);
@@ -233,35 +248,22 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.op(0x0B);
     out.push((Sig(vec![I32], vec![I32]), e.code));
 
-    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen, 3=cursor, 4=next.
-    let mut e = make(&[Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen.
+    let mut e = make(&[Type::Bool, Type::Bool]);
     e.get(0); e.op(0xA7); e.set(1);
     e.get(1); e.i32c(8); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(HEAP_PAGES as i32 * 65536 - TASK_FRAME_BYTES); e.op(0x4B);
+    e.get(1); e.i32c(TASK_HEAP_LIMIT - TASK_FRAME_BYTES); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(7); e.op(0x71);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(TASK_FRAME_BYTES); e.op(0x6A); e.global_get(1); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    // Bounds and a matching generation are not proof of an allocated start.
-    // Walk newest-to-oldest; decreasing aligned links bound the walk and
-    // avoid reading outside the validated heap extent. This is not protection
-    // against an embedder with arbitrary writes to exported linear memory.
-    e.global_get(all); e.set(3);
-    e.open(0x02, 0x40, Frame::Break);
-    e.open(0x03, 0x40, Frame::Top);
-    e.get(3); e.get(1); e.op(0x49); // cursor <u target (also rejects zero)
+    // Exact allocation-start membership, constant number of instructions.
+    // Bounds and alignment above ensure the bitmap byte index is in range.
+    bitmap_addr(&mut e, 1); bitmap_load(&mut e);
+    bitmap_mask(&mut e, 1); e.op(0x71); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(3); e.i32c(7); e.op(0x71);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(3); e.get(1); e.op(0x46);
-    e.open(0x04, 0x40, Frame::Other); e.br_to(Frame::Break); e.close();
-    e.get(3); e.load_i32(36); e.set(4);
-    e.get(4); e.get(3); e.op(0x4F); // next >=u cursor: corrupt link
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(4); e.set(3); e.br_to(Frame::Top);
-    e.close(); e.close();
     e.get(0); e.i64c(32); e.op(0x88); e.op(0xA7); e.set(2);
     e.get(2); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();

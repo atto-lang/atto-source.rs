@@ -225,3 +225,54 @@ assert.equal(x.panic_code.value, 0);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "frame provenance regression: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn task_bitmap_capacity_and_many_live_frames() {
+    let wasm = compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }")
+        .expect("compile actual pending task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+const x = new WebAssembly.Instance(mod, {}).exports;
+const cap = 16 * 65536 - 16384;
+const frameBytes = 552;
+assert.equal(x.memory.buffer.byteLength, 16 * 65536);
+const handles = [];
+const expected = Math.floor((cap - 8) / frameBytes);
+for(let i=0;i<expected;i++) {
+    const h=x.atto_task_main();
+    assert.equal(Number(h & 0xffffffffn),8+i*frameBytes);
+    handles.push(h);
+}
+assert.equal(handles.length,expected);
+assert.equal(x.panic_code.value,0);
+const bitmap = new Uint8Array(x.memory.buffer, cap, 16384);
+let bits=0;
+for(const byte of bitmap) for(let n=byte;n;n>>>=1) bits+=n&1;
+assert.equal(bits,expected,'one bit per allocated frame start, no interior bits');
+for(const h of [handles[0],handles[1],handles[expected>>1],handles.at(-1)]){
+    assert.equal(x.atto_task_resume(h,0n),5);
+    assert.equal(x.atto_task_request(h),1n);
+    assert.equal(x.atto_task_resume(h,0n),0);
+    assert.equal(x.atto_task_result(h),42n);
+}
+for(const h of handles) x.atto_task_close(h);
+const recycled=x.atto_task_main();
+assert.equal(recycled & 0xffffffffn, handles.at(-1) & 0xffffffffn);
+assert.notEqual(recycled,handles.at(-1));
+assert.equal(x.atto_task_resume(recycled,0n),5);
+assert.equal(x.atto_task_request(recycled),1n);
+const y = new WebAssembly.Instance(mod, {}).exports;
+for(let i=0;i<expected;i++) y.atto_task_main();
+const before=Buffer.from(new Uint8Array(y.memory.buffer,cap,16384));
+assert.throws(()=>y.atto_task_main(),WebAssembly.RuntimeError);
+assert.equal(y.panic_code.value,3);
+assert.deepEqual(Buffer.from(new Uint8Array(y.memory.buffer,cap,16384)),before);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for actual Wasm bitmap regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "bitmap capacity regression: {}", String::from_utf8_lossy(&output.stderr));
+}
