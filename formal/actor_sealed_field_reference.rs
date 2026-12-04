@@ -12,17 +12,26 @@ struct Requirement<'a> {
     name: &'a str, ty: Scalar, binding: Binding,
     borrowed: bool, generic: bool, mutable_referent: bool,
 }
+// Java Character.isWhitespace over canonical Unicode scalar metadata.
+// Not an identifier grammar, provenance proof, or runtime capability.
+fn metadata_blank(name: &str) -> bool {
+    name.chars().all(|c| matches!(c,
+        '\u{0009}'..='\u{000D}' | '\u{001C}'..='\u{0020}' | '\u{1680}' |
+        '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' |
+        '\u{2028}' | '\u{2029}' | '\u{205F}' | '\u{3000}'))
+}
 fn admits(required_owner: Identity<'_>, actual_owner: Identity<'_>, flags: u8,
           req: Requirement<'_>, fields: &[Field<'_>]) -> bool {
-    if required_owner != actual_owner || required_owner.package.trim().is_empty()
-        || required_owner.namespace.trim().is_empty() || required_owner.actor.trim().is_empty()
-        || req.name.trim().is_empty() || flags != 3 || req.borrowed || req.generic
+    if required_owner != actual_owner || metadata_blank(required_owner.package)
+        || metadata_blank(required_owner.namespace) || metadata_blank(required_owner.actor)
+        || metadata_blank(req.name) || flags != 3 || req.borrowed || req.generic
         || (req.binding == Binding::Let && req.mutable_referent) {
         return false;
     }
     let mut count = 0_u8;
     let mut valid = false;
     for f in fields {
+        if metadata_blank(f.name) { return false; }
         if f.name != req.name { continue; }
         count = (count + 1).min(2);
         valid |= f.initialized && f.ty == req.ty && f.binding == req.binding;
@@ -93,5 +102,24 @@ fn main() {
     assert!(!admits(OWNER, OWNER, 19, req, &[good]));
     let missing = Identity { package: "", ..OWNER };
     assert!(!admits(missing, missing, 3, req, &[good]));
+    for blank in ["", " ", "\t\r\n", "\u{001c}\u{001f}", "\u{1680}", "\u{2028} ", "\u{3000}"] {
+        assert!(metadata_blank(blank));
+        for bad in [Identity { package: blank, ..OWNER }, Identity { namespace: blank, ..OWNER },
+                    Identity { actor: blank, ..OWNER }] {
+            assert!(!admits(bad, bad, 3, req, &[good]));
+        }
+        let bad_req = Requirement { name: blank, ..req };
+        let bad_field = Field { name: blank, ..good };
+        assert!(!admits(OWNER, OWNER, 3, bad_req, &[bad_field]));
+        assert!(!admits(OWNER, OWNER, 3, req, &[good, bad_field]));
+    }
+    for n in 0..128u32 {
+        let ch = char::from_u32(n).expect("ASCII");
+        let mut bytes = [0u8; 4];
+        assert_eq!(metadata_blank(ch.encode_utf8(&mut bytes)), (9..=13).contains(&n) || (28..=32).contains(&n));
+    }
+    for nonblank in ["\u{00a0}", "\u{0085}", "\u{2007}", "\u{202f}", " \u{2000} X"] {
+        assert!(!metadata_blank(nonblank));
+    }
     println!("SEALED_FIELD_RUST_REFERENCE cases={} accepted={} rejected={}", c.checked, c.accepted, c.checked-c.accepted);
 }
