@@ -19,6 +19,19 @@ use super::*;
 pub const MAX_TASK_SLOTS: usize = 64;
 pub(super) const MAX_TASK_STEPS: usize = 2048;
 
+pub(crate) const TASK_FRAME_HEADER_BYTES: u32 = 40;
+pub(crate) const TASK_SLOT_BYTES: u32 = 8;
+pub(crate) const TASK_FRAME_BYTES: u32 =
+    TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * MAX_TASK_SLOTS as u32;
+
+pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
+    if index < MAX_TASK_SLOTS {
+        Some(TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * index as u32)
+    } else { None }
+}
+
+mod cleanup_slots;
+
 struct LoopCx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
@@ -38,8 +51,13 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
     if requires_continuation_unwind(&f.body) {
-        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-            "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
+        // Layout is a diagnostic preflight only; never admit suspended cleanup.
+        let detail = match cleanup_slots::layout(f) {
+            Ok(layout) => layout.summary(),
+            Err(reason) => format!("candidate layout unavailable: {reason}"),
+        };
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+            "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
     let mut p = Planner { f, steps: Vec::new(), open_run: false, loops: Vec::new(), pos };
     p.block(&f.body)?;
@@ -211,5 +229,24 @@ mod cleanup_admission_tests {
         }
         assert!(!requires_continuation_unwind(&[TStmt::Return(None)]));
         assert!(!requires_continuation_unwind(&[TStmt::Block(vec![TStmt::Return(None)])]));
+    }
+}
+
+#[cfg(test)]
+mod persistent_cleanup_gate_tests {
+    use super::*;
+    #[test]
+    fn well_formed_candidate_still_denied() {
+        let pos = Pos { line: 1, col: 1 };
+        let f = TFunc {
+            name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
+            locals: vec![Type::Int,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Int,Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved:2, msg:3, kind:4, pending:5 },
+                TStmt::Defer { flag:7, args:vec![(6,TE{e:TExpr::I64(42),ty:Type::Int})], body:vec![], pos }
+            ]
+        };
+        assert!(cleanup_slots::layout(&f).is_ok());
+        assert!(plan(&f, 0, pos).is_err());
     }
 }
