@@ -3444,7 +3444,7 @@ impl<'a> FnCx<'a> {
                 // Only scalar literal initialization and literal field stores
                 // preserve the origin map. All other operations invalidate it.
                 let literal = |v: &TE| matches!((&v.e, v.ty),
-                    (TExpr::Int(_), Type::Int) | (TExpr::Bool(_), Type::Bool));
+                    (TExpr::I64(_), Type::Int) | (TExpr::Bool(_), Type::Bool));
                 let mut preserve = false;
                 let mut add = None;
                 let mut retain = None;
