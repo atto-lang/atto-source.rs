@@ -54,3 +54,18 @@ The process-local key includes target OS; compilation pins that value on the syn
 ### Exact-hit work avoidance
 
 The in-memory cache hashes the bounded complete input inventory before graph admission. Exact previously admitted hits skip repeated import-graph parsing; misses still run the original graph validator. The `graph_validations()` counter distinguishes this work from linker-internal parsing. The public `build_key` API retains full validation. Invalid inventories preserve existing diagnostic precedence; borrow evidence still bypasses reuse. No wall-clock improvement is claimed until benchmarked.
+
+### Selective editor import refresh
+
+An unchanged unit's exact package/source digest and logical path reuse the
+previously admitted import edges. An edit stages only changed import parses,
+then computes the reverse closure over old and new edges before committing.
+Empty editor inventories remove all previous files; empty compiler requests
+are still rejected. Duplicate admission and failed parses cannot commit a
+partial editor snapshot. The parser-call counter includes failed attempts.
+This is import scanning, not selective type checking. The existing whole-build
+artifact cache continues to use the complete inventory and bypass reuse when
+borrow-report evidence is requested. A recovered target guest test from #590
+checks the actual cached scalar output for both target OS profiles and two separate cache misses. The linked-build API does not accept direct standard-library module import syntax; target-specific library behavior is not claimed by this fixture.
+
+The bounded three-node union-closure test covers all 32,768 old/new graph and dirty-set combinations, including cycles and disconnected nodes, with independent fixed-point expectations. The failed-header regression checks transactional refresh recovery. These are editor graph and import-parser work-count tests, not selective type checking.
