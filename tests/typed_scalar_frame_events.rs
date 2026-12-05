@@ -107,3 +107,17 @@ fn nested_typed_block_is_transparent_to_frame_events(){
     p.funcs[0].body=vec![check::TStmt::Block(body)];
     assert_eq!(check::scalar_frame_events::derive(&p).unwrap(),original);
 }
+
+#[test]
+fn refuses_more_than_thirty_two_scalar_cells_without_changing_normal_compile(){
+    let mut source=String::from("pub fnc main(): int {");
+    for i in 0..33 {
+        source.push_str(&format!(" val cell_{i} = {i};"));
+    }
+    source.push_str(" return cell_32; }");
+    assert!(compile(&source).is_ok(),"the ordinary compiler must accept the source");
+    let error=compile_with_scalar_frame_events(&source).unwrap_err();
+    assert_eq!(error.code,"E_FRAME_EVENTS");
+    assert!(error.message.contains("closed scalar frame profile")
+        || error.message.contains("unsupported checked scalar frame graph"));
+}
