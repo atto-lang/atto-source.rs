@@ -75,10 +75,7 @@ impl Plan {
         }
         for group in &self.peers[thief] {
             if rank < group.len() {
-                return Some(
-                    group[(i64::from(rotation) + rank as i64).rem_euclid(group.len() as i64)
-                        as usize],
-                );
+                return Some(group[(i64::from(rotation) + rank as i64).rem_euclid(group.len() as i64) as usize]);
             }
             rank -= group.len();
         }
@@ -89,8 +86,7 @@ impl Plan {
         if thief >= self.peers.len() || rank >= self.peers.len() - 1 {
             return None;
         }
-        let k = (i64::from(rotation) + rank as i64).rem_euclid((self.peers.len() - 1) as i64)
-            as usize;
+        let k = (i64::from(rotation) + rank as i64).rem_euclid((self.peers.len() - 1) as i64) as usize;
         Some(if k >= thief { k + 1 } else { k })
     }
 }
@@ -112,11 +108,7 @@ mod tests {
         let locations = [
             a,
             Location { cpu: 1, ..a },
-            Location {
-                cpu: 2,
-                core: 11,
-                ..a
-            },
+            Location { cpu: 2, core: 11, ..a },
             Location {
                 cpu: 3,
                 core: 12,
@@ -169,12 +161,7 @@ mod tests {
                     for global in [false, true] {
                         let mut seen = vec![false; n as usize];
                         for k in 0..(n as usize - 1) {
-                            let v = if global {
-                                p.global_victim(i, k, r)
-                            } else {
-                                p.victim(i, k, r)
-                            }
-                            .unwrap();
+                            let v = if global { p.global_victim(i, k, r) } else { p.victim(i, k, r) }.unwrap();
                             assert_ne!(i, v);
                             assert!(!seen[v]);
                             seen[v] = true;
