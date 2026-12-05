@@ -72,3 +72,28 @@ fn shared_native_planner_consumes_actual_typed_graphs(){
  }
  println!("TYPED_SCALAR_FRAME_NATIVE_PASS graphs=3");
 }
+
+const FLOAT:&str="pub fnc main(): int { val f = 1.5; val g = f; val widened = 2; val result = widened; return result; }";
+const NESTED:&str="pub fnc main(): int { { val inner = 7; } val outer = 42; return outer; }";
+#[test]
+fn covers_float_width_and_nested_lexical_blocks(){
+    for src in [FLOAT,NESTED] {
+        let (bytes,g)=compile_with_scalar_frame_events(src).unwrap();
+        assert_eq!(bytes,compile(src).unwrap());
+        assert_eq!(g,compile_with_scalar_frame_events(src).unwrap().1);
+        assert!(g.cells.iter().all(|c|c.size==4||c.size==8));
+        let mut live=vec![false;g.cells.len()];
+        for (i,e) in g.events.iter().enumerate(){
+            assert_eq!(e.next,if e.op==Op::Exit{vec![]}else{vec![i+1]});
+            let slot=e.cell as usize;
+            match e.op{
+                Op::Begin=>{assert!(!live[slot]);live[slot]=true;},
+                Op::Use=>assert!(live[slot]),
+                Op::Drop=>{assert!(live[slot]);live[slot]=false;},
+                Op::Exit=>assert!(live.iter().all(|v|!*v)),
+            }
+        }
+    }
+    let (_,g)=compile_with_scalar_frame_events(FLOAT).unwrap();
+    assert!(g.cells.iter().filter(|c|c.size==8).count()>=2);
+}
