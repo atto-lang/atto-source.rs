@@ -4758,9 +4758,27 @@ impl Parser {
     }
 
     fn named_pattern_enum_ahead(&self) -> bool {
-        self.word_at(0) == Some("define") && self.word_at(1) == Some("enum")
-            && self.word_at(3) == Some("as") && self.word_at(4).is_some()
-            && matches!(self.peek_at(5), Tok::Arrow | Tok::LParen)
+        if !(self.word_at(0) == Some("define") && self.word_at(1) == Some("enum")
+            && self.word_at(3) == Some("as") && self.word_at(4).is_some()) {
+            return false;
+        }
+        if *self.peek_at(5) == Tok::Arrow { return true; }
+        if *self.peek_at(5) != Tok::LParen { return false; }
+        // A payload variant also starts with a parenthesis. Only an explicit
+        // arrow after the first member's balanced parameters selects patterns.
+        let mut depth = 0usize;
+        for offset in 5..self.toks.len().saturating_sub(self.i) {
+            match self.peek_at(offset) {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 { return *self.peek_at(offset + 1) == Tok::Arrow; }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn named_pattern_i64(&mut self) -> R<i64> {
