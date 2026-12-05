@@ -599,9 +599,13 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
+    let at = |i: usize, name: &str| tokens.get(i).is_some_and(|t| word(t,name));
+    let ident = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(s)) => Some(s.as_str()), _ => None,
+    };
     let has_main = tokens.windows(4).any(|w|
         word(&w[0], "pub") && word(&w[1], "suspends")
         && word(&w[2], "fnc") && word(&w[3], "main"));
@@ -615,36 +619,63 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    // This is a closed, compiler-owned guest-runtime profile, not a general
-    // package resolver. Require precisely the two named imports at the start
-    // of the file, in either order; no alias, wildcard or additional import.
-    let import_kind = |w: &[lexer::Token]| -> Option<u8> {
-        if w.len() != 6 || !word(&w[0], "import") || !word(&w[2], "from")
-            || !word(&w[3], "pkg") || w[5].tok != Tok::Semi {
-            return None;
+
+    if !has_main || !has_package || !has_timeout || !at(0,"import")
+        || !tokens.iter().any(|t| word(t,"using"))
+        || !tokens.iter().any(|t| word(t,"await"))
+        || tokens.iter().filter(|t| word(t,"fnc")).count()!=1
+        || tokens.iter().any(|t| matches!(&t.tok,Tok::Ident(s) if BANNED.contains(&s.as_str())))
+    { return Ok(false); }
+    // Closed, compiler-owned imports only. Validate the entire leading
+    // header before allowing either the library expander or the v2 emitter
+    // to select this lane. Optional simple aliases cannot grant any extra
+    // runtime export, namespace, filesystem or external-package authority.
+    let mut i=0usize;
+    let mut kinds=0u8;
+    let mut names=std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        if !at(i,"import"){return Ok(false);}
+        let pos=tokens[i].pos;
+        i+=1;
+        let mut selectors=Vec::new();
+        loop {
+            let Some(export)=ident(i) else{return Ok(false);};
+            i+=1;
+            let local=if at(i,"as"){
+                i+=1;
+                let Some(alias)=ident(i) else{return Ok(false);};
+                i+=1;
+                if parser::is_reserved(alias)||alias.starts_with("__"){
+                    return Err(Diagnostic::new(pos,"E_RESERVED","invalid scoped import alias"));
+                }
+                alias
+            }else{export};
+            if matches!(local,"stdio"|"time"|"telemetry"|"timeout"|"main")||!names.insert(local){
+                return Err(Diagnostic::new(pos,"E_DUPLICATE","conflicting scoped import binding"));
+            }
+            selectors.push(export);
+            if selectors.len()>2{return Ok(false);}
+            if !matches!(tokens.get(i).map(|t|&t.tok),Some(Tok::Comma)){break;}
+            i+=1;
         }
-        match (&w[1].tok, &w[4].tok) {
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "span" && package == "core.telemetry" => Some(1),
-            (Tok::Ident(name), Tok::Str(package))
-                if name == "sleep" && package == "std.time" => Some(2),
-            _ => None,
+        if !at(i,"from")||!at(i+1,"pkg"){return Ok(false);}
+        let Some(Tok::Str(package))=tokens.get(i+2).map(|t|&t.tok) else{return Ok(false);};
+        if !matches!(tokens.get(i+3).map(|t|&t.tok),Some(Tok::Semi)){return Ok(false);}
+        i+=4;
+        for export in &selectors{
+            let kind=match (*export,package.as_str()){
+                ("span","core.telemetry")=>1,
+                ("sleep","std.time")=>2,
+                _=>return Err(Diagnostic::new(pos,"E_MODULE","unknown closed scoped resource export")),
+            };
+            if kinds&kind!=0{return Err(Diagnostic::new(pos,"E_DUPLICATE","duplicate scoped resource export"));}
+            kinds|=kind;
         }
-    };
-    let exact_imports = match (tokens.get(..6).and_then(import_kind),
-                               tokens.get(6..12).and_then(import_kind)) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    } && tokens.get(12..).is_some_and(|body| !body.iter().any(|t|
-        word(t, "import") || word(t, "use")));
-    exact_imports && has_main && has_package && has_timeout
-        && tokens.iter().any(|t| word(t, "using"))
-        && tokens.iter().any(|t| word(t, "await"))
-        && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
-        && !tokens.iter().any(|t| match &t.tok {
-            Tok::Ident(s) => BANNED.contains(&s.as_str()),
-            _ => false,
-        })
+        // Do not admit grouped or wildcard selectors to execution.
+        if selectors.len()!=1{return Ok(false);}
+    }
+    Ok(kinds==3 && at(i,"pub")&&at(i+1,"suspends")&&at(i+2,"fnc")&&at(i+3,"main")
+        && tokens.get(i..).is_some_and(|body| !body.iter().any(|t|word(t,"import")||word(t,"use"))))
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
@@ -926,7 +957,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
-    if is_scoped_span_guest(&toks) {
+    if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
         if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
