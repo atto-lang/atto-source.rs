@@ -62,6 +62,10 @@ pub mod core_future_ownership;
 pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
+/// Shape-only callable metadata plan; never authorizes guest lowering.
+pub mod callable_metadata_plan_v1;
+/// Literal-only metadata fragments; not full-source admission.
+pub mod callable_metadata_syntax_v1;
 pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;

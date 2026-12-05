@@ -1,0 +1,177 @@
+//! Opt-in closed scalar metadata source qualification.
+use atto_compiler::callable_metadata_syntax_v1::{compile_closed_scalar, compile_closed_scalar_js};
+
+const SCHEMA: &str = "@bind(int scale ?= 2, int bias ?= 1) fnc configured(int x) -> int { return scale*x+bias; }";
+fn source(call: &str) -> String { named_source("", call) }
+fn named_source(bindings: &str, call: &str) -> String { format!("{SCHEMA} fnc main() -> int {{ {bindings} return {call}; }}") }
+
+#[test]
+fn checked_source_emits_and_rejects() {
+    let a = compile_closed_scalar(&source("configured::bind(bias=2,scale=4)(10)")).unwrap();
+    let b = compile_closed_scalar(&source("configured::(scale=4,bias=2)(10)")).unwrap();
+    assert_eq!(&a[..8], b"\0asm\x01\0\0\0");
+    assert_eq!(a, b, "pure literal alias/order must produce identical bytes");
+    assert_eq!(
+        compile_closed_scalar_js(&source("configured::bind(bias=2,scale=4)(10)")).unwrap(),
+        compile_closed_scalar_js(&source("configured::(scale=4,bias=2)(10)")).unwrap(),
+        "ESM literal aliases and permutations must be deterministic",
+    );
+    assert!(atto_compiler::compile_js(&source("configured::()(1)")).is_err());
+    assert!(atto_compiler::compile(&source("configured::(scale=4,bias=2)(10)")).is_err(), "default compiler must not implicitly enable this experimental profile");
+    for call in [
+        "configured::(scale=4,scale=2)(10)",
+        "configured::(x=4)(10)",
+        "configured::(scale=true)(10)",
+        "configured::(scale=4)()",
+        "configured::(scale=4)(10,20)",
+        "configured::(scale=4)(10)+configured(1)",
+        "configured::(scale=4)(configured::()(10))",
+        "configured::(scale=4)(10)+__atto_metadata_wrapper_v1_0(1)",
+        "configured::(scale=4)(10)+configured::(x=1)(1)",
+        "configured::(scale=4)(stdio.read())",
+        "configured::(scale=4)",
+        "configured(10)",
+    ] {
+        assert!(compile_closed_scalar(&source(call)).is_err(), "{call}");
+        assert!(compile_closed_scalar_js(&source(call)).is_err(), "ESM: {call}");
+    }
+    let at_limit = (0..8).map(|_| "configured::()(1)").collect::<Vec<_>>().join("+");
+    assert!(compile_closed_scalar(&source(&at_limit)).is_ok());
+    assert!(compile_closed_scalar(&source(&(at_limit + "+configured::()(1)"))).is_err());
+    assert!(compile_closed_scalar(&source("configured::(scale=4)(10)+configured::(scale=2)(10)")).is_ok());
+    for program in [
+        // A binding on a declaration header cannot authorize an unbound call.
+        "@bind(int k ?= 1) fnc f::(k=41)(int x) -> int { return x+k; } fnc main() -> int { return f(1); }",
+        "@bind(int k ?= 1) fnc f::()(int x) -> int { return x+k; } fnc main() -> int { return f(1); }",
+        "@bind(int return ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
+        "@bind(int x ?= 1) fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
+        "@bind(int k) fnc f(int x) -> int { return x+k; } fnc main() -> int { return f::()(1); }",
+        "@bind(int k ?= 1) fnc f(int x) -> int { val y=x; return y+k; } fnc main() -> int { return f::()(1); }",
+        "@bind(int k ?= 1) fnc f(int x) -> int { return other(x)+k; } fnc main() -> int { return f::()(1); }",
+        "@bind(string k ?= \"x\") fnc f(int x) -> int { return x; } fnc main() -> int { return f::()(1); }",
+        "@bind(int k ?= 1) fnc f(int x) -> int { return x+k; } fnc other() -> int { return 0; } fnc main() -> int { return f::()(1); }",
+    ] {
+        assert!(compile_closed_scalar(program).is_err(), "{program}");
+        assert!(compile_closed_scalar_js(program).is_err(), "ESM: {program}");
+    }
+}
+
+
+#[test]
+fn named_static_wrappers() {
+    let bindings = "const warn = configured::(scale=4,bias=2); const info = configured::bind(scale=2,bias=1);";
+    assert!(compile_closed_scalar(&named_source(bindings, "warn(10)+info(10)+warn(1)")).is_ok());
+    let a = compile_closed_scalar(&named_source("const a = configured::(scale=4,bias=2);", "a(10)+a(1)")).unwrap();
+    let b = compile_closed_scalar(&named_source("const b = configured::bind(bias=2,scale=4);", "b(10)+b(1)")).unwrap();
+    assert_eq!(a,b,"alias names and literal ordering must not affect private wrapper bytes");
+    for (bindings, call) in [
+        ("const a = configured::(); const a = configured::(scale=4);", "a(1)"),
+        ("let a = configured::();", "a(1)"),
+        ("const a = configured::();", "a"),
+        ("const a = configured::();", "configured(1)+a(1)"),
+        ("const a = configured::();", "a::(scale=3)(1)"),
+        ("const a = configured::();", "a(1,2)"),
+        ("const a = configured::(); const unused = configured::();", "a(1)"),
+        ("const a = configured::(); const x = 0;", "a(1)"),
+        ("const a = configured::();", "a(1)+x(1)"),
+        ("const a = configured::();", "a(a(1))"),
+        ("const scale = configured::();", "scale(1)"),
+        ("const __atto_metadata_wrapper_v1_0 = configured::();", "__atto_metadata_wrapper_v1_0(1)"),
+        ("const a = configured::();", "1 |> a()"),
+        ("const a = configured::(scale=missing);", "a(1)"),
+    ] {
+        assert!(compile_closed_scalar(&named_source(bindings,call)).is_err(), "{bindings} {call}");
+        assert!(compile_closed_scalar_js(&named_source(bindings,call)).is_err(), "ESM: {bindings} {call}");
+    }
+    assert!(compile_closed_scalar(&named_source("const a = 0;", "configured::()(1)")).is_err());
+    let bindings = (0..9).map(|i| format!("const a{i} = configured::();")).collect::<String>();
+    let call = (0..9).map(|i| format!("a{i}(1)")).collect::<Vec<_>>().join("+");
+    assert!(compile_closed_scalar(&named_source(&bindings,&call)).is_err());
+}
+
+// Balanced syntax isolates the invocation-count limit from the depth limit.
+fn balanced_alias_calls(n: usize) -> String {
+    assert!(n > 0);
+    if n == 1 { return "a(1)".to_owned(); }
+    format!("({}+{})", balanced_alias_calls(n / 2), balanced_alias_calls(n - n / 2))
+}
+
+#[test]
+fn repeated_static_alias_call_budget() {
+    let bindings = "const a = configured::();";
+    for n in [1, 8, 16, 31, 32] {
+        let program = named_source(bindings, &balanced_alias_calls(n));
+        assert!(compile_closed_scalar(&program).is_ok(), "admission at {n} calls");
+    }
+    for n in [33, 64] {
+        let program = named_source(bindings, &balanced_alias_calls(n));
+        assert!(compile_closed_scalar(&program).is_err(), "reject {n} calls");
+    }
+}
+
+/// Real compiled guest execution, not a host arithmetic substitute.
+/// Explicitly invoke with:
+/// cargo test --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
+/// Missing Node or a failed Wasm validation/instantiation is an error.
+#[test]
+#[ignore = "requires Node WebAssembly runtime; run explicit guest gate"]
+fn execute_real_wasm_and_esm() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let immediate = [
+        ("configured::bind(bias=2,scale=4)(10)", 42i64),
+        ("configured::(scale=4,bias=2)(10)", 42),
+        ("configured::()(20)", 41),
+        ("configured::(bias=-3)(20)", 37),
+        ("configured::(scale=0,bias=42)(0)", 42),
+        ("configured::(scale=-2,bias=2)(-20)", 42),
+        ("configured::(scale=1,bias=0)(-9223372036854775808)", i64::MIN),
+        ("configured::(scale=0,bias=-9223372036854775808)(0)", i64::MIN),
+        ("configured::(scale=4,bias=2)(10)+configured::bind(scale=2,bias=1)(10)", 63),
+        ("configured::(scale=4,bias=2)(10)-configured::bind(scale=2,bias=1)(10)", 21),
+        ("configured::(scale=4,bias=2)(10)+1", 43),
+        ("configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)+configured::()(1)", 24),
+    ];
+    let named = [
+        ("const warn = configured::(scale=4,bias=2); const info = configured::bind(scale=2,bias=1);", "warn(10)+info(10)+warn(1)", 69),
+        ("const a = configured::();", "a(10)+a(20)+a(30)", 123),
+        ("const a = configured::(scale=1,bias=0); const b = configured::(scale=0,bias=42);", "a(-9223372036854775808)+b(0)", i64::MIN+42),
+        ("const a = configured::(scale=3);", "a(10)+configured::()(1)+a(2)", 41),
+    ];
+    let cases = immediate.into_iter().map(|(call,want)| (source(call),want))
+        .chain(named.into_iter().map(|(bindings,call,want)| (named_source(bindings,call),want)))
+        .chain([31usize, 32].into_iter().map(|n| (
+            named_source("const a = configured::();", &balanced_alias_calls(n)),
+            3 * n as i64,
+        )));
+    fn execute(gate: &str, artifact: &[u8], program: &str) -> String {
+        let mut child = Command::new("node")
+            .args(["-e", gate])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node guest runtime");
+        child.stdin.take().unwrap().write_all(artifact).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "guest execution failed: {program}");
+        String::from_utf8(result.stdout).unwrap()
+    }
+    fn compare(program: &str, expected: &str) {
+        let wasm = compile_closed_scalar(program).unwrap();
+        let esm = compile_closed_scalar_js(program).unwrap();
+        let a = execute(include_str!("callable_metadata_wasm_shape_v1.cjs"), &wasm, program);
+        let b = execute(include_str!("callable_metadata_esm_gate_v1.cjs"), esm.as_bytes(), program);
+        assert_eq!(a, expected, "Wasm: {program}");
+        assert_eq!(b, expected, "ESM: {program}");
+        assert_eq!(a, b, "target parity: {program}");
+    }
+    for (call, want) in cases {
+        compare(&call, &want.to_string());
+    }
+    for program in [
+        source("configured::(scale=2,bias=0)(9223372036854775807)"),
+        source("configured::(scale=1,bias=1)(9223372036854775807)"),
+        source("configured::(scale=-1,bias=0)(-9223372036854775808)"),
+        source("configured::(scale=1,bias=0)(9223372036854775807)+configured::(scale=0,bias=1)(0)"),
+        named_source("const a = configured::(scale=1,bias=0);", "a(-9223372036854775808)-a(1)"),
+    ] {
+        compare(&program, "trap:1");
+    }
+}
