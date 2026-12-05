@@ -1151,6 +1151,23 @@ mod tests {
     }
 
     #[test]
+    fn oversized_handle_geometry_rejected_before_table_allocation() {
+        // 2^29 entries require 2^32 + HEADER_BYTES, which would wrap a
+        // target-width table calculation on wasm32. Use a tiny reserve so
+        // this is an ordinary, allocation-bounded test on both host widths.
+        let mut c = Config::new(PAGE_BYTES, PAGE_BYTES);
+        c.handle_capacity = 1 << 29;
+        assert!(matches!(ActorSlabHeap::new(c), Err(SlabError::InvalidConfig)));
+        let mut c = Config::new(2 * PAGE_BYTES, 2 * PAGE_BYTES);
+        c.handle_capacity = 1;
+        let mut h = ActorSlabHeap::new(c).expect("small table");
+        let handle = h.allocate_handle(16, 8).expect("small handle");
+        assert_eq!(h.bytes(h.resolve_handle(handle).unwrap(), 16).unwrap(), &[0; 16]);
+        h.free_handle(handle).unwrap();
+        assert_eq!(h.resolve_handle(handle), Err(SlabError::StaleHandle));
+    }
+
+    #[test]
     fn words_are_four_bytes_on_every_host() {
         assert_eq!(core::mem::size_of::<Ref32>(), 4);
         assert_eq!(core::mem::size_of::<Option<Ref32>>(), 4);
