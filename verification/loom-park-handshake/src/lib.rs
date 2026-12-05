@@ -1,13 +1,20 @@
+#[cfg(test)]
 use loom::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(test)]
 use loom::thread;
 
+#[cfg(test)]
 const RUNNING: u8 = 0;
+#[cfg(test)]
 const PARKING: u8 = 1;
+#[cfg(test)]
 const PARKED: u8 = 2;
+#[cfg(test)]
 const RUNNABLE: u8 = 3;
 
 // Model the two-party owner-lane/producer handshake. The ready bit is the
 // publication of a completion; state is the scheduler-visible park state.
+#[cfg(test)]
 fn schedule(broken: bool) {
     loom::model(|| {
         let state = loom::sync::Arc::new(AtomicU8::new(RUNNING));
