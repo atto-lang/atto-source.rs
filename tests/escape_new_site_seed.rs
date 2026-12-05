@@ -91,9 +91,22 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
 fn checked_new_receipt_emits_explicit_class_kind(){
     let source="define class C as pub let int x = 21; end pub fnc main(): int { val a = new C(); return a.x; }";
     let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
-    let value:serde_json::Value=serde_json::from_str(&receipt).unwrap();
-    assert_eq!(value["sites"].as_array().unwrap().len(),1);
-    assert_eq!(value["sites"][0]["kind"],"CLASS");
-    assert_eq!(value["coverage"],"partial");
-    assert_eq!(value["placement_authorized"],false);
+    // The browser compiler intentionally has no Cargo dependencies. For this
+    // fixed ASCII fixture compare the entire canonical diagnostic envelope
+    // against independently inspected typed fields, not substring checks.
+    let (guest,report)=compile_with_checked_new_seed(source,"src/main.atto").unwrap();
+    assert_eq!(report.sites.len(),1);
+    assert!(report.retains.is_empty());
+    assert_eq!(report.coverage,"partial");
+    assert!(!report.placement_authorized);
+    let site=&report.sites[0];
+    assert_eq!(site.class,"C");
+    assert_eq!(site.function,"main");
+    let expected=format!(
+        r#"{{"schema":"atto-checked-new-seed-v1","producer":"atto-source.rs","unit":"src/main.atto","source_sha256":"{}","guest_sha256":"{}","coverage":"partial","placement_authorized":false,"gap":"{}","sites":[{{"id":"{}","kind":"CLASS","function":"main","arity":{},"ordinal":{},"class":"C","line":{},"col":{},"boundary_mask":{}}}],"retains":[]}}"#,
+        atto_compiler::sha256::hex_digest(source.as_bytes()),
+        atto_compiler::sha256::hex_digest(&guest),
+        report.gap,site.id,site.arity,site.ordinal,site.line,site.col,site.boundary_mask);
+    assert_eq!(receipt,expected);
+    assert_eq!(receipt,atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap());
 }
