@@ -1,7 +1,8 @@
 //! Snapshot-local, partial checked-new inventory for the future escape producer.
 //! Never a canonical allocation identity or proof of complete source coverage.
 //! Earlier lowering can synthesize new expressions; struct/capture provenance,
-//! retention edges, exceptional paths and summaries are not modeled.
+//! general retention edges, exceptional paths and summaries are not modeled.
+//! Adjacent checked direct-new binding/field-store pairs provide positive retain witnesses.
 //! A directly returned checked constructor carries RETURN in addition to UNKNOWN.
 use crate::{Diagnostic, Pos, index_export::{self, FnRecord}};
 use std::collections::BTreeSet;
@@ -22,6 +23,12 @@ pub struct Site {
     pub boundary_mask: u8,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retain {
+    pub from: String,
+    pub to: String,
+    pub field_offset: u32,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub unit: String,
     pub source_sha256: String,
@@ -29,6 +36,7 @@ pub struct Report {
     pub placement_authorized: bool,
     pub gap: &'static str,
     pub sites: Vec<Site>,
+    pub retains: Vec<Retain>,
 }
 fn denied(msg:&str)->Diagnostic {
     Diagnostic::new(Pos::default(), "E_ESCAPE_NEW_SEED", msg)
@@ -43,6 +51,7 @@ fn report(records:&[FnRecord], source:&str, unit:&str)->Result<Report,Diagnostic
     }
     let digest=crate::sha256::hex_digest(source.as_bytes());
     let mut sites=Vec::new();
+    let mut retains=Vec::new();
     let mut functions=BTreeSet::new();
     let mut ids=BTreeSet::new();
     for f in records {
@@ -54,6 +63,7 @@ fn report(records:&[FnRecord], source:&str, unit:&str)->Result<Report,Diagnostic
         if !functions.insert((&f.owner,&f.qname,f.arity)) {
             return Err(denied("ambiguous checked function identity"));
         }
+        let start=sites.len();
         for (ordinal,s) in f.ix.checked_new_sites.iter().enumerate(){
             if sites.len()>=4096{return Err(denied("unit site budget"));}
             let ordinal=ordinal as u32;
@@ -69,11 +79,17 @@ fn report(records:&[FnRecord], source:&str, unit:&str)->Result<Report,Diagnostic
                 class:s.class.clone(),line:s.pos.line,col:s.pos.col,
                 boundary_mask:UNKNOWN | if s.direct_return { RETURN } else { 0 }});
         }
+        for &(h,r,offset) in &f.ix.checked_new_retains {
+            if h>=f.ix.checked_new_sites.len() || r>=f.ix.checked_new_sites.len() || h>=r || retains.len()>=4096 {
+                return Err(denied("invalid or over-budget retention witness"));
+            }
+            retains.push(Retain{from:sites[start+h].id.clone(),to:sites[start+r].id.clone(),field_offset:offset});
+        }
     }
     Ok(Report{unit:unit.to_owned(),source_sha256:digest,coverage:"partial",
         placement_authorized:false,
-        gap:"checked-new sites and direct returns only; original allocation provenance and retention unavailable",
-        sites})
+        gap:"checked-new sites, direct returns and adjacent field stores only; original allocation provenance and general retention unavailable",
+        sites,retains})
 }
 struct Capture;
 impl Drop for Capture {
@@ -128,6 +144,12 @@ pub fn compile_checked_new_receipt(source:&str,unit:&str)->Result<String,Diagnos
         write!(out,r#","arity":{},"ordinal":{},"class":"#,s.arity,s.ordinal).unwrap();
         quote(&mut out,&s.class);
         write!(out,r#","line":{},"col":{},"boundary_mask":{}}}"#,s.line,s.col,s.boundary_mask).unwrap();
+        if out.len()>MAX_RECEIPT_BYTES-2{return Err(denied("receipt byte budget"));}
+    }
+    out.push_str(r#"],"retains":["#);
+    for (i,e) in r.retains.iter().enumerate(){
+        if i!=0{out.push(',');}
+        write!(out,r#"{{"from":"{}","to":"{}","relation":"FIELD_REFERENCE","certainty":"MAY","field_offset":{}}}"#,e.from,e.to,e.field_offset).unwrap();
         if out.len()>MAX_RECEIPT_BYTES-2{return Err(denied("receipt byte budget"));}
     }
     out.push_str("]}");

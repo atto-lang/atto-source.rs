@@ -48,3 +48,18 @@ fn direct_return_root_is_independent_of_unknown(){
     assert_eq!(report.sites[0].boundary_mask,33);
     assert!(!report.placement_authorized);
 }
+
+#[test]
+fn adjacent_typed_store_retains_fresh_leaf_but_scalar_flow_does_not(){
+    let src="define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { let a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }";
+    let (bytes,report)=compile_with_checked_new_seed(src,"src/main.atto").unwrap();
+    assert_eq!(bytes,compile(src).unwrap());
+    assert_eq!(report.retains.len(),1);
+    let h=report.sites.iter().find(|s|s.id==report.retains[0].from).unwrap();
+    let r=report.sites.iter().find(|s|s.id==report.retains[0].to).unwrap();
+    assert_eq!((&*h.class,&*r.class),("Parcel","Leaf"));
+    assert_eq!(h.boundary_mask,32);assert_eq!(r.boundary_mask,32);
+    assert!(!report.placement_authorized);
+    let separated=src.replace("a.child = new Leaf();","a.extra = 2; a.child = new Leaf();");
+    assert!(compile_with_checked_new_seed(&separated,"src/main.atto").unwrap().1.retains.is_empty());
+}
