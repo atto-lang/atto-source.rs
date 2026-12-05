@@ -1,0 +1,38 @@
+name: Task ledger cleanup receipt interleavings (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/actor_task_lifecycle.rs'
+      - 'verification/rust/cleanup_receipt_interleavings.rs'
+      - '.github/workflows/cleanup-receipt-interleavings.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/actor_task_lifecycle.rs'
+      - 'verification/rust/cleanup_receipt_interleavings.rs'
+      - '.github/workflows/cleanup-receipt-interleavings.yml'
+permissions:
+  contents: read
+jobs:
+  host-ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual ledger tests in both modes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/actor_task_lifecycle.rs verification/rust/cleanup_receipt_interleavings.rs
+          rustc --version
+          for opt in 0 2; do
+            rustc --edition=2021 --test -C opt-level="$opt" -C overflow-checks=yes verification/rust/cleanup_receipt_interleavings.rs -o "$RUNNER_TEMP/cleanup-tests-$opt"
+            timeout 60s "$RUNNER_TEMP/cleanup-tests-$opt" --test-threads=1
+          done
+          echo HOST_LEDGER_CLEANUP_INTERLEAVINGS_PASSED
