@@ -1,0 +1,33 @@
+name: Loom scheduler park/wakeup model
+on:
+  pull_request:
+    paths:
+      - 'verification/loom-park-handshake/**'
+      - '.github/workflows/loom-park-handshake.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/loom-park-handshake/**'
+      - '.github/workflows/loom-park-handshake.yml'
+permissions:
+  contents: read
+jobs:
+  loom-park-handshake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify exact source and execute Loom model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/loom-park-handshake/src/lib.rs)" = 8e061870df18099c59136dcd25a5f11775de6228
+          cargo fmt --manifest-path verification/loom-park-handshake/Cargo.toml -- --check
+          cargo test --manifest-path verification/loom-park-handshake/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path verification/loom-park-handshake/Cargo.toml --all-targets -- -D warnings
