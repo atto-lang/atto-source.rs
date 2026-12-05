@@ -19,7 +19,6 @@ fn schedule(broken: bool) {
         let ready = loom::sync::Arc::new(AtomicBool::new(false));
 
         let ws = state.clone();
-        let wr = ready.clone();
         let worker = thread::spawn(move || {
             // Never overwrite a producer's wakeup. If work was published
             // while RUNNING, RUNNING -> PARKING fails and the worker runs.
@@ -35,7 +34,6 @@ fn schedule(broken: bool) {
             // The producer must win RUNNING/PARKING/PARKED -> RUNNABLE. Keeping
             // this worker-side recheck would mask a broken PARKING transition
             // and make the negative Loom control vacuous.
-
         });
 
         let ps = state.clone();
