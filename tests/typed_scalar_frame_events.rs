@@ -16,6 +16,7 @@ fn extracts_from_emitted_typed_program_without_changing_guest(){
     Op::Use=>assert!(live[e.cell as usize]),
     Op::Drop=>{assert!(live[e.cell as usize]);live[e.cell as usize]=false;},
     Op::Exit=>assert!(live.iter().all(|x|!*x)),
+    Op::Nop=>panic!("straight-line graph must not branch"),
    }
   }
  }
@@ -90,6 +91,7 @@ fn covers_float_width_and_nested_lexical_blocks(){
                 Op::Use=>assert!(live[slot]),
                 Op::Drop=>{assert!(live[slot]);live[slot]=false;},
                 Op::Exit=>assert!(live.iter().all(|v|!*v)),
+                Op::Nop=>panic!("straight-line graph must not branch"),
             }
         }
     }
