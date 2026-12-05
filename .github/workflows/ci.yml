@@ -76,6 +76,14 @@ jobs:
         run: |
           node --check tests/int_membership_guest.mjs
           node tests/int_membership_guest.mjs
+      - name: Execute all named-range partition permutations in compiled Wasm guests
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          set -euo pipefail
+          node --check tests/named_range_partition_oracle_guest.mjs
+          node tests/named_range_partition_oracle_guest.mjs | tee /tmp/named-range-guest.log
+          grep -Fx 'NAMED_RANGE_WASM_GUEST_PASS programs=42 comparisons=462' /tmp/named-range-guest.log
       - name: Execute immediate await receiver guests and fail-closed diagnostics
         env:
           ATTOC: target/release/attoc
