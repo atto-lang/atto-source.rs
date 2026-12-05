@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/ai-tool-generation-refund-v1.smt2'
+      - 'formal/ai-tool-generation-u64-v1.smt2'
       - '.github/workflows/ai-tool-generation-refund-reference.yml'
 permissions:
   contents: read
@@ -15,33 +16,32 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify exact head, model and mutation controls
+      - name: Verify exact head and proof blobs
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/ai-tool-generation-refund-v1.smt2)" = '878b3f4f01d03cec7926d3f4916d12bb35c7a95d'
+          test "$(git hash-object formal/ai-tool-generation-u64-v1.smt2)" = '65c48dae8d4c982aca1e7e6e33419a41c6ea9b61'
+      - name: Run Z3 and mutation controls
+        run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          timeout 60s z3 formal/ai-tool-generation-refund-v1.smt2 | tee "$RUNNER_TEMP/model.log"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/model.log"
-          python3 - <<'PY'
-          import pathlib, subprocess, tempfile
-          original = pathlib.Path("formal/ai-tool-generation-refund-v1.smt2").read_text()
-          cases = [("release-generation", "(= gen handleGen)", 4),
-                   ("admit-policy", "(= seenEpoch epoch)", 7),
-                   ("admit-generation", "(= seenGen gen)", 7)]
-          with tempfile.TemporaryDirectory() as d:
-              for name, guard, query in cases:
-                  if guard not in original:
-                      raise RuntimeError("mutation target missing")
-                  p = pathlib.Path(d) / (name + ".smt2")
-                  p.write_text(original.replace(guard, "true", 1))
-                  out = subprocess.check_output(["z3", str(p)], text=True, timeout=60).splitlines()
-                  if len(out) != 13 or out[query-1] != "sat":
-                      raise RuntimeError("mutation survived: " + name)
-                  print("DETECTED", name)
-          PY
+          node - <<'NODE'
+          const fs=require('node:fs'), cp=require('node:child_process'), assert=require('node:assert/strict');
+          function check(file,unsats,sats,mutants){
+            const src=fs.readFileSync(file,'utf8');
+            const solve=s=>cp.execFileSync('z3',['-in'],{input:s,encoding:'utf8',timeout:60000}).trim().split(/\r?\n/);
+            const actual=solve(src);assert.deepEqual(actual,[...Array(unsats).fill('unsat'),...Array(sats).fill('sat')]);console.log(file,actual.join(' '));
+            for(const [old,next,q] of mutants){
+              assert(src.includes(old),'missing mutation anchor '+old);
+              const result=solve(src.replace(old,()=>next));assert.equal(result.length,unsats+sats);assert.equal(result[q-1],'sat');console.log('DETECTED',old,q);
+            }
+          }
+          check('formal/ai-tool-generation-refund-v1.smt2',8,5,[['(= gen handleGen)','true',4],['(= seenEpoch epoch)','true',7],['(= seenGen gen)','true',7]]);
+          check('formal/ai-tool-generation-u64-v1.smt2',11,5,[['(distinct gen MAX)))','true))',2],['(and revoke (distinct epoch MAX))','revoke',5],['(not revoke) (not admit)','(not admit)',6],['(= handleGen gen)))','true))',7],['(= seenGen gen)','true',8],['(= seenEpoch epoch)','true',8],['(distinct epoch MAX)))','true))',5]]);
+          NODE
           git diff --exit-code HEAD --
