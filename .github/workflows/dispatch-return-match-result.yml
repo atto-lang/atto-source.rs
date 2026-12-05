@@ -1,0 +1,33 @@
+name: Rust return-match result completeness
+on:
+  pull_request:
+    paths:
+      - 'src/parser.rs'
+      - 'tests/dispatch_return_match_result.rs'
+      - '.github/workflows/dispatch-return-match-result.yml'
+permissions:
+  contents: read
+concurrency:
+  group: dispatch-return-match-result-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  exact-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact source and toolchain
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse 'HEAD^{tree}'
+          rustc --version
+          cargo --version
+      - name: Actual compiler emission and rejection tests
+        run: cargo test --locked --test dispatch_return_match_result
