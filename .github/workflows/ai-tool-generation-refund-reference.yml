@@ -4,6 +4,7 @@ on:
     paths:
       - 'formal/ai-tool-generation-refund-v1.smt2'
       - 'formal/ai-tool-generation-u64-v1.smt2'
+      - 'formal/ai-tool-multislot-accounting-v1.smt2'
       - '.github/workflows/ai-tool-generation-refund-reference.yml'
 permissions:
   contents: read
@@ -24,6 +25,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/ai-tool-generation-refund-v1.smt2)" = '878b3f4f01d03cec7926d3f4916d12bb35c7a95d'
           test "$(git hash-object formal/ai-tool-generation-u64-v1.smt2)" = '65c48dae8d4c982aca1e7e6e33419a41c6ea9b61'
+          test "$(git hash-object formal/ai-tool-multislot-accounting-v1.smt2)" = 'ab41c34d2052439ee69528751f96b62500f53fed'
       - name: Run Z3 and mutation controls
         run: |
           set -euo pipefail
@@ -43,5 +45,6 @@ jobs:
           }
           check('formal/ai-tool-generation-refund-v1.smt2',8,5,[['(= gen handleGen)','true',4],['(= seenEpoch epoch)','true',7],['(= seenGen gen)','true',7]]);
           check('formal/ai-tool-generation-u64-v1.smt2',11,5,[['(distinct gen MAX)))','true))',2],['(and revoke (distinct epoch MAX))','revoke',5],['(not revoke) (not admit)','(not admit)',6],['(= handleGen gen)))','true))',7],['(= seenGen gen)','true',8],['(= seenEpoch epoch)','true',8],['(distinct epoch MAX)))','true))',5]]);
+          check('formal/ai-tool-multislot-accounting-v1.smt2',10,5,[['and inRange authority reserve','and authority reserve',2],['and inRange authority reserve','and inRange reserve',3],['and inRange authority (not reserve) (> oldCost 0) (= handle oldGen)','and inRange authority (not reserve) (> oldCost 0)',4],['and inRange authority (not reserve) (> oldCost 0)','and inRange authority (not reserve)',5],['reserve (= oldCost 0)','reserve',6],['(and book (= target 1))','book',9]]);
           NODE
           git diff --exit-code HEAD --
