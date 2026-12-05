@@ -2,8 +2,13 @@
 //! Never a canonical allocation identity or proof of complete source coverage.
 //! Earlier lowering can synthesize new expressions; struct/capture provenance,
 //! retention edges, exceptional paths and summaries are not modeled.
+//! A directly returned checked constructor carries RETURN in addition to UNKNOWN.
 use crate::{Diagnostic, Pos, index_export::{self, FnRecord}};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
+pub const UNKNOWN: u8 = 32;
+pub const RETURN: u8 = 1;
+const MAX_RECEIPT_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {
@@ -61,12 +66,13 @@ fn report(records:&[FnRecord], source:&str, unit:&str)->Result<Report,Diagnostic
             let id=crate::sha256::hex_digest(&key);
             if !ids.insert(id.clone()){return Err(denied("duplicate site ID"));}
             sites.push(Site{id,function:f.qname.clone(),arity:f.arity,ordinal,
-                class:s.class.clone(),line:s.pos.line,col:s.pos.col,boundary_mask:32});
+                class:s.class.clone(),line:s.pos.line,col:s.pos.col,
+                boundary_mask:UNKNOWN | if s.direct_return { RETURN } else { 0 }});
         }
     }
     Ok(Report{unit:unit.to_owned(),source_sha256:digest,coverage:"partial",
         placement_authorized:false,
-        gap:"checked-new sites only; original allocation provenance and retention unavailable",
+        gap:"checked-new sites and direct returns only; original allocation provenance and retention unavailable",
         sites})
 }
 struct Capture;
@@ -90,4 +96,41 @@ pub fn compile_with_checked_new_seed(source:&str,unit:&str)->Result<(Vec<u8>,Rep
     let records=index_export::finish();
     let report=report(&records,source,unit)?;
     Ok((bytes,report))
+}
+
+// Serialize only fresh compiler output, not a caller-constructed Report.
+fn quote(out:&mut String,s:&str){
+    out.push('"');
+    for c in s.chars(){
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32)<32 => { write!(out,"\\u{:04x}",c as u32).unwrap(); },
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+/// Bounded diagnostic envelope; NOT the proposed canonical escape-facts
+/// wire format, not an authenticated certificate, never placement authority.
+pub fn compile_checked_new_receipt(source:&str,unit:&str)->Result<String,Diagnostic>{
+    let (guest,r)=compile_with_checked_new_seed(source,unit)?;
+    let mut out=String::from(r#"{"schema":"atto-checked-new-seed-v1","producer":"atto-source.rs","unit":"#);
+    quote(&mut out,&r.unit);
+    write!(out,r#","source_sha256":"{}","guest_sha256":"{}","coverage":"partial","placement_authorized":false,"gap":"#,
+        r.source_sha256,crate::sha256::hex_digest(&guest)).unwrap();
+    quote(&mut out,r.gap);
+    out.push_str(r#","sites":["#);
+    for (i,s) in r.sites.iter().enumerate(){
+        if i!=0{out.push(',');}
+        write!(out,r#"{{"id":"{}","function":"#,s.id).unwrap();
+        quote(&mut out,&s.function);
+        write!(out,r#","arity":{},"ordinal":{},"class":"#,s.arity,s.ordinal).unwrap();
+        quote(&mut out,&s.class);
+        write!(out,r#","line":{},"col":{},"boundary_mask":{}}}"#,s.line,s.col,s.boundary_mask).unwrap();
+        if out.len()>MAX_RECEIPT_BYTES-2{return Err(denied("receipt byte budget"));}
+    }
+    out.push_str("]}");
+    if out.len()>MAX_RECEIPT_BYTES{return Err(denied("receipt byte budget"));}
+    Ok(out)
 }

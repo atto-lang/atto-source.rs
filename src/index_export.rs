@@ -113,6 +113,8 @@ pub struct Guard {
 pub struct CheckedNewSite {
     pub class: String,
     pub pos: Pos,
+    /// Observed typed direct return; never implies complete escape coverage.
+    pub direct_return: bool,
 }
 
 #[derive(Clone, Debug, Default)]
