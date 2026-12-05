@@ -7072,6 +7072,25 @@ impl FnCx<'_> {
         }
         let r = self.expr_checked(e);
         if let Ok(te) = &r {
+            // Record only successful class constructor resolution, not an
+            // allocation guessed from a name or from a lowered byte size.
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&e.kind, te.ty, &te.e)
+            {
+                if let Some(info) = self.g.classes.get(ci as usize) {
+                    if info.new_idx == *target {
+                        if let Some(ix) = self.ix.as_mut() {
+                            if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
+                                ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
+                                    class: class.clone(), pos: e.pos,
+                                });
+                            } else {
+                                ix.checked_new_overflow = true;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(callee) = self.ix_callee(e, te) {
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
