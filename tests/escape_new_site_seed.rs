@@ -61,5 +61,9 @@ fn adjacent_typed_store_retains_fresh_leaf_but_scalar_flow_does_not(){
     assert_eq!(h.boundary_mask,32);assert_eq!(r.boundary_mask,32);
     assert!(!report.placement_authorized);
     let separated=src.replace("a.child = new Leaf();","a.extra = 2; a.child = new Leaf();");
-    assert!(compile_with_checked_new_seed(&separated,"src/main.atto").unwrap().1.retains.is_empty());
+    assert_eq!(compile_with_checked_new_seed(&separated,"src/main.atto").unwrap().1.retains.len(),1);
+    let blocked=src.replace("a.child = new Leaf();","block { val k = 1; } a.child = new Leaf();");
+    assert!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.retains.is_empty());
+    let scalar=src.replace("a.child = new Leaf();","val k = 1; a.child = new Leaf();");
+    assert_eq!(compile_with_checked_new_seed(&scalar,"src/main.atto").unwrap().1.retains.len(),1);
 }
