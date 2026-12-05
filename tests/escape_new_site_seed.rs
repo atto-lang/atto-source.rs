@@ -86,3 +86,14 @@ fn explicit_move_transfers_return_origin_without_inventing_allocation(){
     let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let b = move! a; b.value = 41; return b.value; }";
     assert!(compile_with_checked_new_seed(write,"src/main.atto").is_err());
 }
+
+#[test]
+fn checked_new_receipt_emits_explicit_class_kind(){
+    let source="define class C as pub let int x = 21; end pub fnc main(): int { val a = new C(); return a.x; }";
+    let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
+    let value:serde_json::Value=serde_json::from_str(&receipt).unwrap();
+    assert_eq!(value["sites"].as_array().unwrap().len(),1);
+    assert_eq!(value["sites"][0]["kind"],"CLASS");
+    assert_eq!(value["coverage"],"partial");
+    assert_eq!(value["placement_authorized"],false);
+}
