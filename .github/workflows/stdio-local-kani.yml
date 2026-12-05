@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [immediate_empty_exact_result, immediate_pressure_preserves_receipts, ready_receipt_identity_and_single_consumption, immediate_payload_empty, immediate_payload_ascii_one, immediate_payload_utf8, immediate_payload_ascii_three, immediate_payload_oversize]
+        harness: [immediate_empty_exact_result, immediate_pressure_preserves_receipts, ready_receipt_identity_and_single_consumption, immediate_payload_empty, immediate_payload_ascii_one, immediate_payload_utf8, immediate_payload_ascii_three, immediate_payload_oversize, receipt_partition_exact_ready, receipt_partition_exact_waiting, receipt_partition_wrong_owner, receipt_partition_unknown_ticket]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -53,6 +53,7 @@ jobs:
             immediate_empty_exact_result) covers=4;;
             immediate_payload_empty|immediate_payload_ascii_one|immediate_payload_utf8|immediate_payload_ascii_three) covers=3;;
             immediate_payload_oversize) covers=2;;
+            receipt_partition_exact_ready|receipt_partition_exact_waiting|receipt_partition_wrong_owner|receipt_partition_unknown_ticket) covers=1;;
             immediate_pressure_preserves_receipts) covers=1;;
             ready_receipt_identity_and_single_consumption) covers=3;;
             *) exit 1;;
