@@ -51,6 +51,7 @@ pub mod channel_width;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
@@ -140,6 +141,7 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
@@ -189,6 +191,14 @@ pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
         return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
     }
     sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
+/// Opt-in bounded guest with one imported fixed page; trusted host owns backing.
+pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32_with_backing(&lexer::lex(source)?,true)
 }
 
 /// Compile a closed scalar task and return an opt-in typed-node work bound.
@@ -1162,3 +1172,9 @@ mod abi {
         })
     }
 }
+
+/// Pure phase-locked release arithmetic; not guest scheduler admission.
+pub mod phase_locked_release;
+
+/// Serialized host periodic cursor; no guest admission.
+pub mod phase_locked_interval;

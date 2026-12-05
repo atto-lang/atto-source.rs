@@ -925,9 +925,12 @@ impl Emit<'_> {
                 }
             }
             TExpr::PrintStr { offset, len, newline } => {
-                self.i32c(*offset as i32);
-                self.i32c(*len as i32);
-                self.call(self.l.import(Import::PrintStr));
+                // Static empty records do not call the sink; preserve any LF.
+                if *len != 0 {
+                    self.i32c(*offset as i32);
+                    self.i32c(*len as i32);
+                    self.call(self.l.import(Import::PrintStr));
+                }
                 if *newline {
                     self.call(self.l.import(Import::PrintNewline));
                 }

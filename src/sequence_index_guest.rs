@@ -501,6 +501,10 @@ fn parse_growing(p:&mut Cursor<'_>)->R<(i64,Vec<GrowOp>)>{
 }
 
 pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
+    emit_growing_heap32_with_backing(tokens,false)
+}
+
+pub(crate) fn emit_growing_heap32_with_backing(tokens:&[Token],host_backed:bool)->R<Vec<u8>>{
     use crate::wasm::{name,section,sleb,uleb};
     let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
     // Param 0 i64; locals 1..6 i32: length, capacity, base, used, next capacity,
@@ -527,13 +531,17 @@ pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
     fn body(code:&mut Vec<u8>,b:Vec<u8>){uleb(code,b.len() as u64);code.extend(b);}
     let mut module=b"\0asm\x01\0\0\0".to_vec();
     section(&mut module,1,vec![4,0x60,1,0x7e,0,0x60,0,0,0x60,1,0x7e,1,0x7f,0x60,0,1,0x7f]);
-    let mut imports=vec![3];
+    let mut imports=vec![if host_backed {4} else {3}];
     for (symbol,ty) in [("print_i64",0u64),("print_newline",1)]{
         name(&mut imports,"atto");name(&mut imports,symbol);imports.push(0);uleb(&mut imports,ty);
     }
     name(&mut imports,"atto");name(&mut imports,"sequence_heap32_budget");imports.extend([3,0x7f,0]);
+    if host_backed {
+        name(&mut imports,"atto");name(&mut imports,"sequence_heap32_memory");
+        imports.extend([2,1,1,1]); // fixed one-page unshared memory import
+    }
     section(&mut module,2,imports);section(&mut module,3,vec![2,2,3]);
-    section(&mut module,5,vec![1,1,1,1]); // private fixed 64KiB page
+    if !host_backed {section(&mut module,5,vec![1,1,1,1]);}
     section(&mut module,6,vec![1,0x7f,1,0x41,0,0x0b]);
     let mut exports=vec![2];name(&mut exports,"main");exports.extend([0,3]);
     name(&mut exports,"__atto_sequence_run");exports.extend([0,2]);section(&mut module,7,exports);
