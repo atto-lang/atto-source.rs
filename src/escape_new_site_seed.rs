@@ -2,8 +2,8 @@
 //! Never a canonical allocation identity or proof of complete source coverage.
 //! Earlier lowering can synthesize new expressions; struct/capture provenance,
 //! general retention edges, exceptional paths and summaries are not modeled.
-//! Checked direct-new binding/field-store pairs separated only by scalar literal operations provide positive retain witnesses.
-//! A directly returned checked constructor carries RETURN in addition to UNKNOWN.
+//! Checked direct-new binding/field-store pairs separated by scalar literal operations or checked explicit moves provide positive retain witnesses.
+//! A directly returned checked constructor or known returned local carries RETURN in addition to UNKNOWN.
 use crate::{Diagnostic, Pos, index_export::{self, FnRecord}};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -88,7 +88,7 @@ fn report(records:&[FnRecord], source:&str, unit:&str)->Result<Report,Diagnostic
     }
     Ok(Report{unit:unit.to_owned(),source_sha256:digest,coverage:"partial",
         placement_authorized:false,
-        gap:"checked-new sites, direct returns and restricted straight-line field stores only; original allocation provenance and general retention unavailable",
+        gap:"checked-new sites, checked local/direct returns and restricted straight-line field stores and explicit moves only; original allocation provenance and general retention unavailable",
         sites,retains})
 }
 struct Capture;
