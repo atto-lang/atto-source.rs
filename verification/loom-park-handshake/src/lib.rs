@@ -31,11 +31,11 @@ fn schedule(broken: bool) {
             if ws.compare_exchange(PARKING, PARKED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 return;
             }
-            // Recheck covers the producer that observed PARKING but whose
-            // transition did not win the race to RUNNABLE.
-            if wr.load(Ordering::SeqCst) {
-                let _ = ws.compare_exchange(PARKED, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst);
-            }
+            // Deliberately do not repair a missed producer notification here.
+            // The producer must win RUNNING/PARKING/PARKED -> RUNNABLE. Keeping
+            // this worker-side recheck would mask a broken PARKING transition
+            // and make the negative Loom control vacuous.
+
         });
 
         let ps = state.clone();
