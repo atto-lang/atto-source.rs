@@ -67,3 +67,22 @@ fn adjacent_typed_store_retains_fresh_leaf_but_scalar_flow_does_not(){
     let scalar=src.replace("a.child = new Leaf();","val k = 1; a.child = new Leaf();");
     assert_eq!(compile_with_checked_new_seed(&scalar,"src/main.atto").unwrap().1.retains.len(),1);
 }
+
+#[test]
+fn explicit_move_transfers_origin_without_inventing_allocation(){
+    let prefix="define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end ";
+    let src=format!("{prefix} pub fnc main(): int {{ let a = new Parcel(); let b = move! a; let c = move! b; c.child = new Leaf(); return c.child.n; }}");
+    let (bytes,r)=compile_with_checked_new_seed(&src,"src/main.atto").unwrap();
+    assert_eq!(bytes,compile(&src).unwrap());
+    assert_eq!(r.retains.len(),1);
+    assert_eq!(r.sites.iter().filter(|s|s.class=="Parcel").count(),1);
+    let e=&r.retains[0];
+    assert_eq!(r.sites.iter().find(|s|s.id==e.from).unwrap().class,"Parcel");
+    assert_eq!(r.sites.iter().find(|s|s.id==e.to).unwrap().class,"Leaf");
+    assert!(r.sites.iter().all(|s|s.boundary_mask==32));
+    assert!(!r.placement_authorized);
+    let invalid=src.replace("c.child = new Leaf();","a.child = new Leaf();");
+    assert!(compile_with_checked_new_seed(&invalid,"src/main.atto").is_err());
+    let blocked=src.replace("let c = move! b;","block { val k = 1; } let c = move! b;");
+    assert!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.retains.is_empty());
+}

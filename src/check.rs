@@ -3442,7 +3442,8 @@ impl<'a> FnCx<'a> {
                     if matches.next().is_none() { Some(first) } else { None }
                 };
                 // Only scalar literal initialization and literal field stores
-                // preserve the origin map. All other operations invalidate it.
+                // preserve the origin map. Checked explicit moves transfer a known
+                // origin; all other operations invalidate it.
                 let literal = |v: &TE| matches!((&v.e, v.ty),
                     (TExpr::I64(_), Type::Int) | (TExpr::Bool(_), Type::Bool));
                 let mut preserve = false;
@@ -3455,6 +3456,18 @@ impl<'a> FnCx<'a> {
                         {
                             if self.g.classes.get(c as usize).is_some_and(|c| c.new_idx == *call) {
                                 add = unique(class, init.pos).map(|site| (*slot, (site, v.ty)));
+                            }
+                        } else if let (ExprKind::Ownership(OwnershipOp::Take, false, inner),
+                            Type::Class(_), TExpr::Local(old)) = (&init.kind, v.ty, &v.e)
+                        {
+                            // Only a checked explicit move of an owned local:
+                            // the checker has already invalidated its source.
+                            if matches!(inner.kind, ExprKind::Var(_)) && self.moved.contains(old)
+                                && !self.borrowed_slots.contains(old) && old != slot
+                            {
+                                if let Some(&(site, ty)) = owner_sites.get(old) {
+                                    if ty == v.ty { add = Some((*slot, (site, ty))); }
+                                }
                             }
                         } else if literal(v) { preserve = true; }
                     }
