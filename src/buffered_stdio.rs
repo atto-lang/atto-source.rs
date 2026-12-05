@@ -889,7 +889,17 @@ mod kani_local_obligations {
             assert_eq!(q.next, next + 1);
             assert_eq!(q.records.len(), 1);
             assert_eq!(q.records[0].id, q.next);
-            assert_eq!(q.records[0].text.as_str(), text);
+            // Equivalent full equality via length and every byte, avoiding
+            // symbolic str/memcmp lowering in the previous failing proof.
+            let actual = q.records[0].text.as_bytes();
+            let expected_bytes = text.as_bytes();
+            assert_eq!(actual.len(), expected_bytes.len());
+            assert!(actual.len() <= 3);
+            for i in 0..3 {
+                if i < expected_bytes.len() {
+                    assert_eq!(actual[i], expected_bytes[i]);
+                }
+            }
             assert_eq!(q.accepted_bytes, text.len());
         } else {
             assert_eq!(q.next, next);
@@ -962,5 +972,37 @@ mod kani_local_obligations {
         kani::cover!(consume);
         kani::cover!(waiting);
         kani::cover!(!consume && !waiting);
+    }
+}
+
+#[cfg(test)]
+mod local_kani_payload_regression {
+    use super::*;
+    #[test]
+    fn every_bounded_immediate_payload_preserves_exact_bytes() {
+        for text in ["", "x", "é", "xyz", "xxxx"] {
+            for next in [0, u64::MAX] {
+                for owner in [Owner { execution: 1, generation: 1 },
+                              Owner { execution: 0, generation: 1 },
+                              Owner { execution: 1, generation: 0 }] {
+                    let mut q = BufferedStdio::new(1, 3, 2, 3).unwrap();
+                    q.next = next;
+                    let expected = if owner.execution == 0 || owner.generation == 0 {
+                        Err(Error::InvalidOwner)
+                    } else if text.len() > 3 { Err(Error::Oversize) }
+                      else if next == u64::MAX { Err(Error::Exhausted) }
+                      else { Ok(true) };
+                    assert_eq!(q.try_admit_immediate(owner, text), expected);
+                    if expected == Ok(true) {
+                        assert_eq!(q.records[0].text.as_str(), text);
+                        let (_, output) = q.take_sink().unwrap();
+                        assert_eq!(output.as_bytes(), text.as_bytes());
+                    } else {
+                        assert!(q.records.is_empty());
+                        assert_eq!(q.next, next);
+                    }
+                }
+            }
+        }
     }
 }
