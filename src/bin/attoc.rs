@@ -1,6 +1,7 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
+//! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -57,6 +58,21 @@ fn main() -> ExitCode {
                 println!(r#"{{"schema":"atto-typed-allocation-census-v1","source_sha256":"{}","guest_sha256":"{}","scope":"straight-line-normal-completion","heap_enabled":{},"allocated_bytes":{},"occurrences":[{}]}}"#,atto_compiler::sha256::hex_digest(source.as_bytes()),atto_compiler::sha256::hex_digest(&guest),c.heap_enabled,c.bytes,sites);
                 ExitCode::SUCCESS
             },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+
+    if raw.first().is_some_and(|s|s=="--escape-new-seed-v1"){
+        if raw.len()!=3||raw[1].starts_with('-'){return usage();}
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::escape_new_site_seed::compile_checked_new_receipt(&source,&raw[2]){
+            Ok(report)=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            }
             Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
         };
     }

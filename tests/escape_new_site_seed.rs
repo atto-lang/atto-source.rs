@@ -38,3 +38,13 @@ fn nested_index_capture_is_not_destroyed(){
     assert!(atto_compiler::index_export::enabled());
     let _=atto_compiler::index_export::finish();
 }
+
+#[test]
+fn direct_return_root_is_independent_of_unknown(){
+    let source=include_str!("fixtures/pass/53-class-param-and-return.atto");
+    let (bytes,report)=compile_with_checked_new_seed(source,"src/main.atto").unwrap();
+    assert_eq!(bytes,compile(source).unwrap());
+    assert_eq!(report.sites.len(),1);
+    assert_eq!(report.sites[0].boundary_mask,33);
+    assert!(!report.placement_authorized);
+}
