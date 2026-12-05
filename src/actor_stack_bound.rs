@@ -277,6 +277,26 @@ mod tests {
         bodies[MAX_ACTOR_STATIC_CALL_DEPTH].push(call(1));
         assert!(verify(&program(bodies, 0)).is_err());
     }
+    #[test]
+    fn shared_leaf_first_counts_exact_longest_path() {
+        for frames in [MAX_ACTOR_STATIC_CALL_DEPTH, MAX_ACTOR_STATIC_CALL_DEPTH + 1] {
+            let mut bodies = vec![vec![]; frames];
+            // Visit the shared leaf before the long chain. The final edge
+            // in the chain reaches a completed node, not a new DFS frame.
+            bodies[0] = vec![call(1), call(2)];
+            for (i, body) in bodies.iter_mut().enumerate().take(frames - 1).skip(2) {
+                body.push(call((i + 1) as u32));
+            }
+            bodies[frames - 1].push(call(1));
+            let result = verify(&program(bodies, 0));
+            if frames == MAX_ACTOR_STATIC_CALL_DEPTH {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().code, "E_ACTOR_STACK_DEPTH");
+            }
+        }
+    }
+
     #[test] fn rejects_deep_acyclic_chains() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
         for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH) {

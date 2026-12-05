@@ -1,0 +1,40 @@
+name: Exact Atto DSP guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-dsp/**'
+      - 'tests/vrtl_dsp_guest.rs'
+      - '.github/workflows/vrtl-dsp-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify compiler checkout and exact runtime fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-dsp/moving_average_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          test "$(git hash-object tests/vrtl-dsp/moving_average.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          echo "ATTO_HISTORICAL_FIXTURE_BLOB=$(git hash-object tests/vrtl-dsp/moving_average.atto)"
+          echo "ATTO_CANONICAL_FIXTURE_BLOB=$(git hash-object tests/vrtl-dsp/moving_average_const_set.atto)"
+          echo "ATTO_COMPILER_HEAD=$(git rev-parse HEAD)"
+          echo "ATTO_COMPILER_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Install pinned compiler toolchain
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+          rustc --version
+          node --version
+      - name: Compile and execute DSP fixture and oracle matrix
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: cargo test --locked --test vrtl_dsp_guest -- --nocapture

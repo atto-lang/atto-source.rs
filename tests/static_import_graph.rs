@@ -362,3 +362,31 @@ fn incremental_decl_id_requires_canonical_named_namespace_facts() {
     let wrong=ExportView::new(Origin::External(id("@other/bar/baz")));
     assert!(scope.resolve_incremental_nominal_decl_id("p.n.Item",&wrong).is_err());
 }
+
+#[test]
+fn incremental_decl_id_rechecks_canonical_alias_after_view_revision() {
+    let pkg=id("@foo/bar/baz");
+    let mut scope=Scope::new();
+    scope.package(pkg.clone(),Some("p")).unwrap();
+    let make_view=|public: bool, prefix: Kind, canonical: Kind| {
+        let mut v=ExportView::new(Origin::External(pkg.clone()));
+        v.add("n","n",prefix,true).unwrap();
+        v.add("n.Item","n.Item",canonical,public).unwrap();
+        v.add("n.Alias","n.Item",Kind::Class,true).unwrap();
+        v
+    };
+    let good=make_view(true,Kind::Namespace,Kind::Class);
+    let canonical=scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap();
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Alias",&good).unwrap());
+    scope.bind_verified("item",Tier::Explicit,good.lookup("n.Item").unwrap()).unwrap();
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("item",&good).unwrap());
+    for changed in [
+        make_view(false,Kind::Namespace,Kind::Class),
+        make_view(true,Kind::Module,Kind::Class),
+        make_view(true,Kind::Namespace,Kind::Actor),
+    ] {
+        assert!(scope.resolve_incremental_nominal_decl_id("p.n.Alias",&changed).is_err());
+        assert!(scope.resolve_incremental_nominal_decl_id("item",&changed).is_err());
+    }
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap());
+}
