@@ -914,6 +914,74 @@ mod kani_local_obligations {
         kani::cover!(result == Err(Error::Oversize));
     }
 
+    // Exhaustive disjoint partition of the original five-member payload
+    // domain. Each entry has a concrete literal, but both u64 owner fields
+    // and the exhaustion choice are still unrestricted symbolic inputs.
+    // Keep the original symbolic-choice harness for verifier diagnosis.
+    fn immediate_literal_result(text: &str) -> Result<bool, Error> {
+        let mut q = empty();
+        if kani::any::<bool>() { q.next = u64::MAX; }
+        let before = q.accounting();
+        let next = q.next;
+        let o = owner();
+        let expected = if o.execution == 0 || o.generation == 0 { Err(Error::InvalidOwner) }
+            else if text.len() > 3 { Err(Error::Oversize) }
+            else if next == u64::MAX { Err(Error::Exhausted) }
+            else { Ok(true) };
+        let result = q.try_admit_immediate(o, text);
+        assert_eq!(result, expected);
+        if expected == Ok(true) {
+            assert_eq!(q.next, next + 1);
+            assert_eq!(q.records.len(), 1);
+            assert_eq!(q.records[0].id, q.next);
+            // Equivalent full equality via length and every byte, avoiding
+            // symbolic str/memcmp lowering in the previous failing proof.
+            let actual = q.records[0].text.as_bytes();
+            let expected_bytes = text.as_bytes();
+            assert_eq!(actual.len(), expected_bytes.len());
+            assert!(actual.len() <= 3);
+            for i in 0..3 {
+                if i < expected_bytes.len() {
+                    assert_eq!(actual[i], expected_bytes[i]);
+                }
+            }
+            assert_eq!(q.accepted_bytes, text.len());
+        } else {
+            assert_eq!(q.next, next);
+            assert_eq!(q.accounting(), before);
+            assert!(q.records.is_empty());
+        }
+        assert!(q.pending.is_empty() && q.ready.is_empty() && q.active.is_none());
+        assert!(!q.sealed && q.failure.is_none());
+        result
+    }
+
+    macro_rules! valid_payload_proof {
+        ($name:ident, $text:literal) => {
+            #[kani::proof]
+            #[kani::unwind(8)]
+            fn $name() {
+                let result = immediate_literal_result($text);
+                kani::cover!(result == Ok(true));
+                kani::cover!(result == Err(Error::Exhausted));
+                kani::cover!(result == Err(Error::InvalidOwner));
+            }
+        };
+    }
+
+    valid_payload_proof!(immediate_payload_empty, "");
+    valid_payload_proof!(immediate_payload_ascii_one, "x");
+    valid_payload_proof!(immediate_payload_utf8, "é");
+    valid_payload_proof!(immediate_payload_ascii_three, "xyz");
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn immediate_payload_oversize() {
+        let result = immediate_literal_result("xxxx");
+        kani::cover!(result == Err(Error::Oversize));
+        kani::cover!(result == Err(Error::InvalidOwner));
+    }
+
     #[kani::proof]
     #[kani::unwind(8)]
     fn immediate_pressure_preserves_receipts() {
