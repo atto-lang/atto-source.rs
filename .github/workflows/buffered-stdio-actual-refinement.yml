@@ -40,7 +40,7 @@ jobs:
           if test "$MODE" = optimized; then flags+=(-O); else test "$MODE" = debug; fi
           rustc --edition=2021 --test -D warnings -C overflow-checks=yes "${flags[@]}" src/buffered_stdio.rs -o "$RUNNER_TEMP/actual-refinement"
           timeout 180s "$RUNNER_TEMP/actual-refinement" --nocapture | tee "$RUNNER_TEMP/actual-refinement.log"
-          test "$(grep -Fc 'test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/actual-refinement.log")" = 1
+          test "$(grep -Fc 'test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/actual-refinement.log")" = 1
           # Compile isolated mutated production source; only the intended assertion failure qualifies.
           mutation() {
             local name="$1" old="$2" new="$3" test_name="$4" dir
