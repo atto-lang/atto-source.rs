@@ -18,3 +18,9 @@ fn probe_does_not_admit_mixed_nominal_source(){
   assert_eq!(atto_compiler::compile(src).unwrap_err().code,"E_UNSUPPORTED","{src}");
  }
 }
+
+#[test]
+fn original_payload_enum_is_not_a_named_pattern() {
+ let e=atto_compiler::compile(include_str!("fixtures/fail/67-enum-payload.atto")).unwrap_err();
+ assert_eq!(e.code,"E_UNSUPPORTED");
+}
