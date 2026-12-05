@@ -544,9 +544,11 @@ mod bounded_refinement {
             let mut ops=Vec::with_capacity(128);
             for i in 0..128 {
                 let n=next();
-                let op=if i==112 { 8+(n%2) as usize }
-                    else if i<112 { (n%8) as usize }
-                    else { (n%10) as usize };
+                let op=match i.cmp(&112) {
+                    std::cmp::Ordering::Equal => 8+(n%2) as usize,
+                    std::cmp::Ordering::Less => (n%8) as usize,
+                    std::cmp::Ordering::Greater => (n%10) as usize,
+                };
                 ops.push(op);
             }
             replay_actions(ops);
