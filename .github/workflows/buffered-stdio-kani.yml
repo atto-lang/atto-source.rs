@@ -1,0 +1,44 @@
+name: Actual buffered stdio Kani harnesses
+on:
+  pull_request:
+    paths: ['src/buffered_stdio.rs', '.github/workflows/buffered-stdio-kani.yml']
+  push:
+    branches: [main]
+    paths: ['src/buffered_stdio.rs', '.github/workflows/buffered-stdio-kani.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual bounded symbolic Rust proofs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          kani --version
+          source_root=$PWD
+          scratch=$(mktemp -d "$RUNNER_TEMP/kani-stdio.XXXXXX")
+          cp src/buffered_stdio.rs "$scratch/buffered_stdio.rs"
+          test "$(git hash-object "$scratch/buffered_stdio.rs")" = "$(git rev-parse HEAD:src/buffered_stdio.rs)"
+          cd "$scratch"
+          for harness in immediate_failure_atomicity_and_accounting exact_generation_receipt_consumed_at_most_once; do
+            timeout 900s kani --harness "$harness" buffered_stdio.rs | tee "$harness.log"
+            grep -F 'VERIFICATION:- SUCCESSFUL' "$harness.log"
+            grep -F '1 successful, 0 failed' "$harness.log"
+            echo "KANI_STDIO_HARNESS_PASS $harness"
+          done
+          cd "$source_root"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
