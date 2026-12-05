@@ -565,7 +565,9 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
+type ProjectReturnOrigin<'a, 'b> = (&'a project_body_origin::Bodies, &'b mut Option<(String, Pos, bool)>);
+
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ProjectReturnOrigin<'_, '_>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
