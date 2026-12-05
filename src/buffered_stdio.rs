@@ -845,6 +845,27 @@ mod kani_admission {
         }
     }
 
+    // Full, allocation-free snapshots for the bounded two-admission history.
+    fn bytes(text: &str) -> (usize, [u8; 3]) {
+        assert!(text.len() <= 3);
+        let mut data = [0; 3];
+        for i in 0..3 {
+            if i < text.len() { data[i] = text.as_bytes()[i]; }
+        }
+        (text.len(), data)
+    }
+
+    fn snapshot<T, U: Copy, const N: usize>(
+        queue: &VecDeque<T>, project: impl Fn(&T) -> U
+    ) -> [Option<U>; N] {
+        assert!(queue.len() <= N);
+        let mut result = [None; N];
+        for i in 0..N {
+            if let Some(value) = queue.get(i) { result[i] = Some(project(value)); }
+        }
+        result
+    }
+
     fn assert_accounting(q: &BufferedStdio) {
         assert_eq!(q.accepted_bytes,
             q.records.iter().map(|r| r.text.len()).sum::<usize>() +
@@ -860,10 +881,10 @@ mod kani_admission {
     #[kani::proof]
     #[kani::unwind(16)]
     fn immediate_failure_atomicity_and_accounting() {
-        let n = kani::any::<usize>();
-        let b = kani::any::<usize>();
-        let w = kani::any::<usize>();
-        let p = kani::any::<usize>();
+        let n = usize::from(kani::any::<u8>());
+        let b = usize::from(kani::any::<u8>());
+        let w = usize::from(kani::any::<u8>());
+        let p = usize::from(kani::any::<u8>());
         kani::assume((1..=2).contains(&n));
         kani::assume((1..=3).contains(&b));
         kani::assume((1..=2).contains(&w));
@@ -896,36 +917,39 @@ mod kani_admission {
         let active = q.active;
         let sealed = q.sealed;
         let failure = q.failure;
-        let records: Vec<_> = q.records.iter().map(|r| (r.id, r.text.clone())).collect();
-        let pending: Vec<_> = q.pending.iter().map(|r| (r.ticket, r.text.clone())).collect();
-        let ready: Vec<_> = q.ready.iter().map(|r| (r.ticket, r.result)).collect();
+        let records = snapshot::<_, _, 3>(&q.records, |r| (r.id, bytes(&r.text)));
+        let record_count = q.records.len();
+        let pending = snapshot::<_, _, 2>(&q.pending, |r| (r.ticket, bytes(&r.text)));
+        let ready = snapshot::<_, _, 2>(&q.ready, |r| (r.ticket, r.result));
         let result = q.try_admit_immediate(owner, text);
         assert_accounting(&q);
         assert_eq!(q.active, active);
         assert_eq!(q.sealed, sealed);
         assert_eq!(q.failure, failure);
-        assert_eq!(q.pending.iter().map(|r| (r.ticket, r.text.clone())).collect::<Vec<_>>(), pending);
-        assert_eq!(q.ready.iter().map(|r| (r.ticket, r.result)).collect::<Vec<_>>(), ready);
+        assert_eq!(snapshot::<_, _, 2>(&q.pending, |r| (r.ticket, bytes(&r.text))), pending);
+        assert_eq!(snapshot::<_, _, 2>(&q.ready, |r| (r.ticket, r.result)), ready);
         match result {
             Ok(true) => {
                 assert_eq!(q.next, next.checked_add(1).unwrap());
                 assert_eq!(q.accepted_bytes, before.accepted_bytes + text.len());
-                assert_eq!(q.records.len(), records.len() + 1);
-                for (r, (id, s)) in q.records.iter().zip(records.iter()) {
-                    assert_eq!(r.id, *id);
-                    assert_eq!(r.text.as_str(), s.as_str());
+                assert_eq!(q.records.len(), record_count + 1);
+                for i in 0..3 {
+                    if i < record_count {
+                        let r = q.records.get(i).unwrap();
+                        assert_eq!(Some((r.id, bytes(&r.text))), records[i]);
+                    }
                 }
                 let last = q.records.back().unwrap();
                 assert_eq!(last.id, q.next);
                 assert_eq!(last.text.as_str(), text);
-                assert!(pending.is_empty());
+                assert!(pending.iter().all(Option::is_none));
                 assert!(!sealed && failure.is_none());
                 assert!(owner.execution != 0 && owner.generation != 0);
             }
             Ok(false) | Err(_) => {
                 assert_eq!(q.accounting(), before);
                 assert_eq!(q.next, next);
-                assert_eq!(q.records.iter().map(|r| (r.id, r.text.clone())).collect::<Vec<_>>(), records);
+                assert_eq!(snapshot::<_, _, 3>(&q.records, |r| (r.id, bytes(&r.text))), records);
             }
         }
     }
