@@ -22,10 +22,7 @@ fn schedule(broken: bool) {
         let worker = thread::spawn(move || {
             // Never overwrite a producer's wakeup. If work was published
             // while RUNNING, RUNNING -> PARKING fails and the worker runs.
-            if ws
-                .compare_exchange(RUNNING, PARKING, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
+            if ws.compare_exchange(RUNNING, PARKING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 return;
             }
             // If the producer saw PARKING first, it transitions directly to
@@ -45,18 +42,12 @@ fn schedule(broken: bool) {
                 let current = ps.load(Ordering::SeqCst);
                 match current {
                     RUNNING | PARKED => {
-                        if ps
-                            .compare_exchange(current, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
+                        if ps.compare_exchange(current, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                             break;
                         }
                     }
                     PARKING if !broken => {
-                        if ps
-                            .compare_exchange(PARKING, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
+                        if ps.compare_exchange(PARKING, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                             break;
                         }
                     }
