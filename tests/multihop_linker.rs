@@ -114,6 +114,38 @@ fn duplicate_module_name_in_unrelated_paths_is_rejected() {
     units.push(extra);
     reject(&units, "E_DUPLICATE");
 }
+
+#[test]
+fn sibling_importers_resolve_the_same_local_module_name_to_their_own_provider() {
+    let entry = MAIN.replace(
+        "pub fnc main(): int { return Orders.total(21); }",
+        "import module Metrics from \"+metrics/orders.atto\";\npub fnc main(): int { return Orders.total(10) + Metrics.total(11); }",
+    );
+    let metrics = ORDERS.replace("module Orders", "module Metrics");
+    let second_math = MATH.replace("use namespace maths;", "use namespace metrics.maths;");
+    let mut units = fixture(&entry, ORDERS, MATH, "app", "billing", "billing").to_vec();
+    units.extend([
+        LinkUnit { path: "metrics/orders.atto", package: "metrics", source: &metrics },
+        LinkUnit { path: "metrics/math.atto", package: "metrics", source: &second_math },
+    ]);
+    assert!(compile_linked("src/main.atto", &units).unwrap().starts_with(b"\0asm"));
+
+    units[4].source = PKG_MATH;
+    assert!(compile_linked("src/main.atto", &units).is_ok());
+    // The other public Math cannot satisfy this immediate consumer's private import.
+    units[4].package = "other";
+    reject(&units, "E_VISIBILITY");
+}
+
+#[test]
+fn imported_source_cannot_acquire_an_entry_module_by_flattening() {
+    let main = MAIN.replace("pub fnc main()", concat!(
+        "define module Local as pub fnc value(): int { return 42; } end\n",
+        "pub fnc main()",
+    ));
+    let orders = ORDERS.replace("Math.double(x)", "Local.value()");
+    reject(&fixture(&main, &orders, MATH, "app", "vendor", "other"), "E_VISIBILITY");
+}
 #[test]
 fn nested_reexport_remains_rejected_after_transitive_linking() {
     let b = ORDERS.replace("export pub module Orders;", "export pub module Math;\nexport pub module Orders;");
