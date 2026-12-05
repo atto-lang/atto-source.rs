@@ -49,3 +49,48 @@ fn mutated_checked_ir_fails_closed() {
     assert_eq!(variants.len(),11);
     for (i,q) in variants.iter().enumerate(){assert!(cert::derive(q).is_none(),"mutant {i}");assert!(!cert::verify(q,&c),"mutant {i}");}
 }
+
+#[test]
+fn certificate_rechecks_scalar_operator_type_relations() {
+    use atto_compiler::ast::BinOp;
+    let p=checked(SOURCE);
+    let c=cert::derive(&p).unwrap();
+    let int=|e|TE{e,ty:Type::Int};
+    let boolean=|e|TE{e,ty:Type::Bool};
+    let i=||int(TExpr::I64(1));
+    let b=||boolean(TExpr::Bool(true));
+    let bin=|op,l,r,ty|TE{e:TExpr::Bin(op,Box::new(l),Box::new(r)),ty};
+    let cond=|c,y,n,ty|TE{e:TExpr::Ternary(Box::new(c),Box::new(y),Box::new(n)),ty};
+    let invalid=[
+        int(TExpr::Neg(Box::new(b()))),
+        int(TExpr::Not(Box::new(i()))),
+        bin(BinOp::Add,b(),b(),Type::Int),
+        bin(BinOp::Add,i(),b(),Type::Int),
+        bin(BinOp::Eq,i(),i(),Type::Int),
+        bin(BinOp::And,i(),i(),Type::Int),
+        cond(i(),i(),i(),Type::Int),
+        cond(b(),i(),b(),Type::Int),
+        cond(boolean(TExpr::Neg(Box::new(i()))),i(),i(),Type::Int),
+        cond(bin(BinOp::Eq,i(),b(),Type::Bool),i(),i(),Type::Int),
+        cond(bin(BinOp::Lt,b(),b(),Type::Bool),i(),i(),Type::Int),
+        cond(bin(BinOp::And,i(),b(),Type::Bool),i(),i(),Type::Int),
+    ];
+    for (n,v) in invalid.into_iter().enumerate(){
+        let mut q=p.clone();
+        q.funcs[c.helper as usize].body[0]=TStmt::Return(Some(v));
+        assert!(cert::derive(&q).is_none(),"malformed scalar relation {n}");
+    }
+    let valid=[
+        int(TExpr::Neg(Box::new(i()))),
+        bin(BinOp::Add,i(),i(),Type::Int),
+        cond(bin(BinOp::Lt,i(),i(),Type::Bool),i(),i(),Type::Int),
+        cond(bin(BinOp::Eq,b(),b(),Type::Bool),i(),i(),Type::Int),
+        cond(boolean(TExpr::Not(Box::new(b()))),i(),i(),Type::Int),
+        cond(bin(BinOp::And,b(),b(),Type::Bool),i(),i(),Type::Int),
+    ];
+    for (n,v) in valid.into_iter().enumerate(){
+        let mut q=p.clone();
+        q.funcs[c.helper as usize].body[0]=TStmt::Return(Some(v));
+        assert!(cert::derive(&q).is_some(),"well-typed scalar relation {n}");
+    }
+}
