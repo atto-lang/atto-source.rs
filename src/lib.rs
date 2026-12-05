@@ -288,6 +288,34 @@ pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_c
 }
 
 
+/// Diagnostic normal-flow lifetime graph for a closed, nontrapping, single-assignment
+/// scalar main, derived from the same checked IR used by ordinary emission.
+/// This is not an allocation, ownership, or physical stack certificate.
+pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Acyclic branching variant of the diagnostic frame graph. All reads
+/// are initialized and nontrapping; loops, repeated definitions, ownership
+/// and cleanup effects remain outside the supported profile.
+pub fn compile_with_scalar_frame_cfg(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame CFG only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
 /// Diagnostic provenance for actual checked straight-line main loan bindings.
 /// Normal compile semantics and guest bytes are unchanged.
 pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
