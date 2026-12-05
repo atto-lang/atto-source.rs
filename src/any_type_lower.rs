@@ -33,6 +33,23 @@ fn scalar_lit(t: &Tok) -> Option<&'static str> {
         _ => None,
     }
 }
+
+// A leading '-' is a unary operator token, not part of the numeric token.
+// Admit only signed numeric literals here, never general computed expressions.
+// Tok::Int(None) represents 2^63 and is valid only with this leading '-'.
+fn scalar_literal_initializer(t: &[Token], at: usize) -> Option<(&'static str, usize)> {
+    if matches!(t.get(at).map(|x| &x.tok), Some(Tok::Minus)) {
+        return match t.get(at + 1).map(|x| &x.tok) {
+            Some(Tok::Int(_)) => Some(("int", at + 2)),
+            Some(Tok::Float(_)) => Some(("float", at + 2)),
+            _ => None,
+        };
+    }
+    t.get(at)
+        .and_then(|x| scalar_lit(&x.tok))
+        .map(|ty| (ty, at + 1))
+}
+
 fn scalar_type(s: &str) -> Option<&'static str> {
     match s {
         "int" => Some("int"),
@@ -40,6 +57,40 @@ fn scalar_type(s: &str) -> Option<&'static str> {
         "string" | "String" => Some("string"),
         "float" | "f64" => Some("float"),
         _ => None,
+    }
+}
+
+// The list syntax is a compile-time list of scalar type references, never
+// a runtime array. Reject malformed, unknown and duplicate canonical tags.
+fn scalar_type_list(t: &[Token], at: usize, pos: Pos) -> R<(BTreeSet<&'static str>, usize)> {
+    let mut tags = BTreeSet::new();
+    if !word(t, at, "in") {
+        let ty = match t.get(at).map(|x| &x.tok) {
+            Some(Tok::Ident(s)) => scalar_type(s),
+            _ => None,
+        }.ok_or_else(|| fail(pos, "E_UNSUPPORTED_TYPE", "expected a supported scalar type"))?;
+        tags.insert(ty);
+        return Ok((tags, at + 1));
+    }
+    if !matches!(t.get(at + 1).map(|x| &x.tok), Some(Tok::LBracket)) {
+        return Err(fail(pos, "E_SYNTAX", "is in requires a bracketed type list"));
+    }
+    let mut i = at + 2;
+    loop {
+        let ty = match t.get(i).map(|x| &x.tok) {
+            Some(Tok::Ident(s)) => scalar_type(s),
+            Some(Tok::RBracket) => return Err(fail(pos, "E_SYNTAX", "expected a type in nonempty type list")),
+            _ => None,
+        }.ok_or_else(|| fail(pos, "E_UNSUPPORTED_TYPE", "expected a supported scalar type in type list"))?;
+        if !tags.insert(ty) {
+            return Err(fail(pos, "E_MATCH", "duplicate canonical type in type list"));
+        }
+        i += 1;
+        match t.get(i).map(|x| &x.tok) {
+            Some(Tok::RBracket) => return Ok((tags, i + 1)),
+            Some(Tok::Comma) => i += 1,
+            _ => return Err(fail(pos, "E_SYNTAX", "expected comma or closing bracket in type list")),
+        }
     }
 }
 
@@ -87,15 +138,13 @@ fn replace_match_arms(t: &[Token], start: usize, concrete: &str) -> R<(Vec<Token
         // Bind only after the type test succeeds: failed arms cannot leak names.
         let negated = typed && matches!(t.get(pattern_at + 1).map(|x| &x.tok), Some(Tok::Bang));
         let type_at = pattern_at + 1 + usize::from(negated);
-        let arm_ty = if typed {
-            let ty = match t.get(type_at).map(|x| &x.tok) {
-                Some(Tok::Ident(s)) => scalar_type(s),
-                _ => None,
-            };
-            Some(ty.ok_or_else(|| fail(head.pos, "E_UNSUPPORTED_TYPE",
-                "runtime object type patterns are not implemented; only provable scalar tags are supported"))?)
-        } else { None };
-        let after_type = if typed { type_at + 1 } else { pattern_at + 1 };
+        if negated && word(t, type_at, "in") {
+            return Err(fail(head.pos, "E_UNSUPPORTED", "negated type lists are not admitted in this profile"));
+        }
+        let (arm_types, after_type) = if typed {
+            let (types, next) = scalar_type_list(t, type_at, head.pos)?;
+            (Some(types), next)
+        } else { (None, pattern_at + 1) };
         let binding = if typed && word(t, after_type, "as") {
             if !word(t, after_type + 1, "val") {
                 return Err(fail(t[after_type].pos, "E_SYNTAX",
@@ -135,19 +184,19 @@ fn replace_match_arms(t: &[Token], start: usize, concrete: &str) -> R<(Vec<Token
             if depth > 128 { return Err(fail(head.pos, "E_NESTING", "type arm nesting exceeds 128")); }
             end += 1;
         }
-        let compatible = arm_ty.is_none_or(|ty| (ty == concrete) != negated);
+        let compatible = arm_types.as_ref().is_none_or(|types| types.contains(concrete) != negated);
         let guarded = word(t, header_end, "when");
         if wildcard_covered {
             return Err(fail(head.pos, "E_MATCH",
                 "unreachable Any type arm after an unconditional wildcard"));
         }
-        if let Some(ty) = arm_ty {
-            if unguarded_tags.contains(&(negated, ty)) {
+        if let Some(types) = arm_types {
+            if types.iter().all(|ty| unguarded_tags.contains(&(negated, *ty))) {
                 return Err(fail(head.pos, "E_MATCH",
-                    "unreachable Any type arm: this tag is already unconditionally covered"));
+                    "unreachable Any type arm: every listed tag is already unconditionally covered"));
             }
             if !guarded {
-                unguarded_tags.insert((negated, ty));
+                unguarded_tags.extend(types.into_iter().map(|ty| (negated, ty)));
             }
         } else if !guarded {
             wildcard_covered = true;
@@ -191,15 +240,15 @@ pub fn lower(mut t: Vec<Token>) -> R<Vec<Token>> {
     let mut original_any_local_binder: Option<usize> = None;
     for i in 0..t.len() {
         if !word(&t, i, "Any") { continue; }
-        // Exact, immutable, literal-evaluable binding: val x: Any = 42;
+        // Exact, immutable, literal-evaluable binding, including -42 and i64::MIN.
         if i >= 3 && word(&t, i - 3, "val") &&
             matches!(t[i - 2].tok, Tok::Ident(_)) &&
             t[i - 1].tok == Tok::Colon && t.get(i + 1).is_some_and(|x| x.tok == Tok::Assign)
         {
-            let type_name = t.get(i + 2).and_then(|x| scalar_lit(&x.tok))
+            let (type_name, end) = scalar_literal_initializer(&t, i + 2)
                 .ok_or_else(|| fail(t[i].pos, "E_UNSUPPORTED_TYPE",
                     "Any literal specialization requires a direct immutable scalar initializer"))?;
-            if t.get(i + 3).is_none_or(|x| x.tok != Tok::Semi) {
+            if t.get(end).is_none_or(|x| x.tok != Tok::Semi) {
                 return Err(fail(t[i].pos, "E_UNSUPPORTED_TYPE",
                     "Any literal specialization does not accept computed or escaped values"));
             }
