@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 const src=resolve(process.argv[2]);
@@ -29,7 +29,15 @@ function run(text,expected){
  while(i<b.length){const id=b[i++];let len=0,shift=0,v;do{assert.ok(i<b.length&&shift<=28);v=b[i++];len+=(v&127)*2**shift;shift+=7;}while(v&128);assert.ok(len<=b.length-i);assert.notEqual(id,5,'guest linear memory section present');i+=len;}
  const g=new WebAssembly.Instance(m,{}).exports;
  if(expected==='trap'){assert.throws(()=>g.main(),WebAssembly.RuntimeError);assert.notEqual(g.panic_code.value,0);}
- else{assert.equal(g.main(),BigInt(expected));assert.equal(g.panic_code.value,0);}
+ else{for(let i=0;i<2;i++){assert.equal(g.main(),BigInt(expected));assert.equal(g.panic_code.value,0);}}
+}
+function deny(text){
+ assert.equal(compile(text),null,'Wasm compiler unexpectedly admitted '+text);
+ const path=join(work,'denied.atto');writeFileSync(path,text);
+ const r=spawnSync(native,[path],{maxBuffer:1024*1024,timeout:30000});
+ assert.ifError(r.error);assert.equal(r.signal,null);
+ assert.ok(Number.isInteger(r.status)&&r.status!==0,'native compiler unexpectedly admitted '+text);
+ assert.ok(!r.stdout.subarray(0,4).equals(Buffer.from([0,97,115,109])),'native rejection emitted a Wasm header');
 }
 try{
  const f='fnc make_adder(int offset):fnc(int)->int{return |n|:int -> n+offset;}';
@@ -37,10 +45,25 @@ try{
  run(f+'pub fnc main():int{val a=make_adder(1);return a(20)+a(20);}',42);
  run('fnc make_linear(int slope,int bias):fnc(int)->int{return |n|:int -> n*slope+bias;} pub fnc main():int{val f=make_linear(2,2);return f(20);}',42);
  run('fnc make_adder(int offset,int unused):fnc(int)->int{return |n|:int -> n+offset;} pub fnc main():int{val a=make_adder(1,9223372036854775807+1);return a(41);}','trap');
- for(const text of [f+'pub fnc main():int{val a=make_adder(1);return a;}',f+'pub fnc main():int{val a=make_adder(true);return a(41);}',f+'pub fnc main():int{val a=make_adder(1);return a(41,1);}',f+'pub fnc main():int{val a=make_adder(1);val b=a;return a(41);}'])assert.equal(compile(text),null);
+ // Distinct dynamic environments at one site, nested calls and shadowing.
+ run(f+'pub fnc main():int{val a=make_adder(1);val b=make_adder(2);return a(b(39));}',42);
+ run('fnc make_adder(int n,int offset):fnc(int)->int{return |n|:int -> n+offset;} pub fnc main():int{val f=make_adder(99,2);return f(40);}',42);
+ run('fnc make_linear(int a,int b,int c):fnc(int)->int{return |n|:int -> n+a*3+b*2+c;} pub fnc main():int{val f=make_linear(2,3,4);return f(26);}',42);
+ // Construction and invocation have different trap points. An unused
+ // callback body must not execute; an unused factory argument still must.
+ const dangerous='fnc make_adder(int x):fnc(int)->int{return |n|:int -> n+x;}';
+ run(dangerous+'pub fnc main():int{val f=make_adder(9223372036854775807);return 42;}',42);
+ run(dangerous+'pub fnc main():int{val f=make_adder(9223372036854775807+1);return 42;}','trap');
+ run(dangerous+'pub fnc main():int{val f=make_adder(9223372036854775807);return f(1);}','trap');
+ // Maximum eight independent bindings in the current restricted profile.
+ const bindings=Array.from({length:8},(_,i)=>'val f'+i+'=make_adder('+i+');').join('');
+ const calls=Array.from({length:8},(_,i)=>'f'+i+'(1)').join('+');
+ run(f+'pub fnc main():int{'+bindings+'return '+calls+'+6;}',42);
+ for(const text of [f+'pub fnc main():int{val a=make_adder(1);return a;}',f+'pub fnc main():int{val a=make_adder(true);return a(41);}',f+'pub fnc main():int{val a=make_adder(1);return a(41,1);}',f+'pub fnc main():int{val a=make_adder(1);val b=a;return a(41);}'])deny(text);
+ deny(f+'pub fnc main():int{'+bindings+'val f8=make_adder(8);return f8(34);}');
  // Check shadowing, eager captures and an unused factory parameter that traps.
  run('fnc factory(int n,int bias):fnc(int)->int{return |n|:int -> n+bias;} pub fnc main():int{val a=factory(99,2);return a(40);}',42);
  run('fnc factory(int a,int b):fnc(int)->int{return |n|:int -> n+a+b;} pub fnc main():int{val f=factory(19+1,20);return f(2);}',42);
  run('fnc factory(int a,int b):fnc(int)->int{return |n|:int -> n+a+b;} pub fnc main():int{val f=factory(9223372036854775807+1,0);return f(0);}','trap');
- console.log('CURRENT_RUST_INLINE_FACTORY_PASS native_wasm_pairs=7 denials=4 no_memory=7 overflow=2');
+ console.log('CURRENT_RUST_INLINE_FACTORY_PASS native_wasm_pairs=14 denials_both_compilers=5 no_memory=14 traps=4');
 }finally{rmSync(work,{recursive:true,force:true});}
