@@ -34,7 +34,7 @@ jobs:
           test "$(git hash-object "$scratch/buffered_stdio.rs")" = "$(git rev-parse HEAD:src/buffered_stdio.rs)"
           cd "$scratch"
           for harness in immediate_failure_atomicity_and_accounting exact_generation_receipt_consumed_at_most_once; do
-            timeout 900s kani --harness "$harness" buffered_stdio.rs | tee "$harness.log"
+            timeout 900s kani --edition 2021 --harness "$harness" buffered_stdio.rs | tee "$harness.log"
             grep -F 'VERIFICATION:- SUCCESSFUL' "$harness.log"
             grep -F '1 successful, 0 failed' "$harness.log"
             echo "KANI_STDIO_HARNESS_PASS $harness"
