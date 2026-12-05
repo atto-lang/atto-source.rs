@@ -2,7 +2,7 @@
 //! Derives conservative scalar-local lifetime facts from the *checked* IR.
 //! Not a general borrow, ownership, physical stack placement or equivalence proof.
 use super::{TExpr, TProgram, TStmt, TE};
-use crate::ast::Type;
+use crate::ast::{BinOp, Type};
 
 const MAX_LOCALS: usize = 128;
 const MAX_PARAMS: usize = 17;
@@ -45,12 +45,26 @@ fn walk(e: &TE, mode: &mut Mode<'_>, depth: usize, fuel: &mut usize) -> Option<(
             Mode::Helper(params) if (*slot as usize) < *params && e.ty == Type::Int => Some(()),
             _ => None,
         },
-        TExpr::Neg(x) | TExpr::Not(x) => walk(x, mode, depth + 1, fuel),
-        TExpr::Bin(_, l, r) => {
+        TExpr::Neg(x) if e.ty == Type::Int && x.ty == Type::Int => walk(x, mode, depth + 1, fuel),
+        TExpr::Not(x) if e.ty == Type::Bool && x.ty == Type::Bool => walk(x, mode, depth + 1, fuel),
+        TExpr::Bin(op, l, r) => {
+            let valid = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
+                BinOp::Shl | BinOp::LShr | BinOp::AShr =>
+                    l.ty == Type::Int && r.ty == Type::Int && e.ty == Type::Int,
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
+                    l.ty == Type::Int && r.ty == Type::Int && e.ty == Type::Bool,
+                BinOp::Eq | BinOp::Ne => l.ty == r.ty && e.ty == Type::Bool,
+                BinOp::And | BinOp::Or =>
+                    l.ty == Type::Bool && r.ty == Type::Bool && e.ty == Type::Bool,
+            };
+            if !valid { return None; }
             walk(l, mode, depth + 1, fuel)?;
             walk(r, mode, depth + 1, fuel)
         }
         TExpr::Ternary(c, y, n) => {
+            if c.ty != Type::Bool || y.ty != e.ty || n.ty != e.ty { return None; }
             walk(c, mode, depth + 1, fuel)?;
             walk(y, mode, depth + 1, fuel)?;
             walk(n, mode, depth + 1, fuel)
