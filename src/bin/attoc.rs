@@ -30,14 +30,15 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
         let mut source=String::new();
         if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
-        return match atto_compiler::compile_sequence_heap32_v1(&source){
+        let compiled=if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
+        return match compiled{
             Ok(bytes)=>{
                 use std::io::Write;
                 match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){

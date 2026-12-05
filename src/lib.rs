@@ -192,6 +192,14 @@ pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
 }
 
+/// Opt-in bounded guest with one imported fixed page; trusted host owns backing.
+pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32_with_backing(&lexer::lex(source)?,true)
+}
+
 /// Compile a closed scalar task and return an opt-in typed-node work bound.
 // Rejects unproven synchronous work; ordinary compile remains unchanged.
 pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
