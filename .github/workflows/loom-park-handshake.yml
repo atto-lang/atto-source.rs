@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/loom-park-handshake/src/lib.rs)" = 97ef7cd4c24d462ed09dabbe1874687ab6cb6635
+          test "$(git hash-object verification/loom-park-handshake/src/lib.rs)" = ff68b2befb95cb595e558598f338ac1cdaa8998c
           cargo fmt --manifest-path verification/loom-park-handshake/Cargo.toml -- --check
           cargo test --manifest-path verification/loom-park-handshake/Cargo.toml -- --nocapture
           cargo clippy --manifest-path verification/loom-park-handshake/Cargo.toml --all-targets -- -D warnings
