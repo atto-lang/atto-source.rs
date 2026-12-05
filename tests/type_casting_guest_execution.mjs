@@ -61,6 +61,9 @@ const invalidSigned = expr =>
   'pub fnc main(): int { val value: Any = ' + expr + '; return classify(value); }';
 
 const pass = [
+  // Spec #242 and Rust #474 admit checked identity casts after scalar specialization.
+  ['checked-as-int-identity', program('return (v as int) + 1;')],
+  ['checked-as-int-negative-identity', 'fnc f(Any v): int { return (v as int) + 84; } pub fnc main(): int { val value: Any = -42; return f(value); }'],
   ['type-list-hit', program('match v over is in [string, int] -> { return v + 1; } on _ -> { return 0; } end')],
   ['type-list-miss', program('match v over is in [string, bool] -> { return 0; } is int -> { return v + 1; } end')],
   ['type-list-guard-fallback', program('match v over is in [int, string] when v > 90 -> { return 0; } on is in [bool, int] as val n -> { return n + 1; } on _ -> { return 0; } end')],
@@ -104,7 +107,8 @@ const fail = [
   ['unknown-runtime-type', 'E_UNSUPPORTED_TYPE', program('match v over on is Widget -> { return 0; } on _ -> { return 1; } end')],
   ['no-dynamic-any', 'E_UNSUPPORTED_TYPE', 'fnc f(Any v): int { return 42; } pub fnc main(): int { val value: Any = 40 + 1; return f(value); }'],
   ['using-is-not-cast', 'E_UNSUPPORTED', 'pub fnc main(): int { using 41 as r { return 42; } return 0; }'],
-  ['as-type-cast-not-admitted', 'E_UNSUPPORTED', program('return v as int;')],
+  ['unsupported-monomorphic-int-to-bool-cast', 'E_UNSUPPORTED_CAST', program('val b = v as bool; return 42;')],
+  ['unsupported-monomorphic-int-to-string-cast', 'E_UNSUPPORTED_CAST', program('val s = v as string; return 42;')],
   ['conditional-capture-no-implicit-qualifier', 'E_SYNTAX', program('if v is int as n then return n; fi return 0;')],
   ['conditional-capture-no-let-substitution', 'E_SYNTAX', program('if v is int as let n then return n; fi return 0;')],
   ['conditional-capture-fresh-name', 'E_UNSUPPORTED', program('if v is int as val v then return v; fi return 0;')],
