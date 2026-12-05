@@ -1,6 +1,7 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
+//! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -29,14 +30,15 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
         let mut source=String::new();
         if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
-        return match atto_compiler::compile_sequence_heap32_v1(&source){
+        let compiled=if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
+        return match compiled{
             Ok(bytes)=>{
                 use std::io::Write;
                 match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
@@ -57,6 +59,21 @@ fn main() -> ExitCode {
                 println!(r#"{{"schema":"atto-typed-allocation-census-v1","source_sha256":"{}","guest_sha256":"{}","scope":"straight-line-normal-completion","heap_enabled":{},"allocated_bytes":{},"occurrences":[{}]}}"#,atto_compiler::sha256::hex_digest(source.as_bytes()),atto_compiler::sha256::hex_digest(&guest),c.heap_enabled,c.bytes,sites);
                 ExitCode::SUCCESS
             },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+
+    if raw.first().is_some_and(|s|s=="--escape-new-seed-v1"){
+        if raw.len()!=3||raw[1].starts_with('-'){return usage();}
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::escape_new_site_seed::compile_checked_new_receipt(&source,&raw[2]){
+            Ok(report)=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            }
             Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
         };
     }
