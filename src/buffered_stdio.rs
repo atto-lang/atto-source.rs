@@ -825,3 +825,142 @@ mod randomized_accounting_modelcheck {
         println!("STDIO_ACCOUNTING_MODELCHECK cases={SEEDS} transitions={total}");
     }
 }
+
+// Compositional proof pilot: concrete reachable preparation states, symbolic
+ // operation inputs. These do not replace the history-based harnesses in #1377
+ // or prove constructor/allocator, promotion, concurrent scheduling, or liveness.
+#[cfg(kani)]
+mod kani_local_obligations {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 1, generation: 2 };
+    const READY: Ticket = Ticket { descriptor: 1, id: 2, owner: A };
+    const WAIT: Ticket = Ticket { descriptor: 1, id: 3, owner: B };
+
+    fn empty() -> BufferedStdio {
+        // State after successful construction, excluding descriptor allocation.
+        BufferedStdio {
+            records: VecDeque::new(), pending: VecDeque::new(), ready: VecDeque::new(),
+            active: None, accepted_bytes: 0, pending_bytes: 0,
+            max_records: 1, max_bytes: 3, max_waiters: 2, max_pending: 3,
+            next: 0, descriptor: 1, sealed: false, failure: None,
+        }
+    }
+
+    fn prepared() -> BufferedStdio {
+        // Reachable shape: admit id 1; queue id 2; finish id 1, promoting id 2;
+        // take id 2 into sink; queue id 3. Leave id 2's readiness unconsumed.
+        let mut q = empty();
+        q.active = Some((2, 1));
+        q.accepted_bytes = 1;
+        q.next = 3;
+        q.pending_bytes = 1;
+        q.pending.push_back(Pending { ticket: WAIT, text: String::from("y") });
+        q.ready.push_back(Ready { ticket: READY, result: Ok(()) });
+        q
+    }
+
+    fn owner() -> Owner {
+        Owner { execution: kani::any(), generation: kani::any() }
+    }
+
+    fn payload() -> &'static str {
+        let i: u8 = kani::any();
+        kani::assume(i < 5);
+        match i { 0 => "", 1 => "x", 2 => "é", 3 => "xyz", _ => "xxxx" }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn immediate_empty_exact_result() {
+        let mut q = empty();
+        if kani::any::<bool>() { q.next = u64::MAX; }
+        let before = q.accounting();
+        let next = q.next;
+        let o = owner();
+        let text = payload();
+        let expected = if o.execution == 0 || o.generation == 0 { Err(Error::InvalidOwner) }
+            else if text.len() > 3 { Err(Error::Oversize) }
+            else if next == u64::MAX { Err(Error::Exhausted) }
+            else { Ok(true) };
+        let result = q.try_admit_immediate(o, text);
+        assert_eq!(result, expected);
+        if expected == Ok(true) {
+            assert_eq!(q.next, next + 1);
+            assert_eq!(q.records.len(), 1);
+            assert_eq!(q.records[0].id, q.next);
+            assert_eq!(q.records[0].text.as_str(), text);
+            assert_eq!(q.accepted_bytes, text.len());
+        } else {
+            assert_eq!(q.next, next);
+            assert_eq!(q.accounting(), before);
+            assert!(q.records.is_empty());
+        }
+        assert!(q.pending.is_empty() && q.ready.is_empty() && q.active.is_none());
+        assert!(!q.sealed && q.failure.is_none());
+        kani::cover!(result == Ok(true));
+        kani::cover!(result == Err(Error::Exhausted));
+        kani::cover!(result == Err(Error::InvalidOwner));
+        kani::cover!(result == Err(Error::Oversize));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn immediate_pressure_preserves_receipts() {
+        let mut q = prepared();
+        let before = q.accounting();
+        let o = owner();
+        let text = payload();
+        let expected = if o.execution == 0 || o.generation == 0 { Err(Error::InvalidOwner) }
+            else if text.len() > 3 { Err(Error::Oversize) }
+            else { Ok(false) };
+        assert_eq!(q.try_admit_immediate(o, text), expected);
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 3);
+        assert_eq!(q.active, Some((2, 1)));
+        assert!(q.records.is_empty());
+        assert_eq!(q.pending.len(), 1);
+        assert_eq!(q.pending[0].ticket, WAIT);
+        assert_eq!(q.pending[0].text.as_str(), "y");
+        assert_eq!(q.ready.len(), 1);
+        assert_eq!(q.ready[0].ticket, READY);
+        assert_eq!(q.ready[0].result, Ok(()));
+        assert!(!q.sealed && q.failure.is_none());
+        kani::cover!(expected == Ok(false));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn ready_receipt_identity_and_single_consumption() {
+        let mut q = prepared();
+        let before = q.accounting();
+        let o = owner();
+        let t = Ticket { descriptor: kani::any(), id: kani::any(), owner: owner() };
+        let consume = o == A && t == READY;
+        let waiting = o == B && t == WAIT;
+        let expected = if consume { Ok(Some(Ok(()))) }
+            else if waiting { Ok(None) } else { Err(Error::Stale) };
+        let result = q.take_ready(o, t);
+        assert_eq!(result, expected);
+        assert_eq!(q.ready.len(), if consume { 0 } else { 1 });
+        if !consume {
+            assert_eq!(q.ready[0].ticket, READY);
+            assert_eq!(q.ready[0].result, Ok(()));
+        }
+        assert_eq!(q.take_ready(o, t), if consume { Err(Error::Stale) } else { expected });
+        let after = q.accounting();
+        assert_eq!(after.accepted_records, before.accepted_records);
+        assert_eq!(after.accepted_bytes, before.accepted_bytes);
+        assert_eq!(after.pending_records, before.pending_records);
+        assert_eq!(after.pending_bytes, before.pending_bytes);
+        assert_eq!(after.retained_receipts, before.retained_receipts - usize::from(consume));
+        assert_eq!(q.pending[0].ticket, WAIT);
+        assert_eq!(q.pending[0].text.as_str(), "y");
+        assert_eq!(q.active, Some((2, 1)));
+        assert_eq!(q.next, 3);
+        assert!(q.records.is_empty() && !q.sealed && q.failure.is_none());
+        kani::cover!(consume);
+        kani::cover!(waiting);
+        kani::cover!(!consume && !waiting);
+    }
+}
