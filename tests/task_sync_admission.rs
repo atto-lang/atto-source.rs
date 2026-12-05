@@ -2,9 +2,20 @@
 //! faking execution or silently treating a task type parameter as comparison.
 use atto_compiler::{compile, parser::is_reserved};
 
-fn rejected_source(source: &str) {
+fn rejected_as(source: &str, expected: &[&str]) {
     let d = compile(source).expect_err("task guest lowering must fail closed");
-    assert_eq!(d.code, "E_UNSUPPORTED", "{d}");
+    assert!(expected.contains(&d.code), "{source}: {d}; expected {expected:?}");
+}
+fn rejected_source(source: &str) {
+    rejected_as(source, &["E_UNSUPPORTED"]);
+}
+fn unmarked_spawn(source: &str) {
+    // Missing effect is diagnosed before unsupported target lowering.
+    rejected_as(source, &["E_SUSPEND", "E_UNSUPPORTED"]);
+}
+fn unsupported_owned_future(source: &str) {
+    // The affine Future-family preflight may reject before task lowering.
+    rejected_as(source, &["E_UNSUPPORTED_TYPE", "E_UNSUPPORTED"]);
 }
 
 #[test]
@@ -12,18 +23,21 @@ fn sync_reserved_as_whole_word_task_context_only() {
     assert!(is_reserved("sync"));
     assert!(!is_reserved("synchronous"));
     assert!(!is_reserved("sync_data"));
-    // 'task' remains contextual during migration.
-    assert!(!is_reserved("task"));
+    // The spec permits contextual migration but does not require it.
+    // This backend reserves task as a whole word.
+    assert!(is_reserved("task"));
+    assert!(!is_reserved("task_count"));
+    assert_eq!(compile("pub fnc main(): int { val task = 42; return task; }").unwrap_err().code,"E_RESERVED");
 }
 
 #[test]
 fn typed_task_and_sync_aliases_never_fall_into_wrong_lowering() {
-    rejected_source("pub fnc main(): int { val x = task<int> { return 42; }; return 0; }");
-    rejected_source("pub fnc main(): int { val x = task { return 42; }; return 0; }");
-    rejected_source("pub fnc main(): int { do task<int> { return 42; }; return 0; }");
+    unmarked_spawn("pub fnc main(): int { val x = task<int> { return 42; }; return 0; }");
+    unmarked_spawn("pub fnc main(): int { val x = task { return 42; }; return 0; }");
+    unmarked_spawn("pub fnc main(): int { do task<int> { return 42; }; return 0; }");
     rejected_source("pub fnc main(): int { do sync task<int> { return 42; }; return 0; }");
     rejected_source("pub fnc main(): int { val x = sync task<int> { return 42; }; return 0; }");
-    rejected_source("pub fnc main(): int { val x = await task<int> { return 42; }; return 0; }");
+    unmarked_spawn("pub fnc main(): int { val x = await task<int> { return 42; }; return 0; }");
 }
 
 #[test]
@@ -75,7 +89,7 @@ fn reserved_sync_cannot_be_local_variable() {
 fn cancellable_typed_task_must_not_emit_guest_until_scope_and_retirement_are_real() {
     // Future.cancel() cannot be treated as a normal method call while the
     // typed task itself lacks cancellation-safe continuation lowering.
-    rejected_source(
+    unsupported_owned_future(
         "pub susp fnc main(): int {          val Future<int> pending = task<int> { return 42; };          pending.cancel(); return 42; }",
     );
     // Discarded tasks must not detach and evade lexical scope cancellation.
@@ -83,7 +97,7 @@ fn cancellable_typed_task_must_not_emit_guest_until_scope_and_retirement_are_rea
         "pub susp fnc main(): int {          do task<void> { return; }; return 42; }",
     );
     // Nested cancellation must not be implemented as a normal direct call.
-    rejected_source(
+    unsupported_owned_future(
         "pub susp fnc main(): int {          val Future<void> pending = task<void> {            do task<void> { return; }; return;          }; pending.cancel(); return 42; }",
     );
 }
@@ -107,4 +121,12 @@ fn task_cancellation_lock_releasing_cannot_emit_unproven_guest() {
            using await lock.lock_async() as guard { guard.value += 1; } \
          }; return 42; }",
     );
+}
+
+#[test]
+fn missing_effect_and_sealed_future_diagnostics_stay_distinct() {
+    rejected_as("pub fnc main(): int { val x = task { return 42; }; return 0; }", &["E_SUSPEND"]);
+    rejected_as("pub susp fnc main(): int { val Future<int> pending = task<int> { return 42; }; pending.cancel(); return 42; }", &["E_UNSUPPORTED_TYPE"]);
+    // Marked legacy ready-int path is executable, not an admitted typed Future.
+    assert!(compile("pub susp fnc main(): int { val n=42; return await n; }").is_ok());
 }
