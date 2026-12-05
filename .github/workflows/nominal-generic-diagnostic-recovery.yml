@@ -17,4 +17,6 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked --test nominal_generic_diagnostic_recovery
-      - run: cargo test --locked --test fixtures negative_fixtures_fail_closed_with_expected_code
+      - run: cargo test --locked --test fixtures
+      - run: cargo build --locked --bin attoc
+      - run: node tests/immediate_await_guest.mjs
