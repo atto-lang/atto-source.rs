@@ -141,6 +141,7 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
