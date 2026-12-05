@@ -1041,6 +1041,61 @@ mod kani_local_obligations {
         kani::cover!(waiting);
         kani::cover!(!consume && !waiting);
     }
+    // Partition the original identity space by the actual public API decision.
+    // No narrowing of descriptor, receipt id or owner identity bit widths.
+    // The four predicates are exhaustive and mutually exclusive.
+    fn receipt_partition(o: Owner, t: Ticket, expected: Result<Option<Result<(), Error>>, Error>) {
+        let mut q = prepared();
+        let before = q.accounting();
+        let consume = expected == Ok(Some(Ok(())));
+        assert_eq!(q.take_ready(o, t), expected);
+        assert_eq!(q.ready.len(), if consume { 0 } else { 1 });
+        if !consume {
+            assert_eq!(q.ready[0].ticket, READY);
+            assert_eq!(q.ready[0].result, Ok(()));
+        }
+        assert_eq!(q.take_ready(o, t), if consume { Err(Error::Stale) } else { expected });
+        let after = q.accounting();
+        assert_eq!(after.accepted_records, before.accepted_records);
+        assert_eq!(after.accepted_bytes, before.accepted_bytes);
+        assert_eq!(after.pending_records, before.pending_records);
+        assert_eq!(after.pending_bytes, before.pending_bytes);
+        assert_eq!(after.retained_receipts, before.retained_receipts - usize::from(consume));
+        assert_eq!(q.pending.len(), 1);
+        assert_eq!(q.pending[0].ticket, WAIT);
+        assert_eq!(q.pending[0].text.as_str(), "y");
+        assert_eq!(q.active, Some((2, 1)));
+        assert_eq!(q.next, 3);
+        assert!(q.records.is_empty() && !q.sealed && q.failure.is_none());
+        kani::cover!(true);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn receipt_partition_exact_ready() {
+        receipt_partition(A, READY, Ok(Some(Ok(()))));
+    }
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn receipt_partition_exact_waiting() {
+        receipt_partition(B, WAIT, Ok(None));
+    }
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn receipt_partition_wrong_owner() {
+        let o = owner();
+        let t = Ticket { descriptor: kani::any(), id: kani::any(), owner: owner() };
+        kani::assume(o != t.owner);
+        receipt_partition(o, t, Err(Error::Stale));
+    }
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn receipt_partition_unknown_ticket() {
+        let t = Ticket { descriptor: kani::any(), id: kani::any(), owner: owner() };
+        kani::assume(t != READY && t != WAIT);
+        receipt_partition(t.owner, t, Err(Error::Stale));
+    }
+
 }
 
 #[cfg(test)]
