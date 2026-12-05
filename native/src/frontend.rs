@@ -585,7 +585,9 @@ impl Parser {
 
     fn scalar_type_ahead(&self) -> bool {
         if self.narrow_i32 {
-            self.tokens.get(self.cursor).is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
+            self.tokens
+                .get(self.cursor)
+                .is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
         } else if self.unsigned {
             self.tokens.get(self.cursor).is_some_and(|t| {
                 t.kind == Kind::Identifier && matches!(t.text.as_str(), "u64" | "uint")
@@ -597,7 +599,11 @@ impl Parser {
     fn scalar_type(&mut self) -> Result<(), ParseError> {
         if self.narrow_i32 {
             if !self.scalar_type_ahead() {
-                return Err(ParseError { offset: self.pos(), class: "i32_type_required", message: "explicit i32 required".into() });
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "i32_type_required",
+                    message: "explicit i32 required".into(),
+                });
             }
             self.expect(Kind::Identifier)?;
         } else if !self.unsigned {
@@ -823,7 +829,11 @@ impl Parser {
                             message: "i64 integer literal overflow".into(),
                         })?;
                 if self.narrow_i32 && i32::try_from(integer).is_err() {
-                    return Err(ParseError { offset: t.start, class: "integer_overflow", message: "i32 integer literal overflow".into() });
+                    return Err(ParseError {
+                        offset: t.start,
+                        class: "integer_overflow",
+                        message: "i32 integer literal overflow".into(),
+                    });
                 }
                 Ok(Expr::Integer(integer))
             }
@@ -873,7 +883,11 @@ impl Parser {
                 let expr = self.primary()?;
                 if let Expr::Integer(value) = expr {
                     if self.narrow_i32 && value == i64::from(i32::MIN) {
-                        return Err(ParseError { offset: minus.start, class: "integer_overflow", message: "negated literal cannot fit in i32".into() });
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "integer_overflow",
+                            message: "negated literal cannot fit in i32".into(),
+                        });
                     }
                     return value.checked_neg().map(Expr::Integer).ok_or(ParseError {
                         offset: minus.start,
