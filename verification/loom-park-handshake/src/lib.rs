@@ -16,7 +16,7 @@ const RUNNABLE: u8 = 3;
 // publication of a completion; state is the scheduler-visible park state.
 #[cfg(test)]
 fn schedule(broken: bool) {
-    loom::model(|| {
+    loom::model(move || {
         let state = loom::sync::Arc::new(AtomicU8::new(RUNNING));
         let ready = loom::sync::Arc::new(AtomicBool::new(false));
 
