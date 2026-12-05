@@ -37,3 +37,28 @@ fn exact_scoped_resource_demo_emits_real_wasm_guest() {
         .expect("scoped span demo must compile into real guest Wasm");
     assert!(guest.starts_with(b"\0asm\x01\0\0\0"), "must emit Wasm header");
 }
+
+#[test]
+fn scoped_profile_preserves_exact_imports_only() {
+    assert_eq!(atto_compiler::library::expand(PREVIEW).unwrap(), PREVIEW);
+    let reversed = PREVIEW.replace(
+        "import span from pkg \"core.telemetry\";\nimport sleep from pkg \"std.time\";",
+        "import sleep from pkg \"std.time\";\nimport span from pkg \"core.telemetry\";"
+    );
+    assert_eq!(atto_compiler::library::expand(&reversed).unwrap(), reversed);
+    for source in [
+        PREVIEW.replace("import span", "import foo"),
+        PREVIEW.replace("core.telemetry", "core.num"),
+        PREVIEW.replace("import sleep", "import span"),
+        PREVIEW.replace("import span", "import span as renamed"),
+        PREVIEW.replace("pub suspends", "import other from pkg \"external.test\";\npub suspends"),
+        PREVIEW.replace("with timeout(2000)", "with another(2000)"),
+        PREVIEW.replace("pub suspends", "pub"),
+        PREVIEW.replace("return 0;", "import foo from pkg \"external.test\"; return 0;"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "{source}");
+        assert!(atto_compiler::library::expand(&source).is_err(), "{source}");
+    }
+    assert!(atto_compiler::compile_js(PREVIEW).is_err());
+    assert!(atto_compiler::compile_function_coverage(PREVIEW).is_err());
+}
