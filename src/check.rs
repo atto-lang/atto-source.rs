@@ -3424,12 +3424,54 @@ impl<'a> FnCx<'a> {
         // A syntactic future-use witness is stable within this immutable body.
         // Slots (not names) distinguish shadowed or newly introduced loans.
         let mut next_use = BTreeMap::new();
+        let mut prior_new_start = 0usize;
         for (i, stmt) in body.iter().enumerate() {
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
+            let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
             let result = self.stmt(stmt);
             self.return_divisor = previous;
-            checked.push(result?);
+            let typed = result?;
+            // Narrow positive retention witness: adjacent direct-new owner
+            // binding and checked class-valued field store of a fresh leaf.
+            if i>0 {
+                if let (Stmt::Bind { init, .. }, Some(TStmt::Set(slot, holder)),
+                    Stmt::FieldAssign { target, value, .. },
+                    TStmt::FieldSet { obj, offset, ty: Type::Class(_), value: referent }) =
+                    (&body[i-1], checked.last(), stmt, &typed)
+                {
+                    if let (ExprKind::New(hclass, _), ExprKind::Var(_), ExprKind::New(rclass, args),
+                        Type::Class(hc), TExpr::Call(hcall, _), TExpr::Local(oslot),
+                        Type::Class(rc), TExpr::Call(rcall, _)) =
+                        (&init.kind, &target.kind, &value.kind, holder.ty, &holder.e, &obj.e,
+                         referent.ty, &referent.e)
+                    {
+                        if args.is_empty() && slot == oslot && obj.ty == holder.ty &&
+                            self.g.classes.get(hc as usize).is_some_and(|c| c.new_idx == *hcall) &&
+                            self.g.classes.get(rc as usize).is_some_and(|c| c.new_idx == *rcall)
+                        {
+                            if let Some(ix) = self.ix.as_mut() {
+                                let unique = |range: std::ops::Range<usize>, class: &str, pos: Pos| {
+                                    let mut matches = range.filter(|j| ix.checked_new_sites.get(*j)
+                                        .is_some_and(|s| s.class == class && s.pos == pos));
+                                    let first = matches.next()?;
+                                    if matches.next().is_none() { Some(first) } else { None }
+                                };
+                                if let (Some(h), Some(r)) = (
+                                    unique(prior_new_start..new_start, hclass, init.pos),
+                                    unique(new_start..ix.checked_new_sites.len(), rclass, value.pos))
+                                {
+                                    if ix.checked_new_retains.len()<4096 {
+                                        ix.checked_new_retains.push((h,r,*offset));
+                                    } else { ix.checked_new_overflow = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            prior_new_start = new_start;
+            checked.push(typed);
             // Never retire an outer-scope loan inside a child scope.
             // Count all syntactic possible uses, not only the straight line.
             // On budget exhaustion, the visitor treats the loan as live.

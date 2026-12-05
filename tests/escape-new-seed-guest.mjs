@@ -36,5 +36,22 @@ try{
   writeFileSync(input,'pub fnc main(): int { return new Missing(); }');
   const rejected=spawnSync(bin,['--escape-new-seed-v1',input,unit],{encoding:'utf8',timeout:30000});
   assert.notEqual(rejected.status,0); assert.equal(rejected.stdout,'');
-  console.log('ESCAPE_NEW_SEED_GUEST_PASS return=1 unknown=1 guest=42 denials=2');
+  const retained='define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { let a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }';
+  writeFileSync(input,retained);
+  const graph=JSON.parse(run());
+  assert.equal(graph.retains.length,1);
+  const edge=graph.retains[0], nodes=new Map(graph.sites.map(s=>[s.id,s]));
+  assert.equal(edge.relation,'FIELD_REFERENCE');
+  assert.equal(edge.certainty,'MAY');
+  assert.equal(nodes.get(edge.from).class,'Parcel');
+  assert.equal(nodes.get(edge.to).class,'Leaf');
+  assert.equal(nodes.get(edge.from).boundary_mask,32);
+  assert.equal(nodes.get(edge.to).boundary_mask,32);
+  assert.equal(graph.placement_authorized,false);
+  rmSync(guest);
+  execFileSync(bin,[input,'-o',guest],{timeout:30000});
+  const actual=readFileSync(guest);
+  assert.equal(graph.guest_sha256,hash(actual));
+  assert.equal(new WebAssembly.Instance(new WebAssembly.Module(actual),{}).exports.main(),42n);
+  console.log('ESCAPE_NEW_SEED_GUEST_PASS return=1 unknown=1 guest=42 denials=2 retain=1');
 }finally{rmSync(dir,{recursive:true,force:true});}

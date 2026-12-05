@@ -121,6 +121,8 @@ pub struct CheckedNewSite {
 pub struct FnIx {
     pub checked_new_sites: Vec<CheckedNewSite>,
     pub checked_new_overflow: bool,
+    /// (holder site ordinal, referent site ordinal, checked field offset).
+    pub checked_new_retains: Vec<(usize, usize, u32)>,
     pub bindings: Vec<Binding>,
     pub refs: Vec<Ref>,
     pub calls: Vec<Call>,
