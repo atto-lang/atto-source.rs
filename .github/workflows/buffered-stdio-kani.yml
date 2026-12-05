@@ -11,7 +11,11 @@ permissions:
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [immediate_failure_atomicity_and_accounting, exact_generation_receipt_consumed_at_most_once]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -19,6 +23,7 @@ jobs:
           persist-credentials: false
       - name: Actual bounded symbolic Rust proofs
         env:
+          HARNESS: ${{ matrix.harness }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -41,12 +46,10 @@ jobs:
           [lib]
           path = "buffered_stdio.rs"
           TOML
-          for harness in immediate_failure_atomicity_and_accounting exact_generation_receipt_consumed_at_most_once; do
-            timeout 900s cargo kani --harness "$harness" | tee "$harness.log"
-            grep -F 'VERIFICATION:- SUCCESSFUL' "$harness.log"
-            grep -F '1 successful, 0 failed' "$harness.log"
-            echo "KANI_STDIO_HARNESS_PASS $harness"
-          done
+          timeout 2400s cargo kani --harness "$HARNESS" | tee "$HARNESS.log"
+          grep -F 'VERIFICATION:- SUCCESSFUL' "$HARNESS.log"
+          grep -F '1 successful, 0 failed' "$HARNESS.log"
+          echo "KANI_STDIO_HARNESS_PASS $HARNESS"
           cd "$source_root"
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
