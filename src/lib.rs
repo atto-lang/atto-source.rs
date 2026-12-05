@@ -51,6 +51,7 @@ pub mod channel_width;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
