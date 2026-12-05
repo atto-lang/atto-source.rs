@@ -67,3 +67,5 @@ This is import scanning, not selective type checking. The existing whole-build
 artifact cache continues to use the complete inventory and bypass reuse when
 borrow-report evidence is requested. A recovered target guest test from #590
 checks the actual cached scalar output for both target OS profiles and two separate cache misses. The linked-build API does not accept direct standard-library module import syntax; target-specific library behavior is not claimed by this fixture.
+
+The bounded three-node union-closure test covers all 32,768 old/new graph and dirty-set combinations, including cycles and disconnected nodes, with independent fixed-point expectations. The failed-header regression checks transactional refresh recovery. These are editor graph and import-parser work-count tests, not selective type checking.

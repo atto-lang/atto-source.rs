@@ -1,0 +1,31 @@
+name: Typed inline factory certificate and real guests
+on:
+  pull_request:
+    paths:
+      - 'src/check.rs'
+      - 'src/check/inline_factory.rs'
+      - 'src/check/inline_factory_certificate.rs'
+      - 'tests/inline_factory*'
+      - '.github/workflows/inline-factory-certificate.yml'
+      - 'src/emit.rs'
+      - 'Cargo.*'
+permissions:
+  contents: read
+jobs:
+  typed-certificate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute typed verification and actual compiler guests
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked --test inline_factory --test inline_factory_certificate
+          cargo build --locked --release --bin attoc
+          cargo build --locked --release --lib --target wasm32-unknown-unknown
+          node tests/inline_factory_wasm.mjs .
+          git diff --exit-code HEAD --

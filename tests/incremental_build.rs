@@ -362,3 +362,61 @@ fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
     assert_eq!(p.parsed_units(), attempted+3);
     assert!(build_key("src/main.atto", &[]).is_err());
 }
+
+#[test]
+fn exhaustive_old_new_import_graph_union_matches_fixed_point() {
+    use std::collections::BTreeMap;
+    let names = ["a.atto", "b.atto", "c.atto"];
+    let pairs: Vec<_> = (0..3).flat_map(|a| (0..3).filter(move |&b| a != b).map(move |b| (a,b))).collect();
+    let make = |mask: usize| -> ImportGraph {
+        let mut edges: BTreeMap<String,Vec<String>> = names.iter().map(|n| (n.to_string(),Vec::new())).collect();
+        for (i,&(a,b)) in pairs.iter().enumerate() {
+            if mask & (1<<i) != 0 { edges.get_mut(names[a]).unwrap().push(names[b].to_string()); }
+        }
+        ImportGraph { edges }
+    };
+    let mut cases = 0;
+    let mut old_only_disagreements = 0;
+    let mut new_only_disagreements = 0;
+    for old in 0..64 {
+        for new in 0..64 {
+            let union = make(old | new);
+            for seed in 0..8 {
+                let changed: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| seed & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                let mut expected = seed;
+                loop {
+                    let before = expected;
+                    for (i,&(a,b)) in pairs.iter().enumerate() {
+                        if (old | new) & (1<<i) != 0 && before & (1<<b) != 0 { expected |= 1<<a; }
+                    }
+                    if before == expected { break; }
+                }
+                let expected: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| expected & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                assert_eq!(union.affected_by(&changed),expected);
+                old_only_disagreements += usize::from(make(old).affected_by(&changed) != expected);
+                new_only_disagreements += usize::from(make(new).affected_by(&changed) != expected);
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases,32768);
+    assert!(old_only_disagreements > 0 && new_only_disagreements > 0);
+    println!("IMPORT_UNION cases={cases} old_only_rejected={old_only_disagreements} new_only_rejected={new_only_disagreements}");
+}
+
+#[test]
+fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    planner.update(&initial).unwrap();
+    let mut bad = graph3(MATH_TRIPLE);
+    bad[0].source = "import module";
+    let expected = ImportGraph::build(&bad).unwrap_err();
+    assert_eq!(planner.update(&bad).unwrap_err(), expected);
+    let attempts = planner.parsed_units();
+    assert!(planner.update(&initial).unwrap().is_empty());
+    assert_eq!(planner.parsed_units(), attempts);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
+    assert_eq!(planner.parsed_units(), attempts+1);
+}
