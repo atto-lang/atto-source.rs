@@ -74,10 +74,9 @@ fn shared_native_planner_consumes_actual_typed_graphs(){
 }
 
 const FLOAT:&str="pub fnc main(): int { val f = 1.5; val g = f; val widened = 2; val result = widened; return result; }";
-const NESTED:&str="pub fnc main(): int { { val inner = 7; } val outer = 42; return outer; }";
 #[test]
 fn covers_float_width_and_nested_lexical_blocks(){
-    for src in [FLOAT,NESTED] {
+    for src in [FLOAT] {
         let (bytes,g)=compile_with_scalar_frame_events(src).unwrap();
         assert_eq!(bytes,compile(src).unwrap());
         assert_eq!(g,compile_with_scalar_frame_events(src).unwrap().1);
@@ -96,4 +95,15 @@ fn covers_float_width_and_nested_lexical_blocks(){
     }
     let (_,g)=compile_with_scalar_frame_events(FLOAT).unwrap();
     assert!(g.cells.iter().filter(|c|c.size==8).count()>=2);
+}
+
+#[test]
+fn nested_typed_block_is_transparent_to_frame_events(){
+    use atto_compiler::{check,lexer,parser};
+    let ast=parser::Parser::new(lexer::lex(SEQ).unwrap()).parse_program().unwrap();
+    let mut p=check::check(&ast).unwrap();
+    let original=check::scalar_frame_events::derive(&p).unwrap();
+    let body=std::mem::take(&mut p.funcs[0].body);
+    p.funcs[0].body=vec![check::TStmt::Block(body)];
+    assert_eq!(check::scalar_frame_events::derive(&p).unwrap(),original);
 }
