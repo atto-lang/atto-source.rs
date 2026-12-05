@@ -273,3 +273,28 @@ fn graph_rejects_reserved_import_alias_even_when_unused() {
         assert_eq!(planned.diagnostic.pos.col,1);
     }
 }
+
+
+#[test]
+fn single_typed_function_imports_reuse_checked_project_linker() {
+    use atto_compiler::browser_project_v1::{compile_request_located as direct, compile_request_transitive_located as transitive};
+    let dep = "fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }";
+    let plain = "import double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+    let typed = "import fnc double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+    let grouped = "import fnc [double as calc] from './math.atto'; pub fnc main(): int { return calc(21); }";
+    for compile in [direct as fn(&[u8]) -> _, transitive] {
+        let expected = compile(&pack(&[("main.atto",plain),("math.atto",dep)],0)).unwrap();
+        assert_eq!(expected, compile(&pack(&[("main.atto",grouped),("math.atto",dep)],0)).unwrap());
+        assert_eq!(expected, compile(&pack(&[("main.atto",typed),("math.atto",dep)],0)).unwrap());
+        assert_eq!(expected, compile(&pack(&[("math.atto",dep),("main.atto",typed)],1)).unwrap());
+        for (root, code) in [
+            ("import fnc hidden from './math.atto'; pub fnc main(): int { return hidden(42); }", "E_PRIVATE"),
+            ("import fnc missing from './math.atto'; pub fnc main(): int { return 42; }", "E_UNBOUND"),
+            ("import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }", "E_UNSUPPORTED"),
+            ("import fnc double from '../math.atto'; pub fnc main(): int { return double(21); }", "E_IMPORT_PATH"),
+        ] {
+            let d=compile(&pack(&[("math.atto",dep),("main.atto",root)],1)).unwrap_err();
+            assert_eq!((d.file_index,d.diagnostic.code),(Some(1),code),"{root}: {:?}", d);
+        }
+    }
+}
