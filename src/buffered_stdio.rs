@@ -565,7 +565,8 @@ mod fast_path_refinement {
     const B: Owner=Owner{execution:1,generation:2};
     // Semantic snapshot intentionally excludes descriptor identity, but includes
     // every mutable per-descriptor field relevant to the admission operation.
-    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+    type Snapshot = (Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>);
+    fn snap(q:&BufferedStdio)->Snapshot {
         (q.accounting(),q.next,q.sealed,q.failure,
          q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
          q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
