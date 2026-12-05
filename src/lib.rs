@@ -1171,3 +1171,6 @@ mod abi {
         })
     }
 }
+
+/// Pure phase-locked release arithmetic; not guest scheduler admission.
+pub mod phase_locked_release;
