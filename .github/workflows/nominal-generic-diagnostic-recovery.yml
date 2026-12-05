@@ -1,0 +1,20 @@
+name: Rust original nominal generic diagnostic
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/nominal_generic_diagnostic_recovery.rs'
+      - 'tests/fixtures/fail/1000-class-type-as-generic-value.atto'
+      - '.github/workflows/nominal-generic-diagnostic-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --test nominal_generic_diagnostic_recovery
+      - run: cargo test --locked --test fixtures negative_fixtures_fail_closed_with_expected_code
