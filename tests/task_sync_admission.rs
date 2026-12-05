@@ -126,7 +126,7 @@ fn task_cancellation_lock_releasing_cannot_emit_unproven_guest() {
 #[test]
 fn missing_effect_and_sealed_future_diagnostics_stay_distinct() {
     rejected_as("pub fnc main(): int { val x = task { return 42; }; return 0; }", &["E_SUSPEND"]);
-    rejected_as("pub susp fnc main(): int { val Future<int> pending = task<int> { return 42; }; pending.cancel(); return 42; }", &["E_UNSUPPORTED_TYPE"]);
+    unsupported_owned_future("pub susp fnc main(): int { val Future<int> pending = task<int> { return 42; }; pending.cancel(); return 42; }");
     // Marked legacy ready-int path is executable, not an admitted typed Future.
     assert!(compile("pub susp fnc main(): int { val n=42; return await n; }").is_ok());
 }
