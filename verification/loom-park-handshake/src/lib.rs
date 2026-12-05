@@ -3,10 +3,14 @@ use loom::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 #[cfg(test)]
 use loom::thread;
 
-#[cfg(test)] const RUNNING: u8 = 0;
-#[cfg(test)] const PARKING: u8 = 1;
-#[cfg(test)] const PARKED: u8 = 2;
-#[cfg(test)] const RUNNABLE: u8 = 3;
+#[cfg(test)]
+const RUNNING: u8 = 0;
+#[cfg(test)]
+const PARKING: u8 = 1;
+#[cfg(test)]
+const PARKED: u8 = 2;
+#[cfg(test)]
+const RUNNABLE: u8 = 3;
 
 #[cfg(test)]
 fn schedule(broken: bool) {
@@ -27,11 +31,11 @@ fn schedule(broken: bool) {
             if ws.compare_exchange(PARKING, PARKED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 return;
             }
-            // Recheck covers the producer that observed PARKING but whose
-            // transition did not win the race to RUNNABLE.
-            if wr.load(Ordering::SeqCst) {
-                let _ = ws.compare_exchange(PARKED, RUNNABLE, Ordering::SeqCst, Ordering::SeqCst);
-            }
+            // Deliberately do not repair a missed producer notification here.
+            // The producer must win RUNNING/PARKING/PARKED -> RUNNABLE. Keeping
+            // this worker-side recheck would mask a broken PARKING transition
+            // and make the negative Loom control vacuous.
+
         });
 
         let ps = state.clone();
