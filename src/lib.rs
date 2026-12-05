@@ -632,6 +632,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
     // runtime export, namespace, filesystem or external-package authority.
     let mut i=0usize;
     let mut kinds=0u8;
+    let mut bindings=["span","sleep"];
     let mut names=std::collections::BTreeSet::new();
     for _ in 0..2 {
         if !at(i,"import"){return Ok(false);}
@@ -653,7 +654,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
             if matches!(local,"stdio"|"time"|"telemetry"|"timeout"|"main")||!names.insert(local){
                 return Err(Diagnostic::new(pos,"E_DUPLICATE","conflicting scoped import binding"));
             }
-            selectors.push(export);
+            selectors.push((export,local));
             if selectors.len()>2{return Ok(false);}
             if !matches!(tokens.get(i).map(|t|&t.tok),Some(Tok::Comma)){break;}
             i+=1;
@@ -662,7 +663,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         let Some(Tok::Str(package))=tokens.get(i+2).map(|t|&t.tok) else{return Ok(false);};
         if !matches!(tokens.get(i+3).map(|t|&t.tok),Some(Tok::Semi)){return Ok(false);}
         i+=4;
-        for export in &selectors{
+        for (export,local) in &selectors{
             let kind=match (*export,package.as_str()){
                 ("span","core.telemetry")=>1,
                 ("sleep","std.time")=>2,
@@ -670,12 +671,25 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
             };
             if kinds&kind!=0{return Err(Diagnostic::new(pos,"E_DUPLICATE","duplicate scoped resource export"));}
             kinds|=kind;
+            bindings[if kind==1{0}else{1}]=local;
         }
         // Do not admit grouped or wildcard selectors to execution.
         if selectors.len()!=1{return Ok(false);}
     }
+    let Some(body)=tokens.get(i..) else{return Ok(false);};
+    // The closed lane admits an alias only when the corresponding resource
+    // call is explicitly made through that alias, never via a bare original
+    // name resolved by a legacy fallback. Unused aliases are outside this lane.
+    for (index, (original,site)) in [("span","using"),("sleep","await")].into_iter().enumerate(){
+        let local=bindings[index];
+        if local!=original{
+            let uses_alias=body.windows(3).any(|w|word(&w[0],site)&&word(&w[1],local)&&w[2].tok==Tok::LParen);
+            let uses_old=body.windows(2).any(|w|word(&w[0],original)&&w[1].tok==Tok::LParen);
+            if !uses_alias||uses_old{return Err(Diagnostic::new(tokens[0].pos,"E_UNBOUND","scoped import alias must be used at its resource call"));}
+        }
+    }
     Ok(kinds==3 && at(i,"pub")&&at(i+1,"suspends")&&at(i+2,"fnc")&&at(i+3,"main")
-        && tokens.get(i..).is_some_and(|body| !body.iter().any(|t|word(t,"import")||word(t,"use"))))
+        && !body.iter().any(|t|word(t,"import")||word(t,"use")))
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
