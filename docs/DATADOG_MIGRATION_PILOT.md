@@ -1,0 +1,6 @@
+# Draft: Qualify native Rust compiler startup and incremental work
+
+Use the existing compiler CLI, not a replacement parser or new checker. Instrument parse/type/borrow/lower/emit phase duration, process RSS and allocations where available. Start with native binary cold startup and repeated manifest-package checks; reuse #924 and #1027 for lock-pinned reuse and source-bound borrow reports. Add deterministic serial vs bounded parallel replay, clean rebuild comparison after signature edits and removed imports, stable diagnostics and output hashes. Measure native compiler and browser-Wasm compiler separately. Use bounded work-stealing only when dependencies permit; deterministic publication and cancellation are mandatory. First code task: adapter to benchmark manifest, exact-head real guest and negative tests before timing.
+
+## Dependencies and gates
+Use [benchmark protocol](https://github.com/atto-lang/atto-benchmarks/pull/16), [migration replay](https://github.com/atto-lang/atto-compilers-parity-testing/pull/89) and [evidence admission](https://github.com/atto-lang/atto-platform-conformance/pull/1264). Compare like-for-like target profiles; record exact SHA and real execution. Coordinate with existing Atto and legacy PRs before implementation. This design is not implementation or tested support.
