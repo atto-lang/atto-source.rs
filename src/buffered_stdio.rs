@@ -825,3 +825,148 @@ mod randomized_accounting_modelcheck {
         println!("STDIO_ACCOUNTING_MODELCHECK cases={SEEDS} transitions={total}");
     }
 }
+
+#[cfg(kani)]
+mod kani_admission {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 1, generation: 2 };
+
+    fn payload() -> &'static str {
+        match kani::any::<u8>() {
+            0 => "",
+            1 => "x",
+            2 => "é",
+            3 => "xyz",
+            _ => { kani::assume(false); unreachable!() }
+        }
+    }
+
+    // Full, allocation-free snapshots for the bounded two-admission history.
+    fn bytes(text: &str) -> (usize, [u8; 3]) {
+        assert!(text.len() <= 3);
+        let mut data = [0; 3];
+        for i in 0..3 {
+            if i < text.len() { data[i] = text.as_bytes()[i]; }
+        }
+        (text.len(), data)
+    }
+
+    fn snapshot<T, U: Copy, const N: usize>(
+        queue: &VecDeque<T>, project: impl Fn(&T) -> U
+    ) -> [Option<U>; N] {
+        assert!(queue.len() <= N);
+        let mut result = [None; N];
+        for i in 0..N {
+            if let Some(value) = queue.get(i) { result[i] = Some(project(value)); }
+        }
+        result
+    }
+
+    fn assert_accounting(q: &BufferedStdio) {
+        assert_eq!(q.accepted_bytes,
+            q.records.iter().map(|r| r.text.len()).sum::<usize>() +
+            q.active.map_or(0, |(_, n)| n));
+        assert_eq!(q.pending_bytes,
+            q.pending.iter().map(|r| r.text.len()).sum::<usize>());
+        assert!(q.records.len() + usize::from(q.active.is_some()) <= q.max_records);
+        assert!(q.accepted_bytes <= q.max_bytes);
+        assert!(q.pending_bytes <= q.max_pending);
+        assert!(q.pending.len() + q.ready.len() <= q.max_waiters);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn immediate_failure_atomicity_and_accounting() {
+        let n = usize::from(kani::any::<u8>());
+        let b = usize::from(kani::any::<u8>());
+        let w = usize::from(kani::any::<u8>());
+        let p = usize::from(kani::any::<u8>());
+        kani::assume((1..=2).contains(&n));
+        kani::assume((1..=3).contains(&b));
+        kani::assume((1..=2).contains(&w));
+        kani::assume((1..=3).contains(&p));
+        let mut q = BufferedStdio::new(n, b, w, p).unwrap();
+        let mut active = None;
+        for _ in 0..2 {
+            match kani::any::<u8>() {
+                0 => { let _ = q.admit(A, payload()); }
+                1 => { let _ = q.admit(B, payload()); }
+                2 => { if active.is_none() { active = q.take_sink().map(|(t, _)| t); } }
+                3 => { if let Some(t) = active.take() { let _ = q.finish_sink(t, kani::any()); } }
+                4 => q.retire(A),
+                5 => q.seal(),
+                6 => q.abort(),
+                _ => kani::assume(false),
+            }
+            assert_accounting(&q);
+        }
+        if kani::any::<bool>() { q.next = u64::MAX; }
+        let owner = match kani::any::<u8>() {
+            0 => A, 1 => B,
+            2 => Owner { execution: 0, generation: 1 },
+            3 => Owner { execution: 1, generation: 0 },
+            _ => { kani::assume(false); unreachable!() }
+        };
+        let text = payload();
+        let before = q.accounting();
+        let next = q.next;
+        let active = q.active;
+        let sealed = q.sealed;
+        let failure = q.failure;
+        let records = snapshot::<_, _, 3>(&q.records, |r| (r.id, bytes(&r.text)));
+        let record_count = q.records.len();
+        let pending = snapshot::<_, _, 2>(&q.pending, |r| (r.ticket, bytes(&r.text)));
+        let ready = snapshot::<_, _, 2>(&q.ready, |r| (r.ticket, r.result));
+        let result = q.try_admit_immediate(owner, text);
+        assert_accounting(&q);
+        assert_eq!(q.active, active);
+        assert_eq!(q.sealed, sealed);
+        assert_eq!(q.failure, failure);
+        assert_eq!(snapshot::<_, _, 2>(&q.pending, |r| (r.ticket, bytes(&r.text))), pending);
+        assert_eq!(snapshot::<_, _, 2>(&q.ready, |r| (r.ticket, r.result)), ready);
+        match result {
+            Ok(true) => {
+                assert_eq!(q.next, next.checked_add(1).unwrap());
+                assert_eq!(q.accepted_bytes, before.accepted_bytes + text.len());
+                assert_eq!(q.records.len(), record_count + 1);
+                for i in 0..3 {
+                    if i < record_count {
+                        let r = q.records.get(i).unwrap();
+                        assert_eq!(Some((r.id, bytes(&r.text))), records[i]);
+                    }
+                }
+                let last = q.records.back().unwrap();
+                assert_eq!(last.id, q.next);
+                assert_eq!(last.text.as_str(), text);
+                assert!(pending.iter().all(Option::is_none));
+                assert!(!sealed && failure.is_none());
+                assert!(owner.execution != 0 && owner.generation != 0);
+            }
+            Ok(false) | Err(_) => {
+                assert_eq!(q.accounting(), before);
+                assert_eq!(q.next, next);
+                assert_eq!(snapshot::<_, _, 3>(&q.records, |r| (r.id, bytes(&r.text))), records);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn exact_generation_receipt_consumed_at_most_once() {
+        let mut q = BufferedStdio::new(1, 3, 2, 3).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(t)) = q.admit(A, payload()) else { panic!("pending"); };
+        assert_eq!(q.take_ready(B, t), Err(Error::Stale));
+        assert!(!q.cancel(B, t));
+        assert_eq!(q.take_ready(A, t), Ok(None));
+        let (sink, _) = q.take_sink().unwrap();
+        let success = kani::any::<bool>();
+        let result = q.finish_sink(sink, success);
+        assert_eq!(result, if success { Ok(()) } else { Err(Error::SinkFailed) });
+        assert_eq!(q.take_ready(B, t), Err(Error::Stale));
+        assert_eq!(q.take_ready(A, t), Ok(Some(result)));
+        assert_eq!(q.take_ready(A, t), Err(Error::Stale));
+        assert_accounting(&q);
+    }
+}
