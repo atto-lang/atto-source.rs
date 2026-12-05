@@ -1560,7 +1560,7 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None)
+    emit_inner(p, false, false, None, false)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1569,12 +1569,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2))
+    emit_inner(p, true, false, Some(2), false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None)
+    emit_inner(p, true, false, None, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1590,7 +1590,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None);
+    let bytes = emit_inner(p, false, true, None, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1625,7 +1625,10 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>) -> Vec<u8> {
+pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
+    emit_inner(p,false,false,None,true)
+}
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1661,7 +1664,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let mut types = Types(Vec::new());
 
     let mut import_sec = Vec::new();
-    uleb(&mut import_sec, p.imports.len() as u64);
+    uleb(&mut import_sec, p.imports.len() as u64 + u64::from(host_task));
     for imp in &p.imports {
         let sig = match imp {
             Import::PrintI64 => Sig(vec![I64], vec![]),
@@ -1683,6 +1686,13 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         uleb(&mut import_sec, types.idx(sig) as u64);
     }
 
+    if host_task {
+        name(&mut import_sec,"atto");
+        name(&mut import_sec,"task_backing_memory");
+        import_sec.extend([0x02,0x01]); // memory, fixed min/max, unshared
+        uleb(&mut import_sec,HEAP_PAGES as u64);
+        uleb(&mut import_sec,HEAP_PAGES as u64);
+    }
     let mut func_types = Vec::new();
     let mut bodies = Vec::new();
     let mut helpers = helper_bodies();
@@ -1930,7 +1940,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         type_sec.extend(rs);
     }
     section(&mut out, 1, type_sec);
-    if !p.imports.is_empty() {
+    if host_task || !p.imports.is_empty() {
         section(&mut out, 2, import_sec);
     }
 
@@ -1942,7 +1952,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 3, fsec);
 
     let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
-    if has_memory {
+    if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
         let pages = if p.heap { HEAP_PAGES } else { 1 };
@@ -2004,7 +2014,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2025,7 +2035,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     name(&mut exp, "panic_code");
     exp.push(0x03);
     uleb(&mut exp, 0);
-    if has_memory {
+    if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
         uleb(&mut exp, 0);
@@ -2149,6 +2159,12 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         name(&mut t, "atto.task.v1");
         t.push(1);
         section(&mut out, 0, t);
+    }
+    if host_task {
+        let mut t=Vec::new();
+        name(&mut t,"atto.task.host_backing.v1");
+        t.push(1);
+        section(&mut out,0,t);
     }
     out
 }
