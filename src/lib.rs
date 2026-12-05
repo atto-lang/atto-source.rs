@@ -1174,3 +1174,6 @@ mod abi {
 
 /// Pure phase-locked release arithmetic; not guest scheduler admission.
 pub mod phase_locked_release;
+
+/// Serialized host periodic cursor; no guest admission.
+pub mod phase_locked_interval;
