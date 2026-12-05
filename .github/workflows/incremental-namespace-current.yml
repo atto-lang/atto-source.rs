@@ -1,0 +1,35 @@
+name: Incremental namespace exact-head qualification
+on:
+  pull_request:
+    paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','.github/workflows/incremental-namespace-current.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  incremental-namespace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind execution to exact head
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git rev-parse HEAD HEAD^{tree}
+          rustc --version
+          cargo --version
+      - run: cargo test --locked --test incremental_build --test static_import_graph
+      - name: Verify bounded SMT transcript
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          actual="$(z3 -smt2 verification/formal/incremental-import-refresh.smt2)"
+          expected="$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
