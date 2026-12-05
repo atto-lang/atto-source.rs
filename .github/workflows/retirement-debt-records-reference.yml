@@ -23,8 +23,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/RetirementDebtRecords.smt2)" = '8210104d59b72fea441f4824ff5de38154ed4028'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
-          z3 --version
+          sudo apt-get install -y --no-install-recommends z3=4.8.12-3.1build1
+          test "$(z3 --version)" = 'Z3 version 4.8.12 - 64 bit'
           timeout 60s z3 formal/RetirementDebtRecords.smt2 > "$RUNNER_TEMP/records.log" 2> "$RUNNER_TEMP/records.stderr"
           test ! -s "$RUNNER_TEMP/records.stderr"
           cat "$RUNNER_TEMP/records.log"
