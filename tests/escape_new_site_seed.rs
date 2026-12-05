@@ -97,3 +97,33 @@ fn checked_new_receipt_emits_explicit_class_kind(){
     assert_eq!(value["coverage"],"partial");
     assert_eq!(value["placement_authorized"],false);
 }
+
+#[test]
+fn checked_new_receipt_is_valid_json_and_remains_partial(){
+    let source="define class C as pub let int x = 21; end pub fnc main(): int { val a = new C(); return a.x; }";
+    let bytes=compile(source).unwrap();
+    let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
+    let value:serde_json::Value=serde_json::from_str(&receipt).unwrap();
+    assert_eq!(value["schema"],"atto-checked-new-seed-v1");
+    assert_eq!(value["producer"],"atto-source.rs");
+    assert_eq!(value["unit"],"src/main.atto");
+    assert_eq!(value["coverage"],"partial");
+    assert_eq!(value["placement_authorized"],false);
+    assert!(value["gap"].as_str().unwrap().contains("original allocation provenance"));
+    assert_eq!(value["guest_sha256"],atto_compiler::sha256::hex_digest(&bytes));
+    assert_eq!(value["sites"].as_array().unwrap().len(),1);
+    assert_eq!(value["sites"][0]["class"],"C");
+    assert_eq!(value["sites"][0]["boundary_mask"],32);
+    assert!(value["retains"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn checked_new_receipt_preserves_independent_return_and_unknown_bits(){
+    let source=include_str!("fixtures/pass/53-class-param-and-return.atto");
+    let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
+    let value:serde_json::Value=serde_json::from_str(&receipt).unwrap();
+    assert_eq!(value["coverage"],"partial");
+    assert_eq!(value["placement_authorized"],false);
+    assert_eq!(value["sites"].as_array().unwrap().len(),1);
+    assert_eq!(value["sites"][0]["boundary_mask"],33);
+}
