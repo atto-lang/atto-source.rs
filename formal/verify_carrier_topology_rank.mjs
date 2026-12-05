@@ -7,7 +7,7 @@ if (functionStart < 0) throw new Error('SMT function template marker missing');
 const header = template.slice(0, functionStart);
 const functionTemplate = template.slice(functionStart);
 if (functionTemplate.split('@@PEER_COUNT@@').length !== 2 ||
-    functionTemplate.split('@@SUFFIX@@').length !== 4) {
+    functionTemplate.split('@@SUFFIX@@').length !== 6) {
   throw new Error('SMT function template placeholders are not unique');
 }
 
