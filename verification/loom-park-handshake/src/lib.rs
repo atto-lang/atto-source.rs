@@ -27,9 +27,7 @@ fn schedule(broken: bool) {
             }
             // If the producer saw PARKING first, it transitions directly to
             // RUNNABLE and this CAS fails. Otherwise the worker parks.
-            if ws.compare_exchange(PARKING, PARKED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-                return;
-            }
+            let _ = ws.compare_exchange(PARKING, PARKED, Ordering::SeqCst, Ordering::SeqCst);
             // Deliberately do not repair a missed producer notification here.
             // The producer must win RUNNING/PARKING/PARKED -> RUNNABLE. Keeping
             // this worker-side recheck would mask a broken PARKING transition
