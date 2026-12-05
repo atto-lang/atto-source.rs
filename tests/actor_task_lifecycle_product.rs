@@ -90,7 +90,7 @@ fn bounded_two_task_lifecycle_product() {
 #[test]
 fn cleanup_receipt_identity_product() {
     const ALPHABET: u32 = 11;
-    const DEPTH: u32 = 4;
+    const DEPTH: u32 = 5;
     #[derive(Clone, Copy)]
     struct Debt { stage: Option<S>, remaining: u8, cancelled: bool }
     let (mut histories, mut operations, mut denied, mut wrong_identity, mut quarantines, mut retirements) =
@@ -176,8 +176,8 @@ fn cleanup_receipt_identity_product() {
         }
         histories+=1;
     }
-    // Four steps cannot retire a task with two cleanup obligations.
-    assert_eq!((histories,operations,retirements),(14641,58564,0));
-    assert!(denied>0&&wrong_identity>0&&quarantines>0);
+    // Five steps permit exactly two complete two-obligation retirement words.
+    assert_eq!((histories,operations,denied,wrong_identity,quarantines,retirements),
+        (161051,805255,589656,94,18384,2));
     println!("RUST_CLEANUP_IDENTITY_PASS histories={histories} operations={operations} denials={denied} wrong_identity={wrong_identity} quarantines={quarantines} retirements={retirements}");
 }
