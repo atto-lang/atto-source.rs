@@ -3488,6 +3488,22 @@ impl<'a> FnCx<'a> {
                             } else if literal(v) && *ty == v.ty { preserve = true; }
                         }
                     }
+                    (Stmt::Return(Some(src), _), TStmt::Return(Some(v))) => {
+                        if let (Type::Class(_), TExpr::Local(slot)) = (v.ty, &v.e) {
+                            let named = matches!(&src.kind, ExprKind::Var(_)) ||
+                                matches!(&src.kind, ExprKind::Ownership(OwnershipOp::Take, false, inner)
+                                    if matches!(inner.kind, ExprKind::Var(_)));
+                            if named && self.moved.contains(slot) && !self.borrowed_slots.contains(slot) {
+                                if let Some(&(site, ty)) = owner_sites.get(slot) {
+                                    if ty == v.ty {
+                                        if let Some(record) = ix.checked_new_sites.get_mut(site) {
+                                            record.direct_return = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 if !preserve { owner_sites.clear(); }

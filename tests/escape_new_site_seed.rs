@@ -69,20 +69,20 @@ fn adjacent_typed_store_retains_fresh_leaf_but_scalar_flow_does_not(){
 }
 
 #[test]
-fn explicit_move_transfers_origin_without_inventing_allocation(){
-    let prefix="define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end ";
-    let src=format!("{prefix} pub fnc main(): int {{ let a = new Parcel(); let b = move! a; let c = move! b; c.child = new Leaf(); return c.child.n; }}");
-    let (bytes,r)=compile_with_checked_new_seed(&src,"src/main.atto").unwrap();
-    assert_eq!(bytes,compile(&src).unwrap());
-    assert_eq!(r.retains.len(),1);
-    assert_eq!(r.sites.iter().filter(|s|s.class=="Parcel").count(),1);
-    let e=&r.retains[0];
-    assert_eq!(r.sites.iter().find(|s|s.id==e.from).unwrap().class,"Parcel");
-    assert_eq!(r.sites.iter().find(|s|s.id==e.to).unwrap().class,"Leaf");
-    assert!(r.sites.iter().all(|s|s.boundary_mask==32));
+fn explicit_move_transfers_return_origin_without_inventing_allocation(){
+    let src="define class Parcel as pub let int value = 42; end fnc make(): Parcel { let a = new Parcel(); let b = move! a; let c = move! b; return c; } fnc read(Parcel p): int { return p.value; } pub fnc main(): int { return read(make()); }";
+    let (bytes,r)=compile_with_checked_new_seed(src,"src/main.atto").unwrap();
+    assert_eq!(bytes,compile(src).unwrap());
+    assert_eq!(r.sites.len(),1);
+    assert_eq!(r.sites[0].class,"Parcel");
+    assert_eq!(r.sites[0].boundary_mask,33);
+    assert!(r.retains.is_empty());
     assert!(!r.placement_authorized);
-    let invalid=src.replace("c.child = new Leaf();","a.child = new Leaf();");
+    let invalid=src.replace("return c;","return a;");
     assert!(compile_with_checked_new_seed(&invalid,"src/main.atto").is_err());
     let blocked=src.replace("let c = move! b;","block { val k = 1; } let c = move! b;");
-    assert!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.retains.is_empty());
+    assert_eq!(compile_with_checked_new_seed(&blocked,"src/main.atto").unwrap().1.sites[0].boundary_mask,32);
+    // Existing direct-write ownership restriction must remain unchanged.
+    let write="define class Parcel as pub let int value = 42; end pub fnc main(): int { let a = new Parcel(); let b = move! a; b.value = 41; return b.value; }";
+    assert!(compile_with_checked_new_seed(write,"src/main.atto").is_err());
 }
