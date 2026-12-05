@@ -6,7 +6,27 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub functions: Vec<Function>,
+    pub exports: Vec<Export>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportScope {
+    Public,
+    Package,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    Function,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    pub name: String,
+    pub scope: ExportScope,
+    pub kind: ExportKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
@@ -30,6 +50,28 @@ pub enum Expr {
     Multiply(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
 }
+// Internal guarded-i32 profile: one forward terminal branch, no public AST
+// change or implicit conversion into the ordinary scalar compiler.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Compare {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+#[derive(Clone, Debug)]
+pub(crate) enum Condition {
+    Compare(Compare, Expr, Expr),
+    And(Box<Condition>, Box<Condition>),
+    Or(Box<Condition>, Box<Condition>),
+}
+#[derive(Clone, Debug)]
+pub(crate) struct Guard {
+    pub condition: Condition,
+    pub yes: Expr,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub offset: usize,
@@ -51,6 +93,12 @@ impl std::error::Error for ParseError {}
 enum Kind {
     #[token("pub")]
     Pub,
+    #[token("export")]
+    Export,
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
     #[token("define")]
     Define,
     #[token("static")]
@@ -93,12 +141,35 @@ enum Kind {
     Minus,
     #[token("*")]
     Star,
+    #[token("<")]
+    Lt,
+    #[token("<=")]
+    Le,
+    #[token(">")]
+    Gt,
+    #[token(">=")]
+    Ge,
+    #[token("&&")]
+    And,
+    #[token("||")]
+    Or,
+    // Explicitly classify removed operators instead of letting a generic
+    // lexer error obscure the canonical Java/LLVM diagnostic family.
+    #[token("%")]
+    RemovedModulo,
+    #[token("^^")]
+    RemovedDoubleCaret,
+    #[token("^")]
+    RemovedCaret,
     #[regex(r"[0-9][0-9_]*")]
     Number,
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Identifier,
-    #[regex(r"[ \t\n\r\f]+", logos::skip)]
-    #[regex(r"//[^\r\n]*", logos::skip, allow_greedy = true)]
+    #[regex(
+        r"[ \t\n\r\f\u{0085}\u{2028}\u{2029}]+|//[^\r\n\u{0085}\u{2028}\u{2029}]*",
+        logos::skip,
+        allow_greedy = true
+    )]
     Whitespace,
 }
 #[derive(Clone, Debug)]
@@ -107,6 +178,23 @@ struct Token {
     text: String,
     start: usize,
 }
+// Keep source comments aligned with the Logos lexer, which recognizes
+// CR, LF, NEL (U+0085), LINE SEPARATOR and PARAGRAPH SEPARATOR. Offsets stay
+// byte-based so a // comment cannot hide a later /* block or actor declaration.
+fn line_break_width(bytes: &[u8], at: usize) -> usize {
+    match bytes.get(at).copied() {
+        Some(b'\r' | b'\n') => 1,
+        Some(0xc2) if bytes.get(at + 1) == Some(&0x85) => 2,
+        Some(0xe2)
+            if bytes.get(at + 1) == Some(&0x80)
+                && matches!(bytes.get(at + 2), Some(0xa8 | 0xa9)) =>
+        {
+            3
+        }
+        _ => 0,
+    }
+}
+
 /// Strip nested block comments without moving token offsets. Unsupported Unicode
 /// inside a comment becomes ASCII whitespace; outside stays byte-identical.
 fn without_block_comments(source: &str) -> Result<String, ParseError> {
@@ -119,7 +207,7 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
         // A block opener inside a // line comment is not a block comment.
         // Leave the line untouched for Logos to skip; preserve source offsets.
         if depth == 0 && i + 1 < src.len() && src[i] == b'/' && src[i + 1] == b'/' {
-            while i < src.len() && src[i] != b'\n' && src[i] != b'\r' {
+            while i < src.len() && line_break_width(src, i) == 0 {
                 i += 1;
             }
         } else if i + 1 < src.len() && src[i] == b'/' && src[i + 1] == b'*' {
@@ -181,6 +269,9 @@ fn normalized_integer_digits(token: &Token) -> Result<String, ParseError> {
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_TOKENS: usize = 2048;
 pub const MAX_PAREN_NESTING: usize = 64;
+/// Bound recursive primary parsing and left-associated AST depth.
+pub const MAX_PRIMARY_DEPTH: usize = 128;
+pub const MAX_INFIX_OPERATORS: usize = 256;
 
 /// Execution-domain words reserved by every Oreslang backend (Java and LLVM
 /// reject them as identifiers too).
@@ -194,13 +285,27 @@ fn reject_execution_domains(tokens: &[Token]) -> Result<(), ParseError> {
         if token.kind != Kind::Identifier {
             continue;
         }
+        if matches!(token.text.as_str(), "await" | "suspends") {
+            return Err(ParseError {
+                offset: token.start,
+                class: "suspension_unsupported",
+                message: "suspension requires continuation-aware lowering; no scalar fallback"
+                    .into(),
+            });
+        }
         let opens_block = tokens.get(index + 1).map(|next| next.kind) == Some(Kind::LBrace);
+        let opens_task_scope = token.text == "task"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| next.kind == Kind::Identifier && next.text == "scope")
+            && tokens.get(index + 2).map(|next| next.kind) == Some(Kind::LBrace);
         let message = if EXECUTION_DOMAIN_WORDS.contains(&token.text.as_str()) {
             format!(
                 "execution domain '{}' is reserved and not lowered by this backend; no implicit CPU fallback",
                 token.text
             )
-        } else if opens_block && (token.text == "task" || token.text == "nb") {
+        } else if opens_task_scope || (opens_block && (token.text == "task" || token.text == "nb"))
+        {
             "execution task requires scheduler-aware Future lowering; no implicit inline execution"
                 .into()
         } else {
@@ -215,7 +320,111 @@ fn reject_execution_domains(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// Source HTTP actors require request/mail ownership, state-loan, cancellation
+/// and physical shutdown lowering. An optional host HTTP server is not proof
+/// of an executable source actor. Only examine actual lexer tokens, not text
+/// inside comments; preserve normal user identifiers such as `http`.
+fn reject_http_actor_declarations(tokens: &[Token]) -> Result<(), ParseError> {
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != Kind::Define {
+            continue;
+        }
+        let mut cursor = index + 1;
+        let mut http = false;
+        while let Some(next) = tokens.get(cursor) {
+            let modifier = match next.kind {
+                Kind::Pub => true,
+                Kind::Identifier => matches!(
+                    next.text.as_str(),
+                    "private"
+                        | "shared"
+                        | "untrusted"
+                        | "serial"
+                        | "http"
+                        | "tcp"
+                        | "websocket"
+                        | "ws"
+                        | "stream"
+                        | "unary"
+                        | "abstract"
+                ),
+                _ => false,
+            };
+            if !modifier {
+                break;
+            }
+            http |= next.text == "http";
+            cursor += 1;
+        }
+        if http {
+            if let Some(next) = tokens.get(cursor) {
+                if next.kind == Kind::Identifier
+                    && matches!(next.text.as_str(), "actor" | "isoactor")
+                {
+                    return Err(ParseError {
+                        offset: next.start,
+                        class: "http_actor_backend_unsupported",
+                        message: "HTTP_ACTOR_BACKEND_UNSUPPORTED: Rust scalar compiler cannot lower source HTTP actor request/mail lifetimes, guarded state, or physical shutdown".into(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// This scalar backend has no singleton identity or guarded shared-memory lowering.
+/// The word stays contextual for ordinary scalar identifiers.
+fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
+    for (i, token) in tokens.iter().enumerate() {
+        let after = match token.kind {
+            Kind::Define => {
+                if tokens.get(i + 1).map(|t| t.kind) == Some(Kind::Pub) {
+                    i + 2
+                } else {
+                    i + 1
+                }
+            }
+            Kind::Pub if tokens.get(i + 1).map(|t| t.kind) == Some(Kind::Define) => i + 2,
+            _ => continue,
+        };
+        if let Some(next) = tokens.get(after) {
+            if next.kind == Kind::Identifier && next.text == "singleton" {
+                return Err(ParseError {
+                    offset: next.start,
+                    class: "singleton_unsupported",
+                    message: "ORES-SINGLETON-UNSUPPORTED: singleton requires compiler-resolved application-domain identity, once-only immutable publication and owned shared-region RW lowering".into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false).map(|p| p.0)
+}
+
+// The unsigned AST is intentionally internal: its integer payloads store exact
+// bits, not signed mathematical values. Only the unsigned MIR path consumes it.
+pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, true, false, false).map(|p| p.0)
+}
+
+pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, true, false).map(|p| p.0)
+}
+
+pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
+    parse_scalar(source, false, true, true)
+}
+
+fn parse_scalar(
+    source: &str,
+    unsigned: bool,
+    narrow_i32: bool,
+    guarded: bool,
+) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
             offset: MAX_SOURCE_BYTES,
@@ -227,11 +436,21 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
     let mut tokens = Vec::new();
     let mut paren_depth = 0_usize;
     for (kind, range) in Kind::lexer(&prepared).spanned() {
-        let kind = kind.map_err(|_| ParseError {
-            offset: range.start,
-            class: "syntax_error",
-            message: "unsupported token".into(),
-        })?;
+        let kind = match kind {
+            Ok(kind) => kind,
+            Err(_) => {
+                // A complete unsupported declaration header must retain its
+                // typed denial even when its body uses tokens outside this
+                // scalar lexer (e.g. ActorMail<int>). Only the already lexed
+                // prefix is inspected, never raw source or fabricated tokens.
+                reject_http_actor_declarations(&tokens)?;
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "syntax_error",
+                    message: "unsupported token".into(),
+                });
+            }
+        };
         if tokens.len() >= MAX_TOKENS {
             return Err(ParseError {
                 offset: range.start,
@@ -240,6 +459,23 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
             });
         }
         match kind {
+            Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
+                // These were formerly lexer errors. Preserve the earlier typed
+                // HTTP actor header denial before the scalar token rejection.
+                reject_http_actor_declarations(&tokens)?;
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "syntax_error",
+                    message: "unsupported token".into(),
+                });
+            }
+            Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "removed_operator",
+                    message: "operator is reserved; use named arithmetic functions".into(),
+                });
+            }
             Kind::LParen => {
                 paren_depth += 1;
                 if paren_depth > MAX_PAREN_NESTING {
@@ -261,15 +497,35 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
             start: range.start,
         });
     }
+    reject_singleton_declarations(&tokens)?;
     reject_execution_domains(&tokens)?;
+    reject_http_actor_declarations(&tokens)?;
     let mut parser = Parser {
         tokens,
         cursor: 0,
         source_len: source.len(),
+        primary_depth: 0,
+        infix_operators: 0,
+        unsigned,
+        narrow_i32,
+        guarded,
+        guard: None,
     };
     let mut functions = Vec::new();
+    let mut directives = Vec::new();
     while parser.peek().is_some() {
-        functions.push(parser.function()?);
+        if guarded && !functions.is_empty() {
+            return Err(ParseError {
+                offset: parser.pos(),
+                class: "guarded_i32_profile",
+                message: "exactly one function required".into(),
+            });
+        }
+        if parser.peek() == Some(Kind::Export) {
+            directives.push(parser.export_directive()?);
+        } else {
+            functions.push(parser.function()?);
+        }
     }
     if functions.is_empty() {
         return Err(ParseError {
@@ -278,12 +534,52 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
             message: "expected a function declaration".into(),
         });
     }
-    Ok(Program { functions })
+    // Resolve against the complete file, including trailing declarations.
+    // A package export is a tree-shaker root, never a public object symbol.
+    let mut exports = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (export, offset) in directives {
+        let err = |class, message: &str| ParseError {
+            offset,
+            class,
+            message: message.into(),
+        };
+        if !seen.insert(export.name.clone()) {
+            return Err(err("duplicate_export", "duplicate export name"));
+        }
+        let mut matches = functions.iter_mut().filter(|f| f.name == export.name);
+        let function = matches
+            .next()
+            .ok_or_else(|| err("export_unresolved", "export must name a local function"))?;
+        if matches.next().is_some() {
+            return Err(err(
+                "duplicate_declaration",
+                "ambiguous local function export",
+            ));
+        }
+        if export.scope == ExportScope::Package && (function.exported || function.name == "main") {
+            return Err(err(
+                "export_visibility_conflict",
+                "package export cannot name a public function or native entry point",
+            ));
+        }
+        if export.scope == ExportScope::Public {
+            function.exported = true;
+        }
+        exports.push(export);
+    }
+    Ok((Program { functions, exports }, parser.guard))
 }
 struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
     source_len: usize,
+    primary_depth: usize,
+    infix_operators: usize,
+    unsigned: bool,
+    narrow_i32: bool,
+    guarded: bool,
+    guard: Option<Guard>,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -305,6 +601,87 @@ impl Parser {
         let token = self.tokens[self.cursor].clone();
         self.cursor += 1;
         Ok(token)
+    }
+    fn export_directive(&mut self) -> Result<(Export, usize), ParseError> {
+        let offset = self.expect(Kind::Export)?.start;
+        self.expect(Kind::Pub)?;
+        let scope = if self.peek() == Some(Kind::LBracket) {
+            self.expect(Kind::LBracket)?;
+            let scope = self.expect(Kind::Identifier)?;
+            if scope.text != "pkg" {
+                return Err(ParseError {
+                    offset: scope.start,
+                    class: "export_visibility_conflict",
+                    message: "expected package visibility 'pkg'".into(),
+                });
+            }
+            self.expect(Kind::RBracket)?;
+            ExportScope::Package
+        } else {
+            ExportScope::Public
+        };
+        if self.peek() == Some(Kind::Fnc) {
+            self.expect(Kind::Fnc)?;
+        } else if self.tokens.get(self.cursor).is_some_and(|t| {
+            t.kind == Kind::Identifier
+                && matches!(
+                    t.text.as_str(),
+                    "class" | "actor" | "enum" | "module" | "struct"
+                )
+        }) {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "export_kind_mismatch",
+                message: "native scalar compiler only admits function exports".into(),
+            });
+        }
+        let name = self.expect(Kind::Identifier)?.text;
+        self.expect(Kind::Semicolon)?;
+        Ok((
+            Export {
+                name,
+                scope,
+                kind: ExportKind::Function,
+            },
+            offset,
+        ))
+    }
+
+    fn scalar_type_ahead(&self) -> bool {
+        if self.narrow_i32 {
+            self.tokens
+                .get(self.cursor)
+                .is_some_and(|t| t.kind == Kind::Identifier && t.text == "i32")
+        } else if self.unsigned {
+            self.tokens.get(self.cursor).is_some_and(|t| {
+                t.kind == Kind::Identifier && matches!(t.text.as_str(), "u64" | "uint")
+            })
+        } else {
+            self.peek() == Some(Kind::Int)
+        }
+    }
+    fn scalar_type(&mut self) -> Result<(), ParseError> {
+        if self.narrow_i32 {
+            if !self.scalar_type_ahead() {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "i32_type_required",
+                    message: "explicit i32 required".into(),
+                });
+            }
+            self.expect(Kind::Identifier)?;
+        } else if !self.unsigned {
+            self.expect(Kind::Int)?;
+        } else if self.scalar_type_ahead() {
+            self.expect(Kind::Identifier)?;
+        } else {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "unsigned_type_required",
+                message: "explicit u64 or uint required".into(),
+            });
+        }
+        Ok(())
     }
     fn function(&mut self) -> Result<Function, ParseError> {
         // Canonical AttoLang permits both "define pub fnc" and
@@ -329,8 +706,16 @@ impl Parser {
         let mut params = Vec::new();
         if self.peek() != Some(Kind::RParen) {
             loop {
-                self.expect(Kind::Int)?;
-                params.push(self.expect(Kind::Identifier)?.text);
+                let name = if self.scalar_type_ahead() {
+                    self.scalar_type()?;
+                    self.expect(Kind::Identifier)?.text
+                } else {
+                    let name = self.expect(Kind::Identifier)?.text;
+                    self.expect(Kind::Colon)?;
+                    self.scalar_type()?;
+                    name
+                };
+                params.push(name);
                 if self.peek() == Some(Kind::Comma) {
                     self.expect(Kind::Comma)?;
                 } else {
@@ -346,11 +731,11 @@ impl Parser {
                 } else {
                     self.expect(Kind::Colon)?;
                 }
-                self.expect(Kind::Int)?;
+                self.scalar_type()?;
                 self.expect(Kind::LBrace)?;
                 false
             }
-            Some(Kind::As) => {
+            Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
                 self.expect(Kind::As)?;
                 true
             }
@@ -366,20 +751,20 @@ impl Parser {
         // Canonical scalar locals are immutable by default. All admitted
         // spellings lower to the same typed local; this does not admit mut/let
         // rebinding or infer any non-integer type.
-        while matches!(self.peek(), Some(Kind::Const | Kind::Val | Kind::Int)) {
+        while matches!(self.peek(), Some(Kind::Const | Kind::Val)) || self.scalar_type_ahead() {
             if self.peek() == Some(Kind::Const) {
                 self.expect(Kind::Const)?;
             } else if self.peek() == Some(Kind::Val) {
                 self.expect(Kind::Val)?;
             }
-            let local_name = if self.peek() == Some(Kind::Int) {
-                self.expect(Kind::Int)?;
+            let local_name = if self.scalar_type_ahead() {
+                self.scalar_type()?;
                 self.expect(Kind::Identifier)?.text
             } else {
                 let name = self.expect(Kind::Identifier)?.text;
                 if self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
-                    self.expect(Kind::Int)?;
+                    self.scalar_type()?;
                 }
                 name
             };
@@ -412,9 +797,26 @@ impl Parser {
                 });
             }
         }
-        self.expect(Kind::Return)?;
-        let expression = self.expression()?;
-        self.expect(Kind::Semicolon)?;
+        let expression = if self.guarded && self.word("do") {
+            self.require_word("do")?;
+            self.require_word("if")?;
+            let condition = self.condition_or()?;
+            self.require_word("then")?;
+            let yes = self.terminal_return()?;
+            let no = if self.word("else") {
+                self.require_word("else")?;
+                let no = self.terminal_return()?;
+                self.require_word("fi")?;
+                no
+            } else {
+                self.require_word("fi")?;
+                self.terminal_return()?
+            };
+            self.guard = Some(Guard { condition, yes });
+            no
+        } else {
+            self.terminal_return()?
+        };
         if uses_end {
             self.expect(Kind::End)?;
         } else {
@@ -428,15 +830,90 @@ impl Parser {
             expression,
         })
     }
+    fn word(&self, word: &str) -> bool {
+        self.tokens
+            .get(self.cursor)
+            .is_some_and(|t| t.kind == Kind::Identifier && t.text == word)
+    }
+    fn require_word(&mut self, word: &str) -> Result<(), ParseError> {
+        if !self.word(word) {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "syntax_error",
+                message: format!("expected {word}"),
+            });
+        }
+        self.expect(Kind::Identifier)?;
+        Ok(())
+    }
+    fn terminal_return(&mut self) -> Result<Expr, ParseError> {
+        self.expect(Kind::Return)?;
+        let value = self.expression()?;
+        self.expect(Kind::Semicolon)?;
+        Ok(value)
+    }
+    fn condition_atom(&mut self) -> Result<Condition, ParseError> {
+        let a = self.expression()?;
+        self.charge_infix()?;
+        let op = match self.peek() {
+            Some(Kind::Lt) => Compare::Lt,
+            Some(Kind::Le) => Compare::Le,
+            Some(Kind::Gt) => Compare::Gt,
+            Some(Kind::Ge) => Compare::Ge,
+            Some(Kind::Identifier) if self.word("eq") => Compare::Eq,
+            Some(Kind::Identifier) if self.word("neq") => Compare::Ne,
+            _ => {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "expected signed comparison".into(),
+                })
+            }
+        };
+        self.cursor += 1;
+        let b = self.expression()?;
+        Ok(Condition::Compare(op, a, b))
+    }
+    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_atom()?;
+        while self.peek() == Some(Kind::And) {
+            self.charge_infix()?;
+            self.expect(Kind::And)?;
+            left = Condition::And(Box::new(left), Box::new(self.condition_atom()?));
+        }
+        Ok(left)
+    }
+    fn condition_or(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_and()?;
+        while self.peek() == Some(Kind::Or) {
+            self.charge_infix()?;
+            self.expect(Kind::Or)?;
+            left = Condition::Or(Box::new(left), Box::new(self.condition_and()?));
+        }
+        Ok(left)
+    }
+    fn charge_infix(&mut self) -> Result<(), ParseError> {
+        if self.infix_operators >= MAX_INFIX_OPERATORS {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "resource_limit",
+                message: "infix operator count exceeds prototype limit".into(),
+            });
+        }
+        self.infix_operators += 1;
+        Ok(())
+    }
     fn expression(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.product()?;
         loop {
             lhs = match self.peek() {
                 Some(Kind::Plus) => {
+                    self.charge_infix()?;
                     self.expect(Kind::Plus)?;
                     Expr::Add(Box::new(lhs), Box::new(self.product()?))
                 }
                 Some(Kind::Minus) => {
+                    self.charge_infix()?;
                     self.expect(Kind::Minus)?;
                     Expr::Subtract(Box::new(lhs), Box::new(self.product()?))
                 }
@@ -448,22 +925,59 @@ impl Parser {
     fn product(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.primary()?;
         while self.peek() == Some(Kind::Star) {
+            self.charge_infix()?;
             self.expect(Kind::Star)?;
             lhs = Expr::Multiply(Box::new(lhs), Box::new(self.primary()?));
         }
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
+        if self.primary_depth >= MAX_PRIMARY_DEPTH {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "resource_limit",
+                message: "primary expression depth exceeds prototype limit".into(),
+            });
+        }
+        self.primary_depth += 1;
+        let result = self.primary_inner();
+        self.primary_depth -= 1;
+        result
+    }
+    fn primary_inner(&mut self) -> Result<Expr, ParseError> {
         match self.peek() {
+            Some(Kind::Plus) => {
+                self.expect(Kind::Plus)?;
+                self.primary()
+            }
             Some(Kind::Number) => {
                 let t = self.expect(Kind::Number)?;
-                let integer = normalized_integer_digits(&t)?
-                    .parse::<i64>()
-                    .map_err(|_| ParseError {
+                if self.unsigned {
+                    let bits =
+                        normalized_integer_digits(&t)?
+                            .parse::<u64>()
+                            .map_err(|_| ParseError {
+                                offset: t.start,
+                                class: "integer_overflow",
+                                message: "u64 integer literal overflow".into(),
+                            })?;
+                    return Ok(Expr::Integer(bits as i64));
+                }
+                let integer =
+                    normalized_integer_digits(&t)?
+                        .parse::<i64>()
+                        .map_err(|_| ParseError {
+                            offset: t.start,
+                            class: "integer_overflow",
+                            message: "i64 integer literal overflow".into(),
+                        })?;
+                if self.narrow_i32 && i32::try_from(integer).is_err() {
+                    return Err(ParseError {
                         offset: t.start,
                         class: "integer_overflow",
-                        message: "i64 integer literal overflow".into(),
-                    })?;
+                        message: "i32 integer literal overflow".into(),
+                    });
+                }
                 Ok(Expr::Integer(integer))
             }
             Some(Kind::Identifier) => {
@@ -488,18 +1002,36 @@ impl Parser {
             }
             Some(Kind::Minus) => {
                 let minus = self.expect(Kind::Minus)?;
+                if self.unsigned {
+                    return Err(ParseError {
+                        offset: minus.start,
+                        class: "unsigned_negation",
+                        message: "unary minus is not admitted in this unsigned profile".into(),
+                    });
+                }
                 // The signed i64 minimum is valid even though its positive
                 // magnitude is outside i64.
                 if self.peek() == Some(Kind::Number) {
                     let token = self.tokens[self.cursor].clone();
                     let magnitude = normalized_integer_digits(&token)?;
-                    if magnitude == "9223372036854775808" {
+                    if self.narrow_i32 && magnitude == "2147483648" {
+                        self.expect(Kind::Number)?;
+                        return Ok(Expr::Integer(i64::from(i32::MIN)));
+                    }
+                    if !self.narrow_i32 && magnitude == "9223372036854775808" {
                         self.expect(Kind::Number)?;
                         return Ok(Expr::Integer(i64::MIN));
                     }
                 }
                 let expr = self.primary()?;
                 if let Expr::Integer(value) = expr {
+                    if self.narrow_i32 && value == i64::from(i32::MIN) {
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "integer_overflow",
+                            message: "negated literal cannot fit in i32".into(),
+                        });
+                    }
                     return value.checked_neg().map(Expr::Integer).ok_or(ParseError {
                         offset: minus.start,
                         class: "integer_overflow",

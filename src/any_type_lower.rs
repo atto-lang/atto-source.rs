@@ -121,7 +121,7 @@ fn replace_match_arms(t: &[Token], start: usize, concrete: &str) -> R<(Vec<Token
         let explicit_on = word(t, j, "on");
         if !explicit_on && !word(t, j, "is") {
             return Err(fail(head.pos, "E_UNSUPPORTED",
-                "monomorphic Any match requires is, on is, or on _"));
+                "monomorphic Any match requires 'is', 'on is' or 'on _'"));
         }
         let pattern_at = j + usize::from(explicit_on);
         arms += 1;

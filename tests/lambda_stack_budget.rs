@@ -42,3 +42,37 @@ fn ordinary_lambda_annotations_and_nested_expressions_still_parse() {
         parse(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
     }
 }
+
+#[test]
+fn suspending_and_ordinary_lambdas_share_one_active_budget() {
+    // Parse-only: nested suspending closures are not claimed executable.
+    let parse_susp = |expr: &str| {
+        let source = format!("pub susp fnc main(): int {{ val f = {expr}; return 0; }}");
+        Parser::new(lexer::lex(&source)?).parse_program()
+    };
+    for prefixes in [
+        ["susp || -> ", "susp || -> "],
+        ["suspends || -> ", "-> "],
+        ["-> ", "susp || -> "],
+        ["|| -> ", "suspends || -> "],
+    ] {
+        for depth in [1, 4, 8, 9, 32, 150] {
+            let mut expr = String::new();
+            for i in 0..depth {
+                expr.push_str(prefixes[i % 2]);
+            }
+            expr.push('1');
+            let result = parse_susp(&expr);
+            if depth <= 8 {
+                result.unwrap_or_else(|e| panic!("depth={depth}, {prefixes:?}: {e}"));
+            } else {
+                let error = result.expect_err("deep mixed lambda must reject");
+                assert_eq!(error.code, "E_NESTING", "depth={depth}, {prefixes:?}: {error}");
+            }
+        }
+    }
+    // Sequential bodies must restore the shared budget.
+    let bindings = (0..16).map(|i| format!("val f{i} = susp || -> 1;")).collect::<Vec<_>>().join(" ");
+    let source = format!("pub susp fnc main(): int {{ {bindings} return 0; }}");
+    Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+}
