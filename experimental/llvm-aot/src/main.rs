@@ -820,11 +820,20 @@ mod tests {
     }
     #[test]
     fn rejects_bitwise_and_shifts_not_yet_lowered_for_native() {
-        for expr in ["6 & 3", "6 | 3", "6 ^ 3", "6 <<< 1", "6 >>> 1", "6 ashr 1"] {
+        for expr in ["6 & 3", "6 | 3", "6 ^^ 3", "6 <<< 1", "6 >>> 1", "6 ashr 1"] {
             let source = format!("pub fnc main(): int {{ return {expr}; }}");
             let err = compile_ir(&source).expect_err("unsupported native bitwise must fail");
             assert!(err.contains("E_UNSUPPORTED_NATIVE_BITWISE"), "{expr}: {err}");
         }
+    }
+
+    #[test]
+    fn rejects_obsolete_single_caret_before_native_lowering() {
+        let err = compile_ir("pub fnc main(): int { return 6 ^ 3; }")
+            .expect_err("obsolete infix caret must fail in frontend");
+        assert!(err.contains("E_UNSUPPORTED") && err.contains("single infix caret"),
+            "{err}");
+        assert!(!err.contains("E_UNSUPPORTED_NATIVE_BITWISE"), "{err}");
     }
 
     #[test]
