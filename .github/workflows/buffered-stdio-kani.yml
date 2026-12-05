@@ -33,8 +33,16 @@ jobs:
           cp src/buffered_stdio.rs "$scratch/buffered_stdio.rs"
           test "$(git hash-object "$scratch/buffered_stdio.rs")" = "$(git rev-parse HEAD:src/buffered_stdio.rs)"
           cd "$scratch"
+          cat > Cargo.toml <<'TOML'
+          [package]
+          name = "atto-stdio-symbolic"
+          version = "0.0.0"
+          edition = "2021"
+          [lib]
+          path = "buffered_stdio.rs"
+          TOML
           for harness in immediate_failure_atomicity_and_accounting exact_generation_receipt_consumed_at_most_once; do
-            timeout 900s kani --edition 2021 --harness "$harness" buffered_stdio.rs | tee "$harness.log"
+            timeout 900s cargo kani --harness "$harness" | tee "$harness.log"
             grep -F 'VERIFICATION:- SUCCESSFUL' "$harness.log"
             grep -F '1 successful, 0 failed' "$harness.log"
             echo "KANI_STDIO_HARNESS_PASS $harness"
