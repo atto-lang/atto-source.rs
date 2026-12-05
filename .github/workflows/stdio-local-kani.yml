@@ -1,0 +1,62 @@
+name: Actual compositional stdio Kani obligations
+on:
+  pull_request:
+    paths: ['src/buffered_stdio.rs', '.github/workflows/stdio-local-kani.yml']
+  push:
+    branches: [main]
+    paths: ['src/buffered_stdio.rs', '.github/workflows/stdio-local-kani.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [immediate_empty_exact_result, immediate_pressure_preserves_receipts, ready_receipt_identity_and_single_consumption]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute isolated actual-function proof and require covers
+        env:
+          HARNESS: ${{ matrix.harness }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          kani --version
+          source_root=$PWD
+          scratch=$(mktemp -d "$RUNNER_TEMP/kani-local.XXXXXX")
+          cp src/buffered_stdio.rs "$scratch/buffered_stdio.rs"
+          test "$(git hash-object "$scratch/buffered_stdio.rs")" = "$(git rev-parse HEAD:src/buffered_stdio.rs)"
+          cd "$scratch"
+          cat > Cargo.toml <<'TOML'
+          [package]
+          name = "atto-stdio-local-symbolic"
+          version = "0.0.0"
+          edition = "2021"
+          [lib]
+          path = "buffered_stdio.rs"
+          TOML
+          timeout 700s cargo kani --harness "$HARNESS" | tee "$HARNESS.log"
+          grep -F 'VERIFICATION:- SUCCESSFUL' "$HARNESS.log"
+          grep -F '1 successful, 0 failed' "$HARNESS.log"
+          case "$HARNESS" in
+            immediate_empty_exact_result) covers=4;;
+            immediate_pressure_preserves_receipts) covers=1;;
+            ready_receipt_identity_and_single_consumption) covers=3;;
+            *) exit 1;;
+          esac
+          test "$(grep -c 'Status: SATISFIED' "$HARNESS.log")" = "$covers"
+          echo "KANI_LOCAL_PASS $HARNESS covers=$covers"
+          cd "$source_root"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
