@@ -7,7 +7,7 @@ use crate::diag::{Diagnostic,Pos};
 fn deny() -> Diagnostic { Diagnostic::new(Pos::default(),"E_FRAME_EVENTS","unsupported checked scalar frame graph") }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Op { Begin=0, Use=1, Drop=2, Exit=5 }
+pub enum Op { Begin=0, Use=1, Drop=2, Nop=3, Exit=5 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Event { pub op:Op, pub cell:u32, pub next:Vec<usize> }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -57,7 +57,7 @@ fn flatten(body:&[TStmt],locals:&[Type],ret:Type,out:&mut Vec<Step>,fuel:&mut us
     }
     Ok(())
 }
-pub fn derive(p:&TProgram)->Result<FrameGraph,Diagnostic>{
+fn main_cells(p:&TProgram)->Result<(&super::TFunc,Vec<Cell>),Diagnostic>{
     if p.funcs.len()!=1||p.main!=0||p.heap||p.strings||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth
         ||!p.generators.is_empty()||!p.tasks.is_empty()||!p.imports.is_empty()||!p.data.is_empty()
         ||!p.globals.is_empty()||!p.actors.is_empty(){return Err(deny());}
@@ -66,6 +66,10 @@ pub fn derive(p:&TProgram)->Result<FrameGraph,Diagnostic>{
     let cells=f.locals.iter().enumerate().map(|(i,t)|{
         let s=size(*t).ok_or_else(deny)?;Ok(Cell{slot:i as u32,size:s,align:s})
     }).collect::<Result<Vec<_>,Diagnostic>>()?;
+    Ok((f,cells))
+}
+pub fn derive(p:&TProgram)->Result<FrameGraph,Diagnostic>{
+    let (f,cells)=main_cells(p)?;let n=cells.len();
     let mut steps=Vec::new();flatten(&f.body,&f.locals,f.ret,&mut steps,&mut 10000,0)?;
     if !steps.last().is_some_and(|x|x.terminal){return Err(deny());}
     let mut defined=[false;32];let mut last=[0usize;32];
@@ -89,5 +93,109 @@ pub fn derive(p:&TProgram)->Result<FrameGraph,Diagnostic>{
     }
     emit(Op::Exit,0);
     if live.iter().any(|x|*x)||events.len()>128{return Err(deny());}
+    Ok(FrameGraph{cells,events})
+}
+
+// Bounded acyclic point graph: successor IDs are strictly smaller than
+// their predecessor because the graph is constructed backwards.
+struct Point { writes:Option<usize>,reads:Vec<usize>,next:Vec<usize> }
+fn point(points:&mut Vec<Point>,p:Point)->Result<usize,Diagnostic>{
+    let id=points.len();
+    if id>=128||p.next.iter().any(|&j|j>=id){return Err(deny());}
+    points.push(p);Ok(id)
+}
+fn points_for(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type,
+              points:&mut Vec<Point>,fuel:&mut usize,depth:usize)->Result<Option<usize>,Diagnostic>{
+    if depth>=64{return Err(deny());}
+    let mut next=continuation;
+    for s in body.iter().rev(){
+        *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
+        let mut r=Vec::new();
+        next=match s{
+            TStmt::Block(inner)=>points_for(inner,next,locals,ret,points,fuel,depth+1)?,
+            TStmt::Set(slot,v) if locals.get(*slot as usize)==Some(&v.ty)=>{
+                reads(v,locals,&mut r,fuel,0)?;
+                Some(point(points,Point{writes:Some(*slot as usize),reads:r,next:vec![next.ok_or_else(deny)?]})?)
+            },
+            TStmt::Return(Some(v)) if v.ty==ret=>{
+                reads(v,locals,&mut r,fuel,0)?;
+                Some(point(points,Point{writes:None,reads:r,next:vec![]})?)
+            },
+            TStmt::If(arms,otherwise) if !arms.is_empty()&&arms.len()<=128=>{
+                let mut other=match otherwise{
+                    Some(inner)=>points_for(inner,next,locals,ret,points,fuel,depth+1)?,
+                    None=>next,
+                };
+                for (cond,inner) in arms.iter().rev(){
+                    *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
+                    if cond.ty!=Type::Bool{return Err(deny());}
+                    let yes=points_for(inner,next,locals,ret,points,fuel,depth+1)?.ok_or_else(deny)?;
+                    let no=other.ok_or_else(deny)?;
+                    let mut read=Vec::new();reads(cond,locals,&mut read,fuel,0)?;
+                    other=Some(point(points,Point{writes:None,reads:read,next:if yes==no{vec![yes]}else{vec![yes,no]}})?);
+                }
+                other
+            },
+            _=>return Err(deny())
+        }
+    }
+    Ok(next)
+}
+fn event(events:&mut Vec<Event>,op:Op,cell:u32,next:Vec<usize>)->Result<usize,Diagnostic>{
+    if events.len()>=128{return Err(deny());}
+    let id=events.len();events.push(Event{op,cell,next});Ok(id)
+}
+fn drops(events:&mut Vec<Event>,mask:u32,mut target:usize)->Result<usize,Diagnostic>{
+    for i in (0..32).rev(){
+        if mask&(1u32<<i)!=0{target=event(events,Op::Drop,i,vec![target])?;}
+    }
+    Ok(target)
+}
+/// Acyclic nontrapping scalar CFG extraction. All locals are globally
+/// single-definition, and all syntactic points must be reachable. Entry
+/// demand must be empty (no implicit initialization). Outgoing edges retire
+/// their own dead cells. This is diagnostic, not an allocator or an owned
+/// destructor schedule.
+pub fn derive_cfg(p:&TProgram)->Result<FrameGraph,Diagnostic>{
+    let (f,cells)=main_cells(p)?;let n=cells.len();
+    let mut points=Vec::new();
+    let entry=points_for(&f.body,None,&f.locals,f.ret,&mut points,&mut 10000,0)?.ok_or_else(deny)?;
+    let mut reachable=vec![false;points.len()];let mut todo=vec![entry];
+    while let Some(i)=todo.pop(){if !reachable[i]{reachable[i]=true;todo.extend(&points[i].next);}}
+    if reachable.iter().any(|v|!*v){return Err(deny());}
+    let mut defined=0u32;let mut before=vec![0u32;points.len()];let mut after=before.clone();
+    let bit=|i:usize|1u32<<i;
+    for (i,p) in points.iter().enumerate(){
+        let mut r=0u32;for &j in &p.reads{r|=bit(j);}
+        let d=p.writes.map_or(0,bit);
+        if d&(defined|r)!=0{return Err(deny());}defined|=d;
+        after[i]=p.next.iter().fold(0,|v,&j|v|before[j]);
+        before[i]=r|(after[i]&!d);
+    }
+    let all=if n==32{u32::MAX}else{(1u32<<n)-1};
+    if defined!=all||before[entry]!=0{return Err(deny());}
+    let mut events=Vec::new();let mut entries=vec![0;points.len()];
+    for (i,p) in points.iter().enumerate(){
+        let d=p.writes.map_or(0,bit);
+        let retain=before[i]&after[i];
+        let current=retain|d;
+        if after[i]&!current!=0{return Err(deny());}
+        let mut target=if p.next.is_empty(){
+            event(&mut events,Op::Exit,0,vec![])?
+        }else{
+            let mut targets=Vec::new();
+            for &j in &p.next{
+                let e=drops(&mut events,current&!before[j],entries[j])?;
+                if !targets.contains(&e){targets.push(e);}
+            }
+            if targets.len()==1{targets[0]}else{event(&mut events,Op::Nop,0,targets)?}
+        };
+        if let Some(j)=p.writes{target=event(&mut events,Op::Begin,j as u32,vec![target])?;}
+        target=drops(&mut events,before[i]&!after[i],target)?;
+        for &j in p.reads.iter().rev(){target=event(&mut events,Op::Use,j as u32,vec![target])?;}
+        entries[i]=target;
+    }
+    let root=entries[entry];events.swap(0,root);
+    for e in &mut events{for j in &mut e.next{if *j==0{*j=root;}else if *j==root{*j=0;}}}
     Ok(FrameGraph{cells,events})
 }
