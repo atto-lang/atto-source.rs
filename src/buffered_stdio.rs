@@ -825,3 +825,70 @@ mod randomized_accounting_modelcheck {
         println!("STDIO_ACCOUNTING_MODELCHECK cases={SEEDS} transitions={total}");
     }
 }
+
+
+#[cfg(test)]
+mod descriptor_ticket_isolation_tests {
+    use super::*;
+
+    const OWNER: Owner = Owner { execution: 7, generation: 3 };
+    const OTHER_GENERATION: Owner = Owner { execution: 7, generation: 4 };
+
+    fn pending(q: &mut BufferedStdio) -> Ticket {
+        assert_eq!(q.admit(OWNER, "a"), Ok(Admission::Accepted));
+        match q.admit(OWNER, "b").unwrap() {
+            Admission::Pending(ticket) => ticket,
+            Admission::Accepted => panic!("second record must wait"),
+        }
+    }
+
+    #[test]
+    fn waiter_tickets_are_descriptor_scoped_and_owner_scoped() {
+        let mut left = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let left_ticket = pending(&mut left);
+        let right_ticket = pending(&mut right);
+
+        // Both descriptors allocate the same local numeric waiter ID and
+        // share the same owner value. Descriptor identity must still differ.
+        assert_ne!(left_ticket, right_ticket);
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+
+        assert!(!right.cancel(OWNER, left_ticket));
+        assert_eq!(right.take_ready(OWNER, left_ticket), Err(Error::Stale));
+        assert_eq!(right.take_ready(OTHER_GENERATION, right_ticket), Err(Error::Stale));
+        assert!(!right.cancel(OTHER_GENERATION, right_ticket));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert!(right.cancel(OWNER, right_ticket));
+        assert_eq!(right.accounting().pending_records, 0);
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(left.take_ready(OWNER, left_ticket), Ok(None));
+    }
+
+    #[test]
+    fn sink_tickets_are_descriptor_scoped_and_stale_attempts_are_atomic() {
+        let mut left = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        assert_eq!(left.admit(OWNER, "left"), Ok(Admission::Accepted));
+        assert_eq!(right.admit(OWNER, "right"), Ok(Admission::Accepted));
+        let (left_ticket, left_payload) = left.take_sink().unwrap();
+        let (right_ticket, right_payload) = right.take_sink().unwrap();
+        assert_eq!(left_payload, "left");
+        assert_eq!(right_payload, "right");
+
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+        assert_eq!(right.finish_sink(left_ticket, true), Err(Error::Stale));
+        assert_eq!(left.finish_sink(right_ticket, true), Err(Error::Stale));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert_eq!(left.finish_sink(left_ticket, true), Ok(()));
+        assert_eq!(right.finish_sink(right_ticket, true), Ok(()));
+        assert!(left.drained());
+        assert!(right.drained());
+    }
+}
