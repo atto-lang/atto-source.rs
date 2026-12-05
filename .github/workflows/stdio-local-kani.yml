@@ -48,7 +48,7 @@ jobs:
           TOML
           timeout 700s cargo kani --harness "$HARNESS" | tee "$HARNESS.log"
           grep -F 'VERIFICATION:- SUCCESSFUL' "$HARNESS.log"
-          grep -F '1 successful, 0 failed' "$HARNESS.log"
+          grep -Fx 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' "$HARNESS.log"
           case "$HARNESS" in
             immediate_empty_exact_result) covers=4;;
             immediate_pressure_preserves_receipts) covers=1;;
@@ -56,6 +56,7 @@ jobs:
             *) exit 1;;
           esac
           test "$(grep -c 'Status: SATISFIED' "$HARNESS.log")" = "$covers"
+          grep -F "** $covers of $covers cover properties satisfied" "$HARNESS.log"
           echo "KANI_LOCAL_PASS $HARNESS covers=$covers"
           cd "$source_root"
           test -z "$(git status --porcelain --untracked-files=all)"
