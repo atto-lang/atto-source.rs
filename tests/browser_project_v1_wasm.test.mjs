@@ -140,3 +140,47 @@ test('opt-in transitive compiler emits and executes real diamond guest',async()=
   assert.deepEqual(transitive(project),wasm);
   assert.equal(api.project_error_file_v1(),0);
 });
+
+
+test('single explicit fnc selector executes; class selector remains unsupported',async()=>{
+  const dep='fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
+  const plain="import double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const typed="import fnc double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const grouped="import fnc [double as calc] from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const invoke=(fn,records,entry)=>{
+    const bytes=pack(records,entry);
+    new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
+    const status=fn(bytes.length);
+    if(status!==0){assert.equal(status,1);assert.equal(api.result_length(),0);return null;}
+    return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+  };
+  let executions=0,denials=0;
+  for(const fn of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    const expected=invoke(fn,[['main.atto',plain],['math.atto',dep]],0);assert.ok(expected);
+    for(const root of [plain,typed,grouped])for(const reverse of [false,true]){
+      const records=[['main.atto',root],['math.atto',dep]];
+      if(reverse)records.reverse();
+      const wasm=invoke(fn,records,reverse?1:0);
+      assert.deepEqual(wasm,expected);
+      const {instance}=await WebAssembly.instantiate(wasm,{});
+      assert.equal(instance.exports.main(),42n);assert.equal(instance.exports.panic_code.value,0);executions++;
+    }
+    for(const [root,code] of [
+      ["import fnc hidden from './math.atto'; pub fnc main(): int { return hidden(42); }",'E_PRIVATE'],
+      ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",'E_UNBOUND'],
+      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",'E_UNSUPPORTED'],
+      ["import fnc double from '../math.atto'; pub fnc main(): int { return double(21); }",'E_IMPORT_PATH']
+    ])for(const reverse of [false,true]){
+      const records=[['main.atto',root],['math.atto',dep]];if(reverse)records.reverse();
+      assert.equal(invoke(fn,records,reverse?1:0),null);
+      assert.equal(api.project_error_file_v1(),reverse?2:1);
+      const message=new TextDecoder().decode(new Uint8Array(api.memory.buffer,api.error_ptr(),512)).split('\0')[0];
+      assert.ok(message.includes(code),message);denials++;
+      const recovered=invoke(fn,[['main.atto',typed],['math.atto',dep]],0);
+      assert.deepEqual(recovered,expected);assert.equal(api.project_error_file_v1(),0);
+      assert.equal((await WebAssembly.instantiate(recovered,{})).instance.exports.main(),42n);executions++;
+    }
+  }
+  assert.deepEqual([executions,denials],[28,16]);
+  console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+' class_linking=NOT_IMPLEMENTED');
+});

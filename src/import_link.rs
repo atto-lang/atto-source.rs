@@ -91,10 +91,17 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     while word(toks.get(i), "import") {
         let pos = toks[i].pos;
         i += 1;
-        if crate::import_v2::is_mixed(toks, i) {
+        // Single explicit function selectors share the checked typed linker.
+        // Preserve ordinary natural-name imports (including contextual names
+        // followed by from/as). Nominal selectors parse but do not gain a
+        // class/module linker merely because their syntax is recognized.
+        let explicit_selector = (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
+            && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
+                if name != "from" && name != "as");
+        if explicit_selector || crate::import_v2::is_mixed(toks, i) {
             let (typed, end) = crate::import_v2::parse_mixed(toks, i)?;
             if !crate::import_v2::local_function_group(&typed) {
-                return Err(diagnostic(pos, "E_UNSUPPORTED", "only grouped local direct functions are linked"));
+                return Err(diagnostic(pos, "E_UNSUPPORTED", "only local direct function selectors are linked; class/module linking is not implemented"));
             }
             let crate::import_v2::Source::Local(value) = &typed.source else { unreachable!() };
             let path = import_path(logical, value, pos)?;
