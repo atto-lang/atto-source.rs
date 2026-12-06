@@ -6758,6 +6758,13 @@ impl Parser {
                     self.advance();
                     ExprKind::SelfRef
                 }
+                "self" if self.state_method && *self.peek_at(1) == Tok::Dot
+                    && *self.peek_at(3) == Tok::LParen => {
+                    // Preserve mailbox-local receiver dispatch (self.method())
+                    // while keeping bare self.field reads sealed below.
+                    self.advance();
+                    ExprKind::SelfRef
+                }
                 "self" => {
                     if self.state_method {
                         return Err(Diagnostic::new(pos, "E_STATE_ACCESS",
