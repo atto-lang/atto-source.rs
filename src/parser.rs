@@ -1738,7 +1738,11 @@ impl Parser {
                 }
                 Some("fnc") => {
                     self.advance();
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some("mtd")
@@ -1748,7 +1752,11 @@ impl Parser {
                 {
                     // Keep mtd() and method() as ordinary callable names.
                     self.advance();
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 // No keyword: return-first class/actor method, e.g.
@@ -1757,7 +1765,11 @@ impl Parser {
                     if visibility == FieldVisibility::Package {
                         return Err(unsupported(mpos, "pub[pkg] on non-field class members"));
                     }
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some("susp" | "suspends") if actor => {
@@ -1795,7 +1807,11 @@ impl Parser {
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some(_) if *self.peek_at(1) == Tok::Colon && !actor => {
@@ -2078,7 +2094,11 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
-        let body = self.parse_block()?;
+        let previous_state_method = self.state_method;
+        self.state_method = true;
+        let body_result = self.parse_block();
+        self.state_method = previous_state_method;
+        let body = body_result?;
         Ok(Receive { pos, mail, payload, envelope, body })
     }
 
