@@ -118,51 +118,6 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  Ok(r.bindings)
 }
 
-#[cfg(test)]
-mod mutation_tests{
- use super::*;
- fn fixture()->(TProgram,Record){
-  let _guard=Guard::begin().unwrap();
-  let source="define class C as pub let int x = 21; end pub fnc main(): int { val c = new C(); val v = borrow! c; return v.x + v.x; }";
-  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
-  let program=crate::check::check(&ast).unwrap();
-  (program,_guard.finish().unwrap())
- }
- #[test]
- fn independently_refuse_forged_exclusive_overlap(){
-  let _guard=Guard::begin().unwrap();
-  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; val b = borrow! c; return a.x+b.x; }";
-  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
-  let p=crate::check::check(&ast).unwrap();
-  let r=_guard.finish().unwrap();
-  assert_eq!(r.bindings.len(),2);
-  assert!(reconcile(&p,Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid}).is_ok());
-  for i in 0..2{
-   let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
-   forged.bindings[i].kind=Kind::MutableClass;
-   assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
-  }
- }
- #[test]
- fn independently_detect_malformed_checked_binding_provenance(){
-  for mode in 0..7{
-   let (mut p,mut r)=fixture();
-   match mode{
-    0=>r.bindings.clear(),
-    1=>r.bindings[0].owner=r.bindings[0].alias,
-    2=>r.bindings[0].issue=0,
-    3=>r.bindings[0].end=Some(1),
-    4=>r.bindings[0].kind=Kind::ScalarSnapshot,
-    5=>{let b=r.bindings[0].clone();r.bindings.push(b);},
-    6=>{let f=&mut p.funcs[p.main as usize];if let TStmt::Set(_,v)=&mut f.body[1]{v.e=TExpr::Local(99);}else{panic!("fixture");}},
-    _=>unreachable!()
-   }
-   assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS","mutant {mode}");
-  }
- }
-}
-
-
 /// Diagnostic-only projection of the checked straight-line shared-class
 /// profile. ATTO_LOAN_CFG_V1 covers main's represented loan operations, not
 /// constructor bodies, heap identity, unwind, or emitted-op completeness.
@@ -263,4 +218,48 @@ pub(crate) fn export_shared_class_wire(p:&TProgram,bindings:&[Binding])->R<Strin
   if out.len()>1_048_570{return Err(deny("wire byte budget"))}
  }
  out.push_str("END\n");Ok(out)
+}
+
+#[cfg(test)]
+mod mutation_tests{
+ use super::*;
+ fn fixture()->(TProgram,Record){
+  let _guard=Guard::begin().unwrap();
+  let source="define class C as pub let int x = 21; end pub fnc main(): int { val c = new C(); val v = borrow! c; return v.x + v.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let program=crate::check::check(&ast).unwrap();
+  (program,_guard.finish().unwrap())
+ }
+ #[test]
+ fn independently_refuse_forged_exclusive_overlap(){
+  let _guard=Guard::begin().unwrap();
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; val b = borrow! c; return a.x+b.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let r=_guard.finish().unwrap();
+  assert_eq!(r.bindings.len(),2);
+  assert!(reconcile(&p,Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid}).is_ok());
+  for i in 0..2{
+   let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+   forged.bindings[i].kind=Kind::MutableClass;
+   assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
+  }
+ }
+ #[test]
+ fn independently_detect_malformed_checked_binding_provenance(){
+  for mode in 0..7{
+   let (mut p,mut r)=fixture();
+   match mode{
+    0=>r.bindings.clear(),
+    1=>r.bindings[0].owner=r.bindings[0].alias,
+    2=>r.bindings[0].issue=0,
+    3=>r.bindings[0].end=Some(1),
+    4=>r.bindings[0].kind=Kind::ScalarSnapshot,
+    5=>{let b=r.bindings[0].clone();r.bindings.push(b);},
+    6=>{let f=&mut p.funcs[p.main as usize];if let TStmt::Set(_,v)=&mut f.body[1]{v.e=TExpr::Local(99);}else{panic!("fixture");}},
+    _=>unreachable!()
+   }
+   assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS","mutant {mode}");
+  }
+ }
 }
