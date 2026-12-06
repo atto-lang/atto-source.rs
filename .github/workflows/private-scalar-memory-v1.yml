@@ -1,0 +1,30 @@
+name: Closed scalar private memory v1
+on:
+  pull_request:
+    paths:
+      - 'src/wasm.rs'
+      - 'src/lib.rs'
+      - 'src/bin/attoc.rs'
+      - 'tests/private_scalar_memory_v1.rs'
+      - 'tests/fixtures/agent-budget-private-memory-v1.atto'
+      - '.github/workflows/private-scalar-memory-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and run real guest tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/agent-budget-private-memory-v1.atto)" = 621a33412afa577026c31485824258cb84c672bc
+          test "$(git hash-object tests/private_scalar_memory_v1.rs)" = 3e7081470d2d2bf00cfa271f45bb8bc123a01bca
+          cargo test --locked --test private_scalar_memory_v1 -- --nocapture
