@@ -32,3 +32,9 @@ mutate() {
 mutate '(= remaining_next (- remaining writes))' '(= remaining_next remaining)' retry_strict_rank_decrease
 mutate '(=> (= writes 0) (= current observed))' 'true' retry_requires_interference
 printf '%s\n' 'CAS_PROGRESS_PASS 6 UNSAT 4 SAT 2 MUTATIONS'
+# Additional independent counterexamples for terminal partition and rank safety.
+mutate '(= success (and (not overflow) (= current observed)))' '(= success (= current observed))' partition
+mutate '(= rejected overflow)' '(= rejected false)' partition
+mutate '(= retry (and (not overflow) (distinct current observed)))' '(= retry (not overflow))' zero_budget_terminates_next_attempt
+mutate '(= remaining_next (- remaining writes))' '(= remaining_next (- remaining (+ writes 1)))' remaining_nonnegative
+printf '%s\n' 'CAS_PROGRESS_MUTATION_EXTENSION_PASS 4 MUTATIONS'
