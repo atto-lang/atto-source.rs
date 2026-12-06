@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/browser/actor-lifecycle.mjs'
       - 'tests/browser/actor-lifecycle-terminal-race.test.mjs'
+      - 'tests/browser/actor-lifecycle-receipt.test.mjs'
       - '.github/workflows/browser-actor-terminal-race.yml'
   workflow_dispatch:
 permissions:
@@ -21,5 +22,5 @@ jobs:
         run: |
           git rev-parse HEAD
           node --version
-          node --test tests/browser/actor-lifecycle-terminal-race.test.mjs
+          node --test tests/browser/actor-lifecycle-terminal-race.test.mjs tests/browser/actor-lifecycle-receipt.test.mjs
           node --test tests/actor-lifecycle.test.mjs tests/actor-incarnation-protocol.test.mjs
