@@ -273,3 +273,53 @@ fn graph_rejects_reserved_import_alias_even_when_unused() {
         assert_eq!(planned.diagnostic.pos.col,1);
     }
 }
+
+#[test]
+fn workspace_projection_uses_actual_compiler_graph_across_record_permutations() {
+    use atto_compiler::browser_project_v1::plan_request;
+    use std::collections::BTreeSet;
+    let files = [
+        ("packages/contracts/shared.atto", "pub fnc value(): int { return 21; }"),
+        ("apps/orders/main.atto", "import a from '../../packages/domain/a.atto'; import b from '../../packages/domain/b.atto'; pub fnc main(): int { return a()+b(); }"),
+        ("packages/domain/b.atto", "import value from '../contracts/shared.atto'; pub fnc b(): int { return value(); }"),
+        ("packages/domain/a.atto", "import value from '../contracts/shared.atto'; pub fnc a(): int { return value(); }"),
+        ("apps/payments/main.atto", "pub fnc main(): int { return 7; }"),
+    ];
+    fn permutations(items: &mut [usize], offset: usize, result: &mut Vec<Vec<usize>>) {
+        if offset == items.len() {
+            result.push(items.to_vec());
+            return;
+        }
+        for i in offset..items.len() {
+            items.swap(offset, i);
+            permutations(items, offset + 1, result);
+            items.swap(offset, i);
+        }
+    }
+    let mut orders = Vec::new();
+    permutations(&mut [0, 1, 2, 3, 4], 0, &mut orders);
+    assert_eq!(orders.len(), 120);
+    let owner = |path: &str| -> &'static str {
+        if path.starts_with("apps/orders/") { "orders" }
+        else if path.starts_with("apps/payments/") { "payments" }
+        else if path.starts_with("packages/domain/") { "domain" }
+        else if path.starts_with("packages/contracts/") { "contracts" }
+        else { panic!("unexpected fixture path") }
+    };
+    let expected = BTreeSet::from([("domain", "contracts"), ("orders", "domain")]);
+    for order in orders {
+        let records: Vec<_> = order.iter().map(|&i| files[i]).collect();
+        let entry = order.iter().position(|&i| i == 1).unwrap() as u16;
+        let plan = plan_request(&pack(&records, entry)).unwrap();
+        assert_eq!(plan.entry, entry);
+        assert_eq!(plan.postorder.len(), 4);
+        assert_eq!(plan.edges.len(), 4);
+        assert!(!plan.postorder.iter().any(|&i| owner(records[i as usize].0) == "payments"));
+        let projected: BTreeSet<_> = plan.edges.iter().filter_map(|edge| {
+            let a = owner(records[edge.importer as usize].0);
+            let b = owner(records[edge.dependency as usize].0);
+            (a != b).then_some((a, b))
+        }).collect();
+        assert_eq!(projected, expected);
+    }
+}
