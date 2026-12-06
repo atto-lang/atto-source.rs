@@ -236,3 +236,15 @@ fn checked_metadata_allocation_census_matches_explicit_scalar_context() {
         assert_eq!(receipt, baseline);
     }
 }
+
+#[test]
+fn checked_wrapper_metadata_slots_preserve_all_sixteen_values() {
+    let schema=(0..16).map(|i|format!("int m{i} ?= {}",i-8)).collect::<Vec<_>>().join(",");
+    let body=(0..16).map(|i|format!("m{i}*{}",i+1)).collect::<Vec<_>>().join("+");
+    let base=format!("@bind({schema}) fnc f(int x) -> int {{ return x+({body}); }}");
+    for call in ["f(42)","f::()(42)","f::(m15=-99,m0=88)(42)"] {
+        let source=format!("{base} fnc main() -> int {{ return {call}; }}");
+        assert!(compile_closed_scalar(&source).is_ok(), "{call}");
+        assert!(compile_closed_scalar_js(&source).is_ok(), "{call}");
+    }
+}
