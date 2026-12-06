@@ -6,8 +6,8 @@ const CASES:[(&str,Option<i64>);8]=[
  ("pub fnc main(): int { val a=9223372036854775807; val b=1; val c=a+b; return c; }",None),
  ("pub fnc main(): int { let a=42; val b=2; a=a*b; return a; }",Some(84)),
  ("pub fnc main(): int { let a=9223372036854775807; val b=2; a=a*b; return a; }",None),
- ("pub fnc main(): int { val a=42; val b=0; return a/b; }",None),
- ("pub fnc main(): int { val a=42; val b=2; return a/b; }",Some(21)),
+ ("pub fnc main(): int { val a=-9223372036854775808; val b=1; return a-b; }",None),
+ ("pub fnc main(): int { val a=42; val b=2; return a-b; }",Some(40)),
  ("pub fnc main(): int { val a=42; return -a; }",Some(-42)),
  ("pub fnc main(): int { val a=7; return a; }",Some(7)),
 ];
@@ -51,6 +51,8 @@ fn checked_trap_exit_is_distinct_and_bytes_unchanged(){
 }
 #[test]
 fn rejected_profiles_do_not_omit_effects(){
+ let div="pub fnc main(): int { val a=42; val b=0; return a/b; }";
+ assert!(compile(div).is_err());assert!(compile_with_checked_trap_frame(div).is_err());
  for src in ["pub fnc main(): int { let a=1; while a<2 { a=a+1; } return a; }","fnc f(): int { return 1; } pub fnc main(): int { val a=f(); return a; }","pub susp fnc main(): int { val a=3; return await a; }"]{
   assert!(compile(src).is_ok());assert_eq!(compile_with_checked_trap_frame(src).unwrap_err().code,"E_FRAME_EVENTS");
  }
