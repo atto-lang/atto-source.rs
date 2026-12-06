@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
   push:
-    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
 permissions:
   contents: read
 jobs:
