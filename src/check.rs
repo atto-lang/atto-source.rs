@@ -3673,10 +3673,11 @@ impl<'a> FnCx<'a> {
             Stmt::StateWrite { body, pos } => {
                 let allowed = matches!(self.owner,
                     Owner::Class { c, ctor: false, is_static: false }
-                    if self.g.classes[c as usize].state_container);
+                    if self.g.classes[c as usize].state_container)
+                    || matches!(self.owner, Owner::Actor { .. });
                 if !allowed || self.state_write_scope {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
-                        "critical-write requires a non-nested protected state container method"));
+                        "critical-write requires a non-nested protected state container or actor method"));
                 }
                 self.state_write_scope = true;
                 let checked = self.scoped(body);
@@ -4810,6 +4811,10 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
+                if !self.state_write_scope {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                        "actor-owned state is sealed; mutate it only inside handle_state(critical-write ...)"));
+                }
                 let v = self.value(value)?;
                 if v.ty != fty {
                     return Err(type_err(
@@ -5767,23 +5772,33 @@ impl<'a> FnCx<'a> {
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
             ExprKind::StateRead(field) => {
-                let c = match self.owner {
-                    Owner::Class { c, ctor: false, is_static: false }
-                        if self.g.classes[c as usize].state_container => c,
-                    _ => return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                        "critical-read requires a protected instance state container")),
-                };
                 if self.state_read_scope || self.state_write_scope {
                     return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                         "protected state read cannot nest with another active lease"));
                 }
-                self.state_read_scope = true;
-                let checked = self.field_get(TE {
-                    e: TExpr::Local(0),
-                    ty: Type::Class(c),
-                }, field, pos);
-                self.state_read_scope = false;
-                checked?
+                match self.owner {
+                    Owner::Class { c, ctor: false, is_static: false }
+                        if self.g.classes[c as usize].state_container => {
+                            self.state_read_scope = true;
+                            let checked = self.field_get(TE {
+                                e: TExpr::Local(0), ty: Type::Class(c),
+                            }, field, pos);
+                            self.state_read_scope = false;
+                            checked?
+                        }
+                    Owner::Actor { a } => {
+                        let actor = &self.g.actors[a as usize];
+                        let f = actor.fields.iter().find(|f| f.name == *field)
+                            .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND",
+                                format!("actor '{}' has no state field '{field}'", actor.name)))?;
+                        self.state_read_scope = true;
+                        let checked = TE { e: TExpr::GlobalGet(f.slot), ty: f.ty };
+                        self.state_read_scope = false;
+                        checked
+                    }
+                    _ => return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                        "critical-read requires a protected state container or actor method")),
+                }
             }
             ExprKind::SelfRef => {
                 return Err(match self.owner {
