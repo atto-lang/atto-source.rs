@@ -165,6 +165,43 @@ fn execute_real_wasm_and_esm() {
     for (call, want) in cases {
         compare(&call, &want.to_string());
     }
+
+    // Execute the full 16-slot schema against a weighted independent oracle.
+    let schema = (0..16).map(|i| format!("int m{i} ?= {}",i-8)).collect::<Vec<_>>().join(",");
+    let body = (0..16).map(|i| format!("m{i}*{}",i+1)).collect::<Vec<_>>().join("+");
+    let base = format!("@bind({schema}) fnc f(int x) -> int {{ return x+({body}); }}");
+    let default_sum = (0..16).map(|i| (i-8)*(i+1)).sum::<i64>();
+    for call in ["f(42)", "f::()(42)"] {
+        compare(&format!("{base} fnc main() -> int {{ return {call}; }}"), &(42+default_sum).to_string());
+    }
+    for j in 0..16i64 {
+        let value = 100+j;
+        let expected = 42+default_sum+(value-(j-8))*(j+1);
+        let call = format!("f::(m{j}={value})(42)");
+        compare(&format!("{base} fnc main() -> int {{ return {call}; }}"), &expected.to_string());
+    }
+    let values: Vec<i64> = (0..16).map(|j| 101-3*j).collect();
+    let expected = 42+values.iter().enumerate().map(|(j,v)| *v*(j as i64+1)).sum::<i64>();
+    for order in [(0..16).collect::<Vec<usize>>(),(0..16).rev().collect(),vec![15,0,14,1,13,2,12,3,11,4,10,5,9,6,8,7]] {
+        let items = order.iter().map(|&j|format!("m{j}={}",values[j])).collect::<Vec<_>>().join(",");
+        compare(&format!("{base} fnc main() -> int {{ return f::bind({items})(42); }}"), &expected.to_string());
+    }
+    // Intermediate overflow must trap even if subsequent addition cancels it.
+    let extremes = [
+        (i64::MAX, 2, -i64::MAX), (i64::MIN, -1, -1),
+        (i64::MAX, 1, 0), (i64::MIN, 1, 0),
+        (i64::MAX, 1, 1), (i64::MIN, 1, -1),
+        (i64::MIN, 0, i64::MAX), (i64::MAX, 0, i64::MIN),
+        (i64::MAX/2, 2, 1), (i64::MIN/2, 2, 0),
+        (i64::MAX/2+1, 2, -1), (i64::MIN/2-1, 2, 1),
+        (-7, -11, -35), (17, -3, 51),
+    ];
+    for (x,scale,bias) in extremes {
+        let expected = x.checked_mul(scale).and_then(|v|v.checked_add(bias))
+            .map(|v|v.to_string()).unwrap_or_else(||"trap:1".to_owned());
+        compare(&source(&format!("configured::(bias={bias},scale={scale})({x})")), &expected);
+    }
+
     // Metadata must never be counted as ordinary arguments, including
     // zero and maximum arity. Noncommutative bodies detect reordered args.
     let zero = "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f::(bias=42)(); }";
