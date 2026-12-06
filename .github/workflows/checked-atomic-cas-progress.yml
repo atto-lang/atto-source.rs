@@ -1,7 +1,10 @@
-name: Checked atomic conditional CAS progress
+name: Checked atomic conditional CAS progress (reference only)
 on:
   pull_request:
-    paths: ['formal/checked_atomic_cas_progress.smt2','formal/replay_checked_atomic_cas_progress.py','.github/workflows/checked-atomic-cas-progress.yml']
+    paths: ['formal/checked_atomic_cas_progress.smt2','formal/replay_checked_atomic_cas_progress.sh','.github/workflows/checked-atomic-cas-progress.yml']
+  push:
+    branches: [main]
+    paths: ['formal/checked_atomic_cas_progress.smt2','formal/replay_checked_atomic_cas_progress.sh','.github/workflows/checked-atomic-cas-progress.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,14 +17,19 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Execute conditional progress obligations
+      - name: Execute conditional progress and mutation obligations
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for src in formal/checked_atomic_cas_progress.smt2 formal/replay_checked_atomic_cas_progress.sh; do
+            test "$(git hash-object "$src")" = "$(git rev-parse "HEAD:$src")"
+          done
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
-          python3 formal/replay_checked_atomic_cas_progress.py
-          python3 -O formal/replay_checked_atomic_cas_progress.py
+          z3 --version
+          bash -n formal/replay_checked_atomic_cas_progress.sh
+          bash formal/replay_checked_atomic_cas_progress.sh
           test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'
