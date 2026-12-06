@@ -6780,6 +6780,10 @@ impl Parser {
                 "await" | "sync" | "nb" | "super" | "match" | "maybe" | "select" | "readch" | "writech" | "obj" | "arr" | "typeof" => {
                     return Err(unsupported(pos, &format!("'{s}' expressions")))
                 }
+                "cpu" | "gpu" | "quantum" => {
+                    return Err(Diagnostic::new(pos, "E_EXECUTION_DOMAIN_UNSUPPORTED",
+                        format!("execution domain '{s}' is reserved and not lowered by the browser compiler; no implicit CPU fallback")));
+                }
                 w if is_reserved(w) && !(w == "types" && *self.peek_at(1) == Tok::Dot) => {
                     return Err(Diagnostic::new(
                         pos,
