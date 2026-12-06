@@ -165,6 +165,32 @@ fn execute_real_wasm_and_esm() {
     for (call, want) in cases {
         compare(&call, &want.to_string());
     }
+    // Metadata must never be counted as ordinary arguments, including
+    // zero and maximum arity. Noncommutative bodies detect reordered args.
+    let zero = "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f::(bias=42)(); }";
+    compare(zero, "42");
+    let two = "@bind(int scale ?= 2, int bias) fnc f(int x, int y) -> int { return scale*x-y+bias; } fnc main() -> int { return f::(bias=5)(19,1); }";
+    compare(two, "42");
+    let two_alias = "@bind(int scale ?= 2, int bias) fnc f(int x, int y) -> int { return scale*x-y+bias; } fnc main() -> int { const a = f::(bias=5); return a(19,1)+a(4,3); }";
+    compare(two_alias, "52");
+    let params = (0..16).map(|i| format!("int p{i}")).collect::<Vec<_>>().join(",");
+    let weighted = (0..16).map(|i| format!("p{i}*{}",i+1)).collect::<Vec<_>>().join("+");
+    let args = (0..16).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let max = format!("@bind(int offset ?= 2) fnc f({params}) -> int {{ return {weighted}+offset; }} fnc main() -> int {{ return f::()({args}); }}");
+    let want = (0..16).map(|i| i*(i+1)).sum::<i64>()+2;
+    compare(&max, &want.to_string());
+    let arg_trap = "@bind(int bias ?= 0) fnc f(int x, int y) -> int { return bias; } fnc main() -> int { return f::()(1,9223372036854775807+1); }";
+    compare(arg_trap, "trap:1");
+    for bad in [
+        "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f::()(); }",
+        "@bind(int bias ?= 2) fnc f() -> int { return bias; } fnc main() -> int { return f::()(42); }",
+        "@bind(int bias ?= 2) fnc f(int x, int y) -> int { return x-y+bias; } fnc main() -> int { return f::()(42); }",
+        "@bind(int bias ?= 2) fnc f(int x, int y) -> int { return x-y+bias; } fnc main() -> int { return f::()(42,1,2); }",
+        "@bind(int bias ?= 2) fnc f(int x, int bias) -> int { return x-bias; } fnc main() -> int { return f::()(42,1); }",
+    ] {
+        assert!(compile_closed_scalar(bad).is_err(), "Wasm admitted {bad}");
+        assert!(compile_closed_scalar_js(bad).is_err(), "ESM admitted {bad}");
+    }
     for program in [
         source("configured::(scale=2,bias=0)(9223372036854775807)"),
         source("configured::(scale=1,bias=1)(9223372036854775807)"),
