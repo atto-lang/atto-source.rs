@@ -135,6 +135,19 @@ pub fn compile_closed_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
     Ok(bytes)
 }
 
+
+/// Diagnostic view of the same checked scalar program emitted by Wasm.
+/// Counts guest allocations on normal completion; not host allocation data.
+pub fn compile_closed_scalar_with_census(source: &str) -> Result<(Vec<u8>, crate::allocation_census::Census), Diagnostic> {
+    let typed = check_closed_scalar(source)?;
+    let census = crate::allocation_census::from_checked(&typed)?;
+    let bytes = crate::wasm::emit(&typed);
+    if bytes.len() > crate::wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_METADATA_CLOSED", "generated module exceeds output cap"));
+    }
+    Ok((bytes, census))
+}
+
 /// Explicit experimental ESM target. Shares all metadata admission, alias
 /// resolution, ordinary signature and typed call-order checks with Wasm.
 /// This does not change default compile_js admission or promise zero JS GC.
@@ -385,6 +398,12 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
     }
     if actual != order { return Err(bad()); }
     crate::actor_stack_bound::verify(&typed)?;
+    // Check the entire reachable checked scalar program, not just its
+    // module resource flags. An unknown allocation/effect node fails closed.
+    let census = crate::allocation_census::from_checked(&typed)?;
+    if census.heap_enabled || census.bytes != 0 || !census.allocations.is_empty() {
+        return Err(bad());
+    }
     Ok(typed)
 }
 

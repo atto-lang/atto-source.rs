@@ -218,3 +218,21 @@ fn direct_defaults_are_explicitly_opt_in_and_bounded() {
     assert!(compile_closed_scalar(&source(&(calls + "+configured(1)"))).is_err());
     assert!(compile_closed_scalar(&source("configured(1)+configured::()(2)")).is_ok());
 }
+
+#[test]
+fn checked_metadata_allocation_census_matches_explicit_scalar_context() {
+    use atto_compiler::callable_metadata_syntax_v1::compile_closed_scalar_with_census;
+    let configured = source("configured::(scale=4,bias=2)(10)");
+    let explicit = "fnc configured(int scale, int bias, int x) -> int { return scale*x+bias; } fnc main() -> int { return configured(4,2,10); }";
+    let (bytes, census) = compile_closed_scalar_with_census(&configured).unwrap();
+    let (_, baseline) = atto_compiler::compile_with_allocation_census(explicit).unwrap();
+    assert_eq!(bytes, compile_closed_scalar(&configured).unwrap());
+    assert_eq!(census, baseline);
+    assert_eq!(census.bytes, 0);
+    assert!(!census.heap_enabled && census.allocations.is_empty());
+    for program in [source("configured(10)"), named_source("const a = configured::(scale=4,bias=2);", "a(10)+a(1)")] {
+        let (wasm, receipt) = compile_closed_scalar_with_census(&program).unwrap();
+        assert_eq!(wasm, compile_closed_scalar(&program).unwrap());
+        assert_eq!(receipt, baseline);
+    }
+}
