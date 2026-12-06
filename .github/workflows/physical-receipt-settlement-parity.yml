@@ -16,14 +16,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Run shared reference and seven actual mutations
+      - name: Run shared reference and eight actual mutations
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object formal/PhysicalReceiptSettlement.smt2)" = 6da55a1462acf7f9bce57c1bf3b6d01c5d15c058
+          test "$(git hash-object formal/PhysicalReceiptSettlement.smt2)" = 7373216e695ca7116bcfb949ce1fcd0f1d24eef7
+          test "$(git hash-object formal/PhysicalReceiptSettlementMutations.smt2)" = 8bde3aa9ca6a5df5d788a7f84b396027177aa26e
+          test "$(git hash-object formal/check-physical-receipt-settlement.mjs)" = 49a5318ef306e381b4e5a30d7db87f55427ded63
           sudo apt-get update -qq
           sudo apt-get install -y z3
           node formal/check-physical-receipt-settlement.mjs
