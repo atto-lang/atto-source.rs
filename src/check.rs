@@ -5788,9 +5788,9 @@ impl<'a> FnCx<'a> {
                         }
                     Owner::Actor { a } => {
                         let actor = &self.g.actors[a as usize];
-                        let f = actor.fields.iter().find(|f| f.name == *field)
-                            .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND",
-                                format!("actor '{}' has no state field '{field}'", actor.name)))?;
+                        let f = actor.fields.iter().find(|f| f.name == *field && f.mode == FieldMode::ActorState)
+                            .ok_or_else(|| Diagnostic::new(pos, "E_STATE_BORROW",
+                                format!("actor '{}' has no mutable sealed state field '{field}'", actor.name)))?;
                         self.state_read_scope = true;
                         let checked = TE { e: TExpr::GlobalGet(f.slot), ty: f.ty };
                         self.state_read_scope = false;
