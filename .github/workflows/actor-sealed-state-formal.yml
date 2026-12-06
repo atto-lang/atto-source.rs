@@ -5,7 +5,9 @@ on:
       - 'verification/actor_state_scope.smt2'
       - '.github/workflows/actor-sealed-state-formal.yml'
   push:
-    branches: [main]
+    branches:
+      - main
+      - feat/actor-sealed-state-current-main-20261206
     paths:
       - 'verification/actor_state_scope.smt2'
       - '.github/workflows/actor-sealed-state-formal.yml'
