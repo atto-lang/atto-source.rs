@@ -10,13 +10,13 @@ export const ACTOR_ADMISSION = Object.freeze({
 });
 
 function actor_error(code, cause) {
-  return new Error(code, {cause});
+  return Object.freeze(new Error(code, {cause}));
 }
 
 export class ActorSession {
   constructor(worker, actor_id, wasm, { timeout_ms = 2000 } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
-        !Number.isInteger(timeout_ms) || timeout_ms < 1) {
+    if (!worker || !Number.isSafeInteger(actor_id) || actor_id < 0 || actor_id > 1024 ||
+        !Number.isSafeInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 0x7fffffff) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
     if (!Number.isSafeInteger(next_actor_incarnation)) {
@@ -151,9 +151,9 @@ export class ActorSession {
         }
         clearTimeout(this.done_timer);
         this.state = 'completed';
-        this.resolve_done({
+        this.resolve_done(Object.freeze({
           kind: 'completed', actor_id: this.actor_id, processed: this.processed,
-        });
+        }));
         this.terminate();
         return;
       case 'error':
