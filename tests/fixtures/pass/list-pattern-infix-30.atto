@@ -1,3 +1,5 @@
+// expect-exit: 30
+// java: target-only
 // Search for first literal 20, then borrow the following i64 cell by value.
 pub fnc main(): int {
   val items: List<int> = List.of(10, 20, 30, 40, 50);

@@ -72,6 +72,20 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
   if b.kind==Kind::ScalarSnapshot{if b.end.is_some(){return Err(deny("snapshot marked as loan"))}}
   else if !b.end.is_some_and(|e|e>=b.issue&&e<f.body.len()){return Err(deny("missing lifetime end"))}
  }
+ // Independently reconcile same-owner exclusivity at the checker-issued
+ // statement boundaries. End is after the statement, so equal endpoints
+ // overlap. Snapshot scalars carry no storage loan; field snapshots retain
+ // their protected owner storage until the recorded end.
+ for (i,a) in r.bindings.iter().enumerate(){
+  if a.kind==Kind::ScalarSnapshot{continue;}
+  for b in &r.bindings[i+1..]{
+   if b.kind==Kind::ScalarSnapshot||a.owner!=b.owner{continue;}
+   if (a.kind==Kind::MutableClass||b.kind==Kind::MutableClass)
+      && a.issue<=b.end.unwrap()&&b.issue<=a.end.unwrap(){
+    return Err(deny("overlapping exclusive and other storage loan"));
+   }
+  }
+ }
  let mut fuel=100_000;
  for (i,s) in f.body.iter().enumerate(){
   let mut reads=vec![];let mut calls=vec![];
@@ -113,6 +127,21 @@ mod mutation_tests{
   let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
   let program=crate::check::check(&ast).unwrap();
   (program,_guard.finish().unwrap())
+ }
+ #[test]
+ fn independently_refuse_forged_exclusive_overlap(){
+  let _guard=Guard::begin().unwrap();
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; val b = borrow! c; return a.x+b.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let r=_guard.finish().unwrap();
+  assert_eq!(r.bindings.len(),2);
+  assert!(reconcile(&p,Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid}).is_ok());
+  for i in 0..2{
+   let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+   forged.bindings[i].kind=Kind::MutableClass;
+   assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
+  }
  }
  #[test]
  fn independently_detect_malformed_checked_binding_provenance(){
