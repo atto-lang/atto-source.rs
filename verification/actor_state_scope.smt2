@@ -117,6 +117,17 @@
 (check-sat)
 (pop)
 
+; Nested scope must be rejected explicitly (not just covered by the formula).
+(push)
+(assert actor_owner)
+(assert actor_state_field)
+(assert (= op #b000))
+(assert (= scope #b01))
+(assert nested_scope)
+(assert checker_admits)
+(check-sat)
+(pop)
+
 ; Mutation controls: deliberately weakened implementations must admit a
 ; counterexample, proving the negative controls are not vacuous.
 (define-fun mutant_direct_write () Bool
@@ -132,6 +143,14 @@
        (= scope #b10) binder_escapes))
 (push)
 (assert mutant_escape)
+(check-sat)
+(pop)
+
+(define-fun mutant_nested_scope () Bool
+  (and actor_owner actor_state_field (= op #b000)
+       (= scope #b01) nested_scope))
+(push)
+(assert mutant_nested_scope)
 (check-sat)
 (pop)
 
