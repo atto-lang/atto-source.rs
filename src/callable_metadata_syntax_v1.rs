@@ -121,7 +121,8 @@ fn materialize(fields: &[Field], items: &[Supplied], ordinary: &[&str]) -> Resul
 pub const MAX_STATIC_WRAPPERS: usize = 8;
 
 /// One annotated scalar function and one main returning a bounded expression
-/// of immediately invoked static bindings and reusable local const aliases.
+/// of immediately invoked static bindings, direct calls with closed defaults,
+/// and reusable local const aliases.
 /// No general macro syntax, first-class/escaping function values, methods,
 /// variadics or dynamic metadata.
 /// Unsupported inputs return an error rather than falling back.
@@ -215,7 +216,6 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
             _ => { ordinary.push(tokens[i].clone()); i += 1; }
         }
     }
-    if sites.is_empty() { return Err(bad()); }
     let mut p = crate::parser::Parser::new(ordinary).parse_program()?;
     if p.funcs.len() != 2 || !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
         || p.actor_interface.is_some() || !p.type_names.is_empty() || !p.array_types.is_empty() {
@@ -277,14 +277,24 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
     // A site can only authorize an actual matching AST call in main, once.
     // All ordinary arguments are checked and left in their original AST slots.
     #[allow(clippy::too_many_arguments)]
-    fn rewrite(e: &mut Expr, target: &str, sites: &mut [Site], argc: usize,
+    fn rewrite(e: &mut Expr, target: &str, sites: &mut Vec<Site>, argc: usize,
         names: &impl Fn(usize) -> String, order: &mut Vec<usize>, direct_calls: &[(&str, Pos)], depth: usize) -> bool {
         if depth == 0 { return false; }
         match &mut e.kind {
             ExprKind::Call(name, args) if args.len() == argc
                 && args.iter().all(|a| scalar(a, &[], 32)) => {
                 let j = if name.as_str() == target {
-                    sites.iter().position(|s| s.alias.is_none() && !s.used && s.pos == e.pos)
+                    if let Some(j) = sites.iter().position(|s| s.alias.is_none() && !s.used && s.pos == e.pos) {
+                        Some(j)
+                    } else if direct_calls.iter().any(|(n, p)| *n == target && *p == e.pos) {
+                        // Direct invocation may use only complete closed defaults.
+                        // Treat each lexical call as a bounded empty binding site;
+                        // materialize below rejects any missing required slot.
+                        if sites.len() == MAX_STATIC_WRAPPERS { return false; }
+                        sites.push(Site { pos: e.pos, items: Vec::new(), used: false,
+                            alias: None, declared: false });
+                        Some(sites.len() - 1)
+                    } else { None }
                 } else if direct_calls.iter().any(|(n, p)| *n == name.as_str() && *p == e.pos) {
                     sites.iter().position(|s| s.declared && s.alias.as_ref().is_some_and(|(n, _)| n == name.as_str()))
                 } else { None };
@@ -311,7 +321,7 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
         }
         _ => return Err(bad()),
     }
-    if sites.iter().any(|s| !s.used) { return Err(bad()); }
+    if sites.is_empty() || sites.iter().any(|s| !s.used) { return Err(bad()); }
 
     // Generate one private wrapper AST per static binding site. The source
     // template is never emitted unconfigured. Cloned parameter declarations

@@ -24,13 +24,11 @@ fn checked_source_emits_and_rejects() {
         "configured::(scale=true)(10)",
         "configured::(scale=4)()",
         "configured::(scale=4)(10,20)",
-        "configured::(scale=4)(10)+configured(1)",
         "configured::(scale=4)(configured::()(10))",
         "configured::(scale=4)(10)+__atto_metadata_wrapper_v1_0(1)",
         "configured::(scale=4)(10)+configured::(x=1)(1)",
         "configured::(scale=4)(stdio.read())",
         "configured::(scale=4)",
-        "configured(10)",
     ] {
         assert!(compile_closed_scalar(&source(call)).is_err(), "{call}");
         assert!(compile_closed_scalar_js(&source(call)).is_err(), "ESM: {call}");
@@ -68,7 +66,6 @@ fn named_static_wrappers() {
         ("const a = configured::(); const a = configured::(scale=4);", "a(1)"),
         ("let a = configured::();", "a(1)"),
         ("const a = configured::();", "a"),
-        ("const a = configured::();", "configured(1)+a(1)"),
         ("const a = configured::();", "a::(scale=3)(1)"),
         ("const a = configured::();", "a(1,2)"),
         ("const a = configured::(); const unused = configured::();", "a(1)"),
@@ -122,6 +119,8 @@ fn execute_real_wasm_and_esm() {
         ("configured::bind(bias=2,scale=4)(10)", 42i64),
         ("configured::(scale=4,bias=2)(10)", 42),
         ("configured::()(20)", 41),
+        ("configured(20)", 41),
+        ("configured::(scale=4,bias=2)(10)+configured(10)", 63),
         ("configured::(bias=-3)(20)", 37),
         ("configured::(scale=0,bias=42)(0)", 42),
         ("configured::(scale=-2,bias=2)(-20)", 42),
@@ -135,6 +134,7 @@ fn execute_real_wasm_and_esm() {
     let named = [
         ("const warn = configured::(scale=4,bias=2); const info = configured::bind(scale=2,bias=1);", "warn(10)+info(10)+warn(1)", 69),
         ("const a = configured::();", "a(10)+a(20)+a(30)", 123),
+        ("const a = configured::(scale=4,bias=2);", "configured(10)+a(10)", 63),
         ("const a = configured::(scale=1,bias=0); const b = configured::(scale=0,bias=42);", "a(-9223372036854775808)+b(0)", i64::MIN+42),
         ("const a = configured::(scale=3);", "a(10)+configured::()(1)+a(2)", 41),
     ];
@@ -168,6 +168,7 @@ fn execute_real_wasm_and_esm() {
     // Metadata must never be counted as ordinary arguments, including
     // zero and maximum arity. Noncommutative bodies detect reordered args.
     let zero = "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f::(bias=42)(); }";
+    compare("@bind(int bias ?= 42) fnc f() -> int { return bias; } fnc main() -> int { return f(); }", "42");
     compare(zero, "42");
     let two = "@bind(int scale ?= 2, int bias) fnc f(int x, int y) -> int { return scale*x-y+bias; } fnc main() -> int { return f::(bias=5)(19,1); }";
     compare(two, "42");
@@ -183,6 +184,9 @@ fn execute_real_wasm_and_esm() {
     compare(arg_trap, "trap:1");
     for bad in [
         "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f::()(); }",
+        "@bind(int bias) fnc f() -> int { return bias; } fnc main() -> int { return f(); }",
+        "@bind(int bias ?= 42) fnc f() -> int { return bias; } fnc main() -> int { return 42; }",
+        "@bind(int bias ?= 1) fnc f(int x) -> int { return x+bias; } fnc main() -> int { return 1 |> f(); }",
         "@bind(int bias ?= 2) fnc f() -> int { return bias; } fnc main() -> int { return f::()(42); }",
         "@bind(int bias ?= 2) fnc f(int x, int y) -> int { return x-y+bias; } fnc main() -> int { return f::()(42); }",
         "@bind(int bias ?= 2) fnc f(int x, int y) -> int { return x-y+bias; } fnc main() -> int { return f::()(42,1,2); }",
@@ -200,4 +204,17 @@ fn execute_real_wasm_and_esm() {
     ] {
         compare(&program, "trap:1");
     }
+}
+
+#[test]
+fn direct_defaults_are_explicitly_opt_in_and_bounded() {
+    let direct = source("configured(10)");
+    assert!(compile_closed_scalar(&direct).is_ok());
+    assert!(compile_closed_scalar_js(&direct).is_ok());
+    assert!(atto_compiler::compile(&direct).is_err());
+    assert!(atto_compiler::compile_js(&direct).is_err());
+    let calls = (0..8).map(|_| "configured(1)").collect::<Vec<_>>().join("+");
+    assert!(compile_closed_scalar(&source(&calls)).is_ok());
+    assert!(compile_closed_scalar(&source(&(calls + "+configured(1)"))).is_err());
+    assert!(compile_closed_scalar(&source("configured(1)+configured::()(2)")).is_ok());
 }
