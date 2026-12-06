@@ -26,5 +26,5 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object tests/fixtures/agent-budget-private-memory-v1.atto)" = 621a33412afa577026c31485824258cb84c672bc
-          test "$(git hash-object tests/private_scalar_memory_v1.rs)" = 3e7081470d2d2bf00cfa271f45bb8bc123a01bca
+          test "$(git hash-object tests/private_scalar_memory_v1.rs)" = f5a0727388c8be3526b27fa1360da55cf06356b4
           cargo test --locked --test private_scalar_memory_v1 -- --nocapture
