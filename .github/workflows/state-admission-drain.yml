@@ -1,7 +1,7 @@
 name: State admission physical drain
 on:
   pull_request:
-    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
   push:
     paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
 permissions:
@@ -39,4 +39,45 @@ jobs:
             grep -F 'STATE_ADMISSION_DIFFERENTIAL transitions=813615' "$RUNNER_TEMP/gate-$mode.out"
             grep -E 'test result: ok\. 12 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/gate-$mode.out"
           done
+          git diff --exit-code HEAD --
+
+      - name: Abstract scheduler/packed-snapshot refinement contract
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 verification/state_admission_packed_refinement_v1.smt2 > "$RUNNER_TEMP/refinement.out"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          expected = [
+              ("PROOF_SINGLE_WRITER", "unsat"),
+              ("PROOF_NO_READ_WRITE_OVERLAP", "unsat"),
+              ("PROOF_NO_REUSE_WHILE_PINNED", "unsat"),
+              ("PROOF_PAYLOAD_BEFORE_RELEASE_PUBLICATION", "unsat"),
+              ("PROOF_RETIRE_REVOKES_WAITING_AUTHORITY", "unsat"),
+              ("PROOF_NO_ADMISSION_AFTER_RETIRE", "unsat"),
+              ("PROOF_NO_STALE_TICKET_ACCESS", "unsat"),
+              ("PROOF_NO_ACCESS_BEFORE_RUNNING", "unsat"),
+              ("PROOF_NO_RECLAIM_BEFORE_PHYSICAL_FINISH", "unsat"),
+              ("PROOF_NO_RECLAIM_WHILE_PINNED", "unsat"),
+              ("PROOF_WRITER_FINISH_AFTER_COMMIT_OR_ABORT", "unsat"),
+              ("PROOF_READER_FINISH_AFTER_UNPIN", "unsat"),
+              ("MUTANT_TWO_WRITERS", "sat"),
+              ("MUTANT_REUSE_PINNED_SLOT", "sat"),
+              ("MUTANT_PUBLISH_BEFORE_PAYLOAD", "sat"),
+              ("MUTANT_KEEP_QUEUED_AFTER_RETIRE", "sat"),
+              ("MUTANT_STALE_TICKET_AUTHORIZED", "sat"),
+              ("MUTANT_RECLAIM_RUNNING_STORAGE", "sat"),
+              ("MUTANT_FINISH_WRITER_BEFORE_RELEASE", "sat"),
+          ]
+          lines = [line.strip().strip('"') for line in
+                   (Path(os.environ["RUNNER_TEMP"]) / "refinement.out").read_text().splitlines()
+                   if line.strip()]
+          wanted = [part for pair in expected for part in pair]
+          if lines != wanted:
+              raise SystemExit("unexpected Z3 transcript: " + repr(lines))
+          print("STATE_ADMISSION_PACKED_REFINEMENT_V1_PASS proofs=12 mutants=7")
+          PY
           git diff --exit-code HEAD --
