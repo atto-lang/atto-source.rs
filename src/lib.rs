@@ -244,6 +244,26 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
+/// Opt-in closed scalar target for isolated hosts requiring one fixed private
+/// memory. Ordinary compilation and all other output profiles remain unchanged.
+pub fn compile_private_scalar_memory_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let denied = |message: &str| Diagnostic::new(Pos { line: 1, col: 1 },
+        "E_PRIVATE_SCALAR_MEMORY", message);
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(denied("invalid closed source"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(denied("library expansion unsupported")); }
+    let mut typed = None;
+    let ordinary = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(|| denied("specialized lowering unsupported"))?;
+    // Never discard metadata or substitute a different lowering path.
+    if ordinary != wasm::emit(&p) {
+        return Err(denied("ordinary artifact contains additional metadata"));
+    }
+    wasm::emit_private_scalar_memory_v1(&p).map_err(denied)
+}
+
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
 /// and scalar CFG receipts. Transport limits are enforced separately.
 pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
