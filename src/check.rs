@@ -3682,7 +3682,15 @@ impl<'a> FnCx<'a> {
                 self.state_write_scope = true;
                 let checked = self.scoped(body);
                 self.state_write_scope = false;
-                TStmt::StateCriticalWrite(checked?)
+                let checked = checked?;
+                if matches!(self.owner, Owner::Actor { .. }) {
+                    // Actor fields are confined to one mailbox turn and lower
+                    // to actor-local Wasm globals. This is a compile-time
+                    // authority scope, not the protected-class ticket ABI.
+                    TStmt::Block(checked)
+                } else {
+                    TStmt::StateCriticalWrite(checked)
+                }
             }
             Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
