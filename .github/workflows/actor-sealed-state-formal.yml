@@ -1,0 +1,37 @@
+name: Actor sealed-state formal admission model
+on:
+  pull_request:
+    paths:
+      - 'verification/actor_state_scope.smt2'
+      - '.github/workflows/actor-sealed-state-formal.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/actor_state_scope.smt2'
+      - '.github/workflows/actor-sealed-state-formal.yml'
+permissions:
+  contents: read
+jobs:
+  symbolic-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source head and clean checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Install Z3 and execute finite policy model
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -smt2 verification/actor_state_scope.smt2 | tee "$RUNNER_TEMP/actor-state-model.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/actor-state-model.log"
+          echo ACTOR_STATE_SCOPE_MODEL_PASS
