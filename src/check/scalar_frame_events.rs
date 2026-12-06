@@ -283,7 +283,7 @@ fn finish_points(cells:Vec<Cell>,points:&[Point],entry:usize,trap:Option<usize>)
     let bit=|i:usize|1u32<<i;
     let mut defined=0u32;
     let reads_mask:Vec<u32>=points.iter().map(|p|p.reads.iter().fold(0,|v,&j|v|bit(j))).collect();
-    for p in &points{defined|=p.writes.map_or(0,bit);}
+    for p in points{defined|=p.writes.map_or(0,bit);}
     let all=if n==32{u32::MAX}else{(1u32<<n)-1};
     if defined!=all{return Err(deny());}
     let mut before=vec![0u32;count];let mut after=before.clone();
