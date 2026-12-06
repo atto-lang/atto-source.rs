@@ -36,10 +36,7 @@ fn actor_receive_and_methods_accept_only_scoped_state_access() {
 
 #[test]
 fn direct_actor_state_read_is_rejected_before_codegen() {
-    let source = ACTOR.replace(
-        "return handle_state(critical-read |s| -> s.total);",
-        "return self.total;",
-    );
+    let source = ACTOR.replace("return handle_state(critical-read |s| -> s.total);", "return self.total;");
     let error = compile(&source).expect_err("direct actor state read must fail");
     assert_eq!(error.code, "E_STATE_ACCESS");
 }
@@ -56,10 +53,7 @@ fn direct_actor_state_write_is_rejected_before_codegen() {
 
 #[test]
 fn actor_state_scope_cannot_call_or_escape() {
-    let call = ACTOR.replace(
-        "self.total = previous + delta;",
-        "self.total = helper(delta);",
-    );
+    let call = ACTOR.replace("self.total = previous + delta;", "self.total = helper(delta);");
     assert!(compile(&call).is_err(), "calls are not admitted in write scopes");
 
     let nested = ACTOR.replace(
@@ -68,10 +62,7 @@ fn actor_state_scope_cannot_call_or_escape() {
     );
     assert!(compile(&nested).is_err(), "nested state leases must fail closed");
 
-    let escape = ACTOR.replace(
-        "self.total = previous + delta;",
-        "return;",
-    );
+    let escape = ACTOR.replace("self.total = previous + delta;", "return;");
     assert!(compile(&escape).is_err(), "early return must not escape a write lease");
 }
 
