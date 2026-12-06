@@ -327,6 +327,35 @@ check('actors/malformed-custom-metadata-fails-closed', () => {
 
 
 
+// ---- canonical unchanged Pointer<int> source guest evidence ------------------
+// SOURCE_BYTES: the two files are Git-blob-identical to PRL-001 and PRL-002
+// from atto-platform-conformance. This block compiles through the wasm32
+// hosted production compiler and executes actual guest modules; it never
+// runs a source-string interpreter.
+let pointerExactGuestCount = 0;
+let pointerExactGuestBytes = null;
+for (const id of ['PRL-001', 'PRL-002']) {
+  const path = join(here, 'pointer_local_spec_exact', id + '.atto');
+  const src = await readFile(path, 'utf8');
+  check('pointer-local-exact/' + id, () => {
+    const r = compile(src);
+    assert.ok(r.ok, r.message);
+    assert.ok(WebAssembly.validate(r.wasm));
+    const g = runGuest(r.wasm);
+    assert.equal(g.ok, true, g.error);
+    assert.equal(g.value, 42n, 'actual checked Wasm guest returns 42');
+    assert.equal(g.stdout, '');
+    if (pointerExactGuestBytes) assert.deepEqual(pointerExactGuestBytes, r.wasm,
+      'rt and bang aliases must produce identical wasm guest bytes');
+    else pointerExactGuestBytes = r.wasm;
+    if (attoc) assert.deepEqual(nativeBytes(path), r.wasm,
+      'native Rust and wasm32 compiler artifact equivalence');
+    pointerExactGuestCount++;
+  });
+}
+check('pointer-local-exact/full-pair', () =>
+  assert.equal(pointerExactGuestCount, 2, 'both exact sources executed as guests'));
+
 // ---- reviewed site source: compiler byte parity and real guest outcomes ----
 const siteDir = join(here, 'playground_site_examples');
 const siteManifest = JSON.parse(await readFile(join(siteDir, 'manifest.json'), 'utf8'));
@@ -393,14 +422,44 @@ for (const f of await fixtures('pass')) {
     const again = compile(f.source);
     assert.deepEqual(again.wasm, r.wasm, 'deterministic output');
     digests.push(`${createHash('sha256').update(r.wasm).digest('hex')}  ${f.name}`);
+    const exits = header(f.source, 'expect-exit');
+    const panics = header(f.source, 'expect-panic');
+    assert.ok(exits.length + panics.length === 1, 'fixture needs exactly one return or panic expectation');
     const actorTrace = [];
     const g = runGuest(r.wasm, { onActorTrace: event => actorTrace.push(event) });
+    if (panics.length) {
+      // Compile-positive fixtures may deliberately trap at execution.
+      // Keep them in pass/ for the native compiler and specialized List harness.
+      assert.match(panics[0], /^[1-9][0-9]*$/, 'positive panic code required');
+      const expected = Number(panics[0]);
+      assert.ok(Number.isSafeInteger(expected), 'panic code must be exact');
+      assert.equal(g.ok, false, 'expected runtime panic, not successful return');
+      assert.equal(g.panic, expected, 'exact panic code');
+      const want = header(f.source, 'expect-stdout');
+      assert.equal(g.stdout, want.length ? want.join('\n') + '\n' : '', 'stdout before panic');
+      if (attoc) {
+        assert.deepEqual(nativeBytes(f.path), r.wasm, 'native and wasm32 compiler hosts emit identical bytes');
+        nativeChecked++;
+      }
+      // No Java runtime panic equivalence is inferred from this Wasm test.
+      assert.equal(header(f.source, 'java')[0], 'target-only', 'compile-positive panic needs explicit target-only scope');
+      if (java) javaTargetOnly++;
+      executedGuestCases.push({
+        case_id:`pass/${f.name}`,
+        source_sha256:sha256(Buffer.from(f.source,'utf8')),
+        guest_module_sha256:sha256(r.wasm),
+        observed_stdout_sha256:sha256(Buffer.from(g.stdout,'utf8')),
+        outcome:{kind:'panic',code:g.panic},
+      });
+      return;
+    }
     assert.ok(g.ok, `guest trapped: ${g.error}`);
     const verified = verify_actor_trace(actorTrace);
     assert.equal(verified.actor_count, g.actors, 'compiled guest actors match host trace');
     tracedActorInstances += verified.actor_count;
     tracedActorMessages += verified.completed;
-    assert.equal(g.value, BigInt(header(f.source, 'expect-exit')[0]), 'main() result');
+    assert.match(exits[0], /^-?[0-9]+$/, 'exact integer exit expectation');
+    assert.equal(g.value, BigInt(exits[0]), 'main() result');
     const want = header(f.source, 'expect-stdout');
     assert.equal(g.stdout, want.length ? want.join('\n') + '\n' : '', 'stdout');
     if (attoc) {

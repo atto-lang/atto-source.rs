@@ -13,7 +13,10 @@ pub const MAX_DEPTH: u32 = 128;
 /// Guard the much heavier recursive lambda-type / lambda-body frames on
 /// small Rust test-worker stacks before generic parser depth is exhausted.
 const MAX_LAMBDA_TYPE_DEPTH: u32 = 48;
-const MAX_LAMBDA_NESTING: u32 = 32;
+// The expanded expression precedence stack can exhaust a default debug
+// test-worker stack well before 32 nested lambda bodies. Keep a conservative
+// backend-local bound, shared by ordinary and suspending lambdas.
+const MAX_LAMBDA_NESTING: u32 = 8;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
@@ -236,9 +239,17 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
 
 // Temporary syntax marker, consumed only by checked static callable lowering.
 pub(crate) const APPLY_TUPLE_LITERAL_NAME: &str = "$atto_apply_tuple_literal";
+// Alternating static string labels and expression operands; consumed only by checked callable lowering.
+pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 
 pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
+}
+
+#[derive(Clone, Copy)]
+enum NamedPatternTemplate {
+    Closed(i128, i128),
+    Exact, Between, Below, Above, AtMost, AtLeast,
 }
 
 #[derive(Clone)]
@@ -268,6 +279,8 @@ pub struct Parser {
     array_types: Vec<ArrayType>,
     /// Scope of an explicit generator function body.
     in_generator: bool,
+    /// Parsing the body of a top-level susp/suspends callable.
+    in_suspending: bool,
     /// Only the outer Erlang-style callable sequence accepts commas as
     /// statement terminators. Nested C blocks keep their own grammar.
     erlang_body: bool,
@@ -277,6 +290,8 @@ pub struct Parser {
     state_binder: Option<String>,
     struct_value_bindings: Option<Vec<Pos>>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
+    named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
+    pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
     pattern_name_uses: std::collections::BTreeSet<usize>,
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
@@ -414,12 +429,15 @@ impl Parser {
             denotation_targets: std::collections::BTreeMap::new(),
             array_types: Vec::new(),
             in_generator: false,
+            in_suspending: false,
             erlang_body: false,
             keyword_if_arm: false,
             state_method: false,
             state_binder: None,
             struct_value_bindings: None,
             pattern_constants: Default::default(),
+            named_pattern_enums: Default::default(),
+            pattern_array_elements: Default::default(),
             pattern_name_uses: Default::default(),
             pattern_type_spellings: Default::default(),
             pattern_type_aliases: Default::default(),
@@ -556,6 +574,12 @@ impl Parser {
         reject_intrinsic_type_name(&name, pos)?;
         let ty = match name.as_str() {
             "int" => Type::Int,
+            "Channel" if *self.peek() == Tok::Lt => {
+                let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
+                self.i = next;
+                return Err(Diagnostic::new(pos, "E_CHANNEL_GUEST_UNSUPPORTED",
+                    "numeric Channel type recognized; checked transport, ownership and guest ABI are not implemented"));
+            }
             "Array" => {
                 // Reuse the exact same generic binder used by the already
                 // executable, bounded scalar-collection guest profile.
@@ -625,6 +649,16 @@ impl Parser {
                     _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                         "browser ADT admits only Option<int> and Option<Result<int,string>>")),
                 }
+            }
+            "Future" => {
+                self.expect(Tok::Lt, "'<' after Future")?;
+                let inner = self.parse_type()?;
+                self.expect(Tok::Gt, "'>' after Future result type")?;
+                if inner != Type::Int {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                        "the browser task ABI currently recognizes only Future<int>"));
+                }
+                Type::FutureInt
             }
             "Generator" => {
                 self.expect(Tok::Lt, "'<' after Generator")?;
@@ -745,7 +779,11 @@ impl Parser {
         let mut prog = Program::default();
         let mut decls = 0usize;
         loop {
-            if self.is_word("const") && self.word_at(1) == Some("Pattern") {
+            // File-level export proofs are transparent to prefix declarations.
+            if self.eat(&Tok::CheckedFileExport) { continue; }
+            if self.named_pattern_enum_ahead() {
+                self.parse_named_pattern_enum()?;
+            } else if self.is_word("const") && self.word_at(1) == Some("Pattern") {
                 self.parse_pattern_constant()?;
             } else if self.is_word("type") && matches!(self.peek_at(2), Tok::Assign)
                 && self.word_at(3) != Some("struct") {
@@ -754,6 +792,8 @@ impl Parser {
         }
         let mut denotation_prefix = true;
         while *self.peek() != Tok::Eof {
+            // Only the file-root grammar may consume a validated export.
+            if self.eat(&Tok::CheckedFileExport) { continue; }
             if decls >= MAX_FUNCS {
                 return Err(Diagnostic::new(
                     self.pos(),
@@ -766,7 +806,7 @@ impl Parser {
                 if !denotation_prefix {
                     return Err(unsupported(self.pos(), "denotations after other file declarations"));
                 }
-                if !self.pattern_constants.is_empty() || !self.pattern_type_aliases.is_empty() {
+                if !self.pattern_constants.is_empty() || !self.pattern_type_aliases.is_empty() || !self.named_pattern_enums.is_empty() {
                     return Err(unsupported(self.pos(), "denotations combined with compile-time Pattern declarations"));
                 }
                 self.parse_scalar_denotation()?;
@@ -935,7 +975,7 @@ impl Parser {
                     return Err(Diagnostic::new(token.pos, "E_PATTERN_TYPE",
                         "scalar pattern alias used outside a resolved pattern type position"));
                 }
-                if self.pattern_constants.contains_key(name) && !self.pattern_name_uses.contains(&i) {
+                if (self.pattern_constants.contains_key(name) || self.named_pattern_enums.contains_key(name)) && !self.pattern_name_uses.contains(&i) {
                     return Err(Diagnostic::new(token.pos, "E_PATTERN_ESCAPE",
                         "compile-time Pattern name cannot escape or be shadowed"));
                 }
@@ -1702,8 +1742,9 @@ impl Parser {
                     m.methods.push(method);
                 }
                 Some("mtd")
-                    if matches!(self.peek_at(1), Tok::Ident(_))
-                        && matches!(self.peek_at(2), Tok::LParen | Tok::Lt) =>
+                    if (matches!(self.peek_at(1), Tok::Ident(_))
+                        && matches!(self.peek_at(2), Tok::LParen | Tok::Lt))
+                        || Self::return_first_header_tokens(&self.toks[self.i+1..]) =>
                 {
                     // Keep mtd() and method() as ordinary callable names.
                     self.advance();
@@ -1712,7 +1753,7 @@ impl Parser {
                 }
                 // No keyword: return-first class/actor method, e.g.
                 // int <- calculate(int x) { return x * 2; }
-                Some(_) if self.is_return_first_header() => {
+                _ if self.is_return_first_header() => {
                     if visibility == FieldVisibility::Package {
                         return Err(unsupported(mpos, "pub[pkg] on non-field class members"));
                     }
@@ -1858,10 +1899,50 @@ impl Parser {
         Self::return_first_header_tokens(&self.toks[self.i..])
     }
 
+    /// A receiverless mtd marker precedes an existing return-first header.
+    /// Keep adjacent mtd<T> as a type spelling, and mtd(...) as a receiver.
+    pub(crate) fn receiverless_mtd_header_tokens(tokens: &[Token]) -> bool {
+        let Some(marker) = tokens.first() else { return false; };
+        let Some(next) = tokens.get(1) else { return false; };
+        if !matches!(&marker.tok, Tok::Ident(word) if word == "mtd") {
+            return false;
+        }
+        if next.tok == Tok::Lt {
+            if next.pos.line == marker.pos.line && next.pos.col == marker.pos.col + 3 {
+                return false;
+            }
+        } else if Self::return_first_header_tokens(tokens) {
+            return false;
+        }
+        Self::return_first_header_tokens(&tokens[1..])
+    }
+
     pub(crate) fn return_first_header_tokens(tokens: &[Token]) -> bool {
         let at = |n: usize| tokens.get(n).map(|t| &t.tok);
+        // The wrapped result is unambiguous only at a declaration boundary.
+        if at(0) == Some(&Tok::Lt) {
+            let mut depth = 0usize;
+            for n in 0..=MAX_DEPTH as usize {
+                match at(n) {
+                    Some(Tok::Lt) => depth += 1,
+                    Some(Tok::Gt) => {
+                        if depth == 0 { return false; }
+                        depth -= 1;
+                        if depth == 0 {
+                            let name = n + 1 + usize::from(matches!(at(n+1),
+                                Some(Tok::LeftArrow | Tok::SignatureBullet)));
+                            return n > 1 && matches!(at(name), Some(Tok::Ident(_)))
+                                && at(name+1) == Some(&Tok::LParen);
+                        }
+                    }
+                    Some(Tok::Ident(_) | Tok::Comma | Tok::Dot) => {}
+                    _ => return false,
+                }
+            }
+            return false;
+        }
         if !matches!(at(0), Some(Tok::Ident(_))) { return false; }
-        if at(1) == Some(&Tok::LeftArrow) { return true; }
+        if matches!(at(1), Some(Tok::LeftArrow | Tok::SignatureBullet)) { return true; }
         if at(1) != Some(&Tok::Lt) { return false; }
         let mut depth = 0usize;
         for n in 1..=MAX_DEPTH as usize {
@@ -1870,7 +1951,7 @@ impl Parser {
                 Some(Tok::Gt) => {
                     if depth == 0 { return false; }
                     depth -= 1;
-                    if depth == 0 { return at(n+1) == Some(&Tok::LeftArrow); }
+                    if depth == 0 { return matches!(at(n+1), Some(Tok::LeftArrow | Tok::SignatureBullet)); }
                 }
                 Some(Tok::Ident(_) | Tok::Comma | Tok::Dot) => {}
                 _ => return false,
@@ -1884,14 +1965,26 @@ impl Parser {
     fn parse_named_callable_header(
         &mut self, what: &'static str,
     ) -> R<CallableHeader> {
-        let return_first = self.is_return_first_header();
-        let prefixed_type = if return_first {
+        let angle_type = self.eat(&Tok::Lt);
+        let return_first = !angle_type && self.is_return_first_header();
+        let prefixed_type = if angle_type {
             let annotation = if self.eat_word("infer") {
                 (Type::Void, true)
             } else {
                 (self.parse_type()?, false)
             };
-            self.expect(Tok::LeftArrow, "'<-' after return type")?;
+            self.expect(Tok::Gt, "'>' after prefix return type")?;
+            if !self.eat(&Tok::SignatureBullet) { self.eat(&Tok::LeftArrow); }
+            Some(annotation)
+        } else if return_first {
+            let annotation = if self.eat_word("infer") {
+                (Type::Void, true)
+            } else {
+                (self.parse_type()?, false)
+            };
+            if !self.eat(&Tok::SignatureBullet) {
+                self.expect(Tok::LeftArrow, "'<-' or '•' after return type")?;
+            }
             Some(annotation)
         } else {
             None
@@ -1908,8 +2001,8 @@ impl Parser {
         if what == "a method name" && *self.peek() == Tok::LParen {
             return Err(unsupported(self.pos(), "curried method parameter lists"));
         }
-        let arrow_type = !return_first && *self.peek() == Tok::Arrow;
-        let colon_type = !return_first && *self.peek() == Tok::Colon;
+        let arrow_type = prefixed_type.is_none() && *self.peek() == Tok::Arrow;
+        let colon_type = prefixed_type.is_none() && *self.peek() == Tok::Colon;
         let (ret, infer) = if let Some(annotation) = prefixed_type {
             if matches!(self.peek(), Tok::Colon | Tok::Arrow) {
                 return Err(Diagnostic::new(self.pos(), "E_RETURN_ANNOTATION",
@@ -1920,7 +2013,7 @@ impl Parser {
             self.parse_return_spec(&params)?
         };
         Ok(CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, params, ret, infer, arrow_type, colon_type, return_first: return_first || angle_type,
         })
     }
 
@@ -2173,10 +2266,15 @@ impl Parser {
         if self.is_word("private") {
             return Err(unsupported(self.pos(), "'private' visibility"));
         }
+        // Canonical `susp` and its `suspends` alias (susp-effect-shorthand-v1).
+        let is_suspending = self.eat_word("susp") || self.eat_word("suspends");
+        if is_suspending && (self.is_word("susp") || self.is_word("suspends")) {
+            return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
+                "'susp' and 'suspends' are the same effect; write it once"));
+        }
         for m in [
             "async",
             "suspend",
-            "suspends",
             "nlex",
             "abstract",
             "structural",
@@ -2188,8 +2286,11 @@ impl Parser {
             }
         }
         let has_keyword = self.eat_word("fnc") || self.eat_word("routine");
-        // The only permitted keyword-free top-level callable is the
-        // unambiguous, return-first T <- name(args) declaration.
+        if !has_keyword && Self::receiverless_mtd_header_tokens(&self.toks[self.i..]) {
+            self.advance();
+        }
+        // Keyword-free and receiverless mtd forms both require a
+        // return-first declaration, never a name-first or receiver form.
         if !has_keyword && !self.is_return_first_header() {
             if let Some(w) = self.word_at(0) {
                 if UNSUPPORTED_STMT.contains(&w) || matches!(w, "val" | "let" | "const") {
@@ -2216,20 +2317,28 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_PURE",
                 "pure generator effects require verified continuation semantics"));
         }
+        if is_suspending && (is_generator || is_pure) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "suspending generators and pure suspending callables need separate effect semantics"));
+        }
         if is_generator && ret != Type::GeneratorInt {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 "a 'fnc *gen' declaration must return Generator<int> in this frontend stage"));
         }
         self.in_generator = is_generator;
+        self.in_suspending = is_suspending;
         let body = self.parse_callable_body(arrow_type, colon_type, return_first,
-            if infer { Type::Int } else { ret })?;
+            if infer { Type::Int } else { ret });
         self.in_generator = false;
+        self.in_suspending = false;
+        let body = body?;
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         let _ = start;
         Ok(Func {
             name,
             pos,
             is_generator,
+            is_suspending,
             is_pure,
             declared_effects,
             params,
@@ -2349,6 +2458,85 @@ impl Parser {
         Ok(params)
     }
 
+    /// Parse a factory pipeline input. A parenthesized argument list
+    /// supplies multiple factory arguments in source order; a single scalar
+    /// is one argument. Do not send the closure-producing stage through the
+    /// ordinary named-function-only pipeline parser.
+    fn parse_cleanup_pipeline_args(&mut self) -> R<Vec<Expr>> {
+        let mut grouped = None;
+        if *self.peek() == Tok::LParen {
+            let mut trial = self.clone();
+            if let Ok(args) = trial.parse_args() {
+                if trial.eat(&Tok::PipeGt) {
+                    *self = trial;
+                    grouped = Some(args);
+                }
+            }
+        }
+        self.enter()?;
+        let saved = self.cond;
+        self.cond = 0;
+        let result = (|| -> R<Vec<Expr>> {
+            let mut args = match grouped {
+                Some(args) => args,
+                None => {
+                    let argument = self.parse_logical_or()?;
+                    self.expect(Tok::PipeGt, "'|>' before the cleanup factory")?;
+                    vec![argument]
+                }
+            };
+            let mut links = 0;
+            // Only the final inline stage produces a registration callback.
+            // Preceding scalar named stages use ordinary forward-call lowering.
+            while *self.peek() != Tok::Pipe && !(*self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Pipe) {
+                let pos = self.pos();
+                if args.len() != 1 {
+                    return Err(unsupported(pos, "multi-argument intermediate cleanup pipeline stages"));
+                }
+                if self.is_word("await") || self.is_word("defer") || self.is_word("recover") {
+                    return Err(unsupported(pos, "suspending or registration-valued intermediate cleanup stages"));
+                }
+                let stage = self.parse_postfix()?;
+                let (name, mut stage_args) = match stage.kind {
+                    ExprKind::Var(name) => (name, Vec::new()),
+                    ExprKind::Call(name, args) => (name, args),
+                    _ => return Err(unsupported(pos, "cleanup pipeline stages other than named function calls")),
+                };
+                if stage_args.len() >= MAX_PARAMS {
+                    return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "pipeline exceeds the call argument limit"));
+                }
+                self.grow(1)?;
+                links += 1;
+                stage_args.insert(0, args.pop().expect("checked scalar pipeline input"));
+                args.push(Expr { kind: ExprKind::Call(name, stage_args), pos });
+                self.expect(Tok::PipeGt, "'|>' before the next stage or inline cleanup factory")?;
+            }
+            self.height -= links;
+            Ok(args)
+        })();
+        self.cond = saved;
+        self.leave();
+        result
+    }
+
+    // Trial parsing must not change the ordinary literal-write defer lane.
+    // Commit only if the checked input parser reaches an inline factory.
+    fn try_cleanup_pipeline_args(&mut self) -> Option<Vec<Expr>> {
+        let mut trial = self.clone();
+        let args = trial.parse_cleanup_pipeline_args().ok()?;
+        *self = trial;
+        Some(args)
+    }
+
+    fn parse_nullary_cleanup_body(&mut self) -> R<Vec<Stmt>> {
+        if !self.eat_word("_") {
+            self.expect(Tok::Pipe, "'_' or '||' for the zero-argument deferred cleanup")?;
+            self.expect(Tok::Pipe, "empty '||' for the deferred cleanup")?;
+        }
+        self.expect(Tok::Arrow, "'->' before the deferred cleanup body")?;
+        self.parse_block()
+    }
+
     /// A deferred cleanup can be a block, a zero-argument lambda, or a
     /// factory with explicit, single-evaluation captures.
     fn parse_defer(&mut self, pos: Pos) -> R<Stmt> {
@@ -2362,20 +2550,23 @@ impl Parser {
             self.expect(Tok::Pipe, "empty '||' lambda after 'defer'")?;
             self.expect(Tok::Arrow, "'->' after 'defer ||'")?;
             (Vec::new(), self.parse_block()?, Vec::new())
-        } else if self.eat(&Tok::LParen) {
+        } else if *self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Pipe {
+            self.advance();
             let params = self.parse_cleanup_factory_params()?;
             self.expect(Tok::Arrow, "'->' after the defer factory parameters")?;
-            if !self.eat_word("_") {
-                return Err(self.expected("'_' for the zero-argument deferred cleanup"));
-            }
-            self.expect(Tok::Arrow, "'->' before the deferred cleanup body")?;
-            let body = self.parse_block()?;
+            let body = self.parse_nullary_cleanup_body()?;
             self.expect(Tok::RParen, "')' after the defer factory")?;
             let args = self.parse_args()?;
             (params, body, args)
+        } else if let Some(args) = self.try_cleanup_pipeline_args() {
+            let grouped = self.eat(&Tok::LParen);
+            let params = self.parse_cleanup_factory_params()?;
+            self.expect(Tok::Arrow, "'->' after the defer factory parameters")?;
+            let body = self.parse_nullary_cleanup_body()?;
+            if grouped { self.expect(Tok::RParen, "')' after the defer factory")?; }
+            (params, body, args)
         } else {
-            // Initial braceless profile: only literal stdout writes; no implicit
-            // arbitrary callback invocation, captures or suspension.
+            // Preserve current-main braceless literal stdout-write profile.
             let expr = self.parse_expr()?;
             if !matches!(&expr.kind, ExprKind::Call(name, args)
                 if matches!(name.as_str(), "stdio.stdout.write" | "process.stdout.write")
@@ -2419,16 +2610,25 @@ impl Parser {
     /// \`recover (|T v| -> |err, cursor| -> { ... })(value);\`.
     fn parse_recover(&mut self, pos: Pos) -> R<Stmt> {
         self.advance();
-        let (params, err, cursor, body, args) = if self.eat(&Tok::LParen) {
+        let (params, err, cursor, body, args) = if *self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Pipe {
+            self.advance();
             let params = self.parse_cleanup_factory_params()?;
             self.expect(Tok::Arrow, "'->' after the recovery factory parameters")?;
             let (err, cursor, body) = self.parse_recovery_handler(&params)?;
             self.expect(Tok::RParen, "')' to close the recovery factory")?;
             let args = self.parse_args()?;
             (params, err, cursor, body, args)
-        } else {
+        } else if *self.peek() == Tok::Pipe {
             let (err, cursor, body) = self.parse_recovery_handler(&[])?;
             (Vec::new(), err, cursor, body, Vec::new())
+        } else {
+            let args = self.parse_cleanup_pipeline_args()?;
+            let grouped = self.eat(&Tok::LParen);
+            let params = self.parse_cleanup_factory_params()?;
+            self.expect(Tok::Arrow, "'->' after the recovery factory parameters")?;
+            let (err, cursor, body) = self.parse_recovery_handler(&params)?;
+            if grouped { self.expect(Tok::RParen, "')' to close the recovery factory")?; }
+            (params, err, cursor, body, args)
         };
         self.terminator()?;
         Ok(Stmt::Recover { params, err, cursor, body, args, pos })
@@ -2708,6 +2908,10 @@ impl Parser {
 
     fn parse_block(&mut self) -> R<Vec<Stmt>> {
         self.expect(Tok::LBrace, "'{'")?;
+        self.parse_block_contents()
+    }
+
+    fn parse_block_contents(&mut self) -> R<Vec<Stmt>> {
         self.enter()?;
         let previous = self.erlang_body;
         self.erlang_body = false;
@@ -2849,7 +3053,162 @@ impl Parser {
     /// initialized for the existing IR, but no source path reads that
     /// initial value: the closed tail proof requires every normal exit to
     /// write the slot before breaking.
+    // First value-match slice: a closed explicitly typed int initializer.
+    // Reuse checked statement Match, its once-evaluated subject, exhaustive
+    // coverage and checked assignment. The synthetic slot is not lexable.
+    // Only straight-line arm-local val int declarations (including nested
+    // closed value matches), literal stdout defers and a final return are
+    // admitted. General cleanup captures still need dedicated region analysis.
+    // Nested initializers have already passed parse_closed_int_match_binding
+    // in their own arm scope. Recognize ONLY the exact three-statement
+    // compiler-owned lowering, not arbitrary source statement matches or
+    // other desugarings (e.g. value-loop slots). The lexer cannot create a
+    // NUL-prefixed identifier. Every nested arm ends in assignment to its own
+    // private slot, which is published once by the adjacent immutable bind.
+    // Scope-local cleanup is lowered only for an uncaptured literal stdout
+    // write. Existing checked try/finally owns normal and exceptional exits.
+    fn closed_match_cleanup(stmt: &Stmt) -> bool {
+        matches!(stmt, Stmt::Defer { params, body, args, .. }
+            if params.is_empty() && args.is_empty()
+            && matches!(body.as_slice(), [Stmt::Expr(Expr {
+                kind: ExprKind::Call(name, values), ..
+            })] if matches!(name.as_str(), "stdio.stdout.write" | "process.stdout.write")
+                && matches!(values.as_slice(), [Expr { kind: ExprKind::Str(_), .. }])))
+    }
+
+    // Check the tail of an already-lowered private region. A source-level
+    // try is never admitted by the prefix validator.
+    fn closed_match_assigns_slot(mut body: &[Stmt], slot: &str) -> bool {
+        loop {
+            match body.last() {
+                Some(Stmt::Assign { name, .. }) => return name == slot,
+                Some(Stmt::Try { body: inner, catch: None, finally: Some(_), .. }) =>
+                    body = inner,
+                _ => return false,
+            }
+        }
+    }
+
+    // Split at the first registration, then wrap only the remaining tail.
+    // Later registrations nest inside earlier ones, so each registered
+    // cleanup runs exactly once in LIFO order. Earlier statements remain
+    // outside the protected scope. At most eight registrations per arm.
+    fn lower_closed_match_cleanups(mut body: Vec<Stmt>) -> Vec<Stmt> {
+        let mut layers = Vec::new();
+        while let Some(i) = body.iter().position(Self::closed_match_cleanup) {
+            let tail = body.split_off(i + 1);
+            let Some(Stmt::Defer { body: cleanup, pos, .. }) = body.pop() else {
+                unreachable!("validated closed match cleanup");
+            };
+            layers.push((body, cleanup, pos));
+            body = tail;
+        }
+        while let Some((mut prefix, cleanup, pos)) = layers.pop() {
+            prefix.push(Stmt::Try { body, catch: None, finally: Some(cleanup), pos });
+            body = prefix;
+        }
+        body
+    }
+
+    fn closed_int_match_prefix(mut prefix: &[Stmt]) -> bool {
+        let mut cleanups = 0;
+        while let Some(first) = prefix.first() {
+            if Self::closed_match_cleanup(first) {
+                cleanups += 1;
+                if cleanups > 8 { return false; }
+                prefix = &prefix[1..];
+                continue;
+            }
+            match first {
+                Stmt::Bind { kind: BindKind::Val | BindKind::Const, ty: Some(Type::Int), name, .. }
+                    if !name.starts_with('\0') => {
+                    prefix = &prefix[1..];
+                }
+                Stmt::Bind {
+                    kind: BindKind::Let, ty: Some(Type::Int), name: slot,
+                    init: Expr { kind: ExprKind::Int(Some(0)), .. }, ..
+                } if slot.starts_with("\0match_result_") => {
+                    let [_, Stmt::Match { arms, .. },
+                        Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name,
+                            init: Expr { kind: ExprKind::Var(read_slot), .. }, .. },
+                        rest @ ..] = prefix else { return false; };
+                    if name.starts_with('\0') || read_slot != slot || arms.is_empty()
+                        || !arms.iter().all(|arm| Self::closed_match_assigns_slot(&arm.body, slot)) {
+                        return false;
+                    }
+                    prefix = rest;
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn parse_closed_int_match_binding(&mut self, out: &mut Vec<Stmt>, type_first: bool) -> R<()> {
+        let pos = self.pos();
+        let slot = format!("\0match_result_{}", self.i);
+        self.expect_word("val")?;
+        let name = if type_first {
+            self.expect_word("int")?;
+            self.ident("an int match result binding")?.0
+        } else {
+            let name = self.ident("an int match result binding")?.0;
+            self.expect(Tok::Colon, "':' after result binding")?;
+            self.expect_word("int")?;
+            name
+        };
+        if self.state_method && name == "s" {
+            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                "a local named s would shadow the critical lease binder"));
+        }
+        self.expect(Tok::Assign, "'=' before value match")?;
+        let mut lowered = self.parse_return_match(pos)?;
+        let Stmt::Match { arms, .. } = &mut lowered else {
+            return Err(unsupported(pos, "value match requires checked scalar match arms"));
+        };
+        for arm in arms.iter_mut() {
+            // Every admitted normal arm must write the slot exactly once.
+            // No hidden return inside a prefix. The ordinary checker owns
+            // expression typing and the existing try/finally cleanup path.
+            let Some(Stmt::Return(Some(value), ret_pos)) = arm.body.pop() else {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "value match arm needs a final return expression"));
+            };
+            if !Self::closed_int_match_prefix(&arm.body) {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "value match prefix supports typed val or const int bindings, closed int matches and at most eight literal stdout defers"));
+            }
+            arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
+            arm.body = Self::lower_closed_match_cleanups(std::mem::take(&mut arm.body));
+        }
+        if let Some(bindings) = self.struct_value_bindings.as_mut() {
+            bindings.push(pos);
+        }
+        out.push(Stmt::Bind { kind: BindKind::Let, name: slot.clone(), ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Int(Some(0)), pos }, pos });
+        out.push(lowered);
+        out.push(Stmt::Bind { kind: BindKind::Val, name, ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Var(slot), pos }, pos });
+        Ok(())
+    }
+
     fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        let int_match_type_first = self.is_word("val")
+            && self.word_at(1) == Some("int")
+            && matches!(self.peek_at(2), Tok::Ident(_))
+            && *self.peek_at(3) == Tok::Assign
+            && self.word_at(4) == Some("match")
+            && *self.peek_at(5) != Tok::Lt;
+        let int_match_name_first = self.is_word("val")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Colon
+            && self.word_at(3) == Some("int")
+            && *self.peek_at(4) == Tok::Assign
+            && self.word_at(5) == Some("match")
+            && *self.peek_at(6) != Tok::Lt;
+        if !self.in_generator && (int_match_type_first || int_match_name_first) {
+            return self.parse_closed_int_match_binding(out, int_match_type_first);
+        }
         let typed_loop = self.is_word("val")
             && matches!(self.peek_at(1), Tok::Ident(_))
             && *self.peek_at(2) == Tok::Colon
@@ -2892,8 +3251,54 @@ impl Parser {
         Ok(())
     }
 
+    /// Shared by `return value;` and the spec statement-leading `^ value;`
+    /// (atto-spec #151): identical semantics, cleanup and restrictions.
+    fn parse_return_tail(&mut self, pos: Pos) -> R<Stmt> {
+        if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
+            return self.parse_scalar_state_loop(pos, None, false, &mut None);
+        }
+        if self.is_word("match") {
+            // Return-position match is a value. Generators cannot
+            // return values, including an exhaustive match.
+            if self.in_generator {
+                return Err(Diagnostic::new(pos, "E_RETURN",
+                    "generator cannot return a match value"));
+            }
+            return self.parse_return_match(pos);
+        }
+        let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
+            || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
+        let value = if at_end { None } else { Some(self.parse_expr()?) };
+        if self.in_generator && value.is_some() {
+            return Err(Diagnostic::new(pos, "E_RETURN",
+                "generators may terminate with 'return;' but cannot return a value"));
+        }
+        self.terminator()?;
+        Ok(Stmt::Return(value, pos))
+    }
+
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
+        // The lexer retains single-character carets and questions for XOR
+        // and postfix propagation. Only a contiguous statement marker is
+        // coalesced here, including the six-character long spelling.
+        let short = *self.peek() == Tok::Caret && self.joined_at(0);
+        let long = self.is_word("return") && self.toks.get(self.i + 1)
+            .is_some_and(|next| next.pos.line == pos.line
+                && pos.col.checked_add(6) == Some(next.pos.col));
+        if (short || long) && *self.peek_at(1) == Tok::Question {
+            self.advance();
+            let explicit = *self.peek_at(1) == Tok::Assign && self.joined_at(0);
+            self.advance();
+            if explicit { self.advance(); }
+            return self.parse_conditional_return(pos, explicit);
+        }
+        // atto-spec #151: a statement-leading single `^` is `return`.
+        // `^^` is integer XOR and never starts a statement; `^?` is handled above.
+        if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
+            self.advance();
+            return self.parse_return_tail(pos);
+        }
         if *self.peek() == Tok::At {
             return Err(unsupported(pos, "annotations"));
         }
@@ -2930,6 +3335,28 @@ impl Parser {
                 let s = self.parse_binding()?;
                 self.terminator()?;
                 Ok(s)
+            }
+            // Contextual explicit rebinding of an existing local. Reuse
+            // the checked assignment path (mutability, type and active loans).
+            // Keep named functions/methods called set unaffected.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) => {
+                self.advance();
+                // Retain the ordinary checked assignment path for '='.
+                if *self.peek_at(1) != Tok::LeftArrow {
+                    let s = self.parse_simple_assign()?;
+                    self.terminator()?;
+                    return Ok(s);
+                }
+                let (name, _) = self.ident("an existing local binding")?;
+                self.expect(Tok::LeftArrow, "'<-' after set target")?;
+                let value = self.parse_expr()?;
+                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
+                }
+                let value = Expr { pos: value.pos, kind: ExprKind::Ownership(
+                    OwnershipOp::BindingTransfer, false, Box::new(value)) };
+                self.terminator()?;
+                Ok(Stmt::Assign { name, value, pos })
             }
             // Java Parser.looksLikePrimitiveTypeFirstImmutableBinding: exactly
             // `int|bool|string|String name = expr` is an immutable binding.
@@ -2973,27 +3400,7 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
-                    return self.parse_scalar_state_loop(pos, None, false, &mut None);
-                }
-                if self.is_word("match") {
-                    // Return-position match is a value. Generators cannot
-                    // return values, including an exhaustive match.
-                    if self.in_generator {
-                        return Err(Diagnostic::new(pos, "E_RETURN",
-                            "generator cannot return a match value"));
-                    }
-                    return self.parse_return_match(pos);
-                }
-                let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
-                    || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
-                let value = if at_end { None } else { Some(self.parse_expr()?) };
-                if self.in_generator && value.is_some() {
-                    return Err(Diagnostic::new(pos, "E_RETURN",
-                        "generators may terminate with 'return;' but cannot return a value"));
-                }
-                self.terminator()?;
-                Ok(Stmt::Return(value, pos))
+                self.parse_return_tail(pos)
             }
             Some("throw") => {
                 self.advance();
@@ -3046,6 +3453,19 @@ impl Parser {
                 Ok(Stmt::Continue(pos))
             }
             Some("match") => self.parse_match(false),
+            Some("switch") => self.parse_scalar_colon_switch(false),
+            Some("do") if self.word_at(1) == Some("switch") => {
+                self.advance();
+                self.parse_scalar_colon_switch(true)
+            }
+            // `do task { }` is a detached atto.task.v1 task inside a susp callable.
+            Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
+                self.advance();
+                self.advance();
+                let body = self.parse_block()?;
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
+            }
             Some("do") if self.word_at(1) == Some("task")
                 || (self.word_at(1) == Some("sync") && self.word_at(2) == Some("task")) => {
                 Err(unsupported(pos, "supervised task statements"))
@@ -3055,7 +3475,7 @@ impl Parser {
                 self.parse_match(true)
             }
             Some("do") if self.word_at(1) == Some("select") => self.parse_default_select(pos),
-            Some("do") if matches!(self.word_at(1), Some("switch" | "nb")) => {
+            Some("do") if matches!(self.word_at(1), Some("nb")) => {
                 Err(unsupported(pos, &format!("'do {}'", self.word_at(1).unwrap())))
             }
             // Narrow, executable Writable<string/int/bool/float> builtin.
@@ -3127,7 +3547,9 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Expr(e))
             }
-            Some(w) if UNSUPPORTED_STMT.contains(&w) => Err(unsupported(pos, &format!("'{w}'"))),
+            // `await e;` is an expression statement only inside a susp callable.
+            Some(w) if UNSUPPORTED_STMT.contains(&w) && !(w == "await" && self.in_suspending) =>
+                Err(unsupported(pos, &format!("'{w}'"))),
             Some("fnc" | "routine") => Err(unsupported(pos, "nested functions")),
             _ => {
                 // Integer-only compound bitwise assignment. Require a simple
@@ -3401,10 +3823,10 @@ impl Parser {
         Ok(ExprKind::StateRead(field))
     }
 
-    /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
+    /// Local binding: qualifier (IDENT (":"|"as") type_ref | [type_ref] IDENT) "=" expression.
     fn parse_binding(&mut self) -> R<Stmt> {
         let pos = self.pos();
-        let kind = if self.eat_word("val") {
+        let mut kind = if self.eat_word("val") {
             BindKind::Val
         } else if self.eat_word("const") {
             BindKind::Const
@@ -3426,8 +3848,13 @@ impl Parser {
                 ));
             }
             self.advance();
+            if kind == BindKind::Const {
+                kind = BindKind::Val;
+            }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+        let (name, ty) = if matches!(self.peek(), Tok::Ident(_))
+            && (*self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as"))
+        {
             let (name, _) = self.ident("a variable name")?;
             self.advance();
             (name, Some(self.parse_type()?))
@@ -3452,15 +3879,22 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_UNINITIALIZED",
-                format!("binding '{name}' needs an initializer"),
-            ));
+        let transfer = kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
+        if !transfer {
+            if *self.peek() != Tok::Assign {
+                return Err(Diagnostic::new(
+                    self.pos(),
+                    "E_UNINITIALIZED",
+                    format!("binding '{name}' needs an initializer"),
+                ));
+            }
+            self.advance();
         }
-        self.advance();
-        let init = self.parse_expr()?;
+        let mut init = self.parse_expr()?;
+        if transfer {
+            init = Expr { pos: init.pos, kind: ExprKind::Ownership(
+                OwnershipOp::BindingTransfer, false, Box::new(init)) };
+        }
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
@@ -3569,7 +4003,11 @@ impl Parser {
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
-                    || (self.is_word("else") && self.word_at(1) == Some("if") && {
+                    // Preserve the same-line migration alias; an 'else'
+                    // followed by a new-line 'if' starts a nested statement
+                    // with its own closing fi. Canonical arm spelling is elif.
+                    || (self.is_word("else") && self.word_at(1) == Some("if")
+                        && self.toks.get(self.i + 1).is_some_and(|next| next.pos.line == self.pos().line) && {
                         self.advance();
                         self.advance();
                         true
@@ -3678,6 +4116,116 @@ impl Parser {
             "missing closing bar or delimited match subject exceeds token budget"))
     }
 
+    // Restricted imperative scalar switch. The checked Match IR already
+    // retains one typed subject slot and one body per literal group. No guest
+    // Pattern object or array is introduced. Require default in this slice.
+    fn parse_scalar_colon_switch(&mut self, procedural: bool) -> R<Stmt> {
+        let pos = self.pos();
+        self.expect_word("switch")?;
+        let subject = self.parse_expr()?;
+        self.expect_word("over")?;
+        let braced = self.eat(&Tok::LBrace);
+        if !procedural && !braced {
+            return Err(Diagnostic::new(pos, "E_SYNTAX",
+                "imperative colon switch requires 'do switch' or 'switch over { ... }'"));
+        }
+        let mut arms = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut fallback = false;
+        loop {
+            if (braced && *self.peek() == Tok::RBrace) || (!braced && self.is_word("end")) { break; }
+            if *self.peek() == Tok::Eof { return Err(self.expected("switch closing delimiter")); }
+            self.grow(1)?;
+            let at = self.pos();
+            if fallback { return Err(Diagnostic::new(at, "E_MATCH", "default must be the final switch arm")); }
+            let mut guard = None;
+            let pattern = if self.eat_word("default") {
+                fallback = true;
+                Pattern::Wild
+            } else {
+                self.expect_word("case")?;
+                // A bare comparison is a predicate, never a bool value
+                // label. Retain the checker-owned guard and source order.
+                let offset = usize::from(*self.peek() == Tok::Minus);
+                let literal_start = matches!(self.peek_at(offset), Tok::Int(_));
+                let literal_group = literal_start && matches!(self.peek_at(offset + 1), Tok::Colon | Tok::Comma);
+                if !literal_group {
+                    let previous_colon = self.ascription_colon;
+                    self.ascription_colon = false;
+                    let parsed = self.parse_expr();
+                    self.ascription_colon = previous_colon;
+                    let pred = parsed?;
+                    let simple = |e: &Expr| matches!(&e.kind, ExprKind::Int(Some(_)) | ExprKind::Var(_))
+                        || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, inner)
+                            if matches!(&inner.kind, ExprKind::Int(_)));
+                    if !matches!(&pred.kind, ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, lhs, rhs)
+                        if simple(lhs) && simple(rhs)) {
+                        return Err(unsupported(at, "switch predicate requires a comparison of scalar names or integer literals"));
+                    }
+                    if *self.peek() != Tok::Colon {
+                        return Err(self.expected("':' after switch predicate (no mixed case lists)"));
+                    }
+                    guard = Some(pred);
+                    Pattern::Wild
+                } else {
+                let mut labels = Vec::new();
+                loop {
+                    if labels.len() >= 64 || seen.len() >= 256 {
+                        return Err(Diagnostic::new(at, "E_SOURCE_LIMIT", "scalar switch label limit"));
+                    }
+                    let label_pos = self.pos();
+                    let negative = self.eat(&Tok::Minus);
+                    let value = match self.peek().clone() {
+                        Tok::Int(Some(v)) => if negative { -(v as i64) } else { v as i64 },
+                        Tok::Int(None) if negative => i64::MIN,
+                        Tok::Int(None) => return Err(Diagnostic::new(label_pos, "E_INTEGER_RANGE", "integer literal out of range")),
+                        _ => return Err(unsupported(label_pos, "colon switch currently requires integer literal labels")),
+                    };
+                    self.advance();
+                    if !seen.insert(value) {
+                        return Err(Diagnostic::new(label_pos, "E_MATCH", "duplicate integer switch label"));
+                    }
+                    labels.push(value);
+                    if !self.eat(&Tok::Comma) { break; }
+                }
+                Pattern::InInts(labels)
+                }
+            };
+            self.expect(Tok::Colon, "':' after scalar switch label")?;
+            self.enter()?;
+            let previous = self.erlang_body;
+            self.erlang_body = false;
+            let previous_keyword_arm = self.keyword_if_arm;
+            self.keyword_if_arm = false;
+            let body = (|| -> R<Vec<Stmt>> {
+                let mut body = Vec::new();
+                loop {
+                    if self.is_word("case") || self.is_word("default")
+                        || (braced && *self.peek() == Tok::RBrace)
+                        || (!braced && self.is_word("end")) { break; }
+                    if *self.peek() == Tok::Eof || *self.peek() == Tok::RBrace || self.is_word("end") {
+                        return Err(self.expected("matching switch delimiter"));
+                    }
+                    self.parse_stmt_into(&mut body)?;
+                }
+                if body.is_empty() { return Err(self.expected("nonempty switch arm body")); }
+                Ok(body)
+            })();
+            self.erlang_body = previous;
+            self.keyword_if_arm = previous_keyword_arm;
+            self.leave();
+            arms.push(MatchArm { pattern, guard, body: body?, pos: at });
+        }
+        if braced { self.expect(Tok::RBrace, "'}' to close switch")?; }
+        else { self.expect_word("end")?; }
+        self.height -= arms.len() as u32;
+        self.eat(&Tok::Semi);
+        if seen.is_empty() || !fallback {
+            return Err(Diagnostic::new(pos, "E_MATCH", "scalar switch requires at least one integer case and a final default in this profile"));
+        }
+        Ok(Stmt::Match { subject, arms, pos })
+    }
+
     fn parse_match(&mut self, procedural: bool) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("match")?;
@@ -3711,18 +4259,13 @@ impl Parser {
             let apos = self.pos();
             let membership = over && self.eat_word("in");
             let type_test = over && self.is_word("is");
-            if over && !membership && !type_test && !self.eat_word("on") {
-                let msg = if self.is_word("else") || self.is_word("default") {
-                    "match has no default/else keyword; use 'on _ -> { ... }'"
-                } else {
-                    "every 'match ... over' arm must start with 'on', 'in', or 'is'"
-                };
-                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", msg));
-            }
+            let prefixed = over && !membership && !type_test && self.eat_word("on");
             let pattern = if membership {
                 self.parse_int_membership()?
             } else if !over && self.eat_word("else") {
                 Pattern::Wild
+            } else if over && !prefixed && !type_test {
+                self.parse_direct_pattern_arm()?
             } else {
                 self.parse_pattern()?
             };
@@ -3971,26 +4514,110 @@ impl Parser {
         result
     }
 
+    /// First executable profile: a typed scalar or already admitted
+    /// Option/Result operand, and literal scalar approval selectors.
+    fn parse_conditional_return(&mut self, pos: Pos, explicit: bool) -> R<Stmt> {
+        if self.in_generator {
+            return Err(Diagnostic::new(pos, "E_RETURN",
+                "conditional value return is not allowed in a generator"));
+        }
+        let selectors = if explicit {
+            let list = self.eat(&Tok::LBracket);
+            let mut ints = Vec::new();
+            let mut bools = Vec::new();
+            loop {
+                let at = self.pos();
+                if ints.len() + bools.len() >= 64 {
+                    return Err(Diagnostic::new(at, "E_SOURCE_LIMIT", "conditional return selector limit"));
+                }
+                if self.is_word("true") || self.is_word("false") {
+                    let b = self.is_word("true");
+                    self.advance();
+                    if bools.contains(&b) {
+                        return Err(Diagnostic::new(at, "E_MATCH", "duplicate conditional return selector"));
+                    }
+                    bools.push(b);
+                } else {
+                    let negative = self.eat(&Tok::Minus);
+                    let value = match self.peek() {
+                        Tok::Int(Some(v)) if negative => -(*v as i64),
+                        Tok::Int(Some(v)) => *v as i64,
+                        Tok::Int(None) if negative => i64::MIN,
+                        Tok::Int(None) => return Err(Diagnostic::new(at, "E_INTEGER_RANGE", "conditional return selector out of range")),
+                        _ => return Err(Diagnostic::new(at, "E_SYNTAX", "expected int or bool conditional return selector")),
+                    };
+                    self.advance();
+                    if ints.contains(&value) {
+                        return Err(Diagnostic::new(at, "E_MATCH", "duplicate conditional return selector"));
+                    }
+                    ints.push(value);
+                }
+                if !list || self.eat(&Tok::RBracket) { break; }
+                self.expect(Tok::Comma, "',' between conditional return selectors")?;
+            }
+            Some((ints, bools))
+        } else { None };
+        if self.is_word("match") {
+            return Err(unsupported(pos, "conditional return of value match requires typed value-match lowering"));
+        }
+        let subject = self.parse_expr()?;
+        self.terminator()?;
+        let binding = format!("\0conditional_return_{}", self.i);
+        let value = Expr { kind: ExprKind::Var(binding.clone()), pos };
+        self.grow(2)?;
+        self.height -= 2;
+        Ok(Stmt::Match { subject, pos, arms: vec![
+            MatchArm { pattern: Pattern::Approval { binding, selectors },
+                guard: None, body: vec![Stmt::Return(Some(value), pos)], pos },
+            MatchArm { pattern: Pattern::Wild, guard: None, body: Vec::new(), pos },
+        ] })
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
+        // Restricted return-position typed match: use the existing exact,
+        // non-converting type ascription on every value arm.
+        let result_type = if self.eat(&Tok::Lt) {
+            let at = self.pos();
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after match result type")?;
+            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(unsupported(at, "typed match result outside primitive profile"));
+            }
+            Some(ty)
+        } else { None };
         let (subject, _) = self.parse_standalone_match_subject()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
+        let mut named = false;
+        let mut range_seen = false;
+        let mut intervals = Vec::new();
         while !self.is_word("end") {
             if *self.peek() == Tok::Eof {
                 return Err(Diagnostic::new(self.pos(), "E_EOF", "expected 'end' to close return match"));
             }
             self.grow(1)?;
             let apos = self.pos();
-            let pattern = if self.eat_word("default") {
+            let mut interval = None;
+            let pattern = if self.word_at(0).is_some_and(|n| self.named_pattern_enums.contains_key(n)) {
+                if result_type.as_ref() != Some(&Type::Int) {
+                    return Err(unsupported(apos, "named pattern requires typed int return match"));
+                }
+                named = true;
+                let (lo, hi) = self.named_pattern_ref(true)?;
+                interval = Some((lo, hi));
+                if lo == hi && lo >= i64::MIN as i128 && hi <= i64::MAX as i128 { Pattern::Int(lo as i64) }
+                else { range_seen = true; Pattern::Wild }
+            } else if self.eat_word("default") {
                 Pattern::Wild
             } else if self.eat_word("in") {
                 self.parse_int_membership()?
             } else if self.is_word("is") {
                 self.parse_static_type_pattern()?
-            } else {
-                self.expect_word("on")?;
+            } else if self.eat_word("on") {
                 self.parse_pattern()?
+            } else {
+                self.parse_direct_pattern_arm()?
             };
             // The guard sees a pattern binding only after that pattern
             // matches. A guarded catch-all does not prove exhaustiveness.
@@ -4003,6 +4630,9 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
+                if result_type.is_some() {
+                    return Err(unsupported(apos, "braced typed match arm requires checked result-flow lowering"));
+                }
                 let body = self.parse_block()?;
                 if !guard_failure_exits(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
@@ -4011,8 +4641,12 @@ impl Parser {
                 body
             } else {
                 let value = self.parse_expr()?;
+                let value = if let Some(ty) = result_type {
+                    Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos }
+                } else { value };
                 vec![Stmt::Return(Some(value), apos)]
             };
+            intervals.push(interval);
             arms.push(MatchArm {
                 pattern,
                 guard,
@@ -4034,8 +4668,292 @@ impl Parser {
         if arms.is_empty() {
             return Err(Diagnostic::new(pos, "E_SYNTAX", "return match requires at least one arm"));
         }
+        if range_seen {
+            self.terminator()?;
+            return self.lower_named_range_match(subject, arms, intervals, pos);
+        }
+        if named {
+            let mut values = std::collections::BTreeSet::new();
+            let mut fallback = false;
+            for (i, arm) in arms.iter().enumerate() {
+                if arm.guard.is_some() { return Err(unsupported(arm.pos, "guarded named pattern")); }
+                match &arm.pattern {
+                    Pattern::Int(n) if values.insert(*n) => {},
+                    Pattern::Int(_) => return Err(Diagnostic::new(arm.pos, "E_MATCH", "overlapping named pattern")),
+                    Pattern::Wild if i + 1 == arms.len() => fallback = true,
+                    _ => return Err(unsupported(arm.pos, "named pattern requires disjoint integer or final wildcard arms")),
+                }
+            }
+            if !fallback { return Err(Diagnostic::new(pos, "E_MATCH", "non-exhaustive named pattern")); }
+        }
         self.terminator()?;
         Ok(Stmt::Match { subject, arms, pos })
+    }
+
+    /// Closed compile-time direct arms only. Preserve source array order rather
+    /// than indexing the flattened membership union. Do not accept arbitrary
+    /// bare identifiers as binders or silently evaluate runtime expressions.
+    // Closed, file-prefix named equality patterns. No runtime enum or payload
+    // allocation: references become the existing exact i64 Pattern::Int.
+    // Prove a sorted disjoint contiguous frontier in i128. The runtime
+    // subject is evaluated once, and every branch stays independently typed.
+    // No new runtime pattern representation; reuse checked Bind/If/Return.
+    fn lower_named_range_match(&mut self, subject: Expr, arms: Vec<MatchArm>, intervals: Vec<Option<(i128, i128)>>, pos: Pos) -> R<Stmt> {
+        if arms.len() > 64 { return Err(unsupported(pos, "named range arm limit")); }
+        let min = i64::MIN as i128;
+        let max = i64::MAX as i128;
+        let mut spans = Vec::new();
+        let mut original = Vec::new();
+        let mut fallback = false;
+        for (i, (arm, interval)) in arms.iter().zip(intervals).enumerate() {
+            if arm.guard.is_some() { return Err(unsupported(arm.pos, "guarded named range")); }
+            let span = match (interval, &arm.pattern) {
+                (Some(span), _) => Some(span),
+                (None, Pattern::Int(n)) => Some((*n as i128, *n as i128)),
+                (None, Pattern::Wild) if i + 1 == arms.len() => { fallback = true; None },
+                _ => return Err(unsupported(arm.pos, "named range requires integer arms or final wildcard")),
+            };
+            if let Some((lo, hi)) = span {
+                if lo < min || hi > max || lo > hi { return Err(Diagnostic::new(arm.pos, "E_MATCH", "unreachable empty named range")); }
+                spans.push((lo, hi));
+            }
+            original.push(span);
+        }
+        spans.sort_unstable();
+        let mut frontier = min;
+        let mut gap = None;
+        let mut previous = None;
+        for (lo, hi) in spans {
+            if previous.is_some_and(|p| lo <= p) { return Err(Diagnostic::new(pos, "E_MATCH", format!("overlapping named range at {lo}"))); }
+            if gap.is_none() && lo > frontier { gap = Some(frontier); }
+            frontier = hi + 1;
+            previous = Some(hi);
+        }
+        if gap.is_none() && frontier <= max { gap = Some(frontier); }
+        if !fallback {
+            if let Some(g) = gap { return Err(Diagnostic::new(pos, "E_MATCH", format!("non-exhaustive named range; uncovered value {g}"))); }
+        } else if gap.is_none() { return Err(Diagnostic::new(pos, "E_MATCH", "unreachable wildcard after complete named range coverage")); }
+        let slot = format!("\0named_range_subject_{}", self.i);
+        let literal = |n: i64| -> Expr {
+            let magnitude = n.unsigned_abs();
+            let inner = Expr { kind: ExprKind::Int(if magnitude == 1u64 << 63 { None } else { Some(magnitude) }), pos };
+            if n < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(inner)), pos } } else { inner }
+        };
+        let compare = |op, n| Expr { kind: ExprKind::Binary(op, Box::new(Expr { kind: ExprKind::Var(slot.clone()), pos }), Box::new(literal(n))), pos };
+        let mut cases = Vec::new();
+        let mut otherwise = None;
+        let count = arms.len();
+        for (i, (arm, span)) in arms.into_iter().zip(original).enumerate() {
+            if i + 1 == count { otherwise = Some(arm.body); continue; }
+            let (lo, hi) = span.expect("checked non-final interval");
+            let cond = if lo == hi { compare(BinOp::Eq, lo as i64) } else {
+                Expr { kind: ExprKind::Binary(BinOp::And, Box::new(compare(BinOp::Ge, lo as i64)), Box::new(compare(BinOp::Le, hi as i64))), pos }
+            };
+            cases.push((cond, arm.body));
+        }
+        let mut body = vec![Stmt::Bind { kind: BindKind::Val, name: slot, ty: Some(Type::Int), init: subject, pos }];
+        if cases.is_empty() { body.extend(otherwise.unwrap_or_default()); }
+        else { body.push(Stmt::If { arms: cases, otherwise, pos }); }
+        Ok(Stmt::Block(body))
+    }
+
+    fn named_pattern_enum_ahead(&self) -> bool {
+        if !(self.word_at(0) == Some("define") && self.word_at(1) == Some("enum")
+            && self.word_at(3) == Some("as") && self.word_at(4).is_some()) {
+            return false;
+        }
+        if *self.peek_at(5) == Tok::Arrow { return true; }
+        if *self.peek_at(5) != Tok::LParen { return false; }
+        // A payload variant also starts with a parenthesis. Only an explicit
+        // arrow after the first member's balanced parameters selects patterns.
+        let mut depth = 0usize;
+        for offset in 5..self.toks.len().saturating_sub(self.i) {
+            match self.peek_at(offset) {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 { return *self.peek_at(offset + 1) == Tok::Arrow; }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn named_pattern_i64(&mut self) -> R<i64> {
+        let pos = self.pos();
+        let neg = self.eat(&Tok::Minus);
+        let n = match self.peek() {
+            Tok::Int(Some(v)) => if neg { -(*v as i64) } else { *v as i64 },
+            Tok::Int(None) if neg => i64::MIN,
+            _ => return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "named pattern input requires an exact signed i64 literal")),
+        };
+        self.advance();
+        Ok(n)
+    }
+
+    fn parse_named_pattern_enum(&mut self) -> R<()> {
+        self.expect_word("define")?;
+        self.expect_word("enum")?;
+        let index = self.i;
+        let (name, pos) = self.ident("a named pattern enum")?;
+        if matches!(name.as_str(), "Pattern" | "Int" | "String" | "Option" | "Result" | "Some" | "None" | "Ok" | "Err" | "Integer" | "Symbol" | "f64" | "boolean")
+            || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name)
+            || self.named_pattern_enums.contains_key(&name) {
+            return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved named pattern enum"));
+        }
+        if self.named_pattern_enums.len() >= 64 {
+            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "named pattern enum limit"));
+        }
+        self.pattern_name_uses.insert(index);
+        self.named_pattern_enums.insert(name.clone(), Default::default());
+        self.expect_word("as")?;
+        while !self.eat_word("end") {
+            let (member, mpos) = self.ident("a named pattern member")?;
+            let members = &self.named_pattern_enums[&name];
+            if member == name || members.contains_key(&member) || members.len() >= 64 {
+                return Err(Diagnostic::new(mpos, "E_PATTERN_NAME", "duplicate, reserved or excessive named pattern member"));
+            }
+            let mut params = Vec::new();
+            if self.eat(&Tok::LParen) {
+                loop {
+                    self.expect_word("int")?;
+                    let (param, ppos) = self.ident("a pattern parameter")?;
+                    if param == name || param == member || params.contains(&param) || params.len() >= 2 {
+                        return Err(Diagnostic::new(ppos, "E_PATTERN_NAME", "invalid, duplicate or excessive pattern parameter"));
+                    }
+                    params.push(param);
+                    if !self.eat(&Tok::Comma) { break; }
+                }
+                self.expect(Tok::RParen, "')' after pattern parameters")?;
+            }
+            self.expect(Tok::Arrow, "'->' in named pattern declaration")?;
+            let value = if !params.is_empty() {
+                self.expect_word("on")?;
+                if params.len() == 2 {
+                    self.expect_word(&params[0])?;
+                    self.expect(Tok::Dot, "first '.' in named range")?;
+                    self.expect(Tok::Dot, "second '.' in named range")?;
+                    self.expect_word(&params[1])?;
+                    NamedPatternTemplate::Between
+                } else {
+                    let op = self.peek().clone();
+                    let template = match op {
+                        Tok::Lt => NamedPatternTemplate::Below,
+                        Tok::Gt => NamedPatternTemplate::Above,
+                        Tok::Le => NamedPatternTemplate::AtMost,
+                        Tok::Ge => NamedPatternTemplate::AtLeast,
+                        _ => NamedPatternTemplate::Exact,
+                    };
+                    if !matches!(template, NamedPatternTemplate::Exact) { self.advance(); }
+                    self.expect_word(&params[0])?;
+                    template
+                }
+            } else if self.eat_word("on") {
+                let op = self.peek().clone();
+                if matches!(op, Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
+                    self.advance();
+                    let n = self.named_pattern_i64()? as i128;
+                    let (lo,hi) = match op {
+                        Tok::Lt => (i64::MIN as i128, n - 1),
+                        Tok::Le => (i64::MIN as i128, n),
+                        Tok::Gt => (n + 1, i64::MAX as i128),
+                        Tok::Ge => (n, i64::MAX as i128),
+                        _ => unreachable!(),
+                    };
+                    NamedPatternTemplate::Closed(lo,hi)
+                } else {
+                    let n = self.named_pattern_i64()? as i128;
+                    if self.eat(&Tok::Dot) {
+                        self.expect(Tok::Dot, "second '.' in named range")?;
+                        NamedPatternTemplate::Closed(n, self.named_pattern_i64()? as i128)
+                    } else { NamedPatternTemplate::Closed(n, n) }
+                }
+            } else {
+                let (lo,hi) = self.named_pattern_ref(false)?;
+                NamedPatternTemplate::Closed(lo,hi)
+            };
+            self.named_pattern_enums.get_mut(&name).unwrap().insert(member, value);
+            self.eat(&Tok::Semi);
+        }
+        Ok(())
+    }
+
+    fn named_pattern_ref(&mut self, allow_parameter: bool) -> R<(i128, i128)> {
+        let pos = self.pos();
+        let index = self.i;
+        let (name, _) = self.ident("a named pattern enum")?;
+        self.expect(Tok::Dot, "'.' before named pattern member")?;
+        let (member, _) = self.ident("a named pattern member")?;
+        let value = self.named_pattern_enums.get(&name).and_then(|m| m.get(&member)).copied()
+            .ok_or_else(|| Diagnostic::new(pos, "E_PATTERN_NAME", "unknown or forward/cyclic named pattern member"))?;
+        self.pattern_name_uses.insert(index);
+        if let NamedPatternTemplate::Closed(lo,hi) = value {
+            if *self.peek() == Tok::LParen {
+                return Err(Diagnostic::new(pos, "E_PATTERN_TYPE", "closed pattern takes no arguments"));
+            }
+            Ok((lo,hi))
+        } else {
+            if !allow_parameter { return Err(unsupported(pos, "parameterized pattern alias")); }
+            self.expect(Tok::LParen, "'(' before named pattern input")?;
+            let n = self.named_pattern_i64()? as i128;
+            let interval = match value {
+                NamedPatternTemplate::Exact => (n,n),
+                NamedPatternTemplate::Between => {
+                    self.expect(Tok::Comma, "',' between named range inputs")?;
+                    (n,self.named_pattern_i64()? as i128)
+                },
+                NamedPatternTemplate::Below => (i64::MIN as i128,n-1),
+                NamedPatternTemplate::Above => (n+1,i64::MAX as i128),
+                NamedPatternTemplate::AtMost => (i64::MIN as i128,n),
+                NamedPatternTemplate::AtLeast => (n,i64::MAX as i128),
+                NamedPatternTemplate::Closed(..) => unreachable!(),
+            };
+            self.expect(Tok::RParen, "')' after named pattern input")?;
+            Ok(interval)
+        }
+    }
+
+    fn parse_direct_pattern_arm(&mut self) -> R<Pattern> {
+        let pos = self.pos();
+        if matches!(self.word_at(0), Some("Some" | "None" | "Ok" | "Err")) {
+            if self.word_at(0).is_some_and(|name| self.pattern_constants.contains_key(name)) {
+                return Err(Diagnostic::new(pos, "E_PATTERN_NAME",
+                    "ambiguous stored Pattern and ADT constructor name"));
+            }
+            return self.parse_pattern();
+        }
+        if self.is_word("_") {
+            self.advance();
+            return Ok(Pattern::Wild);
+        }
+        if matches!(self.peek(), Tok::Ident(name) if self.pattern_constants.contains_key(name)) {
+            if *self.peek_at(1) != Tok::LBracket {
+                return self.pattern_ref(false);
+            }
+            let name_index = self.i;
+            let (name, _) = self.ident("compile-time Pattern array name")?;
+            self.expect(Tok::LBracket, "'[' in Pattern index")?;
+            let index_pos = self.pos();
+            let index = match self.peek() {
+                Tok::Int(Some(n)) => usize::try_from(*n).map_err(|_| {
+                    Diagnostic::new(index_pos, "E_PATTERN_INDEX", "Pattern index exceeds host index range")
+                })?,
+                _ => return Err(Diagnostic::new(index_pos, "E_PATTERN_INDEX",
+                    "Pattern index must be a nonnegative integer literal")),
+            };
+            self.advance();
+            self.expect(Tok::RBracket, "']' after Pattern index")?;
+            let pattern = self.pattern_array_elements.get(&name)
+                .ok_or_else(|| Diagnostic::new(pos, "E_PATTERN_TYPE", "index requires Pattern[]"))?
+                .get(index).cloned()
+                .ok_or_else(|| Diagnostic::new(index_pos, "E_PATTERN_INDEX", "Pattern index out of bounds"))?;
+            self.pattern_name_uses.insert(name_index);
+            return Ok(pattern);
+        }
+        Err(Diagnostic::new(pos, "E_SYNTAX",
+            "expected 'on', 'in', 'is', '_' or a closed compile-time Pattern reference"))
     }
 
     fn pattern_ref(&mut self, array: bool) -> R<Pattern> {
@@ -4087,6 +5005,12 @@ impl Parser {
 
     fn parse_pattern_array(&mut self, depth: u32) -> R<Pattern> {
         let pos = self.pos();
+        let parts = self.parse_pattern_array_elements(depth)?;
+        Self::combine_patterns(parts, pos)
+    }
+
+    fn parse_pattern_array_elements(&mut self, depth: u32) -> R<Vec<Pattern>> {
+        let pos = self.pos();
         if depth >= 32 { return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "nested Pattern limit")); }
         self.expect(Tok::LBracket, "'[' in Pattern array")?;
         let mut parts = Vec::new();
@@ -4098,6 +5022,41 @@ impl Parser {
             if self.eat(&Tok::RBracket) { break; }
             self.expect(Tok::Comma, "comma between patterns")?;
             if self.eat(&Tok::RBracket) { break; }
+        }
+        Ok(parts)
+    }
+    // Closed matcher equality union is a compile-time descriptor, not a closure allocation.
+    fn parse_closed_matcher_pattern(&mut self, pos: Pos) -> R<Pattern> {
+        self.expect(Tok::Pipe, "'|' before matcher parameter")?;
+        let (name, _) = self.ident("a matcher parameter")?;
+        if name == "_" || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) {
+            return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "reserved or shadowed matcher parameter"));
+        }
+        self.expect(Tok::Pipe, "'|' after matcher parameter")?;
+        self.expect(Tok::Arrow, "'->' before matcher predicate")?;
+        let mut parts = Vec::new();
+        loop {
+            if parts.len() >= 64 { return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "matcher alternatives exceed 64")); }
+            let (subject, at) = self.ident("matcher subject")?;
+            if subject != name { return Err(Diagnostic::new(at, "E_PATTERN_NAME", "matcher must compare its own subject")); }
+            if !self.eat_word("eq") && !self.eat(&Tok::EqEq) {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "matcher requires exact integer equality"));
+            }
+            let neg = self.eat(&Tok::Minus);
+            let value = match self.peek() {
+                Tok::Int(Some(v)) => if neg { -(*v as i64) } else { *v as i64 },
+                Tok::Int(None) if neg => i64::MIN,
+                _ => return Err(Diagnostic::new(self.pos(), "E_PATTERN_TYPE", "matcher requires signed i64 literal")),
+            };
+            self.advance();
+            parts.push(Pattern::Int(value));
+            if !(*self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe) { break; }
+            let left = self.toks[self.i].pos;
+            let right = self.toks[self.i + 1].pos;
+            if left.line != right.line || left.col.checked_add(1) != Some(right.col) {
+                return Err(Diagnostic::new(left, "E_SYNTAX", "matcher requires contiguous ||"));
+            }
+            self.advance(); self.advance();
         }
         Self::combine_patterns(parts, pos)
     }
@@ -4118,6 +5077,7 @@ impl Parser {
             };
             self.advance(); return Ok(Pattern::Int(n));
         }
+        if self.eat_word("match") { return self.parse_closed_matcher_pattern(pos); }
         if self.is_word("is") { return self.parse_static_type_pattern(); }
         if self.eat_word("in") {
             if *self.peek() == Tok::LBracket &&
@@ -4139,16 +5099,25 @@ impl Parser {
         let name_index = self.i;
         let (name, _) = self.ident("compile-time pattern name")?;
         if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string") ||
-            self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) {
+            self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved Pattern name"));
         }
         if self.pattern_constants.len() >= 128 {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many Pattern declarations"));
         }
         self.expect(Tok::Assign, "'=' in Pattern declaration")?;
-        let pattern = if array { self.parse_pattern_array(0)? } else { self.parse_pattern_descriptor(0)? };
+        let (pattern, elements) = if array {
+            let elements = self.parse_pattern_array_elements(0)?;
+            let combined = Self::combine_patterns(elements.clone(), pos)?;
+            (combined, Some(elements))
+        } else {
+            (self.parse_pattern_descriptor(0)?, None)
+        };
         self.expect(Tok::Semi, "';' after Pattern declaration")?;
         self.pattern_name_uses.insert(name_index);
+        if let Some(elements) = elements {
+            self.pattern_array_elements.insert(name.clone(), elements);
+        }
         self.pattern_constants.insert(name, (array, pattern));
         Ok(())
     }
@@ -4240,7 +5209,7 @@ impl Parser {
         let name_index = self.i;
         let (name, _) = self.ident("scalar pattern type alias")?;
         if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string")
-            || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) {
+            || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved scalar pattern type alias"));
         }
         if self.pattern_type_aliases.len() >= 128 {
@@ -4332,9 +5301,18 @@ impl Parser {
                 "Some" | "Ok" | "Err" => {
                     self.advance();
                     self.expect(Tok::LParen, "'(' after payload variant")?;
-                    let (name, _) = self.ident("a payload binding name")?;
-                    self.expect(Tok::RParen, "')' after payload binding")?;
-                    Ok(Pattern::Adt(w, Some(name)))
+                    // Discard patterns are distinct from value constructors.
+                    let bind = if self.eat(&Tok::RParen) {
+                        None
+                    } else if self.eat_word("_") {
+                        self.expect(Tok::RParen, "')' after ignored payload")?;
+                        None
+                    } else {
+                        let (name, _) = self.ident("a payload binding or '_'")?;
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        Some(name)
+                    };
+                    Ok(Pattern::Adt(w, bind))
                 },
                 "_" => {
                     self.advance();
@@ -4563,16 +5541,25 @@ impl Parser {
         while *self.peek() == Tok::PipeGt {
             let pos = self.pos();
             self.advance();
+            // A pipeline stage has no authority to register cleanup in its
+            // containing function. Only the prefix statement owns that scope.
+            if matches!(self.word_at(0), Some("defer" | "recover")) {
+                return Err(Diagnostic::new(pos, "E_SYNTAX",
+                    "defer/recover registration must start with the keyword before the pipeline"));
+            }
             if self.eat_word("await") {
                 if matches!(self.peek(), Tok::LParen | Tok::Lt) {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "pipeline await takes only the left-hand value"));
                 }
-                // This compiler has no Future suspension lowering. A checked
-                // non-converting int ascription is the immediate identity.
+                // Preserve the effect for both ready and pending operands.
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "pipeline await requires a susp/suspends callable"));
+                }
                 self.grow(1)?;
                 links += 1;
-                c = Expr { kind: ExprKind::Ascribe(Box::new(c), Type::Int, false), pos };
+                c = Expr { kind: ExprKind::Await(Box::new(c)), pos };
                 continue;
             }
             let stage = self.parse_postfix()?;
@@ -4702,6 +5689,10 @@ impl Parser {
         let mut links = 0;
         while self.delimited_match_end != Some(self.i) && *self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe {
             let pos = self.pos();
+            if !self.joined_at(0) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "logical OR requires adjacent ||"));
+            }
             self.advance();
             self.advance();
             self.grow(1)?;
@@ -4728,6 +5719,10 @@ impl Parser {
         let mut links = 0;
         while *self.peek() == Tok::Amp && *self.peek_at(1) == Tok::Amp {
             let pos = self.pos();
+            if !self.joined_at(0) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "logical AND requires adjacent &&"));
+            }
             self.advance();
             self.advance();
             self.grow(1)?;
@@ -4911,9 +5906,8 @@ impl Parser {
         Ok(left)
     }
 
-    // Parenthesized expressions erase grouping nodes. Track the actual
-    // binary spine across precedence boundaries, not only local parser
-    // counters (which are restored when a subexpression returns).
+    // Grouping nodes are erased. Bound the actual binary subtree at each
+    // arithmetic composition, not merely the transient parser counter.
     fn binary_height(expr: &Expr) -> u32 {
         let mut pending = vec![(expr, 0u32)];
         let mut height = 0;
@@ -4927,7 +5921,7 @@ impl Parser {
         height
     }
 
-    fn extend_binary_height(&self, left: u32, right: &Expr, pos: Pos) -> R<u32> {
+    fn extend_binary_height(left: u32, right: &Expr, pos: Pos) -> R<u32> {
         let height = 1 + left.max(Self::binary_height(right));
         if height > MAX_TREE_HEIGHT {
             return Err(Diagnostic::new(pos, "E_NESTING",
@@ -4951,7 +5945,7 @@ impl Parser {
             self.grow(1)?;
             links += 1;
             let right = self.parse_multiplicative()?;
-            binary_height = self.extend_binary_height(binary_height, &right, pos)?;
+            binary_height = Self::extend_binary_height(binary_height, &right, pos)?;
             left = Expr {
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
                 pos,
@@ -4976,7 +5970,7 @@ impl Parser {
             self.grow(1)?;
             links += 1;
             let right = self.parse_unary()?;
-            binary_height = self.extend_binary_height(binary_height, &right, pos)?;
+            binary_height = Self::extend_binary_height(binary_height, &right, pos)?;
             left = Expr {
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
                 pos,
@@ -5012,11 +6006,30 @@ impl Parser {
                     "'++' and '--' exist only in a for update clause",
                 ))
             }
-            Tok::Ident(s) if s == "await" => {
+            Tok::Ident(s) if (s == "susp" || s == "suspends") && *self.peek_at(1) == Tok::Pipe => {
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "a suspending lambda is only valid inside a susp/suspends callable"));
+                }
                 self.advance();
-                let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(inner), Type::Int, false), pos });
+                return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
+            }
+            // A ready operand does not erase the static suspension effect.
+            // Keep the Await AST until checked lowering; reject unmarked contexts.
+            Tok::Ident(s) if s == "await" => {
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "await requires a susp/suspends callable"));
+                }
+                self.advance();
+                let operand = self.parse_unary()?;
+                return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
             },
+            Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
+                self.advance();
+                let body = self.parse_block()?;
+                return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
+            }
             // Ownership is a prefix unary expression, like trap. Its operand
             // may be a name, postfix chain, or a grouped expression; the
             // canonical spelling never requires parentheses around a name.
@@ -5143,6 +6156,55 @@ impl Parser {
         parsed
     }
 
+    // Bounded immediate Record profile. This is not a general Record value ABI.
+    // Preserve source order and labels until the checked lexical callable is resolved.
+    fn parse_immediate_apply_record(&mut self) -> R<Vec<Expr>> {
+        self.expect(Tok::LParen, "'(' after apply")?;
+        let pos = self.pos();
+        self.expect(Tok::LBrace, "'{' to open the Record")?;
+        self.enter()?;
+        let parsed = (|| {
+            let mut fields = Vec::new();
+            if !self.eat(&Tok::RBrace) {
+                loop {
+                    if fields.len() / 2 >= MAX_PARAMS {
+                        return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
+                            "too many immediate apply Record fields"));
+                    }
+                    let (label, label_pos) = self.ident("a static Record field name")?;
+                    // In a closed Record field only, accept the canonical
+                    // contiguous Pair spelling without changing ordinary
+                    // argument labels or enabling Pair extraction in tuples.
+                    let separator = self.pos();
+                    if self.eat(&Tok::Colon) {
+                        if *self.peek() == Tok::Assign {
+                            let equals = self.pos();
+                            if equals.line != separator.line || equals.col != separator.col + 1 {
+                                return Err(self.expected("contiguous ':=' Record field separator"));
+                            }
+                            self.advance();
+                        }
+                    } else if !self.eat(&Tok::Assign) {
+                        return Err(self.expected("':', '=' or ':=' after Record field"));
+                    }
+                    let value = self.parse_expr()?;
+                    fields.push(Expr { kind: ExprKind::Str(label), pos: label_pos });
+                    fields.push(value);
+                    if self.eat(&Tok::RBrace) { break; }
+                    self.expect(Tok::Comma, "',' between Record fields")?;
+                    if self.eat(&Tok::RBrace) { break; }
+                }
+            }
+            self.expect(Tok::RParen, "')' after the apply Record")?;
+            Ok(vec![Expr {
+                kind: ExprKind::Call(APPLY_RECORD_LITERAL_NAME.to_owned(), fields),
+                pos,
+            }])
+        })();
+        self.leave();
+        parsed
+    }
+
     /// Call arguments after `(` up to and including `)`.
     fn parse_args(&mut self) -> R<Vec<Expr>> {
         self.expect(Tok::LParen, "'('")?;
@@ -5152,7 +6214,8 @@ impl Parser {
                 if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
                     return Err(unsupported(self.pos(), "named arguments"));
                 }
-                if *self.peek() == Tok::Dot {
+                // Adjacent spread is one Ellipsis token; lone dot is malformed.
+                if *self.peek() == Tok::Ellipsis {
                     return Err(unsupported(self.pos(), "spread arguments"));
                 }
                 args.push(self.parse_expr()?);
@@ -5236,7 +6299,7 @@ impl Parser {
                             continue;
                         }
                         if base == "stdio" {
-                            if let Some(m @ ("print" | "println")) = self.word_at(1) {
+                            if let Some(m @ ("print" | "println" | "log")) = self.word_at(1) {
                                 let qualified = format!("stdio.{m}");
                                 self.advance();
                                 self.advance();
@@ -5252,7 +6315,7 @@ impl Parser {
                         }
                     }
                     if matches!(&e.kind, ExprKind::Var(b) if b == "stdio") {
-                        return Err(unsupported(dot, "stdio members other than print and println"));
+                        return Err(unsupported(dot, "stdio members other than print, println and log"));
                     }
                     self.advance();
                     let member = match self.peek().clone() {
@@ -5263,7 +6326,7 @@ impl Parser {
                         // backend allocation admission remain authoritative.
                         Tok::Ident(m) if m == "of"
                             && matches!(&e.kind, ExprKind::Var(base)
-                                if matches!(base.as_str(), "Map" | "Set" | "Record"))
+                                if matches!(base.as_str(), "Map" | "Set" | "Record" | "Entry"))
                             && *self.peek_at(1) == Tok::LParen => m,
                         _ => return Err(self.expected("a member name after '.'")),
                     };
@@ -5273,6 +6336,8 @@ impl Parser {
                     if *self.peek() == Tok::LParen {
                         let args = if member == "apply" && self.immediate_apply_tuple_ahead() {
                             self.parse_immediate_apply_tuple()?
+                        } else if member == "apply" && *self.peek_at(1) == Tok::LBrace {
+                            self.parse_immediate_apply_record()?
                         } else {
                             self.parse_args()?
                         };
@@ -5352,39 +6417,121 @@ impl Parser {
         result
     }
 
-    fn parse_lambda(&mut self) -> R<ExprKind> {
-        if self.lambda_nesting >= MAX_LAMBDA_NESTING {
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "nested lambda expressions exceed the safe compiler stack budget"));
-        }
-        self.lambda_nesting += 1;
-        let parsed = self.parse_lambda_inner();
-        self.lambda_nesting -= 1;
-        parsed
+    /// `|[T] p, ..| [: R] -> expression | { block }` after `susp`/`suspends`.
+    fn parse_susp_lambda(&mut self) -> R<ExprKind> {
+        self.with_lambda_budget(|parser| parser.parse_susp_lambda_inner())
     }
 
-    fn parse_lambda_inner(&mut self) -> R<ExprKind> {
-        self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
-        let mut params = Vec::new();
+    fn parse_susp_lambda_inner(&mut self) -> R<ExprKind> {
+        self.expect(Tok::Pipe, "'|' to start suspending lambda parameters")?;
+        let mut params: Vec<(String, Option<Type>)> = Vec::new();
         if !self.eat(&Tok::Pipe) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
-                self.reject_unlowered_callable_pattern()?;
+                // Typed `T name` when two identifiers precede ',' or '|'.
+                let typed = matches!(self.peek_at(1), Tok::Ident(_));
+                let ty = if typed { Some(self.parse_type()?) } else { None };
                 let (name, pos) = self.ident("a lambda parameter")?;
-                if params.contains(&name) {
+                if params.iter().any(|(n, _)| *n == name) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
                 }
-                params.push(name);
+                params.push((name, ty));
                 if self.eat(&Tok::Pipe) { break; }
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
-        let mut return_type = if self.eat(&Tok::Colon) {
+        let ret = if self.eat(&Tok::Colon) { Some(self.parse_type()?) } else { None };
+        self.expect(Tok::Arrow, "'->' before the suspending lambda body")?;
+        let body = if *self.peek() == Tok::LBrace {
+            self.parse_block()?
+        } else {
+            let pos = self.pos();
+            vec![Stmt::Return(Some(self.parse_expr()?), pos)]
+        };
+        Ok(ExprKind::SuspLambda { params, ret, body })
+    }
+
+    fn parse_lambda(&mut self) -> R<ExprKind> {
+        self.parse_lambda_with_result(None)
+    }
+
+    fn parse_lambda_with_result(&mut self, leading_result: Option<String>) -> R<ExprKind> {
+        self.with_lambda_budget(|parser| parser.parse_lambda_inner(leading_result))
+    }
+
+    fn with_lambda_budget(&mut self, parse: impl FnOnce(&mut Self) -> R<ExprKind>) -> R<ExprKind> {
+        if self.lambda_nesting >= MAX_LAMBDA_NESTING {
+            return Err(Diagnostic::new(self.pos(), "E_NESTING",
+                "nested lambda expressions exceed the safe compiler stack budget"));
+        }
+        self.lambda_nesting += 1;
+        let parsed = parse(self);
+        self.lambda_nesting -= 1;
+        parsed
+    }
+
+    fn parse_lambda_inner(&mut self, leading_result: Option<String>) -> R<ExprKind> {
+        // A leading result annotation is never a cast or a bare lambda head.
+        // Keep all paths inside the existing lambda nesting budget.
+        if leading_result.is_some() && *self.peek() != Tok::Pipe {
+            return Err(self.expected("'|' after leading lambda result type"));
+        }
+        if self.eat(&Tok::LBrace) {
+            self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
+            let body = LambdaBody::Block(self.parse_block_contents()?);
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None, body });
+        }
+        let prefix_arrow = self.eat(&Tok::Arrow);
+        let mut params = Vec::new();
+        let mut parameter_types = Vec::new();
+        if !prefix_arrow {
+            self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
+        }
+        if !prefix_arrow && !self.eat(&Tok::Pipe) {
+            loop {
+                if params.len() >= MAX_PARAMS {
+                    return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
+                }
+                self.reject_unlowered_callable_pattern()?;
+                // Explicit typed formals in the leading-result profile.
+                // Preserve the original spelling; do not map widths to int.
+                let (name, pos, parameter_type) = if leading_result.is_some()
+                    && matches!(self.peek_at(1), Tok::Ident(_)) {
+                    let ty = self.parse_lambda_type()?;
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, Some(ty))
+                } else if leading_result.is_some() && *self.peek_at(1) == Tok::Colon {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' after lambda parameter name")?;
+                    (name, pos, Some(self.parse_lambda_type()?))
+                } else {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, None)
+                };
+                if params.contains(&name) {
+                    return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
+                }
+                params.push(name);
+                parameter_types.push(parameter_type);
+                if self.eat(&Tok::Pipe) { break; }
+                self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
+            }
+        }
+        if leading_result.is_none() && !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+            let body = LambdaBody::Block(self.parse_block()?);
+            return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
+        }
+        let mut return_type = if leading_result.is_some() {
+            if matches!(self.peek(), Tok::Colon | Tok::FatArrow) {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+            leading_result
+        } else if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
-        if self.eat(&Tok::FatArrow) {
+        if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                     "use ':' rather than combining a return annotation with '=>'"));
@@ -5392,8 +6539,16 @@ impl Parser {
             return_type = Some(self.parse_lambda_type()?);
             self.expect(Tok::Arrow, "'->' after legacy '=>' return type")?;
         } else {
-            self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
-            if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
+            if !prefix_arrow {
+                self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
+            }
+            if return_type.is_some() && *self.peek() == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+            if return_type.is_none() && self.eat(&Tok::Lt) {
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
                 let checkpoint = (self.i, self.depth, self.height);
@@ -5440,7 +6595,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { params, parameter_types, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
@@ -5512,6 +6667,10 @@ impl Parser {
                 self.advance();
                 ExprKind::Float(bits)
             }
+            Tok::Duration(ms) => {
+                self.advance();
+                ExprKind::Duration(ms)
+            }
             Tok::LParen => {
                 self.advance();
                 // Parenthesized *value* expressions reset the condition
@@ -5529,6 +6688,17 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "')'")?;
                 return Ok(Expr { kind: inner.kind, pos });
+            }
+            Tok::Lt => {
+                self.advance();
+                let declared = self.parse_lambda_type()?;
+                self.expect(Tok::Gt, "'>' after leading lambda result type")?;
+                self.parse_lambda_with_result(Some(declared))?
+            }
+            Tok::Ident(_) if *self.peek_at(1) == Tok::SignatureBullet => {
+                let declared = self.parse_lambda_type()?;
+                self.expect(Tok::SignatureBullet, "'•' after leading lambda result type")?;
+                self.parse_lambda_with_result(Some(declared))?
             }
             Tok::Ident(s) => match s.as_str() {
                 "if" => return self.parse_value_if(),
@@ -5661,7 +6831,8 @@ impl Parser {
                     ExprKind::Var(s)
                 }
             },
-            Tok::Pipe => self.parse_lambda()?,
+            Tok::Pipe | Tok::Arrow => self.parse_lambda()?,
+            Tok::LBrace if *self.peek_at(1) == Tok::Arrow => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
             Tok::LBrace => return Err(unsupported(pos, "record literals")),
             _ => return Err(self.expected("an expression")),
@@ -5714,6 +6885,7 @@ fn describe(t: &Tok) -> String {
                 Tok::ColonColon => "::",
                 Tok::Arrow => "->",
                 Tok::LeftArrow => "<-",
+                Tok::SignatureBullet => "•",
                 Tok::FatArrow => "=>",
                 Tok::Dot => ".",
                 Tok::Assign => "=",

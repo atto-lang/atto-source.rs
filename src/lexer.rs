@@ -16,6 +16,8 @@ pub enum Tok {
     Int(Option<u64>),
     /// Float literal, stored as `f64::to_bits` so `Tok` stays `Eq`.
     Float(u64),
+    /// Duration literal normalized to milliseconds: `100ms`, `2s`.
+    Duration(u64),
     Str(String),
     LParen,
     RParen,
@@ -30,6 +32,8 @@ pub enum Tok {
     Arrow,
     /// Exact contiguous return-first callable delimiter `<-`.
     LeftArrow,
+    /// U+2022 return-first signature delimiter, never a binding transfer.
+    SignatureBullet,
     FatArrow,
     Dot,
     /// Exact contiguous `...` token. Interpretation is restricted to pattern context.
@@ -61,6 +65,9 @@ pub enum Tok {
     Caret,
     Tilde,
     At,
+    /// Compiler-generated proof marker. The lexer never emits this token;
+    /// only a validated file-export directive can create it.
+    CheckedFileExport,
     Eof,
 }
 
@@ -77,13 +84,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
     for c in source.chars() {
+        // Report the first prohibited raw scalar before comment/string elision.
+        let raw_pos = Pos { line: raw_line, col: raw_col };
         if c == '\0' {
-            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
-                "E_NUL", "NUL characters are not allowed in source"));
+            return Err(Diagnostic::new(raw_pos, "E_NUL", "NUL characters are not allowed in source"));
         }
         if matches!(c, '\u{001b}' | '\u{007f}') {
-            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
-                "E_SOURCE_CONTROL", "terminal control in source"));
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "source contains terminal control"));
+        }
+        if matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}') {
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "unsupported Unicode line separator in source"));
         }
         if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
             return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
@@ -262,6 +272,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "imaginary literals are not supported by the browser compiler yet",
                 ));
             }
+            // Duration literal: decimal digits immediately followed by ms or s.
+            if !floating && i < chars.len() && (chars[i] == 'm' || chars[i] == 's') {
+                let unit_len = if chars[i] == 'm' && chars.get(i + 1) == Some(&'s') { 2 }
+                    else if chars[i] == 's' { 1 } else { 0 };
+                let after = i + unit_len;
+                if unit_len > 0 && !(after < chars.len() && (chars[after].is_alphanumeric() || chars[after] == '_')) {
+                    let scale: u64 = if unit_len == 2 { 1 } else { 1000 };
+                    let ms = digits.parse::<u64>().ok().and_then(|v| v.checked_mul(scale))
+                        .filter(|v| *v <= i64::MAX as u64)
+                        .ok_or_else(|| Diagnostic::new(pos, "E_INTEGER_RANGE", "duration literal out of range"))?;
+                    for _ in 0..unit_len { bump!(); }
+                    out.push(Token { tok: Tok::Duration(ms), pos });
+                    continue;
+                }
+            }
             if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_' || chars[i] == '〇') {
                 return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL", "malformed integer literal"));
             }
@@ -388,7 +413,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
                 (Tok::Lt, 1),
             ('<', Some('-')) => (Tok::LeftArrow, 2),
-            ('•', _) => (Tok::LeftArrow, 1),
+            ('•', _) => (Tok::SignatureBullet, 1),
             ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
@@ -459,5 +484,25 @@ mod suspension_alias_lex_tests {
         }
         assert_eq!(tokens[3].tok, Tok::Str("⧖ ∂ susp".into()));
         assert_eq!(tokens[4].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod ownership_arrow_lex_tests {
+    use super::*;
+
+    #[test]
+    fn bullet_and_contiguous_arrow_are_distinct() {
+        let tokens = lex("<- • < - -> <=").unwrap();
+        let actual: Vec<_> = tokens.into_iter().map(|t| t.tok).collect();
+        assert_eq!(actual, vec![Tok::LeftArrow, Tok::SignatureBullet, Tok::Lt, Tok::Minus, Tok::Arrow, Tok::Le, Tok::Eof]);
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_produce_arrows() {
+        let tokens = lex("\"<- •\" // <- •\n42").unwrap();
+        assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(tokens[2].tok, Tok::Eof);
     }
 }

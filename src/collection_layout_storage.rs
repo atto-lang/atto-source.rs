@@ -38,8 +38,8 @@ impl I64RecordArray {
             return Err(StorageError::Plan(PlanError::InvalidField));
         }
         let plan = Plan::new(layout, vec![ScalarField { size: 8, align: 8 }; field_count], len)?;
-        if plan.total_bytes > MAX_STORAGE_BYTES { return Err(StorageError::Capacity); }
-        let count = usize::try_from(plan.total_bytes / 8).map_err(|_| StorageError::Capacity)?;
+        if plan.total_bytes() > MAX_STORAGE_BYTES { return Err(StorageError::Capacity); }
+        let count = usize::try_from(plan.total_bytes() / 8).map_err(|_| StorageError::Capacity)?;
         let mut words = Vec::new();
         words.try_reserve_exact(count).map_err(|_| StorageError::Capacity)?;
         words.resize(count, 0);
@@ -61,8 +61,8 @@ impl I64RecordArray {
     }
 
     pub fn plan(&self) -> &Plan { &self.plan }
-    pub fn len(&self) -> u64 { self.plan.len }
-    pub fn is_empty(&self) -> bool { self.plan.len == 0 }
+    pub fn len(&self) -> u64 { self.plan.len() }
+    pub fn is_empty(&self) -> bool { self.plan.len() == 0 }
 
     fn word_index(&self, row: u64, field: usize) -> Result<usize, StorageError> {
         let offset = self.plan.offset(row, field).ok_or(StorageError::Bounds)?;
@@ -93,11 +93,11 @@ impl I64RecordArray {
         Ok(RowMut { owner: self, row })
     }
     pub fn column(&self, field: usize) -> Result<Column<'_>, StorageError> {
-        if field >= self.plan.fields.len() { return Err(StorageError::Bounds); }
+        if field >= self.plan.fields().len() { return Err(StorageError::Bounds); }
         Ok(Column { owner: self, field })
     }
     pub fn column_mut(&mut self, field: usize) -> Result<ColumnMut<'_>, StorageError> {
-        if field >= self.plan.fields.len() { return Err(StorageError::Bounds); }
+        if field >= self.plan.fields().len() { return Err(StorageError::Bounds); }
         Ok(ColumnMut { owner: self, field })
     }
 
@@ -105,9 +105,9 @@ impl I64RecordArray {
     pub fn physical_words(&self) -> &[i64] { &self.words }
 
     fn soa_range(&self, field: usize) -> Option<std::ops::Range<usize>> {
-        if !matches!(self.plan.layout, Storage::Soa) { return None; }
-        let begin = usize::try_from(self.plan.field_offsets.get(field)?.checked_div(8)?).ok()?;
-        let len = usize::try_from(self.plan.len).ok()?;
+        if !matches!(self.plan.layout(), Storage::Soa) { return None; }
+        let begin = usize::try_from(self.plan.field_offsets().get(field)?.checked_div(8)?).ok()?;
+        let len = usize::try_from(self.plan.len()).ok()?;
         let end = begin.checked_add(len)?;
         (end <= self.words.len()).then_some(begin..end)
     }
