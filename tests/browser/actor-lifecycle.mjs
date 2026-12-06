@@ -9,8 +9,8 @@ export const ACTOR_ADMISSION = Object.freeze({
   OK: 0, CLOSED: 1, FULL: 2, INVALID: 3,
 });
 
-function actor_error(code) {
-  return new Error(code);
+function actor_error(code, cause) {
+  return new Error(code, {cause});
 }
 
 export class ActorSession {
@@ -95,9 +95,9 @@ export class ActorSession {
     try { this.worker.terminate(); } catch { /* worker may already be closed */ }
   }
 
-  fail(code, cancelled = false) {
+  fail(code, cancelled = false, cause) {
     if (this.is_terminal()) return;
-    const error = actor_error(code);
+    const error = actor_error(code, cause);
     this.state = cancelled ? 'cancelled' : 'failed';
     this.closed = true;
     this.queue.length = 0;
@@ -211,8 +211,8 @@ export class ActorSession {
         // Preserve the already-published terminal reason if the observer
         // also throws after a synchronous stop.
         if (this.is_terminal()) return this.get_done();
-        this.fail('E_ACTOR_DRAIN_FAULT');
-        throw error;
+        this.fail('E_ACTOR_DRAIN_FAULT', false, error);
+        return this.get_done();
       }
       return this.get_done();
     })();
