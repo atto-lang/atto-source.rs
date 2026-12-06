@@ -110,3 +110,20 @@ fn checked_new_receipt_emits_explicit_class_kind(){
     assert_eq!(receipt,expected);
     assert_eq!(receipt,atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap());
 }
+
+#[test]
+fn checked_new_receipt_preserves_independent_return_and_unknown_bits(){
+    let source=include_str!("fixtures/pass/53-class-param-and-return.atto");
+    let (guest,report)=compile_with_checked_new_seed(source,"src/main.atto").unwrap();
+    assert_eq!(report.sites.len(),1);
+    assert_eq!(report.sites[0].boundary_mask,33);
+    assert!(!report.placement_authorized);
+    let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
+    let site=&report.sites[0];
+    let expected=format!(
+        r#"{{"schema":"atto-checked-new-seed-v1","producer":"atto-source.rs","unit":"src/main.atto","source_sha256":"{}","guest_sha256":"{}","coverage":"partial","placement_authorized":false,"gap":"{}","sites":[{{"id":"{}","kind":"CLASS","function":"{}","arity":{},"ordinal":{},"class":"{}","line":{},"col":{},"boundary_mask":33}}],"retains":[]}}"#,
+        atto_compiler::sha256::hex_digest(source.as_bytes()),
+        atto_compiler::sha256::hex_digest(&guest),
+        report.gap,site.id,site.function,site.arity,site.ordinal,site.class,site.line,site.col);
+    assert_eq!(receipt,expected);
+}
