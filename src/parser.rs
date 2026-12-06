@@ -3341,11 +3341,6 @@ impl Parser {
             Some("using") if self.word_at(1) == Some("telemetry")
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
-            Some("self") if self.state_method && self.state_binder.is_none()
-                && *self.peek_at(1) == Tok::Dot && *self.peek_at(3) == Tok::Assign => {
-                Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                    "actor-owned state writes require handle_state(critical-write ...)"))
-            }
             Some("self") if self.state_method && *self.peek_at(1) == Tok::Dot
                 && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
                 // Only the exact direct intrinsic spelling is equivalent to
@@ -6751,6 +6746,13 @@ impl Parser {
                     self.advance();
                     self.advance();
                     self.parse_state_critical_read()?
+                }
+                "self" if self.state_method && self.state_binder.is_none()
+                    && *self.peek_at(1) == Tok::Dot && *self.peek_at(3) == Tok::Assign => {
+                    // Parse the lvalue so the checker can preserve field-mode
+                    // diagnostics (E_IMMUTABLE for val, E_STATE_BORROW for let).
+                    self.advance();
+                    ExprKind::SelfRef
                 }
                 "self" if self.state_method && self.state_binder.is_some() => {
                     // The enclosing critical-write parser validates that the
