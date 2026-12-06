@@ -31,31 +31,39 @@ function run(text,expected){
  if(expected==='trap'){assert.throws(()=>g.main(),WebAssembly.RuntimeError);assert.notEqual(g.panic_code.value,0);}
  else{for(let i=0;i<2;i++){assert.equal(g.main(),BigInt(expected));assert.equal(g.panic_code.value,0);}}
 }
-function requireDiagnostic(r){
+function requireDiagnostic(r,path){
  assert.ifError(r.error);assert.equal(r.signal,null);
  assert.equal(r.status,1,'native compiler did not return the documented diagnostic status');
  assert.equal(r.stdout.length,0,'native rejection published output');
  const diagnostic=r.stderr.toString('utf8');
- assert.match(diagnostic,/^oresc: \S/,'missing compiler diagnostic');
+ assert.ok(diagnostic.startsWith(path+': '),'diagnostic does not name the rejected source');
+ const detail=diagnostic.slice(path.length+2);
+ assert.match(detail,/^[1-9][0-9]*:[1-9][0-9]*: E_[A-Z][A-Z0-9_]*: \S[^\r\n]*\r?\n?$/,'missing structured source diagnostic');
  assert.ok(!diagnostic.includes('panicked at'),'internal panic is not a diagnostic denial');
 }
 function testDiagnosticControls(){
- const baseline={error:undefined,signal:null,status:1,stdout:Buffer.alloc(0),stderr:Buffer.from('oresc: invalid source\n')};
- requireDiagnostic(baseline);
+ const path='/tmp/closure-test/denied.atto';
+ const baseline={error:undefined,signal:null,status:1,stdout:Buffer.alloc(0),stderr:Buffer.from(path+': 1:28: E_UNSUPPORTED: callable value type requires validated dispatch\n')};
+ requireDiagnostic(baseline,path);
  const mutants=[
   {status:0},{status:101},{status:2},{signal:'SIGKILL',status:null},
   {error:new Error('timeout')},{stdout:Buffer.from('partial artifact')},
   {stdout:Buffer.from([0,97,115,109])},{stderr:Buffer.alloc(0)},
-  {stderr:Buffer.from('unrelated failure')},{stderr:Buffer.from('oresc: failed\nthread main panicked at internal error')}
+  {stderr:Buffer.from('unrelated failure')},
+  {stderr:Buffer.from(path+': 1:28: E_UNSUPPORTED: panicked at internal error\n')},
+  {stderr:Buffer.from('/tmp/other.atto: 1:28: E_UNSUPPORTED: invalid source\n')},
+  {stderr:Buffer.from(path+': 0:28: E_UNSUPPORTED: invalid source\n')},
+  {stderr:Buffer.from(path+': 1:28: unsupported: invalid source\n')},
+  {stderr:Buffer.from(path+': 1:28: E_UNSUPPORTED: invalid source\nextra failure\n')}
  ];
- for(const mutant of mutants)assert.throws(()=>requireDiagnostic({...baseline,...mutant}));
+ for(const mutant of mutants)assert.throws(()=>requireDiagnostic({...baseline,...mutant},path));
  console.log('RUST_CLOSURE_DENIAL_CONTROLS_PASS mutants='+mutants.length);
 }
 function deny(text){
  assert.equal(compile(text),null,'Wasm compiler unexpectedly admitted '+text);
  const path=join(work,'denied.atto');writeFileSync(path,text);
  const r=spawnSync(native,[path],{maxBuffer:1024*1024,timeout:30000});
- requireDiagnostic(r);
+ requireDiagnostic(r,path);
 }
 try{
  testDiagnosticControls();
