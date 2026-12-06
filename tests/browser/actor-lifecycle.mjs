@@ -189,11 +189,17 @@ export class ActorSession {
     this.closed = true;
     this.drain_task = (async () => {
       await this.get_ready();
+      // READY settlement does not grant authority after a terminal transition.
+      if (this.is_terminal()) return this.get_done();
       this.state = 'draining';
       try {
         for (const payload of this.queue) {
           const result = await this.send_to_worker(payload);
+          // A terminal event may win while the reply continuation is queued,
+          // or synchronously inside the trusted reply observer.
+          if (this.is_terminal()) return this.get_done();
           on_reply(payload, result);
+          if (this.is_terminal()) return this.get_done();
         }
         this.queue.length = 0;
         this.state = 'closing';
