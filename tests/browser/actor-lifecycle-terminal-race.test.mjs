@@ -49,7 +49,6 @@ for (const cancelled of [true,false]) {
   }
 }
 
-
 test('terminal fault wins over subsequent reply observer exception', async () => {
   const worker = new ControlledWorker();
   const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
