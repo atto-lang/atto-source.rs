@@ -95,6 +95,9 @@ mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
+/// Canonical bounded declaration identity v1 for incremental compiler metadata.
+/// This identity is not itself cache admission or artifact reuse authority.
+pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
