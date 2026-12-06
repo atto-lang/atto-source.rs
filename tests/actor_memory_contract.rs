@@ -47,7 +47,10 @@ fn scalar_actor_modules_export_their_own_bounded_wasm32_memory() {
 define actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
+    val previous = handle_state(critical-read |s| -> s.total);
+    handle_state(critical-write |s| -> {
+      self.total = previous + mail.value;
+    });
     return;
   }
 end
