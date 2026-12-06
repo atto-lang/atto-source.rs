@@ -95,6 +95,9 @@ mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
+/// Canonical bounded declaration identity v1 for incremental compiler metadata.
+/// This identity is not itself cache admission or artifact reuse authority.
+pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
@@ -325,6 +328,18 @@ pub fn compile_with_scalar_loop_frame(source: &str) -> Result<(Vec<u8>, check::s
     let mut typed = None;
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let graph = check::scalar_frame_events::derive_loop_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Diagnostic checked arithmetic graph with separate success and trap exits.
+pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::CheckedTrapGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed checked scalar trap graph only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_checked_trap(&typed.ok_or_else(deny)?)?;
     Ok((bytes, graph))
 }
 
