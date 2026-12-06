@@ -35,5 +35,5 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y z3
           z3 -smt2 verification/actor_state_scope.smt2 | tee "$RUNNER_TEMP/actor-state-model.log"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/actor-state-model.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/actor-state-model.log"
           echo ACTOR_STATE_SCOPE_MODEL_PASS
