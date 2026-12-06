@@ -892,3 +892,93 @@ mod descriptor_ticket_isolation_tests {
         assert!(right.drained());
     }
 }
+
+#[cfg(test)]
+mod sealed_drain_rank_refinement {
+    use super::*;
+    const OWNER: Owner = Owner { execution: 1, generation: 1 };
+    #[test]
+    fn sealed_drain_rank_preserves_active_charge_and_receipts() {
+        let mut histories=0;
+        let mut productive=0;
+        for cap in 1..=8 {
+            for count in 0..=cap {
+                for start_active in [false,true] {
+                    if start_active && count==0 {continue;}
+                    for waiters in 0..=4 {
+                        for fail_active in [false,true] {
+                            let mut q=BufferedStdio::new(cap,64,4,64).unwrap();
+                            let mut expected=VecDeque::new();
+                            for i in 0..count {
+                                let text=if i%2==0 {String::new()} else {format!("é{i}")};
+                                assert_eq!(q.try_admit_immediate(OWNER,&text),Ok(true));
+                                expected.push_back(text);
+                            }
+                            let mut active=if start_active {
+                                let (id,text)=q.take_sink().unwrap();
+                                assert_eq!(Some(text),expected.pop_front());
+                                Some(id)
+                            }else{None};
+                            // Only queue pending records if the accepted budget is full.
+                            let mut receipts=Vec::new();
+                            if count==cap {
+                                for _ in 0..waiters {
+                                    let Admission::Pending(t)=q.admit(OWNER,"x").unwrap() else {panic!("expected pending")};
+                                    receipts.push(t);
+                                }
+                            }
+                            let rank=|q:&BufferedStdio| 2*q.records.len()+usize::from(q.active.is_some());
+                            let initial_rank=rank(&q);
+                            let charge=q.accounting().accepted_bytes;
+                            q.seal();
+                            assert_eq!(rank(&q),initial_rank);
+                            assert_eq!(q.accounting().accepted_bytes,charge);
+                            assert_eq!(q.accounting().pending_records,0);
+                            assert_eq!(q.accounting().pending_bytes,0);
+                            assert_eq!(q.try_admit_immediate(OWNER,""),Err(Error::Closed));
+                            for t in receipts {
+                                assert_eq!(q.take_ready(OWNER,t),Ok(Some(Err(Error::Closed))));
+                                assert_eq!(q.take_ready(OWNER,t),Err(Error::Stale));
+                            }
+                            let mut steps=0;
+                            while !q.drained() {
+                                let before=rank(&q);
+                                if let Some(id)=active.take() {
+                                    let bytes=q.accounting().accepted_bytes;
+                                    let wrong=SinkTicket{id:id.id.wrapping_add(1),..id};
+                                    assert_eq!(q.finish_sink(wrong,true),Err(Error::Stale));
+                                    assert_eq!(rank(&q),before);
+                                    assert_eq!(q.accounting().accepted_bytes,bytes);
+                                    if fail_active {
+                                        assert_eq!(q.finish_sink(id,false),Err(Error::SinkFailed));
+                                        expected.clear();
+                                    } else {
+                                        q.finish_sink(id,true).unwrap();
+                                    }
+                                    assert_eq!(q.finish_sink(id,true),Err(Error::Stale));
+                                } else {
+                                    let (id,text)=q.take_sink().unwrap();
+                                    assert_eq!(Some(text),expected.pop_front());
+                                    assert_eq!(q.take_sink(),None);
+                                    active=Some(id);
+                                }
+                                assert!(rank(&q)<before);
+                                steps+=1;
+                            }
+                            assert!(expected.is_empty());
+                            assert_eq!(rank(&q),0);
+                            assert_eq!(q.accounting().accepted_bytes,0);
+                            assert_eq!(q.accounting().accepted_records,0);
+                            assert!(steps<=initial_rank && initial_rank<=2*cap);
+                            if !fail_active {assert_eq!(steps,initial_rank);}
+                            productive+=steps;
+                            histories+=1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(histories,800);
+        println!("STDIO_SEALED_DRAIN_RANK_PASS histories={histories} productive={productive}");
+    }
+}
