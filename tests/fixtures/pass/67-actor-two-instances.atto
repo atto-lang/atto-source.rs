@@ -7,8 +7,13 @@
 define actor A as
     let int base = 0;
     receive(ActorMail<int> mail): void {
-        self.base = self.base + mail.value;
-        stdio.println(self.base);
+        val previous = handle_state(critical-read |s| -> s.base);
+        val amount = mail.value;
+        handle_state(critical-write |s| -> {
+            self.base = previous + amount;
+        });
+        val updated = handle_state(critical-read |s| -> s.base);
+        stdio.println(updated);
         return;
     }
 end
