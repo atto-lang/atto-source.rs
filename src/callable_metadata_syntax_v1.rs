@@ -156,6 +156,40 @@ pub fn compile_closed_scalar_js(source: &str) -> Result<String, Diagnostic> {
     crate::js_scalar::emit(&typed)
 }
 
+// Compare the actual checked scalar tree with the parsed source tree. Only
+// representable literal negation may fold; preserve all checked binary nodes,
+// operand order, variable slots, and call arguments. A new checker rewrite
+// needs an explicit refinement rule rather than an implicit shape match.
+fn matches_scalar_tree(a: &crate::ast::Expr, t: &crate::check::TE, locals: &[&str],
+    funcs: &[crate::check::TFunc], depth: usize) -> bool {
+    use crate::ast::{BinOp, ExprKind, Type, UnOp};
+    use crate::check::TExpr;
+    if depth == 0 || t.ty != Type::Int { return false; }
+    fn signed(e: &crate::ast::Expr, depth: usize) -> Option<i64> {
+        if depth == 0 { return None; }
+        match &e.kind {
+            ExprKind::Int(Some(n)) => i64::try_from(*n).ok(),
+            ExprKind::Unary(UnOp::Neg, x) if matches!(&x.kind, ExprKind::Int(None)) => Some(i64::MIN),
+            ExprKind::Unary(UnOp::Neg, x) => signed(x, depth-1)?.checked_neg(),
+            _ => None,
+        }
+    }
+    match (&a.kind, &t.e) {
+        (_, TExpr::I64(v)) => signed(a, depth) == Some(*v),
+        (ExprKind::Var(n), TExpr::Local(i)) => locals.get(*i as usize).is_some_and(|s| *s == n),
+        (ExprKind::Unary(UnOp::Neg, a), TExpr::Neg(t)) =>
+            matches_scalar_tree(a,t,locals,funcs,depth-1),
+        (ExprKind::Binary(op, al, ar), TExpr::Bin(typed_op, tl, tr))
+            if op == typed_op && matches!(op,BinOp::Add|BinOp::Sub|BinOp::Mul) =>
+            matches_scalar_tree(al,tl,locals,funcs,depth-1) && matches_scalar_tree(ar,tr,locals,funcs,depth-1),
+        (ExprKind::Call(n, aa), TExpr::Call(i, ta)) =>
+            funcs.get(*i as usize).is_some_and(|f| &f.name == n)
+            && aa.len() == ta.len()
+            && aa.iter().zip(ta).all(|(a,t)| matches_scalar_tree(a,t,locals,funcs,depth-1)),
+        _ => false,
+    }
+}
+
 fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnostic> {
     use crate::ast::{self, BindKind, Expr, ExprKind, Stmt, UnOp};
     use crate::check::{TE, TExpr, TStmt};
@@ -408,7 +442,10 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
             }
         }
         match wrapper.body.last() {
-            Some(TStmt::Return(Some(expr))) if wrapper_expr(expr, argc + expected.len(), 32) => (),
+            Some(TStmt::Return(Some(expr))) if wrapper_expr(expr, argc + expected.len(), 32) => {
+                let [Stmt::Return(Some(original), _)] = template.body.as_slice() else { return Err(bad()); };
+                if !matches_scalar_tree(original, expr, &allowed, &[], 32) { return Err(bad()); }
+            },
             _ => return Err(bad()),
         }
         indices.push(k);
@@ -439,6 +476,9 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
         _ => return Err(bad()),
     }
     if actual != order { return Err(bad()); }
+    let [Stmt::Return(Some(source_main), _)] = p.funcs.last().ok_or_else(bad)?.body.as_slice() else { return Err(bad()); };
+    let [TStmt::Return(Some(checked_main))] = main.body.as_slice() else { return Err(bad()); };
+    if !matches_scalar_tree(source_main, checked_main, &[], &typed.funcs, 32) { return Err(bad()); }
     crate::actor_stack_bound::verify(&typed)?;
     // Check the entire reachable checked scalar program, not just its
     // module resource flags. An unknown allocation/effect node fails closed.
@@ -452,6 +492,20 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn structural_witness_rejects_changed_slots_and_operands() {
+        use crate::ast::{BinOp, Expr, ExprKind, Type};
+        use crate::check::{TE,TExpr};
+        let var=|n:&str| Expr{kind:ExprKind::Var(n.into()),pos:Pos::default()};
+        let src=Expr{kind:ExprKind::Binary(BinOp::Sub,Box::new(var("x")),Box::new(var("bias"))),pos:Pos::default()};
+        let local=|i| Box::new(TE{e:TExpr::Local(i),ty:Type::Int});
+        let typed=|op,a,b| TE{e:TExpr::Bin(op,local(a),local(b)),ty:Type::Int};
+        let slots=["x","bias"];
+        assert!(matches_scalar_tree(&src,&typed(BinOp::Sub,0,1),&slots,&[],32));
+        for invalid in [typed(BinOp::Sub,1,0),typed(BinOp::Add,0,1),typed(BinOp::Sub,0,0),typed(BinOp::Sub,0,2)] {
+            assert!(!matches_scalar_tree(&src,&invalid,&slots,&[],32));
+        }
+    }
     #[test]
     fn fragments() {
         let schema = "@bind(int count ?= 9, bool active ?= true, string label ?= \"base\")";
