@@ -342,7 +342,7 @@ fn checked_reads(e:&TE,locals:&[Type],out:&mut Vec<usize>,fuel:&mut usize,depth:
             *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
             checked_reads(v,locals,out,fuel,depth+1)?;Ok(true)
         },
-        TExpr::Bin(op,a,b) if e.ty==Type::Int&&a.ty==Type::Int&&b.ty==Type::Int&&matches!(op,BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::Div)=>{
+        TExpr::Bin(op,a,b) if e.ty==Type::Int&&a.ty==Type::Int&&b.ty==Type::Int&&matches!(op,BinOp::Add|BinOp::Sub|BinOp::Mul)=>{
             *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
             checked_reads(a,locals,out,fuel,depth+1)?;
             checked_reads(b,locals,out,fuel,depth+1)?;Ok(true)
