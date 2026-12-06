@@ -89,3 +89,42 @@ test('ordinary drain waits for explicit DONE and completes exactly once', async 
   worker.emit('done',{processed:1});
   assert.equal(worker.terminated,1);
 });
+
+
+test('observer failure is the same terminal outcome for drain and DONE', async () => {
+  const worker = new ControlledWorker();
+  const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
+  const cause = new Error('observer failed');
+  actor.admit(1n);
+  const drain = actor.drain_and_close(() => { throw cause; });
+  worker.emit('ready');
+  await Promise.resolve();
+  worker.emit('reply',{value:2n});
+  const [a,b] = await Promise.allSettled([drain,actor.get_done()]);
+  assert.equal(a.status,'rejected');
+  assert.equal(b.status,'rejected');
+  assert.equal(a.reason,b.reason);
+  assert.equal(a.reason.message,'E_ACTOR_DRAIN_FAULT');
+  assert.equal(a.reason.cause,cause);
+  assert.equal(actor.state,'failed');
+  assert.equal(worker.terminated,1);
+  assert.deepEqual(worker.messages.map(m=>m.kind),['init','message']);
+});
+
+test('close transport failure is the same terminal outcome for drain and DONE', async () => {
+  const worker = new ControlledWorker();
+  const cause = new Error('close transport failed');
+  const post = worker.postMessage.bind(worker);
+  worker.postMessage = msg => { if(msg.kind==='close') throw cause; post(msg); };
+  const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
+  const drain = actor.drain_and_close();
+  worker.emit('ready');
+  const [a,b] = await Promise.allSettled([drain,actor.get_done()]);
+  assert.equal(a.status,'rejected');
+  assert.equal(b.status,'rejected');
+  assert.equal(a.reason,b.reason);
+  assert.equal(a.reason.message,'E_ACTOR_DRAIN_FAULT');
+  assert.equal(a.reason.cause,cause);
+  assert.equal(actor.state,'failed');
+  assert.equal(worker.terminated,1);
+});
