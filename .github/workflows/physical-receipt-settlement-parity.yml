@@ -27,7 +27,7 @@ jobs:
           test "$(git hash-object formal/PhysicalReceiptSettlementMutations.smt2)" = 8bde3aa9ca6a5df5d788a7f84b396027177aa26e
           test "$(git hash-object formal/check-physical-receipt-settlement.mjs)" = 49a5318ef306e381b4e5a30d7db87f55427ded63
           python3 -m venv "$RUNNER_TEMP/z3-env"
-          printf '%s\\n' 'z3-solver==4.13.3.0 --hash=sha256:794843e4946ade1561e40a75ffc1163b45d36b493fd6cc269ad1d6a65bddb8e5' > "$RUNNER_TEMP/z3-requirements.txt"
+          printf '%s\n' 'z3-solver==4.13.3.0 --hash=sha256:794843e4946ade1561e40a75ffc1163b45d36b493fd6cc269ad1d6a65bddb8e5' > "$RUNNER_TEMP/z3-requirements.txt"
           "$RUNNER_TEMP/z3-env/bin/pip" --isolated install --index-url https://pypi.org/simple --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/z3-requirements.txt"
           test "$("$RUNNER_TEMP/z3-env/bin/z3" --version)" = 'Z3 version 4.13.3 - 64 bit'
           mkdir -p "$RUNNER_TEMP/bin"
