@@ -5,8 +5,13 @@ define actor W as
     let int seen = 0;
     bump(int v): int { return v * 2; }
     receive(ActorMail<int> mail): void {
-        self.seen = self.seen + self.bump(mail.value);
-        stdio.println(self.seen);
+        val previous = handle_state(critical-read |s| -> s.seen);
+        val increment = self.bump(mail.value);
+        handle_state(critical-write |s| -> {
+            self.seen = previous + increment;
+        });
+        val updated = handle_state(critical-read |s| -> s.seen);
+        stdio.println(updated);
         return;
     }
 end
