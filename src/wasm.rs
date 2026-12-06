@@ -1560,7 +1560,26 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false)
+    emit_inner(p, false, false, None, false, false)
+}
+
+/// Closed synchronous scalar ABI with an explicitly provisioned, fixed 64 KiB
+/// private memory. No allocator, imports, actor/task ABI or source rewriting.
+pub(crate) fn emit_private_scalar_memory_v1(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.funcs.is_empty() || p.main as usize >= p.funcs.len()
+        || p.heap || p.strings || !p.data.is_empty() || !p.globals.is_empty()
+        || !p.actors.is_empty() || !p.generators.is_empty() || !p.tasks.is_empty()
+        || p.task_main || p.guest_eh || p.raise_tag || p.catch_depth
+        || !p.imports.is_empty() {
+        return Err("closed synchronous scalar program required");
+    }
+    let entry = &p.funcs[p.main as usize];
+    if !entry.params.is_empty() || entry.ret != Type::Int {
+        return Err("entry must be () -> int");
+    }
+    let bytes = emit_inner(p, false, false, None, false, true);
+    if bytes.len() > MAX_OUTPUT { return Err("artifact exceeds output limit"); }
+    Ok(bytes)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1569,12 +1588,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), false)
+    emit_inner(p, true, false, Some(2), false, false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, false)
+    emit_inner(p, true, false, None, false, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1590,7 +1609,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, false);
+    let bytes = emit_inner(p, false, true, None, false, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1626,9 +1645,9 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
 pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
-    emit_inner(p,false,false,None,true)
+    emit_inner(p,false,false,None,true,false)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool, private_scalar_memory:bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1951,7 +1970,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
+    let has_memory = private_scalar_memory || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
