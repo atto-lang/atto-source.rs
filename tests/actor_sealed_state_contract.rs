@@ -57,19 +57,19 @@ fn direct_actor_state_write_is_rejected_before_codegen() {
 #[test]
 fn actor_state_scope_cannot_call_or_escape() {
     let call = ACTOR.replace(
-        "self.total = helper(delta);",
+        "self.total = previous + delta;",
         "self.total = helper(delta);",
     );
     assert!(compile(&call).is_err(), "calls are not admitted in write scopes");
 
     let nested = ACTOR.replace(
-        "self.total = self.total + delta;",
+        "self.total = previous + delta;",
         "handle_state(critical-write |inner| -> { self.total = delta; });",
     );
     assert!(compile(&nested).is_err(), "nested state leases must fail closed");
 
     let escape = ACTOR.replace(
-        "self.total = self.total + delta;",
+        "self.total = previous + delta;",
         "return;",
     );
     assert!(compile(&escape).is_err(), "early return must not escape a write lease");
