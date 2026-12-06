@@ -4,14 +4,16 @@ const ACTOR: &str = r#"
 define actor Counter as
   let int total = 0;
   receive(msg: int): void {
+    val previous = handle_state(critical-read |s| -> s.total);
     handle_state(critical-write |s| -> {
-      self.total = self.total + msg;
+      self.total = previous + msg;
     });
     return;
   }
   mtd increment(int delta): void {
+    val previous = handle_state(critical-read |s| -> s.total);
     handle_state(critical-write |s| -> {
-      self.total = self.total + delta;
+      self.total = previous + delta;
     });
     return;
   }
@@ -45,8 +47,8 @@ fn direct_actor_state_read_is_rejected_before_codegen() {
 #[test]
 fn direct_actor_state_write_is_rejected_before_codegen() {
     let source = ACTOR.replace(
-        "handle_state(critical-write |s| -> {\n      self.total = self.total + delta;\n    });",
-        "self.total = self.total + delta;",
+        "val previous = handle_state(critical-read |s| -> s.total);\n    handle_state(critical-write |s| -> {\n      self.total = previous + delta;\n    });",
+        "self.total = helper(delta);",
     );
     let error = compile(&source).expect_err("direct actor state write must fail");
     assert_eq!(error.code, "E_STATE_BORROW");
@@ -55,7 +57,7 @@ fn direct_actor_state_write_is_rejected_before_codegen() {
 #[test]
 fn actor_state_scope_cannot_call_or_escape() {
     let call = ACTOR.replace(
-        "self.total = self.total + delta;",
+        "self.total = helper(delta);",
         "self.total = helper(delta);",
     );
     assert!(compile(&call).is_err(), "calls are not admitted in write scopes");
