@@ -232,7 +232,7 @@ mod tests {
             for i in 0..count { mask |= 1u64<<i; }
             let expected=(0..count).rev().map(|i| 48+8*((i*17)%64) as u32).collect::<Vec<_>>();
             assert_eq!(s.rollback_offsets(mask),Some(expected));
-            if count>=2 && count<64 {
+            if (2..64).contains(&count) {
                 assert_eq!(s.rollback_offsets(mask & !1),None);
                 assert_eq!(s.rollback_offsets((mask & !1) | (1u64<<count)),None);
             }
