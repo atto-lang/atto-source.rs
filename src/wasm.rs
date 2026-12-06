@@ -2033,7 +2033,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2051,9 +2051,14 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
     }
-    name(&mut exp, "panic_code");
-    exp.push(0x03);
-    uleb(&mut exp, 0);
+    // Core i64 host permits only entry and memory exports. Panic still writes
+    // the internal global and traps; this profile deliberately omits its
+    // diagnostic export. Ordinary compilation retains it.
+    if !private_scalar_memory {
+        name(&mut exp, "panic_code");
+        exp.push(0x03);
+        uleb(&mut exp, 0);
+    }
     if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
