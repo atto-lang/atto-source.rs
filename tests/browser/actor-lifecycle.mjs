@@ -208,7 +208,10 @@ export class ActorSession {
         this.worker.postMessage({ kind: 'close',
           incarnation: this.incarnation });
       } catch (error) {
-        if (!this.is_terminal()) this.fail('E_ACTOR_DRAIN_FAULT');
+        // Preserve the already-published terminal reason if the observer
+        // also throws after a synchronous stop.
+        if (this.is_terminal()) return this.get_done();
+        this.fail('E_ACTOR_DRAIN_FAULT');
         throw error;
       }
       return this.get_done();
