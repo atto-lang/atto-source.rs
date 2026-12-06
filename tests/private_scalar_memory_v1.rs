@@ -17,8 +17,9 @@ const mod=new WebAssembly.Module(bytes);
 assert.deepEqual(WebAssembly.Module.imports(mod),[]);
 const inst=new WebAssembly.Instance(mod,{});
 assert.equal(inst.exports.main(),42n);
-assert.equal(inst.exports.panic_code.value,0);
 if(process.argv[1]==='1'){
+    assert.deepEqual(Object.keys(inst.exports).sort(),["main","memory"]);
+    assert.equal(inst.exports.panic_code,undefined);
     assert.ok(inst.exports.memory instanceof WebAssembly.Memory);
     assert.equal(inst.exports.memory.buffer.byteLength,65536);
     assert.throws(()=>inst.exports.memory.grow(1),RangeError);
@@ -27,6 +28,7 @@ if(process.argv[1]==='1'){
     assert.equal(new Uint8Array(other.exports.memory.buffer)[0],0);
 }else{
     assert.equal(inst.exports.memory,undefined);
+    assert.equal(inst.exports.panic_code.value,0);
 }
 "#;
         let mut child = Command::new("node").args(["-e", script, expected_memory])
@@ -46,5 +48,27 @@ fn restricted_profile_rejects_non_scalar_entry_and_io() {
         "pub fnc main(): int { return ; }",
     ] {
         assert!(atto_compiler::compile_private_scalar_memory_v1(source).is_err(), "accepted {source}");
+    }
+}
+
+#[test]
+fn checked_overflow_still_traps_without_diagnostic_export() {
+    let source = "fnc add(int a, int b): int { return a + b; } pub fnc main(): int { return add(9223372036854775807, 1); }";
+    let ordinary = atto_compiler::compile(source).unwrap();
+    let private = atto_compiler::compile_private_scalar_memory_v1(source).unwrap();
+    for (bytes, private_mode) in [(ordinary, "0"), (private, "1")] {
+        let script = r#"
+const assert=require('node:assert/strict');
+const bytes=require('node:fs').readFileSync(0);
+const inst=new WebAssembly.Instance(new WebAssembly.Module(bytes),{});
+assert.throws(()=>inst.exports.main(),WebAssembly.RuntimeError);
+if(process.argv[1]==='1') assert.equal(inst.exports.panic_code,undefined);
+else assert.equal(inst.exports.panic_code.value,1);
+"#;
+        let mut child=Command::new("node").args(["-e",script,private_mode])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let output=child.wait_with_output().unwrap();
+        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
     }
 }
