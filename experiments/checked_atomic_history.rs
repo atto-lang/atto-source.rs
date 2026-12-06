@@ -44,14 +44,15 @@ fn controls(){let mut h=[EMPTY;6];for(i,e)in h.iter_mut().enumerate(){e.start=2*
 fn main(){
  controls();let vals=[i64::MIN,i64::MIN+1,-1,0,1,i64::MAX-1,i64::MAX];let mut seed=0x9e3779b97f4a7c15u64;
  let mut rand=||{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;seed};
- let mut ops=[0usize;9];let mut statuses=[0usize;4];let mut overlaps=0;
+ let mut ops=[0usize;9];let mut statuses=[0usize;4];let mut overlaps=0;let mut forced_pairs=0;let mut natural_pairs=0;
  for round in 0..420 {let initial=vals[round%7];let cell=CheckedAtomicI64Cell::new(initial);let mut h=[EMPTY;6];
  for e in &mut h{let op=(rand()%9)as usize;let a=vals[(rand()%7)as usize];let b=vals[(rand()%7)as usize];let o=if round%5==0{(rand()%7)as i32-1}else{4};let f=if round%5==0{(rand()%7)as i32-1}else{4};e.q=Req{op,a,b,o,f};ops[op]+=1}
  let gate=Barrier::new(3);let clock=AtomicUsize::new(0);
- thread::scope(|s|{for pair in h.chunks_exact_mut(2){let c=&cell;let g=&gate;let k=&clock;s.spawn(move||{for e in pair{g.wait();e.start=k.fetch_add(1,SeqCst);e.r=call(c,e.q);e.end=k.fetch_add(1,SeqCst);}});}});
+ thread::scope(|s|{for pair in h.chunks_exact_mut(2){let c=&cell;let g=&gate;let k=&clock;s.spawn(move||{for e in pair{g.wait();e.start=k.fetch_add(1,SeqCst);if round%5==0{g.wait();}e.r=call(c,e.q);e.end=k.fetch_add(1,SeqCst);}});}});
  let final_v=cell.load(4).unwrap();assert!(linear(&h,initial,final_v),"round={round} initial={initial} final={final_v} history={h:?}");
- for i in 0..6{statuses[h[i].r.0 as usize]+=1;for j in i+1..6{if h[i].start<h[j].end&&h[j].start<h[i].end{overlaps+=1}}}
+ for i in 0..6{statuses[h[i].r.0 as usize]+=1;for j in i+1..6{if h[i].start<h[j].end&&h[j].start<h[i].end{overlaps+=1;if round%5==0{forced_pairs+=1}else{natural_pairs+=1}}}}
  }
  assert!(ops.iter().all(|&x|x>0));assert!(statuses.iter().all(|&x|x>0));
- println!("RUST_HISTORY_PASS histories=420 operations=2520 overlapping_pairs={overlaps} statuses={statuses:?}");
+ assert!(forced_pairs>=504);assert_eq!(overlaps,forced_pairs+natural_pairs);
+ println!("RUST_HISTORY_PASS histories=420 operations=2520 overlapping_pairs={overlaps} forced_pairs={forced_pairs} natural_pairs={natural_pairs} statuses={statuses:?}");
 }
