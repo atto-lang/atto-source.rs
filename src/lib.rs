@@ -100,6 +100,8 @@ pub mod static_import_graph;
 pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
+/// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
+pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
