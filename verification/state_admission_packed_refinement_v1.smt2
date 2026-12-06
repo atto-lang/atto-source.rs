@@ -69,7 +69,7 @@
 (push)(assert writer_exclusion)(assert (> running_writers 1))(echo "PROOF_SINGLE_WRITER")(check-sat)(pop)
 (push)(assert writer_exclusion)(assert (and (> running_writers 0) (> running_readers 0)))(echo "PROOF_NO_READ_WRITE_OVERLAP")(check-sat)(pop)
 (push)(assert pin_reuse_gate)(assert (and publish (> target_pins 0)))(echo "PROOF_NO_REUSE_WHILE_PINNED")(check-sat)(pop)
-(push)(assert publish_order_gate)(assert (and publish (or (not payload_staged) (not release_edge)))(echo "PROOF_PAYLOAD_BEFORE_RELEASE_PUBLICATION")(check-sat)(pop)
+(push)(assert publish_order_gate)(assert (and publish (or (not payload_staged) (not release_edge))))(echo "PROOF_PAYLOAD_BEFORE_RELEASE_PUBLICATION")(check-sat)(pop)
 (push)(assert retire_fence)(assert (and retired (> (+ queued_count granted_count) 0)))(echo "PROOF_RETIRE_REVOKES_WAITING_AUTHORITY")(check-sat)(pop)
 (push)(assert retire_fence)(assert (and retired new_admission))(echo "PROOF_NO_ADMISSION_AFTER_RETIRE")(check-sat)(pop)
 (push)(assert ticket_auth_gate)(assert (and access (not selected_ticket_exact)))(echo "PROOF_NO_STALE_TICKET_ACCESS")(check-sat)(pop)
