@@ -48,3 +48,45 @@ for (const cancelled of [true,false]) {
     }
   }
 }
+
+
+test('terminal fault wins over subsequent reply observer exception', async () => {
+  const worker = new ControlledWorker();
+  const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
+  actor.admit(1n);
+  const drain = actor.drain_and_close(() => {
+    actor.cancel();
+    throw new Error('observer exception');
+  });
+  worker.emit('ready');
+  await Promise.resolve();
+  worker.emit('reply',{value:2n});
+  await assert.rejects(drain,/E_ACTOR_CANCELLED/);
+  await assert.rejects(actor.get_done(),/E_ACTOR_CANCELLED/);
+  assert.equal(actor.state,'cancelled');
+  assert.equal(worker.terminated,1);
+  assert.deepEqual(worker.messages.map(m=>m.kind),['init','message']);
+});
+
+test('ordinary drain waits for explicit DONE and completes exactly once', async () => {
+  const worker = new ControlledWorker();
+  const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
+  actor.admit(1n);
+  const replies = [];
+  const drain = actor.drain_and_close((v,r)=>replies.push([v,r]));
+  worker.emit('ready');
+  await Promise.resolve();
+  worker.emit('reply',{value:2n});
+  await Promise.resolve();
+  assert.equal(actor.state,'closing');
+  let settled = false;
+  actor.get_done().then(()=>{settled=true;});
+  await Promise.resolve();
+  assert.equal(settled,false);
+  worker.emit('done',{processed:1});
+  assert.deepEqual(await drain,{kind:'completed',actor_id:1,processed:1});
+  assert.deepEqual(replies,[[1n,2n]]);
+  assert.equal(worker.terminated,1);
+  worker.emit('done',{processed:1});
+  assert.equal(worker.terminated,1);
+});
