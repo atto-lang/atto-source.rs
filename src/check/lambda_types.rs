@@ -22,16 +22,23 @@ pub fn check_noncapturing(
     lambda: &Expr, expected_params: Option<&[Type]>, expected_result: Option<Type>
 ) -> R<CheckedLambda> {
     let (names, annotated, body) = match &lambda.kind {
-        ExprKind::Lambda { params, return_type, body } => (params, return_type, body),
+        ExprKind::Lambda { params, return_type, body, .. } => (params, return_type, body),
         _ => return Err(err(lambda.pos, "E_TYPE", "expected a lambda")),
     };
-    let types: &[Type] = match expected_params {
-        Some(types) if types.len() == names.len() => types,
+    let declared = declared_parameter_types(lambda)?;
+    let types: Vec<Type> = match expected_params {
+        Some(types) if types.len() == names.len() => {
+            if declared.iter().zip(types).any(|(d, t)| d.is_some_and(|d| d != *t)) {
+                return Err(err(lambda.pos, "E_TYPE",
+                    "declared lambda parameter type differs from contextual signature"));
+            }
+            types.to_vec()
+        }
         Some(types) => return Err(err(lambda.pos, "E_ARITY", format!(
             "callback expects {} parameters, found {}", types.len(), names.len()))),
-        None if names.is_empty() => &[],
-        None => return Err(err(lambda.pos, "E_INFER",
-            "lambda parameters need contextual callable types")),
+        None => declared.into_iter().collect::<Option<Vec<_>>>()
+            .ok_or_else(|| err(lambda.pos, "E_INFER",
+                "lambda parameters need declared or contextual callable types"))?,
     };
     if types.iter().any(|t| !scalar(*t) || *t == Type::Void) {
         return Err(err(lambda.pos, "E_UNSUPPORTED_TYPE", "lambda parameter type is not a scalar value"));
@@ -50,7 +57,7 @@ pub fn check_noncapturing(
         frames: vec![vec![]], returns: vec![], count: 0,
         depth: 0, statement_depth: 0,
     };
-    for (name, ty) in names.iter().zip(types) {
+    for (name, ty) in names.iter().zip(&types) {
         ctx.bind(name, *ty, false, lambda.pos)?;
     }
     let complete = match body {
@@ -82,6 +89,23 @@ pub fn check_noncapturing(
         params: names.iter().cloned().zip(types.iter().copied()).collect(),
         result, annotated: ann.is_some(),
     })
+}
+
+/// Validate even hand-built ASTs and never silently erase an annotation.
+pub(super) fn declared_parameter_types(lambda: &Expr) -> R<Vec<Option<Type>>> {
+    let ExprKind::Lambda { params, parameter_types, .. } = &lambda.kind else {
+        return Err(err(lambda.pos, "E_TYPE", "expected a lambda"));
+    };
+    if params.len() != parameter_types.len() {
+        return Err(err(lambda.pos, "E_ARITY", "lambda parameter metadata length mismatch"));
+    }
+    parameter_types.iter().map(|declared| {
+        let ty = declared.as_deref().map(|s| annotation(s, lambda.pos)).transpose()?;
+        if ty == Some(Type::Void) {
+            return Err(err(lambda.pos, "E_UNSUPPORTED_TYPE", "void lambda parameter"));
+        }
+        Ok(ty)
+    }).collect()
 }
 
 fn scalar(t: Type) -> bool {
@@ -302,6 +326,7 @@ fn position(stmt: &Stmt) -> Pos {
         Stmt::For { pos, .. } | Stmt::ForIn { pos, .. } |
         Stmt::Match { pos, .. } | Stmt::Throw(_, pos) |
         Stmt::Raise(_, pos) | Stmt::Try { pos, .. } | Stmt::Defer { pos, .. } | Stmt::Recover { pos, .. } |
+        Stmt::UsingTelemetry { pos, .. } |
         Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos) |
         Stmt::Return(_, pos) | Stmt::Break(pos) | Stmt::Continue(pos) => *pos,
         Stmt::Expr(e) => e.pos,
