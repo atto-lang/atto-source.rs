@@ -1114,7 +1114,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             .checked_sub(usize::from(word(&t.source[0]) == Some("pub")))?;
         total?.checked_add(length)
     });
-    if !projected.is_some_and(|n| n <= MAX_TOKENS) {
+    if projected.is_none_or(|n| n > MAX_TOKENS) {
         return Err(error(templates[0].pos, "E_SOURCE_LIMIT", "expanded generics exceed token budget"));
     }
     for ((tid, to), generated) in &requested {
