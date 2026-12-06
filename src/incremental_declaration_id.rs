@@ -84,7 +84,9 @@ mod tests {
     };
     #[test]
     fn shared_golden() {
-        let hex: String = BASE.canonical().unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        use std::fmt::Write;
+        let mut hex = String::new();
+        for b in BASE.canonical().unwrap() { write!(&mut hex, "{b:02x}").unwrap(); }
         assert_eq!(hex, concat!(
             "6174746f2e696e6372656d656e74616c2e6465636c2d69642e763100",
             "0000000e776f726b73706163653a73686f704e000000086e65742e68747470",
