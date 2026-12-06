@@ -90,7 +90,6 @@ test('ordinary drain waits for explicit DONE and completes exactly once', async 
   assert.equal(worker.terminated,1);
 });
 
-
 test('observer failure is the same terminal outcome for drain and DONE', async () => {
   const worker = new ControlledWorker();
   const actor = new ActorSession(worker, 1, new Uint8Array(), {timeout_ms:100});
