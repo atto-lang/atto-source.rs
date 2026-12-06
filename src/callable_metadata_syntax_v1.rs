@@ -340,14 +340,17 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
     // template is never emitted unconfigured. Cloned parameter declarations
     // keep the exact original ordinary invocation shape.
     let mut wrappers = Vec::with_capacity(sites.len() + 1);
+    let mut expected_contexts = Vec::with_capacity(sites.len());
     for (j, site) in sites.iter().enumerate() {
         let values = materialize(&fields, &site.items, &names)?;
         let mut wrapper = template.clone();
         wrapper.name = wrapper_name(j);
         let pos = wrapper.pos;
         let mut bindings = Vec::with_capacity(fields.len());
+        let mut expected_context = Vec::with_capacity(fields.len());
         for (field, value) in fields.iter().zip(values) {
             let Literal::Int(v) = value else { return Err(bad()); };
+            expected_context.push(v);
             let atom = Expr { kind: ExprKind::Int(if v == i64::MIN { None } else { Some(v.unsigned_abs()) }), pos };
             let init = if v < 0 { Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(atom)), pos } } else { atom };
             bindings.push(Stmt::Bind { kind: BindKind::Val, name: field.name.clone(), ty: Some(ast::Type::Int), init, pos });
@@ -355,6 +358,7 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
         bindings.append(&mut wrapper.body);
         wrapper.body = bindings;
         wrappers.push(wrapper);
+        expected_contexts.push(expected_context);
     }
     wrappers.push(p.funcs.pop().ok_or_else(bad)?);
     p.funcs = wrappers;
@@ -365,10 +369,48 @@ fn check_closed_scalar(source: &str) -> Result<crate::check::TProgram, Diagnosti
         || typed.funcs.len() != sites.len() + 1 {
         return Err(bad());
     }
+    // Verify each checked wrapper's initialization witness independently of
+    // the AST generation: exactly the declared metadata locals, in schema
+    // order, with the admitted constant values. No writes to ordinary slots.
+    fn literal_value(e: &TE) -> Option<i64> {
+        if e.ty != ast::Type::Int { return None; }
+        match &e.e {
+            TExpr::I64(v) => Some(*v),
+            TExpr::Neg(v) if v.ty == ast::Type::Int => {
+                match &v.e { TExpr::I64(n) => n.checked_neg(), _ => None }
+            }
+            _ => None,
+        }
+    }
+    fn wrapper_expr(e: &TE, total: usize, depth: usize) -> bool {
+        if depth == 0 || e.ty != ast::Type::Int { return false; }
+        match &e.e {
+            TExpr::I64(_) => true,
+            TExpr::Local(i) => (*i as usize) < total,
+            TExpr::Neg(v) => wrapper_expr(v, total, depth - 1),
+            TExpr::Bin(ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul, l, r) =>
+                wrapper_expr(l, total, depth - 1) && wrapper_expr(r, total, depth - 1),
+            _ => false,
+        }
+    }
     let mut indices = Vec::with_capacity(sites.len());
-    for j in 0..sites.len() {
+    for (j, expected) in expected_contexts.iter().enumerate() {
         let k = typed.funcs.iter().position(|f| f.name == wrapper_name(j)).ok_or_else(bad)?;
         if typed.funcs[k].params != vec![ast::Type::Int; argc] || typed.funcs[k].ret != ast::Type::Int { return Err(bad()); }
+        let wrapper = &typed.funcs[k];
+        if wrapper.locals != vec![ast::Type::Int; expected.len()]
+            || wrapper.body.len() != expected.len() + 1 { return Err(bad()); }
+        for (slot, (stmt, value)) in wrapper.body.iter().zip(expected).enumerate() {
+            match stmt {
+                TStmt::Set(i, expr) if *i as usize == argc + slot
+                    && literal_value(expr) == Some(*value) => (),
+                _ => return Err(bad()),
+            }
+        }
+        match wrapper.body.last() {
+            Some(TStmt::Return(Some(expr))) if wrapper_expr(expr, argc + expected.len(), 32) => (),
+            _ => return Err(bad()),
+        }
         indices.push(k);
     }
     let main = typed.funcs.get(typed.main as usize).ok_or_else(bad)?;
