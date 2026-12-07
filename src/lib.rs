@@ -104,6 +104,8 @@ pub mod ref_layout;
 pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
+/// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
+pub mod owner_lease_runtime_v1;
 pub mod actor_arena;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
