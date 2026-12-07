@@ -537,7 +537,9 @@ mod tests {
         let (row, generation) = scope.append_row(owner, generation, &[1]).unwrap();
         let _leaked = scope.acquire_guest_read(owner, row, 0, generation).unwrap();
         drop(scope);
-        runtime.begin_retirement(domain).unwrap();
+        // Drop has already moved the domain to poisoned RETIRING because its
+        // exact release scope vanished with a live token. No second begin
+        // transition is valid and final reclamation must remain denied.
         assert_eq!(runtime.finish_retirement(domain), Err(LeaseError::Poisoned));
     }
 }
