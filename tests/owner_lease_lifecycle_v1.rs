@@ -15,6 +15,7 @@ struct State {
     registry_lease: bool,
     direct_lease: bool,
     unregistered: bool,
+    retired_once: bool,
 }
 
 impl Default for State {
@@ -26,6 +27,7 @@ impl Default for State {
             registry_lease: false,
             direct_lease: false,
             unregistered: false,
+            retired_once: false,
         }
     }
 }
@@ -36,9 +38,13 @@ enum Violation {
     UnregisterWithDirectLease,
     RetiredBeforeQuiescence,
     OwnerClosedWithoutUnregister,
+    RetiredIdentityReused,
 }
 
 fn violation(s: State) -> Option<Violation> {
+    if s.retired_once && s.phase != Phase::Retired {
+        return Some(Violation::RetiredIdentityReused);
+    }
     if s.registry_lease && !s.executing {
         return Some(Violation::RegistryLeaseOutlivedScope);
     }
@@ -62,6 +68,7 @@ enum Mutant {
     FinishWithDirectLease,
     UnregisterWithDirectLease,
     ExitWithRegistryLease,
+    ReactivateRetiredIdentity,
 }
 
 #[derive(Debug)]
@@ -103,7 +110,7 @@ fn explore(mutant: Mutant) -> Result<Exploration, Violation> {
         }
 
         // Trusted host lease is independent of the guest registry.
-        if s.executing && s.owner_open && !s.direct_lease {
+        if s.phase == Phase::Active && s.executing && s.owner_open && !s.direct_lease {
             let mut n = s; n.direct_lease = true; next.push(n);
         }
         if s.direct_lease {
@@ -119,7 +126,15 @@ fn explore(mutant: Mutant) -> Result<Exploration, Violation> {
         if s.phase == Phase::Retiring && !s.executing && !s.registry_lease
             && (!s.direct_lease || matches!(mutant, Mutant::FinishWithDirectLease))
         {
-            let mut n = s; n.owner_open = false; n.phase = Phase::Retired; next.push(n);
+            let mut n = s; n.owner_open = false; n.phase = Phase::Retired; n.retired_once = true; next.push(n);
+        }
+
+        if s.phase == Phase::Retired && matches!(mutant, Mutant::ReactivateRetiredIdentity) {
+            let mut n = s;
+            n.phase = Phase::Active;
+            n.owner_open = true;
+            n.unregistered = false;
+            next.push(n);
         }
 
         for n in next {
@@ -153,6 +168,10 @@ fn mutation_controls_detect_three_independent_lifecycle_defects() {
         explore(Mutant::ExitWithRegistryLease).unwrap_err(),
         Violation::RegistryLeaseOutlivedScope
     );
+    assert_eq!(
+        explore(Mutant::ReactivateRetiredIdentity).unwrap_err(),
+        Violation::RetiredIdentityReused
+    );
 }
 
 #[test]
@@ -160,12 +179,12 @@ fn retired_domain_identity_is_terminal() {
     let retired = State {
         phase: Phase::Retired,
         owner_open: false,
+        retired_once: true,
         ..State::default()
     };
     assert!(violation(retired).is_none());
-
-    // There is deliberately no RETIRED -> ACTIVE transition in the graph.
-    // Reusing an identity would require a separate explicit transition and
-    // is therefore not accidentally admitted by the reference contract.
-    assert_eq!(retired.phase, Phase::Retired);
+    assert_eq!(
+        explore(Mutant::ReactivateRetiredIdentity).unwrap_err(),
+        Violation::RetiredIdentityReused
+    );
 }
