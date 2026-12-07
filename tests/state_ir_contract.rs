@@ -427,7 +427,7 @@ fn protected_scalar_regions_reject_malformed_recursive_opcode_signatures() {
 // Keep the parser-independent scalar-shape validator's recursion budget
 // executable: exactly 128 nested unary nodes are admitted, while 129 fail
 // closed before the protected-state callback can reach typed IR or codegen.
-fn nested_unary_state_write(depth: usize) -> check::Result<check::TProgram> {
+fn nested_unary_state_write(depth: usize) -> Result<check::TProgram, atto_compiler::diag::Diagnostic> {
     use atto_compiler::ast::{Expr, ExprKind, Stmt, UnOp};
     let source = fs::read_to_string("tests/fixtures/pass/180-standalone-state-critical.atto").unwrap();
     let parsed = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
