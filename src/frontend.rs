@@ -996,6 +996,64 @@ mod tests {
             Expr::Integer(42)
         );
     }
+    #[test]
+    fn terminal_controls_are_rejected_in_source_order_before_trivia_stripping() {
+        let cases = [
+            ("\\u{001b}", "source contains terminal control"),
+            ("\\u{007f}", "source contains terminal control"),
+            ("/* hidden\\u{001b} */ pub fnc main(): int { return 42; }", "source contains terminal control"),
+            ("// hidden\\u{007f}\\npub fnc main(): int { return 42; }", "source contains terminal control"),
+            ("pub fnc main(): int { return 42; } // \\u{001b}", "source contains terminal control"),
+            ("\\\"quoted\\u{007f}\\\"", "source contains terminal control"),
+            ("\\u{001b}\\0", "source contains terminal control"),
+            ("\\0\\u{007f}", "source contains NUL byte"),
+        ];
+        for (source, expected_message) in cases {
+            let expected_offset = source.find(match expected_message {
+                "source contains NUL byte" => '\\0',
+                _ if source.contains('\\u{001b}') => '\\u{001b}',
+                _ => '\\u{007f}',
+            }).unwrap();
+            let error = parse(source).expect_err("terminal control or NUL was admitted");
+            assert_eq!(error.class, "source_admission");
+            assert_eq!(error.offset, expected_offset);
+            assert_eq!(error.message, expected_message);
+        }
+    }
+
+    #[test]
+    fn bidi_and_unicode_line_controls_are_rejected_in_comments_and_strings() {
+        let controls = [
+            '\\u{0085}', '\\u{061c}', '\\u{200e}', '\\u{200f}',
+            '\\u{2028}', '\\u{2029}', '\\u{202a}', '\\u{202b}',
+            '\\u{202c}', '\\u{202d}', '\\u{202e}', '\\u{2066}',
+            '\\u{2067}', '\\u{2068}', '\\u{2069}',
+        ];
+        for control in controls {
+            for source in [
+                format!("/* hidden{control} */ pub fnc main(): int {{ return 42; }}"),
+                format!("// hidden{control}\\npub fnc main(): int {{ return 42; }}"),
+                format!("\\\"quoted{control}\\\""),
+                format!("/* café 😀 */{control}"),
+            ] {
+                let expected_offset = source.find(control).unwrap();
+                let error = parse(&source).expect_err("forbidden Unicode control was admitted");
+                assert_eq!(error.class, "source_unicode_control");
+                assert_eq!(error.offset, expected_offset, "UTF-8 byte offset");
+                assert!(error.message.contains("forbidden source Unicode control"));
+            }
+        }
+    }
+
+    #[test]
+    fn first_forbidden_unicode_control_uses_utf8_byte_order() {
+        let source = "/* café 😀 */\\u{202e}\\u{001b}";
+        let expected = source.find('\\u{202e}').unwrap();
+        let error = parse(source).expect_err("forbidden controls were admitted");
+        assert_eq!(error.class, "source_unicode_control");
+        assert_eq!(error.offset, expected);
+        assert!(parse("/* café 😀 */ pub fnc main(): int { return 42; }").is_ok());
+    }
 
     #[test]
     fn ignores_double_slash_comment() {
