@@ -461,7 +461,6 @@ mod tests {
         let right = scope.acquire_trusted_read(owner, row, 1, generation).unwrap();
         assert_eq!(scope.read_i64(right), Ok(12));
         scope.release(right).unwrap();
-        assert_eq!(runtime_scope_placeholder(), ());
         scope.finish().unwrap();
         runtime.begin_retirement(domain).unwrap();
         runtime.finish_retirement(domain).unwrap();
@@ -507,7 +506,6 @@ mod tests {
             Err(LeaseError::DomainRetiring));
         let direct = scope.acquire_trusted_read(owner, row, 0, generation).unwrap();
         assert_eq!(scope.read_i64(direct), Ok(99));
-        assert_eq!(runtime_finish_placeholder(), ());
         scope.release(direct).unwrap();
         scope.finish().unwrap();
         runtime.finish_retirement(domain).unwrap();
@@ -520,7 +518,8 @@ mod tests {
         let two = runtime.activate_domain().unwrap();
         let mut scope1 = runtime.enter_scope(one).unwrap();
         let owner = scope1.register_owner(1, 1).unwrap();
-        assert_eq!(scope1.append_row(owner, scope1.generation(owner).unwrap(), &[5]).unwrap().0, 0);
+        let generation = scope1.generation(owner).unwrap();
+        assert_eq!(scope1.append_row(owner, generation, &[5]).unwrap().0, 0);
         scope1.finish().unwrap();
         let mut scope2 = runtime.enter_scope(two).unwrap();
         assert_eq!(scope2.acquire_guest_read(owner, 0, 0, 1), Err(LeaseError::ForeignOwner));
