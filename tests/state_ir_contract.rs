@@ -422,3 +422,43 @@ fn protected_scalar_regions_reject_malformed_recursive_opcode_signatures() {
     }
     assert!(!wasm::emit(&typed()).is_empty());
 }
+
+
+// Keep the parser-independent scalar-shape validator's recursion budget
+// executable: exactly 128 nested unary nodes are admitted, while 129 fail
+// closed before the protected-state callback can reach typed IR or codegen.
+fn nested_unary_state_write(depth: usize) -> check::Result<check::TProgram> {
+    use atto_compiler::ast::{Expr, ExprKind, Stmt, UnOp};
+    let source = fs::read_to_string("tests/fixtures/pass/180-standalone-state-critical.atto").unwrap();
+    let parsed = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+    let mut candidate = parsed.clone();
+    let method = candidate.classes.iter_mut()
+        .find(|class| class.name == "Counter").unwrap()
+        .methods.iter_mut()
+        .find(|method| method.name == "increment").unwrap();
+    let (body, pos) = method.body.iter_mut().find_map(|statement| match statement {
+        Stmt::StateWrite { body, pos } => Some((body, *pos)),
+        _ => None,
+    }).unwrap();
+
+    let mut value = Expr { kind: ExprKind::Int(Some(1)), pos };
+    for _ in 0..depth {
+        value = Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(value)), pos };
+    }
+    let Stmt::FieldAssign { value: assigned, .. } = &mut body[0] else {
+        panic!("expected protected scalar field assignment");
+    };
+    *assigned = value;
+    check::check(&candidate)
+}
+
+#[test]
+fn protected_scalar_shape_accepts_exact_recursion_budget() {
+    assert!(nested_unary_state_write(128).is_ok());
+}
+
+#[test]
+fn protected_scalar_shape_rejects_one_beyond_recursion_budget() {
+    let error = nested_unary_state_write(129).unwrap_err();
+    assert_eq!(error.code, "E_STATE_BORROW", "{error}");
+}
