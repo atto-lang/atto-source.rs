@@ -41,6 +41,14 @@ enum Violation {
     RetiredIdentityReused,
 }
 
+fn may_acquire_guest_lease(s: State) -> bool {
+    s.phase == Phase::Active && s.executing && s.owner_open && !s.registry_lease
+}
+
+fn may_issue_trusted_direct_lease(s: State) -> bool {
+    s.executing && s.owner_open && !s.direct_lease
+}
+
 fn violation(s: State) -> Option<Violation> {
     if s.retired_once && s.phase != Phase::Retired {
         return Some(Violation::RetiredIdentityReused);
@@ -102,7 +110,7 @@ fn explore(mutant: Mutant) -> Result<Exploration, Violation> {
         }
 
         // Registry-managed lease is acquired/released within the same scope.
-        if s.phase == Phase::Active && s.executing && s.owner_open && !s.registry_lease {
+        if may_acquire_guest_lease(s) {
             let mut n = s; n.registry_lease = true; next.push(n);
         }
         if s.executing && s.registry_lease {
@@ -114,7 +122,7 @@ fn explore(mutant: Mutant) -> Result<Exploration, Violation> {
         // active scope during RETIRING. The lease pins the owner and makes
         // finish-retirement fail until it is released. Guest registry leases
         // remain ACTIVE-only above.
-        if s.executing && s.owner_open && !s.direct_lease {
+        if may_issue_trusted_direct_lease(s) {
             let mut n = s; n.direct_lease = true; next.push(n);
         }
         if s.direct_lease {
@@ -175,6 +183,33 @@ fn mutation_controls_detect_three_independent_lifecycle_defects() {
     assert_eq!(
         explore(Mutant::ReactivateRetiredIdentity).unwrap_err(),
         Violation::RetiredIdentityReused
+    );
+}
+
+#[test]
+fn guest_admission_closes_but_trusted_host_lease_pins_retiring_owner() {
+    let retiring = State {
+        phase: Phase::Retiring,
+        executing: true,
+        owner_open: true,
+        ..State::default()
+    };
+    assert!(!may_acquire_guest_lease(retiring));
+    assert!(may_issue_trusted_direct_lease(retiring));
+
+    let pinned = State { direct_lease: true, ..retiring };
+    assert!(!may_issue_trusted_direct_lease(pinned));
+    let premature_retirement = State {
+        phase: Phase::Retired,
+        executing: false,
+        owner_open: false,
+        direct_lease: true,
+        retired_once: true,
+        ..State::default()
+    };
+    assert_eq!(
+        violation(premature_retirement),
+        Some(Violation::RetiredBeforeQuiescence)
     );
 }
 
