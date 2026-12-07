@@ -110,7 +110,11 @@ fn explore(mutant: Mutant) -> Result<Exploration, Violation> {
         }
 
         // Trusted host lease is independent of the guest registry.
-        if s.phase == Phase::Active && s.executing && s.owner_open && !s.direct_lease {
+        // A trusted host may still obtain a direct RAII lease in an already
+        // active scope during RETIRING. The lease pins the owner and makes
+        // finish-retirement fail until it is released. Guest registry leases
+        // remain ACTIVE-only above.
+        if s.executing && s.owner_open && !s.direct_lease {
             let mut n = s; n.direct_lease = true; next.push(n);
         }
         if s.direct_lease {
