@@ -157,9 +157,11 @@ fn mutation_controls_detect_three_independent_lifecycle_defects() {
 
 #[test]
 fn retired_domain_identity_is_terminal() {
-    let mut retired = State::default();
-    retired.phase = Phase::Retired;
-    retired.owner_open = false;
+    let retired = State {
+        phase: Phase::Retired,
+        owner_open: false,
+        ..State::default()
+    };
     assert!(violation(retired).is_none());
 
     // There is deliberately no RETIRED -> ACTIVE transition in the graph.
