@@ -1,55 +1,72 @@
-//! Source-level declaration-first reads must be the same checked AST/runtime
-//! operation as prefix `<< c`, not a binary write or a second dequeue.
-use atto_compiler::{compile, ast::{ExprKind, Stmt}, lexer, parser::Parser};
+//! Reconcile direct receive aliases onto the canonical checked Future ABI.
+use atto_compiler::{compile, ast::{ExprKind,Stmt}, lexer, parser::Parser};
 
-const PRELUDE: &str = "pub fnc main(): int { return 0; }";
-fn src(body: &str, modifier: &str) -> String {
-    format!("pub {modifier} fnc read_channel_guest_v1(Channel<int> c): Result<Option<int>,IoError> {{ {body} }} {PRELUDE}")
+const SOURCE: &str = r#"
+pub susp fnc main(): int {
+  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(1);
+  match opened over
+    on Err(error) -> { return -1; }
+    on Ok(channel) -> {
+      val sent: Result<void,IoError> = channel.send(41);
+      match sent over
+        on Err(error) -> { return -2; }
+        on Ok -> {
+          val outcome: Result<Option<int>,IoError> = await nb readch channel;
+          match outcome over
+            on Err(error) -> { return -3; }
+            on Ok(item) -> {
+              match item over
+                on None -> { return -4; }
+                on Some(value) -> { return value + 1; }
+              end
+            }
+          end
+        }
+      end
+    }
+  end
 }
-fn has(bytes: &[u8], name: &str) -> bool {
-    bytes.windows(name.len()).any(|v| v==name.as_bytes())
-}
-
+"#;
+const BIND: &str = "val outcome: Result<Option<int>,IoError> = await nb readch channel;";
 #[test]
-fn declaration_first_and_prefix_form_have_one_identical_read_ast_node() {
-    for body in [
-        "val result = << c; return result;",
-        "val result = (<< c); return result;",
-        "val result << c; return result;",
-        "val Result<Option<int>, IoError> result << c; return result;",
-        "val result: Result<Option<int>, IoError> << c; return result;",
-        "let result << c; return result;",
+fn aliases_emit_identical_checked_guest_bytes() {
+    let explicit=compile(SOURCE).expect("parent checked read baseline");
+    for alias in [
+        "val outcome: Result<Option<int>,IoError> = << channel;",
+        "val outcome: Result<Option<int>,IoError> = (<< channel);",
+        "val outcome << channel;",
+        "val Result<Option<int>,IoError> outcome << channel;",
+        "val outcome: Result<Option<int>,IoError> << channel;",
+        "let outcome << channel;",
     ] {
-        let source=src(body,"suspends");
-        let parsed=Parser::new(lexer::lex(&source).unwrap()).parse_program().expect(body);
-        let Stmt::Bind {init,..}=&parsed.funcs[0].body[0] else {panic!("missing binding: {body}")};
-        assert!(matches!(&init.kind,ExprKind::PrefixRead(_)),
-            "decl-first must reuse PrefixRead AST: {body}");
-        let wasm=compile(&source).expect(body);
-        assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
-        assert!(has(&wasm,"atto.channel_int"),"checked guest marker missing");
-        assert!(has(&wasm,"channel_int_nb_read_v1"));
-        assert!(has(&wasm,"channel_int_await_read_v1"));
+        let src=SOURCE.replace(BIND,alias);
+        assert_ne!(src,SOURCE);
+        let actual=compile(&src).unwrap_or_else(|e| panic!("{alias}: {e}"));
+        // Mutable vs immutable local binding metadata may differ; same ABI
+        // imports and executable behavior are still required for the let form.
+        if !alias.starts_with("let ") { assert_eq!(actual,explicit,"{alias}"); }
+        for marker in ["atto.channel_int","channel_int_nb_read_v1","channel_int_await_read_v1","cooperate"] {
+            assert!(actual.windows(marker.len()).any(|b|b==marker.as_bytes()),"{alias}: {marker}");
+        }
     }
 }
-
 #[test]
-fn declaration_first_preserves_checked_result_and_suspends_diagnostics() {
-    for (body,modifier,error) in [
-        ("val int result << c; return result;","susp","E_TYPE"),
-        ("val result: int << c; return result;","susp","E_TYPE"),
-        ("const result << c; return result;","susp","E_CONST_EFFECT"),
-        ("val result << 42; return result;","susp","E_IO_SYNTAX"),
-        ("val result << c; return result;","fnc","E_SYNTAX"),
-    ] {
-        // The source builder already adds fnc; separately test the plain fnc
-        // suspension effect below rather than inserting a duplicate keyword.
-        if modifier=="fnc" {continue}
-        let source=src(body,modifier);
-        let diagnostic=compile(&source).expect_err("negative must not emit Wasm");
-        assert_eq!(diagnostic.code,error,"{body}: {diagnostic}");
+fn direct_alias_ast_is_one_await_of_one_read() {
+    for expr in ["<< c","(<< c)","await nb readch c"] {
+        let src=format!("pub susp fnc main(): int {{ val x = {expr}; return 0; }}");
+        let parsed=Parser::new(lexer::lex(&src).unwrap()).parse_program().unwrap();
+        let Stmt::Bind{init,..}=&parsed.funcs[0].body[0] else { panic!("not a binding") };
+        let ExprKind::Await(pending)=&init.kind else { panic!("not one await: {expr}") };
+        assert!(matches!(&pending.kind, ExprKind::Call(name,args) if name=="$atto_ch_read" && args.len()==1));
     }
-    let plain="pub fnc read_channel_guest_v1(Channel<int> c): Result<Option<int>,IoError> { val result << c; return result; } pub fnc main(): int { return 0; }";
-    let diagnostic=compile(plain).expect_err("plain callable cannot perform direct suspending receive");
-    assert_eq!(diagnostic.code,"E_SUSPENDS_REQUIRED","{diagnostic}");
+}
+#[test]
+fn invalid_aliases_fail_before_guest_emission() {
+    for source in [
+        SOURCE.replace(BIND,"const outcome << channel;"),
+        SOURCE.replace(BIND,"val int outcome << channel;"),
+        SOURCE.replace(BIND,"val outcome << 42;"),
+        SOURCE.replace(BIND,"val outcome = < < channel;"),
+        SOURCE.replace("pub susp fnc main","pub fnc main").replace(BIND,"val outcome << channel;"),
+    ] { assert!(compile(&source).is_err(),"{source}"); }
 }

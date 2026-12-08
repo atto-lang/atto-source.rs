@@ -1,8 +1,8 @@
 // Checked, Worker-local Wasm import adapter for Channel<int> v1.
 //
-// STAGING: this adapter does not grant the imports to compiled AttoLang
-// sources. The Rust checker/emitter must first generate the v1 marker and
-// typed Future<Result<Option<int>, IoError>> result representation.
+// Versioned compiler-emitted AttoLang guest imports are admitted only with
+// the atto.channel_int v1 and atto.async v2 markers, exact Wasm function
+// signatures, Worker-local ownership and checked tagged result slots.
 //
 // All operation failures are numeric statuses; await_read results use the
 // checked 16-byte tagged payload:
@@ -41,6 +41,7 @@ export const CHANNEL_INT_V1_IMPORTS = Object.freeze([
   'channel_int_nb_read_v1',
   'channel_int_await_read_v1',
   'channel_int_cancel_v1',
+  'channel_int_abandon_v1',
   'channel_int_close_v1',
   'channel_int_release_v1',
 ]);
@@ -52,6 +53,7 @@ const types = Object.freeze({
   channel_int_nb_read_v1: {params: [0x7f,0x7f], results:[0x7f]},
   channel_int_await_read_v1: {params: [0x7f,0x7f], results:[0x7f]},
   channel_int_cancel_v1: {params: [0x7f], results:[0x7f]},
+  channel_int_abandon_v1: {params: [0x7f], results:[0x7f]},
   channel_int_close_v1: {params: [0x7f], results:[0x7f]},
   channel_int_release_v1: {params: [0x7f], results:[0x7f]},
 });
@@ -118,6 +120,9 @@ export function createChannelIntGuestV1({getMemory,host=new ChannelIntHostV1()}=
     },
     channel_int_cancel_v1(ticket) {
       return status(host.cancel(ticket));
+    },
+    channel_int_abandon_v1(ticket) {
+      return status(host.abandon(ticket));
     },
     channel_int_close_v1(channel) {
       return status(host.close(channel));

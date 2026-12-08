@@ -14,6 +14,8 @@ pub enum Type {
     Str,
     /// Browser async MVP: an owned, single-use Future<int> task handle.
     FutureInt,
+    /// Explicit actor-scoped, single-reply Future<int>; actor stream is separate.
+    ActorFutureInt,
     /// Staged, exact checked Channel<int> ABI types (no guest imports yet).
     ChannelInt,
     IoError,
@@ -59,6 +61,7 @@ impl Type {
             Type::Float => "float",
             Type::Str => "string",
             Type::FutureInt => "Future<int>",
+            Type::ActorFutureInt => "ActorFuture<int>",
             Type::ChannelInt => "Channel<int>",
             Type::IoError => "IoError",
             Type::FutureReadInt => "Future<Result<Option<int>,IoError>>",
@@ -391,9 +394,6 @@ pub enum ExprKind {
     Bool(bool),
     Str(String),
     Var(String),
-    /// Value-producing unary `<< readable`: one checked receive, no user-visible
-    /// temporary. Kept distinct from binary writes and declaration-first reads.
-    PrefixRead(Box<Expr>),
     Unary(UnOp, Box<Expr>),
     /// Unary call-site trap: evaluates its operand once and wraps only
     /// an ordinary guest throw into None, preserving all successful values.

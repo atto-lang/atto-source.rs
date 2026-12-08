@@ -393,8 +393,8 @@ pub fn inspect_pipe(tokens: &[Token]) -> Result<Vec<PipeCandidate>, Diagnostic> 
 
 
 /// Prefix \`<< readable\` produces one I/O read outcome as an expression.
-/// This preflight does not execute I/O: the browser compiler rejects the
-/// candidate before emission until the typed guest read ABI exists.
+/// This preflight does not execute I/O: the typed compiler still checks
+/// the Channel<int> Future/read/await capability before emission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnaryReadCandidate {
     pub source: String,

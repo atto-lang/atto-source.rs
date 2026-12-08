@@ -74,7 +74,7 @@ fn production_read_emits_checked_guest_abi_and_preserves_type() {
 fn incomplete_and_illtyped_channel_reads_do_not_emit_wasm() {
     for (source, code) in [
         ("pub susp fnc read_channel_guest_v1(Channel<int> c): int { return << c; } pub fnc main(): int { return 0; }", "E_TYPE"),
-        ("pub susp fnc read_channel_guest_v1(int c): Result<Option<int>,IoError> { return << c; } pub fnc main(): int { return 0; }", "E_IO_READABLE"),
+        ("pub susp fnc read_channel_guest_v1(int c): Result<Option<int>,IoError> { return << c; } pub fnc main(): int { return 0; }", "E_TYPE"),
         ("pub susp fnc read_channel_guest_v1(Channel<int> c): Result<Option<int>,IoError> { const r = << c; return r; } pub fnc main(): int { return 0; }", "E_CONST_EFFECT"),
         ("pub fnc read_channel_guest_v1(Channel<int> c): Result<Option<int>,IoError> { return << c; } pub fnc main(): int { return 0; }", "E_SUSPENDS_REQUIRED"),
     ] {
