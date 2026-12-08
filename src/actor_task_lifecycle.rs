@@ -2,7 +2,8 @@
 //! Actor execution and carrier authenticity MUST be checked by the native
 //! scheduler before calling this ledger. No guest closure is executed here.
 //! The ledger deliberately never invents a physical quiescence receipt.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+const MAX_TASKS: usize = 1024;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // In-process authority: separate ledgers may have identical numeric actor and
@@ -99,7 +100,7 @@ pub struct ActorTaskLedger {
 }
 impl ActorTaskLedger {
     pub fn new(incarnation: ActorIncarnation, capacity: usize) -> Result<Self, TaskError> {
-        if incarnation.id == 0 || incarnation.generation == 0 || capacity == 0 || capacity > 1024 {
+        if incarnation.id == 0 || incarnation.generation == 0 || capacity == 0 || capacity > MAX_TASKS {
             return Err(TaskError::InvalidTransition);
         }
         Ok(Self { ledger: issue_ledger_identity(&NEXT_LEDGER)?, incarnation, capacity, next_id: 0, stopped: false, tasks: BTreeMap::new() })
@@ -223,13 +224,22 @@ impl ActorTaskLedger {
         // while any child remains. BTreeMap iteration therefore visits each
         // parent before its children. Collect the exact subtree in one ordered
         // pass, then publish under the existing exclusive ledger borrow.
-        let mut descendants = BTreeSet::new();
+        // Fixed 8 KiB stack scratch; no allocation during cancellation.
+        // Only the initialized, strictly increasing prefix is searched.
+        // Preexisting cancellation bits are not used to infer reachability.
+        let mut descendants = [TaskId(0); MAX_TASKS];
+        let mut count = 0;
         for (&child, entry) in &self.tasks {
-            if child == id || entry.parent.is_some_and(|p| descendants.contains(&p)) {
-                descendants.insert(child);
+            if child == id || entry.parent.is_some_and(|p|
+                descendants[..count].binary_search(&p).is_ok()) {
+                // At most one append per visited task, and len <= MAX_TASKS.
+                // Fail before publishing any marks if the invariant is violated.
+                if count == MAX_TASKS { return Err(TaskError::Capacity); }
+                descendants[count] = child;
+                count += 1;
             }
         }
-        for child in descendants {
+        for &child in &descendants[..count] {
             self.tasks.get_mut(&child).expect("live descendant").cancel_requested = true;
         }
         Ok(())
@@ -402,6 +412,31 @@ mod tests {
         assert_eq!(ids, ((u64::MAX-64)..u64::MAX).collect::<Vec<_>>());
         for _ in 0..64 { assert_eq!(issue_ledger_identity(&counter),Err(TaskError::ExhaustedIds)); }
     }
+    #[test]
+    fn cancellation_fixed_scratch_full_capacity_and_prior_cancelled_root() {
+        let mut l=ledger(MAX_TASKS);
+        let root=l.admit_in_authenticated_turn(OWNER,None).unwrap();
+        l.start_or_resume(OWNER,root).unwrap();
+        let mut children=Vec::new();
+        for _ in 1..MAX_TASKS {
+            children.push(l.admit_in_authenticated_turn(OWNER,Some(root)).unwrap());
+        }
+        assert_eq!(l.admit_in_authenticated_turn(OWNER,Some(root)),Err(TaskError::Capacity));
+        l.request_cancel(OWNER,children[0]).unwrap();
+        assert_eq!(l.is_cancel_requested(children[1]),Some(false));
+        l.request_cancel(OWNER,root).unwrap();
+        l.request_cancel(OWNER,root).unwrap();
+        assert_eq!(l.is_cancel_requested(root),Some(true));
+        for id in children {
+            assert_eq!(l.is_cancel_requested(id),Some(true));
+            l.cleanup_cancelled(OWNER,id).unwrap();
+            l.retire(OWNER,id).unwrap();
+        }
+        l.complete_turn(OWNER,root).unwrap();
+        l.retire(OWNER,root).unwrap();
+        assert!(l.is_physically_quiescent());
+    }
+
     #[test]
     fn cancellation_visits_deep_subtree_and_preserves_unrelated_root() {
         let mut l=ledger(1024);
