@@ -492,10 +492,19 @@ impl ActorSlabHeap {
             next.extend_from_slice(&self.handle_owned);
             replacement = Some(next);
         }
-        if needed > self.pages.len() {
-            self.pages.try_reserve(needed - self.pages.len()).map_err(|_| SlabError::OutOfMemory)?;
+        // Stage page metadata too: committing payload can fail after metadata
+        // reservation, and backing capacity is part of observable accounting.
+        // Keep the existing allocation untouched until all fallible work passes.
+        let mut pages_replacement = None;
+        if needed > self.pages.capacity() {
+            let slots = needed.max(self.pages.capacity().saturating_mul(2)).min(self.max_pages as usize);
+            let mut next = Vec::new();
+            next.try_reserve_exact(slots).map_err(|_| SlabError::OutOfMemory)?;
+            next.extend_from_slice(&self.pages);
+            pages_replacement = Some(next);
         }
         self.commit_through(needed * PAGE_BYTES)?;
+        if let Some(next) = pages_replacement { self.pages = next; }
         if let Some(next) = replacement { self.handle_owned = next; }
         self.high_water += count;
         if self.pages.len() < needed {
@@ -1305,6 +1314,38 @@ mod tests {
         assert_eq!(h.bytes(retry, 4).unwrap(), &[0; 4]);
         h.retire();
         assert_eq!(h.payload_capacity_bytes(), 0);
+    }
+
+    #[test]
+    fn rejected_payload_growth_preserves_all_backing_capacity() {
+        for handle_capacity in [0, 8] {
+            let mut c = Config::new(32 * PAGE_BYTES, 32 * PAGE_BYTES);
+            c.commit_granule = PAGE_BYTES;
+            c.handle_capacity = handle_capacity;
+            let mut h = ActorSlabHeap::new_with_payload_peak_budget(c, 4 * PAGE_BYTES).unwrap();
+            let root = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
+            h.bytes_mut(root, 4).unwrap().copy_from_slice(&[1, 2, 3, 4]);
+            let before = h.stats();
+            let backing = h.aggregate_backing_capacity_bytes();
+            let page_capacity = h.pages.capacity();
+            let ownership_capacity = h.handle_owned.capacity();
+            let payload_capacity = h.payload_capacity_bytes();
+            // Force growth of the metadata vector and denial by the peak cap.
+            assert!(h.high_water as usize + 8 > page_capacity);
+            for _ in 0..16 {
+                assert_eq!(h.allocate(8 * PAGE_BYTES - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
+                assert_eq!(h.stats(), before);
+                assert_eq!(h.aggregate_backing_capacity_bytes(), backing);
+                assert_eq!(h.pages.capacity(), page_capacity);
+                assert_eq!(h.handle_owned.capacity(), ownership_capacity);
+                assert_eq!(h.payload_capacity_bytes(), payload_capacity);
+                assert_eq!(h.bytes(root, 4).unwrap(), &[1, 2, 3, 4]);
+            }
+            h.free(root).unwrap();
+            let retry = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
+            assert_eq!(retry, root);
+            assert_eq!(h.bytes(retry, 4).unwrap(), &[0; 4]);
+        }
     }
 
     #[test]
