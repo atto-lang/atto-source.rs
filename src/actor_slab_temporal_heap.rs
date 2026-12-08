@@ -1,6 +1,6 @@
 //! Trusted host-only temporal adapter. No raw pointer/borrow escapes, all accesses
 //! re-resolve under one mutex because slab growth may relocate backing storage.
-use crate::actor_slab_heap::{ActorSlabHeap, Config, ScopedHandle32, SlabError};
+use crate::actor_slab_heap::{ActorSlabHeap, Config, ScopedHandle32, SlabError, SlabMemoryPressureV1};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,17 @@ impl State {
         }
         Ok(())
     }
+}
+/// Metadata only; no guest addresses or payloads. Errors mean unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPhaseV1 { Open, Draining, Retired }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemorySnapshotV1 {
+    pub phase: MemoryPhaseV1,
+    pub pressure: Option<SlabMemoryPressureV1>,
+    pub live_slots: usize,
+    pub draining_slots: usize,
+    pub active_leases: usize,
 }
 pub struct TemporalHeap { state:Arc<Mutex<State>> }
 pub struct Lease { state:Arc<Mutex<State>>, index:usize, handle:ScopedHandle32, mode:Mode }
@@ -125,6 +136,42 @@ impl TemporalHeap {
     pub fn slab_backing_capacity_bytes(&self)->Result<usize,Error>{
         lock(&self.state)?.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))
     }
+    /// Coherent at the existing lifecycle mutex linearization point. Includes
+    /// pinned draining blocks in live charge; no total actor or RSS claim.
+    pub fn memory_snapshot_v1(&self) -> Result<MemorySnapshotV1, Error> {
+        let s = lock(&self.state)?;
+        let mut live = 0usize;
+        let mut draining = 0usize;
+        let mut active = 0usize;
+        for slot in s.slots.iter().flatten() {
+            if slot.writer && slot.readers != 0 { return Err(Error::Poisoned); }
+            if slot.draining { draining += 1; } else { live += 1; }
+            active = active.checked_add(slot.readers)
+                .and_then(|n| n.checked_add(usize::from(slot.writer)))
+                .ok_or(Error::Poisoned)?;
+        }
+        if active != s.active || active > s.cap || (!s.open && live != 0) {
+            return Err(Error::Poisoned);
+        }
+        if s.slab.is_retired() {
+            if s.open || live != 0 || draining != 0 || active != 0 {
+                return Err(Error::Poisoned);
+            }
+            return Ok(MemorySnapshotV1 { phase: MemoryPhaseV1::Retired,
+                pressure: None, live_slots: 0, draining_slots: 0, active_leases: 0 });
+        }
+        let pressure = s.slab.slab_memory_pressure_v1().ok_or(Error::Poisoned)?;
+        let slots = live.checked_add(draining).ok_or(Error::Poisoned)?;
+        if u64::try_from(slots).ok() != Some(pressure.live_objects)
+            || (!s.open && draining == 0) {
+            return Err(Error::Poisoned);
+        }
+        Ok(MemorySnapshotV1 {
+            phase: if s.open { MemoryPhaseV1::Open } else { MemoryPhaseV1::Draining },
+            pressure: Some(pressure), live_slots: live, draining_slots: draining,
+            active_leases: active,
+        })
+    }
     pub fn counts(&self)->Result<(bool,usize,usize),Error>{let s=lock(&self.state)?;Ok((s.open,s.slab.stats().live_objects,s.active))}
 }
 impl Drop for TemporalHeap { fn drop(&mut self){let _=self.stop();} }
@@ -165,6 +212,73 @@ impl Drop for Lease {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+    #[test]
+    fn memory_snapshot_preserves_pinned_charge_across_stop() {
+        let h = heap();
+        let a = h.allocate(100).unwrap();
+        let b = h.allocate(4097).unwrap();
+        let lease = h.acquire(&a, Mode::Read).unwrap();
+        let before = h.memory_snapshot_v1().unwrap();
+        assert_eq!(before.phase, MemoryPhaseV1::Open);
+        assert_eq!((before.live_slots, before.draining_slots, before.active_leases), (2, 0, 1));
+        h.destroy(&a).unwrap();
+        let draining = h.memory_snapshot_v1().unwrap();
+        assert_eq!((draining.live_slots, draining.draining_slots), (1, 1));
+        assert_eq!(draining.pressure, before.pressure);
+        h.stop().unwrap();
+        let stopped = h.memory_snapshot_v1().unwrap();
+        assert_eq!(stopped.phase, MemoryPhaseV1::Draining);
+        assert_eq!((stopped.live_slots, stopped.draining_slots, stopped.active_leases), (0, 1, 1));
+        assert!(stopped.pressure.unwrap().live_block_bytes >= 100);
+        assert!(h.acquire(&b, Mode::Read).is_err());
+        drop(lease);
+        let retired = h.memory_snapshot_v1().unwrap();
+        assert_eq!(retired.phase, MemoryPhaseV1::Retired);
+        assert_eq!(retired.pressure, None);
+        h.stop().unwrap();
+        assert_eq!(h.memory_snapshot_v1().unwrap(), retired);
+    }
+
+    #[test]
+    fn memory_snapshot_rejects_inconsistent_lease_ledger() {
+        let h = heap();
+        let a = h.allocate(16).unwrap();
+        let lease = h.acquire(&a, Mode::Read).unwrap();
+        { let mut s = lock(&h.state).unwrap(); s.active = 0; }
+        assert_eq!(h.memory_snapshot_v1(), Err(Error::Poisoned));
+        { let mut s = lock(&h.state).unwrap(); s.active = 1; }
+        drop(lease);
+        assert_eq!(h.memory_snapshot_v1().unwrap().active_leases, 0);
+    }
+
+    #[test]
+    fn memory_snapshot_races_with_stop_and_release() {
+        for _ in 0..64 {
+            let h = heap();
+            let a = h.allocate(16).unwrap();
+            let lease = h.acquire(&a, Mode::Read).unwrap();
+            let gate = Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    gate.wait();
+                    for _ in 0..128 {
+                        let s = h.memory_snapshot_v1().unwrap();
+                        if let Some(p) = s.pressure {
+                            assert_eq!(p.live_objects, (s.live_slots + s.draining_slots) as u64);
+                            assert!(p.live_block_bytes <= p.committed_bytes);
+                        } else {
+                            assert_eq!(s.phase, MemoryPhaseV1::Retired);
+                        }
+                    }
+                });
+                gate.wait();
+                h.stop().unwrap();
+                drop(lease);
+            });
+            assert_eq!(h.memory_snapshot_v1().unwrap().phase, MemoryPhaseV1::Retired);
+        }
+    }
+
     fn heap()->TemporalHeap {
         let mut c=Config::new(65536,65536);c.commit_granule=4096;c.handle_capacity=2;c.handle_generation_bits=2;
         TemporalHeap::new(c,2,2).unwrap()
