@@ -327,3 +327,75 @@ fn candidate_layout_rejects_overflow_and_forged_shapes() {
     assert_eq!(r.candidate_scalar_layout(64,u64::MAX).unwrap_err().code,"E_SOURCE_LIMIT");
     assert_eq!(r.candidate_scalar_layout(65,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
 }
+
+#[test]
+fn candidate_projection_preserves_occurrence_offsets_and_checks_path_kinds() {
+    use atto_compiler::type_declarations::{resolve_closed_source, ShapeProjection::*};
+    let r=resolve_closed_source(concat!(
+        "define record R { bool a; int b; }",
+        "define tuple Empty (); define tuple PairOfR (R,R,Empty);"
+    )).unwrap();
+    let root=r.symbols["PairOfR"];
+    let left=r.candidate_project(root,&[Element(0),Field("b")],32).unwrap();
+    let right=r.candidate_project(root,&[Element(1),Field("b")],32).unwrap();
+    assert_eq!((left.shape,left.offset,left.bytes,left.alignment),(r.symbols["int"],8,8,8));
+    assert_eq!((right.shape,right.offset,right.bytes,right.alignment),(left.shape,24,8,8));
+    let empty=r.candidate_project(root,&[Element(2)],32).unwrap();
+    assert_eq!((empty.offset,empty.bytes,empty.alignment),(32,0,1));
+    assert_eq!(r.candidate_project(root,&[],32).unwrap().bytes,32);
+    assert_eq!(r.candidate_project(root,&[Element(3)],32).unwrap_err().code,"E_NO_FIELD");
+    assert_eq!(r.candidate_project(root,&[Element(0),Field("missing")],32).unwrap_err().code,"E_NO_FIELD");
+    assert_eq!(r.candidate_project(root,&[Field("a")],32).unwrap_err().code,"E_UNSUPPORTED");
+    assert_eq!(r.candidate_project(root,&[Element(0),Element(0)],32).unwrap_err().code,"E_UNSUPPORTED");
+    assert_eq!(r.candidate_project(root,&[Element(0)],31).unwrap_err().code,"E_LAYOUT_OVERFLOW");
+    assert_eq!(r.candidate_project(root,&[Element(0);129],32).unwrap_err().code,"E_SOURCE_LIMIT");
+}
+
+#[test]
+fn rust_candidate_layout_differential_against_independent_scan_oracle() {
+    use atto_compiler::type_declarations::{ClosedShapes,ResolvedShape,CandidateScalarLayout,ShapeProjection};
+    let dims=[(1u64,1u64),(8,8),(0,1)];
+    let mut cases=0;
+    let mut projections=0;
+    for len in 0..=4usize {
+        for code in 0..3usize.pow(len as u32) {
+            let mut num=code;
+            let mut ids=Vec::new();
+            for _ in 0..len { ids.push(num%3);num/=3; }
+            let graph=ClosedShapes {symbols:Default::default(),nodes:vec![
+                ResolvedShape::Scalar("bool".into()),ResolvedShape::Scalar("int".into()),
+                ResolvedShape::Tuple(vec![]),ResolvedShape::Tuple(ids.clone())
+            ]};
+            for cap in 0..=40u64 {
+                let oracle=(|| {
+                    let mut cursor=0;let mut offsets=Vec::new();let mut alignment=1;
+                    for &id in &ids {
+                        let (bytes,a)=dims[id];alignment=alignment.max(a);
+                        let start=(cursor..=cap).find(|p| p%a==0)?;
+                        cursor=start+bytes;
+                        if cursor>cap{return None;}
+                        offsets.push(start);
+                    }
+                    let bytes=(cursor..=cap).find(|p|p%alignment==0)?;
+                    Some(CandidateScalarLayout{bytes,alignment,offsets})
+                })();
+                match oracle {
+                    Some(want)=>{
+                        assert_eq!(graph.candidate_scalar_layout(3,cap).unwrap(),want);
+                        for (slot,&id) in ids.iter().enumerate() {
+                            let got=graph.candidate_project(3,&[ShapeProjection::Element(slot)],cap).unwrap();
+                            assert_eq!((got.shape,got.offset,got.bytes,got.alignment),
+                                (id,want.offsets[slot],dims[id].0,dims[id].1));
+                            projections+=1;
+                        }
+                    }
+                    None=>assert_eq!(graph.candidate_scalar_layout(3,cap).unwrap_err().code,"E_LAYOUT_OVERFLOW"),
+                }
+                cases+=1;
+            }
+        }
+    }
+    assert_eq!(cases,4961);
+    assert!(projections>0);
+    println!("RUST_LAYOUT_DIFFERENTIAL cases={cases} projections={projections}");
+}

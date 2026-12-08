@@ -559,6 +559,12 @@ impl ClosedShapes {
     /// allocation occurs. Record slots follow canonical names, Tuple slots
     /// follow source type order, and empty products have size 0 / align 1.
     pub fn candidate_scalar_layout(&self, root: usize, cap: u64) -> R<CandidateScalarLayout> {
+        self.candidate_layout_table(root, cap)?.pop().expect("checked nonempty root").map_err(|code|
+            Diagnostic::new(Pos::default(), code, "candidate scalar layout unsupported or over budget"))
+    }
+
+    fn candidate_layout_table(&self, root: usize, cap: u64)
+        -> R<Vec<Result<CandidateScalarLayout, &'static str>>> {
         if root >= self.nodes.len() {
             return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "unknown shape root"));
         }
@@ -586,7 +592,68 @@ impl ClosedShapes {
             };
             plans.push(result);
         }
-        plans.pop().expect("checked nonempty root").map_err(|code|
-            Diagnostic::new(Pos::default(), code, "candidate scalar layout unsupported or over budget"))
+        Ok(plans)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeProjection<'a> {
+    Field(&'a str),
+    Element(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateProjection {
+    pub shape: usize,
+    pub offset: u64,
+    pub bytes: u64,
+    pub alignment: u64,
+}
+
+impl ClosedShapes {
+    /// Checked relative projection within one candidate layout. Metadata only:
+    /// no address, permission, dereference, or guest code is produced.
+    /// Empty products may lie at the end of their parent, but confer no
+    /// storage authority. Build each layout once, and visit only the path.
+    pub fn candidate_project(&self, root: usize, path: &[ShapeProjection<'_>], cap: u64)
+        -> R<CandidateProjection> {
+        let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+            "candidate projection invalid or outside layout");
+        if path.len() > 128 { return Err(bad("E_SOURCE_LIMIT")); }
+        let plans = self.candidate_layout_table(root, cap)?;
+        let lookup = |id: usize| plans.get(id).ok_or("E_UNSUPPORTED")
+            .and_then(|p| p.as_ref().map_err(|&code| code));
+        let root_plan = lookup(root).map_err(&bad)?;
+        let mut shape = root;
+        let mut offset = 0u64;
+        for step in path {
+            let parent = lookup(shape).map_err(&bad)?;
+            let (slot, child) = match (&self.nodes[shape], step) {
+                (ResolvedShape::Record(fields), ShapeProjection::Field(name)) => {
+                    let slot = fields.binary_search_by(|(n, _)| n.as_str().cmp(*name))
+                        .map_err(|_| bad("E_NO_FIELD"))?;
+                    (slot, fields[slot].1)
+                }
+                (ResolvedShape::Tuple(items), ShapeProjection::Element(slot)) => {
+                    (*slot, *items.get(*slot).ok_or_else(|| bad("E_NO_FIELD"))?)
+                }
+                _ => return Err(bad("E_UNSUPPORTED")),
+            };
+            if child >= shape { return Err(bad("E_UNSUPPORTED")); }
+            let next = lookup(child).map_err(&bad)?;
+            let relative = *parent.offsets.get(slot).ok_or_else(|| bad("E_UNSUPPORTED"))?;
+            if relative % next.alignment != 0 || parent.alignment % next.alignment != 0 ||
+                relative.checked_add(next.bytes).filter(|&end| end <= parent.bytes).is_none() {
+                return Err(bad("E_LAYOUT_OVERFLOW"));
+            }
+            offset = offset.checked_add(relative).ok_or_else(|| bad("E_LAYOUT_OVERFLOW"))?;
+            if offset % next.alignment != 0 ||
+                offset.checked_add(next.bytes).filter(|&end| end <= root_plan.bytes).is_none() {
+                return Err(bad("E_LAYOUT_OVERFLOW"));
+            }
+            shape = child;
+        }
+        let last = lookup(shape).map_err(&bad)?;
+        Ok(CandidateProjection { shape, offset, bytes: last.bytes, alignment: last.alignment })
     }
 }
