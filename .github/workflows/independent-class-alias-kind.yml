@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'formal/independent-class-alias-kind-model.mjs'
+      - 'formal/nested-source-witness-model.mjs'
+      - 'src/lib.rs'
       - '.github/workflows/independent-class-alias-kind.yml'
       - 'src/loan_binding_census.rs'
       - 'src/check.rs'
@@ -24,3 +26,4 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node formal/independent-class-alias-kind-model.mjs
+          node formal/nested-source-witness-model.mjs
