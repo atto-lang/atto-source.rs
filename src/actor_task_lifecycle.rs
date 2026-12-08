@@ -82,6 +82,7 @@ struct Entry {
     parent: Option<TaskId>,
     stage: TaskStage,
     cancel_requested: bool,
+    cancel_walk: bool, // transient, cleared before request_cancel returns
     wake_generation: u64,
     cleanup_mask: u64,
     cleanup_receipt: Option<TaskCleanupReceipt>,
@@ -128,7 +129,7 @@ impl ActorTaskLedger {
         self.next_id = self.next_id.checked_add(1).ok_or(TaskError::ExhaustedIds)?;
         let id = TaskId(self.next_id);
         self.tasks.insert(id, Entry {
-            parent, stage: TaskStage::Ready, cancel_requested: false, wake_generation: 0,
+            parent, stage: TaskStage::Ready, cancel_requested: false, cancel_walk: false, wake_generation: 0,
             cleanup_mask: 0, cleanup_receipt: None
         });
         Ok(id)
@@ -224,23 +225,22 @@ impl ActorTaskLedger {
         // while any child remains. BTreeMap iteration therefore visits each
         // parent before its children. Collect the exact subtree in one ordered
         // pass, then publish under the existing exclusive ledger borrow.
-        // Fixed 8 KiB stack scratch; no allocation during cancellation.
-        // Only the initialized, strictly increasing prefix is searched.
-        // Preexisting cancellation bits are not used to infer reachability.
-        let mut descendants = [TaskId(0); MAX_TASKS];
-        let mut count = 0;
-        for (&child, entry) in &self.tasks {
-            if child == id || entry.parent.is_some_and(|p|
-                descendants[..count].binary_search(&p).is_ok()) {
-                // At most one append per visited task, and len <= MAX_TASKS.
-                // Fail before publishing any marks if the invariant is violated.
-                if count == MAX_TASKS { return Err(TaskError::Capacity); }
-                descendants[count] = child;
-                count += 1;
-            }
+        // Cursor over strictly increasing IDs. Parent entries precede their
+        // children. Overwrite each transient mark (including unrelated roots)
+        // independently of prior cancellation and scratch bits. Exclusive
+        // &mut self prevents external observation until publication completes.
+        // No heap allocation and no task-count-sized stack scratch.
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut previous = TaskId(0);
+        while let Some((&child, entry)) = self.tasks.range((Excluded(previous), Unbounded)).next() {
+            let selected = child == id || entry.parent.is_some_and(|p|
+                self.tasks.get(&p).is_some_and(|parent| parent.cancel_walk));
+            self.tasks.get_mut(&child).expect("cursor entry exists").cancel_walk = selected;
+            previous = child;
         }
-        for &child in &descendants[..count] {
-            self.tasks.get_mut(&child).expect("live descendant").cancel_requested = true;
+        for entry in self.tasks.values_mut() {
+            entry.cancel_requested |= entry.cancel_walk;
+            entry.cancel_walk = false;
         }
         Ok(())
     }
@@ -413,7 +413,7 @@ mod tests {
         for _ in 0..64 { assert_eq!(issue_ledger_identity(&counter),Err(TaskError::ExhaustedIds)); }
     }
     #[test]
-    fn cancellation_fixed_scratch_full_capacity_and_prior_cancelled_root() {
+    fn cancellation_cursor_full_capacity_and_prior_cancelled_root() {
         let mut l=ledger(MAX_TASKS);
         let root=l.admit_in_authenticated_turn(OWNER,None).unwrap();
         l.start_or_resume(OWNER,root).unwrap();
@@ -437,6 +437,30 @@ mod tests {
         assert!(l.is_physically_quiescent());
     }
 
+    #[test]
+    fn cursor_overwrites_stale_marks_and_does_not_use_prior_cancellation() {
+        let mut l=ledger(4);
+        let a=l.admit_in_authenticated_turn(OWNER,None).unwrap();
+        let b=l.admit_in_authenticated_turn(OWNER,None).unwrap();
+        l.start_or_resume(OWNER,b).unwrap();
+        let c=l.admit_in_authenticated_turn(OWNER,Some(b)).unwrap();
+        l.complete_turn(OWNER,b).unwrap();
+        // Deliberate white-box contamination of scratch and unrelated marks.
+        l.tasks.get_mut(&b).unwrap().cancel_requested=true;
+        for e in l.tasks.values_mut() { e.cancel_walk=true; }
+        l.request_cancel(OWNER,a).unwrap();
+        assert_eq!(l.is_cancel_requested(a),Some(true));
+        assert_eq!(l.is_cancel_requested(b),Some(true));
+        assert_eq!(l.is_cancel_requested(c),Some(false));
+        assert!(l.tasks.values().all(|e| !e.cancel_walk));
+        l.request_cancel(OWNER,b).unwrap();
+        assert_eq!(l.is_cancel_requested(c),Some(true));
+        assert!(l.tasks.values().all(|e| !e.cancel_walk));
+        l.cleanup_cancelled(OWNER,c).unwrap();l.retire(OWNER,c).unwrap();
+        l.retire(OWNER,b).unwrap();
+        l.cleanup_cancelled(OWNER,a).unwrap();l.retire(OWNER,a).unwrap();
+        assert!(l.is_physically_quiescent());
+    }
     #[test]
     fn cancellation_visits_deep_subtree_and_preserves_unrelated_root() {
         let mut l=ledger(1024);
