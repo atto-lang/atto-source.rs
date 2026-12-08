@@ -3,7 +3,7 @@ on:
   push:
     branches: ['integration/incremental-namespace-mainline-20261205']
   pull_request:
-    paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/incremental_refresh_refinement.rs','verification/formal/import-union-closure.smt2','verification/formal/run-import-union-closure.sh','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/incremental-namespace-current.yml']
+    paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/incremental_refresh_refinement.rs','verification/formal/import-union-closure.smt2','verification/formal/incremental-invalidation-union-6.smt2','verification/formal/run-import-union-closure.sh','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/incremental-namespace-current.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,6 +50,12 @@ jobs:
           test "$(git hash-object verification/formal/run-identity-wire-framing.sh)" = 0ecbb79c4c2e03d619acfb99cde91e0080dc617a
           PATH="$RUNNER_TEMP/z3-env/bin:$PATH" bash verification/formal/run-identity-wire-framing.sh
           PATH="$RUNNER_TEMP/z3-env/bin:$PATH" bash verification/formal/run-import-union-closure.sh
+          test "$(git hash-object verification/formal/incremental-invalidation-union-6.smt2)" = e50c5e1c8f845b606c681bbfd893e39821789a45
+          timeout 60s "$Z3" -smt2 verification/formal/incremental-invalidation-union-6.smt2 > "$RUNNER_TEMP/union-six.out" 2> "$RUNNER_TEMP/union-six.err"
+          test ! -s "$RUNNER_TEMP/union-six.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/union-six.expected"
+          diff -u "$RUNNER_TEMP/union-six.expected" "$RUNNER_TEMP/union-six.out"
+          cat "$RUNNER_TEMP/union-six.out"
       - name: Verify immutable source
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
