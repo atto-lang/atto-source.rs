@@ -5,3 +5,7 @@ The bounded profile additionally admits up to sixteen immutable declarations of 
 Compiled mutation sensitivity tests check that the actual restricted parser rejects missing capability, duplicate bindings, empty required text and the signed revision ceiling. Negative controls must compile with warnings denied and fail a designated assertion; the unmodified control must pass.
 
 An independent WASM import observer compares all emitted operands, exact signed i64 revisions, UTF-8 data, nonoverlapping offsets, return propagation and maximum admitted text field lengths. This isolates compiler ABI correctness from the database conflict oracle.
+
+## Runtime revision parameter
+
+`int main(int revision)` is an additional experimental entrypoint. Its single signed i64 parameter must appear in the expected revision position. The emitted WASM rejects negative values and i64::MAX with status 7 before invoking the host; valid values are passed through unchanged. No shadowing, unused parameter, arbitrary arithmetic, dynamic text, or typed Result lowering. Runtime grant and host-side validation remain independently required. Tests observe exact arguments and host-call counts and exercise real SQLite conflict/replay/collision behavior.

@@ -75,6 +75,27 @@ try{
  const maximum='import std.sqlite; int main() { return sqlite.put("'+maxId+'", "'+digest+'", "'+maxKey+'", 0, "'+maxPayload+'"); }';
  observe(compile(maximum,grants,'max-fields',0),maxId,maxKey,maxPayload,digest,0n);
  compile(maximum.replace(maxKey,maxKey+'k'),grants,'oversized-key',1);
+ // Dynamic i64 parameter is evaluated on each call, with no host import for
+ // invalid revisions. Check the actual ABI independently and actual SQLite.
+ const dynamic=input.replace('main()','main(int revision)').replace('0, "hello"','revision, "hello"');
+ const dynamicWasm=compile(dynamic,grants,'dynamic',0);
+ const dynamicMemory=new WebAssembly.Memory({initial:1,maximum:2});let observed=[];
+ const dyn=new WebAssembly.Instance(new WebAssembly.Module(dynamicWasm),{host:{memory:dynamicMemory,put:(ip,il,dp,kp,kl,n,bp,bl,out)=>{observed.push(n);return 77;}}}).exports.main;
+ const invalid=[-(1n<<63n),-2n,-1n,(1n<<63n)-1n];
+ for(const n of invalid)eq(dyn(n),7);
+ eq(observed,[]);
+ const valid=[0n,1n,63n,64n,127n,128n,16383n,16384n,2147483647n,2147483648n,9223372036854775806n];
+ for(const n of valid)eq(dyn(n),77);
+ eq(observed,valid);
+ for(const [i,bad] of [dynamic.replace('int revision','string revision'),dynamic.replace('int revision','int other'),dynamic.replace('revision, "hello"','0, "hello"'),dynamic.replace('return sqlite.put(','const revision: int = 0; return sqlite.put('),dynamic.replace('"key", revision','revision, revision')].entries())compile(bad,grants,'bad-dynamic-'+i,1);
+ const dynPath=join(tmp,'dynamic.db'),dg=admitSqliteGuest(dynamicWasm,cap,cap,{...config,path:dynPath});
+ try{
+  for(const n of invalid)eq(dg.instance.exports.main(n),7);
+  eq(dg.instance.exports.main(1n),2);
+  const db=new DatabaseSync(dynPath);try{eq(db.prepare('SELECT count(*) n FROM receipts').get().n,0);}finally{db.close();}
+  eq(dg.instance.exports.main(0n),0);eq(dg.instance.exports.main(0n),1);eq(dg.instance.exports.main(1n),3);
+ }finally{dg.revoke();}
+ eq(dg.instance.exports.main(0n),4);
  const changed=compile(input.replace('"hello"','"world"'),grants,'collision',0);
  const next=admitSqliteGuest(changed,cap,cap,{...config,owner:{...config.owner,incarnation:2n,issuer:4n}});
  eq(next.instance.exports.main(),3);next.revoke();

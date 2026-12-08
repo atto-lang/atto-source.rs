@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="atto-sqlite-compiler-mutants-") as tmp:
         return subprocess.run([str(exe), target, "--nocapture"], text=True,
                               capture_output=True, timeout=15)
     control = run(source, "sqlite_mutation_guest_v1::tests::")
-    assert control.returncode == 0 and "3 passed" in control.stdout, (control.stdout, control.stderr)
+    assert control.returncode == 0 and "4 passed" in control.stdout, (control.stdout, control.stderr)
     print("PASS unmodified compiler-profile control")
     for name, before, after, test in mutants:
         assert source.count(before) == 1, (name, source.count(before))

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 fn err(pos:Pos,code:&'static str,msg:&str)->Diagnostic{Diagnostic::new(pos,code,msg)}
 #[derive(Clone)]
 enum Binding{Text(String),Revision(i64)}
-struct Parser{tokens:Vec<Token>,i:usize,bindings:BTreeMap<String,Binding>}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Revision{Literal(i64),Parameter}
+struct Parser{tokens:Vec<Token>,i:usize,bindings:BTreeMap<String,Binding>,dynamic:bool}
 impl Parser{
  fn pos(&self)->Pos{self.tokens.get(self.i).map_or(Pos::default(),|t|t.pos)}
  fn take(&mut self,want:Tok)->Result<(),Diagnostic>{
@@ -36,7 +38,7 @@ impl Parser{
    Some(Tok::Ident(n)) if n.len()<=64&&n.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')=>n.clone(),
    _=>return Err(err(pos,"E_SQLITE_BINDING","bounded ASCII binding name required"))
   };
-  if self.bindings.len()>=16||self.bindings.contains_key(&n)||matches!(n.as_str(),"const"|"let"|"set"|"return"|"main"|"sqlite"|"std"|"string"|"int"|"import"|"put"|"true"|"false"){
+  if self.bindings.len()>=16||self.bindings.contains_key(&n)||(self.dynamic&&n=="revision")||matches!(n.as_str(),"const"|"let"|"set"|"return"|"main"|"sqlite"|"std"|"string"|"int"|"import"|"put"|"true"|"false"){
    return Err(err(pos,"E_SQLITE_BINDING","duplicate, reserved or excessive binding"));
   }
   self.i+=1;self.take(Tok::Colon)?;
@@ -56,14 +58,15 @@ impl Parser{
   }
   self.literal_string(nonempty)
  }
- fn revision(&mut self)->Result<i64,Diagnostic>{
+ fn revision(&mut self)->Result<Revision,Diagnostic>{
+  if self.dynamic&&self.peek_word("revision"){self.i+=1;return Ok(Revision::Parameter);}
   if let Some(Tok::Ident(n))=self.tokens.get(self.i).map(|t|&t.tok){
    match self.bindings.get(n){
-    Some(Binding::Revision(n))=>{self.i+=1;return Ok(*n);},
+    Some(Binding::Revision(n))=>{self.i+=1;return Ok(Revision::Literal(*n));},
     _=>return Err(err(self.pos(),"E_SQLITE_BINDING","bound integer revision expected"))
    }
   }
-  self.literal_revision()
+  self.literal_revision().map(Revision::Literal)
  }
 }
 fn uleb(out:&mut Vec<u8>,mut n:u64){loop{let b=(n&127) as u8;n>>=7;out.push(b|if n!=0{128}else{0});if n==0{break;}}}
@@ -71,19 +74,26 @@ fn sleb(out:&mut Vec<u8>,mut n:i64){loop{let b=(n&127) as u8;n>>=7;let done=(n==
 fn name(out:&mut Vec<u8>,s:&str){uleb(out,s.len() as u64);out.extend_from_slice(s.as_bytes());}
 fn section(out:&mut Vec<u8>,id:u8,body:Vec<u8>){out.push(id);uleb(out,body.len() as u64);out.extend(body);}
 fn i32c(out:&mut Vec<u8>,v:i64){out.push(0x41);sleb(out,v);}
-fn emit(id:&str,digest:&[u8;32],key:&str,expected:i64,payload:&str)->Vec<u8>{
+fn emit(id:&str,digest:&[u8;32],key:&str,expected:Revision,payload:&str)->Vec<u8>{
  let mut data=id.as_bytes().to_vec();let dp=data.len();data.extend(digest);
  let kp=data.len();data.extend(key.as_bytes());let bp=data.len();data.extend(payload.as_bytes());
  let output=data.len();
  let mut out=b"\0asm\x01\0\0\0".to_vec();
- section(&mut out,1,vec![2,0x60,9,0x7f,0x7f,0x7f,0x7f,0x7f,0x7e,0x7f,0x7f,0x7f,1,0x7f,0x60,0,1,0x7f]);
+ let mut types=vec![2,0x60,9,0x7f,0x7f,0x7f,0x7f,0x7f,0x7e,0x7f,0x7f,0x7f,1,0x7f,0x60];
+ if expected==Revision::Parameter{types.extend([1,0x7e]);}else{types.push(0);}
+ types.extend([1,0x7f]);section(&mut out,1,types);
  let mut imports=vec![2];name(&mut imports,"host");name(&mut imports,"put");imports.extend([0,0]);
  name(&mut imports,"host");name(&mut imports,"memory");imports.extend([2,1,1,2]);section(&mut out,2,imports);
  section(&mut out,3,vec![1,1]);
  let mut exports=vec![1];name(&mut exports,"main");exports.extend([0,1]);section(&mut out,7,exports);
  let mut body=vec![0];
+ if expected==Revision::Parameter{
+  // Guard signed i64 before the imported host can observe a request.
+  body.extend([0x20,0,0x42,0,0x53,0x20,0,0x42]);sleb(&mut body,i64::MAX);
+  body.extend([0x51,0x72,0x04,0x40]);i32c(&mut body,7);body.extend([0x0f,0x0b]);
+ }
  for v in [0,id.len(),dp,kp,key.len()]{i32c(&mut body,v as i64);}
- body.push(0x42);sleb(&mut body,expected);
+ match expected{Revision::Literal(n)=>{body.push(0x42);sleb(&mut body,n);},Revision::Parameter=>body.extend([0x20,0]),}
  for v in [bp,payload.len(),output]{i32c(&mut body,v as i64);}
  body.extend([0x10,0,0x0b]);let mut code=vec![1];uleb(&mut code,body.len() as u64);code.extend(body);section(&mut out,10,code);
  let mut segment=vec![1,0,0x41,0,0x0b];uleb(&mut segment,data.len() as u64);segment.extend(data);section(&mut out,11,segment);
@@ -94,9 +104,11 @@ fn emit(id:&str,digest:&[u8;32],key:&str,expected:i64,payload:&str)->Vec<u8>{
 pub fn compile(source:&str,disk:bool,fs_write:bool)->Result<Vec<u8>,Diagnostic>{
  if !disk||!fs_write{return Err(err(Pos::default(),"E_SQLITE_CAPABILITY","SQLITE_DISK and FILESYSTEM_WRITE required"));}
  if source.len()>65536||source.starts_with('\u{feff}'){return Err(err(Pos::default(),"E_SQLITE_PROFILE","source budget"));}
- let mut p=Parser{tokens:lex(source)?,i:0,bindings:BTreeMap::new()};
+ let mut p=Parser{tokens:lex(source)?,i:0,bindings:BTreeMap::new(),dynamic:false};
  p.word("import")?;p.word("std")?;p.take(Tok::Dot)?;p.word("sqlite")?;p.take(Tok::Semi)?;
- p.word("int")?;p.word("main")?;p.take(Tok::LParen)?;p.take(Tok::RParen)?;p.take(Tok::LBrace)?;
+ p.word("int")?;p.word("main")?;p.take(Tok::LParen)?;
+ if p.peek_word("int"){p.word("int")?;p.word("revision")?;p.dynamic=true;}
+ p.take(Tok::RParen)?;p.take(Tok::LBrace)?;
  while p.peek_word("const"){p.binding()?;}
  p.word("return")?;p.word("sqlite")?;p.take(Tok::Dot)?;p.word("put")?;p.take(Tok::LParen)?;
  let id=p.string(true)?;p.take(Tok::Comma)?;let hex=p.string(true)?;p.take(Tok::Comma)?;
@@ -104,6 +116,7 @@ pub fn compile(source:&str,disk:bool,fs_write:bool)->Result<Vec<u8>,Diagnostic>{
  let mut digest=[0;32];for (i,x) in digest.iter_mut().enumerate(){*x=u8::from_str_radix(&hex[i*2..i*2+2],16).map_err(|_|err(p.pos(),"E_SQLITE_DIGEST","invalid digest"))?;}
  let key=p.string(true)?;p.take(Tok::Comma)?;let revision=p.revision()?;p.take(Tok::Comma)?;
  let payload=p.string(false)?;p.take(Tok::RParen)?;p.take(Tok::Semi)?;p.take(Tok::RBrace)?;p.take(Tok::Eof)?;
+ if p.dynamic&&revision!=Revision::Parameter{return Err(err(p.pos(),"E_SQLITE_REVISION","runtime parameter must be the expected revision"));}
  Ok(emit(&id,&digest,&key,revision,&payload))
 }
 #[cfg(test)]
@@ -116,6 +129,12 @@ mod tests{
   let bound=GOOD.replace("return sqlite.put(", "const id: string = \"op\"; const rev: int = 0; return sqlite.put(").replace("sqlite.put(\"op\",","sqlite.put(id,").replace("0, \"hello\"","rev, \"hello\"");
   assert_eq!(compile(&bound,true,true).unwrap(),compile(GOOD,true,true).unwrap());
   for bad in [bound.replace("id: string","id: int"),bound.replace("rev: int","rev: string"),bound.replace("const rev: int = 0;","const id: string = \"other\"; const rev: int = 0;"),bound.replace("sqlite.put(id,","sqlite.put(unknown,"),bound.replace("rev, \"hello\"","id, \"hello\""),bound.replace("const id: string = \"op\";","const sqlite: string = \"op\";"),bound.replace("const rev: int = 0;","const rev: int = 9223372036854775807;"),bound.replace("const rev: int = 0;","const rev: int = 0; set rev = 1;")]{assert!(compile(&bad,true,true).is_err(),"{bad}");}
+ }
+
+ #[test]fn dynamic_revision(){
+  let src=GOOD.replace("main()","main(int revision)").replace("0, \"hello\"","revision, \"hello\"");
+  assert!(compile(&src,true,true).is_ok());
+  for bad in [src.replace("int revision","string revision"),src.replace("int revision","int other"),src.replace("revision, \"hello\"","0, \"hello\""),src.replace("return sqlite.put(","const revision: int = 0; return sqlite.put("),src.replace("\"key\", revision","revision, revision")]{assert!(compile(&bad,true,true).is_err(),"{bad}");}
  }
 
 }
