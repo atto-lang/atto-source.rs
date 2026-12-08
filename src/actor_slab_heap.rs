@@ -432,6 +432,9 @@ impl ActorSlabHeap {
         }
         Some(SlabLogicalChargeV1 { committed_bytes, budget_bytes })
     }
+    /// Explicit lifecycle state; do not infer retirement from zero counters.
+    pub fn is_retired(&self) -> bool { self.retired }
+
     /// Single-owner snapshot; callers must synchronize against heap mutation.
     /// Commitment may stay high after frees. Retired or inconsistent heaps
     /// are unavailable, not healthy zeroes.
