@@ -15,6 +15,7 @@ It mirrors the Java reference `OresScheduler` turn contract
 | `val t = task { ... }` | Start a task now; `t: Future<int>`. The body must return `int`. |
 | `do task { ... };` | Start a detached task (no Future, no value). |
 | `await t` | Park until the `Future<int>` settles. |
+| `await` of a checked `int` expression | Immediately-ready value: evaluate exactly once in place, without a host request or forced yield. The static `susp` context requirement still applies. |
 | `await sleeper(100ms)` | Park on a host timer. Duration literals `Nms` / `Ns` are only admitted here; an `int` millisecond expression also works. `0ms` yields. |
 
 `await` is legal only as a statement-level operand inside a top-level susp
