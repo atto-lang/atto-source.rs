@@ -95,3 +95,37 @@ fn current_main_revalidates_protected_schema_at_public_ast_boundary() {
         }
     }
 }
+
+#[test]
+fn rewritten_critical_write_cannot_bypass_parser_effect_restrictions() {
+    use atto_compiler::ast::{Expr, ExprKind, Stmt};
+    let source = fs::read_to_string("tests/fixtures/pass/180-standalone-state-critical.atto").unwrap();
+    let original = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+    assert!(check::check(&original).is_ok());
+    for variant in 0..8 {
+        let mut parsed = original.clone();
+        let c = parsed.classes.iter_mut().find(|c| c.name == "Counter").unwrap();
+        let method = c.methods.iter_mut().find(|m| m.name == "increment").unwrap();
+        let Stmt::StateWrite { body, pos } = &mut method.body[0] else { panic!("expected critical scope"); };
+        let pos = *pos;
+        let literal = Expr { kind: ExprKind::Int(Some(1)), pos };
+        let call = Expr { kind: ExprKind::Call("stdio.println".into(), vec![literal.clone()]), pos };
+        match variant {
+            0 => body.push(Stmt::Return(None, pos)),
+            1 => body.push(Stmt::Expr(call.clone())),
+            2 => body.push(Stmt::Loop { body: vec![], pos }),
+            3 => body.push(Stmt::StateWrite { body: vec![], pos }),
+            4 => body.push(Stmt::Assign { name: "amount".into(), value: literal, pos }),
+            _ => {
+                let Stmt::FieldAssign { target, value, .. } = &mut body[0] else { panic!("expected state assignment"); };
+                match variant {
+                    5 => target.kind = ExprKind::Var("amount".into()),
+                    6 => *value = call,
+                    _ => value.kind = ExprKind::StateRead("count".into()),
+                }
+            }
+        }
+        let diagnostic = check::check(&parsed).unwrap_err();
+        assert_eq!(diagnostic.code, "E_STATE_BORROW", "critical variant {variant}: {diagnostic}");
+    }
+}
