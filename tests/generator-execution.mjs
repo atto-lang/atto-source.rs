@@ -141,7 +141,7 @@ for (const [path, expectedPanic] of [
 
 
 // Inspect the actual native guest Wasm arena after early closure and reuse.
-// The two 184-byte frames start at offsets 8 and 192 (no data strings or
+// The two 56-byte frames start at offsets 8 and 64 (no data strings or
 // other allocations in this fixture). Parent and child close exactly once;
 // reuse advances each generation, and no captured/yielded payload survives.
 {
@@ -159,18 +159,36 @@ for (const [path, expectedPanic] of [
   assert.equal(instance.exports.main(), 14n);
   assert.equal(instance.exports.panic_code.value, 0);
   const view = new DataView(instance.exports.memory.buffer);
-  const frameSize = 184;
+  const frameSize = 56;
   for (const offset of [8, 8 + frameSize]) {
     assert.equal(view.getUint32(offset + 8, true), 5, 'CLOSED frame');
     assert.equal(view.getUint32(offset + 12, true), 2, 'generation bumped upon reuse');
     assert.equal(view.getUint32(offset + 4, true), 0, 'closed frame cannot resume at stale PC');
-    for (const slot of [16, 32, 40, 48, ...Array.from({ length: 16 }, (_, i) => 56 + 8 * i)]) {
+    for (const slot of [16, 32, 40, 48, ...Array.from({ length: (frameSize-56)/8 }, (_, i) => 56 + 8 * i)]) {
       assert.equal(view.getBigInt64(offset + slot, true), 0n,
         'frame must be zeroized at offset ' + (offset + slot));
     }
   }
-  assert.equal(view.getUint32(8 + 24, true), 192,
+  assert.equal(view.getUint32(8 + 24, true), 8 + frameSize,
     'parent free-list next points to child exactly once');
-  assert.equal(view.getUint32(192 + 24, true), 0, 'child next is null');
+  assert.equal(view.getUint32(8 + frameSize + 24, true), 0, 'child next is null');
   console.log('PASS nested iterator deterministic close, generation bump, and frame scrub');
+}
+
+ // A generator with two declared locals but only one live across yields
+ // uses one persistent slot. Inspect adjacent simultaneous nested frames
+ // separately in the existing delegation fixture; here verify the result
+ // and exact scrubbed payload at the known first allocation.
+{
+  const path = 'tests/fixtures/pass/146-generator-liveness-after-yield.atto';
+  const native = viaNativeCompiler(path);
+  const browser = viaWasmCompiler(readFileSync(path,'utf8'));
+  assert.equal(native.rejected,false); assert.equal(browser.rejected,false);
+  assert.deepEqual(native.wasm,browser.wasm);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(native.wasm),{});
+  assert.equal(instance.exports.main(),18n);
+  const view=new DataView(instance.exports.memory.buffer);
+  assert.equal(view.getUint32(8+8,true),5);
+  assert.equal(view.getBigInt64(8+56,true),0n);
+  console.log('PASS compact one-slot generator output and scrub');
 }
