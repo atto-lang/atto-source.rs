@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/actor_state_scope.smt2'
       - 'verification/actor_scoped_update.smt2'
+      - 'verification/actor_sequential_update.smt2'
       - '.github/workflows/actor-sealed-state-formal.yml'
   push:
     branches:
@@ -12,6 +13,7 @@ on:
     paths:
       - 'verification/actor_state_scope.smt2'
       - 'verification/actor_scoped_update.smt2'
+      - 'verification/actor_sequential_update.smt2'
       - '.github/workflows/actor-sealed-state-formal.yml'
 permissions:
   contents: read
@@ -42,3 +44,6 @@ jobs:
           z3 -smt2 verification/actor_scoped_update.smt2 | tee "$RUNNER_TEMP/actor-update-model.log"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/actor-update-model.log"
           echo ACTOR_SCOPED_UPDATE_MODEL_PASS
+          z3 -smt2 verification/actor_sequential_update.smt2 | tee "$RUNNER_TEMP/actor-sequential-model.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/actor-sequential-model.log"
+          echo ACTOR_SEQUENTIAL_UPDATE_MODEL_PASS
