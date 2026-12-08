@@ -15,6 +15,8 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Host-only SQLite ownership and completion admission; no guest imports enabled.
 pub mod sqlite_owned_gate_v1;
+#[cfg(all(feature = "sqlite-native-host-v1", target_os = "linux", target_pointer_width = "64"))]
+pub mod sqlite_fenced_host_v1;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.

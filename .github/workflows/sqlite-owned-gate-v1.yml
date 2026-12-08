@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/sqlite_owned_gate_v1.rs'
+      - 'src/sqlite_fenced_host_v1.rs'
+      - 'Cargo.toml'
       - 'src/lib.rs'
       - '.github/workflows/sqlite-owned-gate-v1.yml'
 permissions:
@@ -10,7 +12,7 @@ permissions:
 jobs:
   host:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -23,3 +25,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           rustc --edition=2021 --test src/sqlite_owned_gate_v1.rs -o /tmp/sqlite-owned-gate
           /tmp/sqlite-owned-gate
+      - name: Checkout exact public native provider
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: 72a78b82f57f25788572b9ed740622c277ff281b
+          path: .native-provider
+          persist-credentials: false
+      - name: Native Rust FFI mutation admission
+        run: |
+          set -euo pipefail
+          test "$(git -C .native-provider rev-parse HEAD)" = "72a78b82f57f25788572b9ed740622c277ff281b"
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I.native-provider/native -c .native-provider/native/sqlite_local_store.c -o "$d/store.o"
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I.native-provider/native -c .native-provider/native/sqlite_owned_gate.c -o "$d/gate.o"
+          ar rcs "$d/libatto_sqlite_host.a" "$d/store.o" "$d/gate.o"
+          rustc --edition=2021 -D warnings --test src/sqlite_fenced_host_v1.rs -L native="$d" -o "$d/native-rust-test"
+          "$d/native-rust-test"
