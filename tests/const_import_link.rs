@@ -182,3 +182,17 @@ fn malformed_or_misplaced_namespace_headers_cannot_emit_guest() {
         assert!(compile(root, file).is_err(), "namespace parser must fail closed: {root}");
     }
 }
+
+#[test]
+fn invalid_constant_file_selectors_do_not_invoke_source_loader() {
+    for selector in ["std.http", "config.atto", "/config.atto", "./config.txt", "../../escape.atto"] {
+        let source = format!("import const x from \"{selector}\"; pub fnc main(): int {{return 0;}}");
+        let reads = Cell::new(0);
+        let error = compile_with_imports(&source, Path::new("project/main.atto"), |_| {
+            reads.set(reads.get() + 1);
+            Ok("define pub const int x = 42;".to_owned())
+        }).expect_err("invalid file selector must not emit Wasm");
+        assert_eq!(error.code, "E_IMPORT_PATH", "{selector}");
+        assert_eq!(reads.get(), 0, "{selector} must not access the source loader");
+    }
+}
