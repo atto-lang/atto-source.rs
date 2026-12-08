@@ -8,25 +8,25 @@ const FIXED_HEADER_BYTES: u32 = 56;
 const FUEL_LOCAL: u32 = 7 + FRAME_LIVE_SLOTS as u32;
 const MAX_STEPS_PER_PULL: i32 = 65536;
 
-// Stable per-generator dense mapping of locals live at ANY yield.
-// A local absent from the union exists only in the Wasm invocation locals.
-// All generator types in this module use the maximum of these dense counts,
-// preserving a single equal-sized free list. Legacy delegation/CountTo
-// retain their existing header fields and have no typed local slots.
-fn persistent_slots(gen: &TGenerator) -> Vec<u32> {
+// Dense slot mapping for each suspension PC. All generator types still
+// use one module-wide frame capacity, so free-list nodes are interchangeable.
+// Typed scalar locals stay in invocation locals until an actual yield.
+fn suspension_slots(gen: &crate::check::TGenerator) -> Vec<Vec<u32>> {
     assert!(gen.locals as usize <= FRAME_LIVE_SLOTS);
     if gen.live_after.is_empty() {
         assert_eq!(gen.locals, 0);
-        return Vec::new();
+        return vec![Vec::new(); gen.steps.len()];
     }
     assert_eq!(gen.live_after.len(), gen.steps.len());
-    let mut union = 0u16;
-    for (pc, step) in gen.steps.iter().enumerate() {
+    gen.steps.iter().enumerate().map(|(pc, step)| {
         let mask = gen.live_after[pc];
         assert_eq!((mask as u32) >> gen.locals, 0);
-        if matches!(step, TGenStep::Yield(_)) { union |= mask; }
-    }
-    (0..gen.locals).filter(|&local| union & (1u16 << local) != 0).collect()
+        assert!(matches!(step, TGenStep::Yield(_) | TGenStep::Set { .. } |
+            TGenStep::Guard { .. } | TGenStep::Jump { .. } | TGenStep::Done));
+        if matches!(step, TGenStep::Yield(_)) {
+            (0..gen.locals).filter(|&local| mask & (1u16 << local) != 0).collect()
+        } else { Vec::new() }
+    }).collect()
 }
 
 /// Four guest functions after source callables: new, checked_ptr, next, close.
@@ -38,8 +38,8 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     let free = l.gen_free_global.expect("generator free-list global");
     let first = l.func(l.gen_first_func);
     let mut out = Vec::with_capacity(4);
-    let maps: Vec<Vec<u32>> = p.generators.iter().map(persistent_slots).collect();
-    let frame_slots = maps.iter().map(Vec::len).max().unwrap_or(0);
+    let maps: Vec<Vec<Vec<u32>>> = p.generators.iter().map(suspension_slots).collect();
+    let frame_slots = maps.iter().flatten().map(Vec::len).max().unwrap_or(0);
     let frame_bytes = (FIXED_HEADER_BYTES + 8 * frame_slots as u32) as i32;
 
     let make = |params: u32, locals: &[Type]| Emit {
@@ -177,21 +177,38 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.load_i32(8); e.i32c(2); e.op(0x46);
     e.op(0x72); e.op(0x45); // only CREATED/SUSPENDED can run
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    e.get(1); e.i32c(1); e.store_i32(8); // RUNNING
     e.get(1); e.load_i32(0); e.set(3);
-    // Reload only the current type's persistent locals. Other Wasm locals
-    // start zero and must be defined before use on every resume path.
+    e.get(1); e.load_i32(4); e.set(2);
     e.get(1); e.load_i64(32); e.set(6);
-    for (gen_id, slots) in maps.iter().enumerate() {
-        if slots.is_empty() { continue; }
+    // Typed resume PCs must be either CREATED at zero or the successor of
+    // a real yield. Legacy CountTo/delegation maintain their header protocol.
+    for (gen_id, gen) in p.generators.iter().enumerate() {
+        if gen.live_after.is_empty() { continue; }
         e.get(3); e.i32c(gen_id as i32); e.op(0x46);
         e.open(0x04, 0x40, Frame::Other);
-        for (dense, &local) in slots.iter().enumerate() {
-            e.get(1); e.load_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
-            e.set(7 + local);
+        e.get(1); e.load_i32(8); e.op(0x45); // CREATED
+        e.open(0x04, 0x40, Frame::Other);
+        e.get(2);
+        e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
+        e.op(0x05); // SUSPENDED: load exactly the previous yield's mapping
+        e.i32c(0); e.set(5); // found valid resume PC
+        for (pc, step) in gen.steps.iter().enumerate() {
+            if !matches!(step, TGenStep::Yield(_)) { continue; }
+            e.get(2); e.i32c(pc as i32 + 1); e.op(0x46);
+            e.open(0x04, 0x40, Frame::Other);
+            e.i32c(1); e.set(5);
+            for (dense, &local) in maps[gen_id][pc].iter().enumerate() {
+                e.get(1); e.load_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
+                e.set(7 + local);
+            }
+            e.close();
         }
+        e.get(5); e.op(0x45);
+        e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
+        e.close();
         e.close();
     }
+    e.get(1); e.i32c(1); e.store_i32(8); // RUNNING
     e.i32c(MAX_STEPS_PER_PULL); e.set(FUEL_LOCAL);
     // A completed delegate may be followed by more outer yields. Loop
     // internally until either one item is produced or the outer PC is DONE.
@@ -212,17 +229,14 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
             match step {
                 TGenStep::Yield(item) => {
                     e.get(1); e.expr(item); e.store_i64(16);
-                    // Once the yielded value is copied out, clear scalar
-                    // locals that no successor can read before redefinition.
-                    // This reduces stale frame data while preserving all
-                    // loop-carried variables across suspension.
-                    if let Some(&live) = gen.live_after.get(pc) {
-                        for (dense, &local) in maps[gen_id].iter().enumerate() {
-                            if live & (1u16 << local) == 0 {
-                                e.get(1); e.i64c(0);
-                                e.store_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
-                            }
-                        }
+                    // Snapshot exactly this yield's live locals, then scrub
+                    // the remainder of the module-wide backing frame.
+                    for dense in 0..frame_slots {
+                        e.get(1);
+                        if let Some(&local) = maps[gen_id][pc].get(dense) {
+                            e.get(7 + local);
+                        } else { e.i64c(0); }
+                        e.store_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
                     }
                     e.get(1); e.i32c(pc as i32 + 1); e.store_i32(4);
                     e.get(1); e.i32c(2); e.store_i32(8); // SUSPENDED
@@ -270,10 +284,6 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
                     let local_idx = 7 + *local;
                     e.expr(value);
                     e.set(local_idx);
-                    if let Some(dense) = maps[gen_id].iter().position(|x| x == local) {
-                        e.get(1); e.get(local_idx);
-                        e.store_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
-                    }
                     e.get(1); e.i32c(pc as i32 + 1); e.store_i32(4);
                     e.br_to(Frame::Top);
                 }
