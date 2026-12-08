@@ -996,6 +996,7 @@ mod tests {
             Expr::Integer(42)
         );
     }
+
     #[test]
     fn ignores_double_slash_comment() {
         assert!(parse("// first\npub fnc main(): int { return 40+2; }").is_ok());
