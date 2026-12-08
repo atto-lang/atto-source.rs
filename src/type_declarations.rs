@@ -17,6 +17,10 @@ pub enum TypeExpression {
     Union(Vec<String>),
     Interface(String),
     Trait(String),
+    // Transparent structural aliases, not nominal objects or layouts.
+    Record(Vec<(String, String)>),
+    Tuple(Vec<String>),
+    Map(String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -69,7 +73,50 @@ impl Cursor<'_> {
         self.next();
         Ok(n)
     }
+    fn record(&mut self) -> R<TypeExpression> {
+        self.expect(&Tok::LBrace, "expected '{' after record alias name")?;
+        let mut fields = BTreeMap::new();
+        while !self.take(&Tok::RBrace) {
+            if fields.len() >= 128 { return Err(self.err("E_SOURCE_LIMIT", "too many record fields")); }
+            let ty = self.name(false)?;
+            let field = self.name(true)?;
+            self.expect(&Tok::Semi, "expected ';' after record field")?;
+            if fields.insert(field, ty).is_some() {
+                return Err(self.err("E_DUPLICATE", "duplicate record field"));
+            }
+        }
+        Ok(TypeExpression::Record(fields.into_iter().collect()))
+    }
+    fn tuple(&mut self) -> R<TypeExpression> {
+        self.expect(&Tok::LParen, "expected '(' after tuple alias name")?;
+        let mut items = Vec::new();
+        if self.take(&Tok::RParen) { return Ok(TypeExpression::Tuple(items)); }
+        loop {
+            if items.len() >= 128 { return Err(self.err("E_SOURCE_LIMIT", "too many tuple elements")); }
+            items.push(self.name(false)?);
+            if self.take(&Tok::RParen) { break; }
+            self.expect(&Tok::Comma, "expected ',' or ')' in tuple type")?;
+            // Permit a trailing comma in this explicitly typed declaration context.
+            if self.take(&Tok::RParen) { break; }
+        }
+        Ok(TypeExpression::Tuple(items))
+    }
+    fn map(&mut self) -> R<TypeExpression> {
+        self.expect(&Tok::Lt, "expected '<' for Map key/value types")?;
+        let key = self.name(false)?;
+        self.expect(&Tok::Comma, "expected ',' between Map key/value types")?;
+        let value = self.name(false)?;
+        self.expect(&Tok::Gt, "expected '>' after exactly two Map types")?;
+        Ok(TypeExpression::Map(key, value))
+    }
     fn expression(&mut self, kind: TypeDeclarationKind) -> R<TypeExpression> {
+        // Keep the historical define-type separator and existing union grammar.
+        // Map specialization is admitted only as a complete simple alias.
+        if self.word() == Some("Map") &&
+            matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Lt)) {
+            self.next();
+            return self.map();
+        }
         let first = match self.word() {
             Some("interface") | Some("trait") => {
                 if kind != TypeDeclarationKind::Define {
@@ -117,6 +164,9 @@ fn normalized(e: &TypeExpression) -> String {
             sorted.sort();
             format!("union:{}", sorted.join("|"))
         }
+        TypeExpression::Record(fields) => format!("record:{fields:?}"),
+        TypeExpression::Tuple(items) => format!("tuple:{items:?}"),
+        TypeExpression::Map(k, v) => format!("map:{k:?}:{v:?}"),
     }
 }
 
@@ -169,6 +219,9 @@ fn verify(headers: &[TypeDeclaration]) -> R<()> {
             TypeExpression::Name(n) => vec![n.as_str()],
             TypeExpression::Union(items) => items.iter().map(String::as_str).collect(),
             TypeExpression::Interface(_) | TypeExpression::Trait(_) => Vec::new(),
+            TypeExpression::Record(fields) => fields.iter().map(|(_, ty)| ty.as_str()).collect(),
+            TypeExpression::Tuple(items) => items.iter().map(String::as_str).collect(),
+            TypeExpression::Map(k, v) => vec![k.as_str(), v.as_str()],
         };
         aliases.insert(name, edges);
     }
@@ -197,6 +250,13 @@ fn verify(headers: &[TypeDeclaration]) -> R<()> {
 
 /// Detect a file-scope type declaration without being fooled by braced bodies.
 pub fn contains_type_declaration(toks: &[Token]) -> bool {
+    // Restrict newly admitted contextual kinds to the leading file-only
+    // preflight. Do not intercept contextual words in ordinary expressions,
+    // member access, comments, strings or end-delimited callable bodies.
+    if matches!(toks.first().map(|t| &t.tok), Some(Tok::Ident(w)) if w == "define") &&
+        matches!(toks.get(1).map(|t| &t.tok), Some(Tok::Ident(w)) if matches!(w.as_str(), "record" | "tuple" | "map")) {
+        return true;
+    }
     let mut braces = 0usize;
     for (i, token) in toks.iter().enumerate() {
         match &token.tok {
@@ -241,17 +301,35 @@ pub fn parse_tokens(toks: &[Token]) -> R<Vec<TypeDeclaration>> {
             TypeDeclarationKind::Declare
         } else {
             return Err(c.err("E_SYNTAX",
-                "type preflight requires only define type / declare type declarations"));
+                "type preflight requires only type or structural alias declarations"));
         };
-        c.expect_word("type")?;
+        let alias_kind = if kind == TypeDeclarationKind::Define {
+            match c.word() {
+                Some("record") => "record",
+                Some("tuple") => "tuple",
+                Some("map") => "map",
+                _ => "type",
+            }
+        } else { "type" };
+        c.expect_word(alias_kind)?;
         let name = c.name(true)?;
-        match kind {
-            TypeDeclarationKind::Define => c.expect_word("as")?,
-            TypeDeclarationKind::Declare => c.expect(&Tok::Assign,
-                "declare type requires '=' and not 'as'")?,
+        if alias_kind != "type" && matches!(name.as_str(), "Map" | "Tuple" | "Record" | "Array" | "List" | "Set" | "Vector" | "Pair" | "Entry" | "Option" | "Result") {
+            return Err(c.err("E_SYNTAX", "structural alias cannot redefine a builtin aggregate"));
         }
-        let expression = c.expression(kind)?;
-        let braced = matches!(&expression, TypeExpression::Interface(_) | TypeExpression::Trait(_));
+        let expression = match alias_kind {
+            "record" => c.record()?,
+            "tuple" => c.tuple()?,
+            "map" => c.map()?,
+            _ => {
+                match kind {
+                    TypeDeclarationKind::Define => c.expect_word("as")?,
+                    TypeDeclarationKind::Declare => c.expect(&Tok::Assign,
+                        "declare type requires '=' and not 'as'")?,
+                }
+                c.expression(kind)?
+            }
+        };
+        let braced = matches!(&expression, TypeExpression::Interface(_) | TypeExpression::Trait(_) | TypeExpression::Record(_));
         if !c.take(&Tok::Semi) && *c.tok() != Tok::Eof &&
             !(braced && matches!(c.word(), Some("define" | "declare"))) {
             return Err(c.err("E_SYNTAX",
