@@ -58,6 +58,68 @@ cancelled.
 - actor_join and actor_send cannot execute inside actor receive handlers.
   Compiler transitive host-effect checks remain active for helper call graphs.
 
+## Stage 3+ source-owned protocol hardening
+
+Each accepted parent-to-actor message carries a zero-based monotonically
+increasing integer sequence number. The dedicated child Worker checks that
+the sequence matches its completed-message count before executing receive().
+Every reply echoes this exact sequence number; the parent verifies that it
+matches its current pending delivery. Duplicate, future, malformed, missing
+or replayed response IDs therefore **fail closed** instead of acknowledging
+another queued message. Signed i64 payloads remain the only admitted
+transfers; the sequence number is protocol metadata, not user data.
+
+Fault codes received from a worker must be a bounded (up to 128-character)
+ASCII E_ code; arbitrary user-controlled error strings are mapped to a
+fixed E_ACTOR_FAULT code. The completion task never resolves on a reply,
+successful admission, or termination; only close plus the checked child
+done(processed) event can complete it.
+
+Expanded verification includes constructor and transport validation, i64
+extrema, zero-message close, duplicate drain and ready messages, replayed,
+out-of-order and malformed reply sequence IDs, cancellation during delivery,
+missing/incorrect terminal acknowledgements, protocol faults, synthetic
+clone faults, independent multi-worker lifecycle outcomes and a deterministic
+seeded 32-turn FIFO stress model. Browser tests execute actual compiled
+Atto source using nested Web Workers for both i64 limits, zero-message
+completion, multiple actor joins, overflow after an earlier valid reply,
+mailbox capacity at terminal join and post-await rejection/recovery.
+
+These checks **do not** certify a general async/await state machine or
+cross-tenant protection; the supported source suspension remains terminal
+structured join only, and the worker is not an OS security sandbox.
+
+## Stage 3++ cancellation and import-boundary audit
+
+Cancellation is an immutable terminal outcome. A resolved ready Promise
+can race with synchronous cancellation before the awaiting drain resumes.
+Likewise, a reply Promise can resolve immediately before cancellation, or
+the on_reply observer can cancel the actor. A resumed continuation must
+check the actor's terminal state *before changing it* and before invoking
+reply observers, sending another message, or issuing close. The original
+terminal Error object remains stable for all subsequent observers. Failing
+to recheck would allow a cancelled actor to become draining/closing again
+and could permit an invalid done acknowledgement to change observable state.
+
+A single source-owned strict guest-import validator now runs in both the
+compiler worker and the child actor worker. Import entries must use the
+exact module name atto, one of the eight explicit capability names, kind
+function, and at most one occurrence per name (no alias slots). More than
+eight imports is rejected. This is *name/kind/uniqueness* validation; it
+does not prove the binary matches the exact expected function-signature
+types. The compiler-produced guest remains provenance-pinned, and any
+future untrusted guest loader must additionally validate typed ABI
+signatures before use.
+
+Regression gates cover cancellation between a ready resolution and its
+scheduled drain microtask, between a reply resolution and the awaiting
+observer, observer-initiated cancellation, multimesage cancellation,
+first-error preservation and 128 deterministic ready/cancel interleavings.
+Node tests construct actual valid Wasm modules containing duplicate,
+foreign, global, memory and table capability imports; Chromium tests inject
+malformed Wasm import modules into a real child worker and require rejection
+before actor instantiation. These tests are not full tenant-isolation proof.
+
 ## Evidence requirements and deferred semantics
 
 Source-owned CI executes native Rust, builds the real wasm32 compiler, runs
@@ -142,6 +204,8 @@ cryptographic capability. It does not authorize communication between
 TenantVMs or replace sender/recipient capability validation, supervisor
 CONTROL authentication, generation checking on external endpoints, or
 platform sandboxing.
+
+Integration: incarnation and sequence checks are conjunctive; READY remains a separate observer. The shared import contract includes actor_ready, with child use denied. Current combined candidate requires fresh executed qualification.
 
 ## ABI version boundary: browser integrated.v1 vs experimental scalar.v0
 
@@ -263,3 +327,5 @@ test matrix includes 256 deterministic four-actor terminal races, nine
 real-browser child/channel/port-transfer negative scenarios, and 110
 independent four-child Stop trials. The Rust compiler is exercised only in a
 private ephemeral browser candidate; no private binary is published.
+
+The combined candidate preserves the source-owned incarnation/sequence/cancellation regressions and the pinned public-frontend rehearsal. Prior individual receipts are historical; combined-head qualification is required.

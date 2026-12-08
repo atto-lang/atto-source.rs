@@ -15,7 +15,7 @@ function actor_error(code) {
 
 export class ActorSession {
   constructor(worker, actor_id, wasm, { timeout_ms = 2000 } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
+    if (!worker || typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function' || !Number.isInteger(actor_id) || actor_id < 0 ||
         !Number.isInteger(timeout_ms) || timeout_ms < 1) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
@@ -34,6 +34,7 @@ export class ActorSession {
     this.ready_timer = null;
     this.done_timer = null;
     this.drain_task = null;
+    this.terminal_error = null;
 
     this._ready_task = new Promise((resolve, reject) => {
       this.resolve_ready = resolve;
@@ -98,6 +99,7 @@ export class ActorSession {
   fail(code, cancelled = false) {
     if (this.is_terminal()) return;
     const error = actor_error(code);
+    this.terminal_error = error;
     this.state = cancelled ? 'cancelled' : 'failed';
     this.closed = true;
     this.queue.length = 0;
@@ -133,6 +135,7 @@ export class ActorSession {
         return;
       case 'reply': {
         if (this.state !== 'draining' || !this.pending ||
+            !Number.isSafeInteger(msg.seq) || msg.seq !== this.pending.seq ||
             typeof msg.value !== 'bigint' ||
             BigInt.asIntN(64, msg.value) !== msg.value) {
           return this.fail('E_ACTOR_REPLY_PROTOCOL');
@@ -158,7 +161,7 @@ export class ActorSession {
         return;
       case 'error':
         return this.fail(typeof msg.message === 'string' &&
-          /^E_[A-Z0-9_]+$/.test(msg.message) ? msg.message : 'E_ACTOR_FAULT');
+          msg.message.length <= 128 && /^E_[A-Z0-9_]+$/.test(msg.message) ? msg.message : 'E_ACTOR_FAULT');
       default:
         return this.fail('E_ACTOR_PROTOCOL');
     }
@@ -171,10 +174,11 @@ export class ActorSession {
         return;
       }
       const timer = setTimeout(() => this.fail('E_ACTOR_TIMEOUT'), this.timeout_ms);
-      this.pending = { resolve, reject, timer };
+      const seq = this.processed;
+      this.pending = { resolve, reject, timer, seq };
       try {
         this.worker.postMessage({ kind: 'message',
-          incarnation: this.incarnation, value });
+          incarnation: this.incarnation, seq, value });
       } catch {
         this.fail('E_ACTOR_MESSAGE_CLONE');
       }
@@ -189,12 +193,16 @@ export class ActorSession {
     this.closed = true;
     this.drain_task = (async () => {
       await this.get_ready();
+      if (this.is_terminal()) throw this.terminal_error;
       this.state = 'draining';
       try {
         for (const payload of this.queue) {
           const result = await this.send_to_worker(payload);
+          if (this.is_terminal()) throw this.terminal_error;
           on_reply(payload, result);
+          if (this.is_terminal()) throw this.terminal_error;
         }
+        if (this.is_terminal()) throw this.terminal_error;
         this.queue.length = 0;
         this.state = 'closing';
         this.done_timer = setTimeout(
