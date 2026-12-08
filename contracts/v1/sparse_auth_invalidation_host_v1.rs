@@ -13,7 +13,7 @@ pub struct Cache { generation: u64, cursor: u64, capacity: usize, ready: bool, f
 impl Cache {
     /// Only a trusted, complete, authenticated snapshot may set ready.
     pub fn from_snapshot(generation:u64,cursor:u64,capacity:usize,entries:&[(Scope,u64)],verified:bool)->Self {
-        let mut s=Self{generation,cursor,capacity,ready:verified,floors:HashMap::new(),last_now:0};
+        let mut s=Self{generation,cursor,capacity,ready:verified && cursor!=u64::MAX,floors:HashMap::new(),last_now:0};
         if entries.len()>capacity {s.ready=false;return s}
         for &(k,v) in entries {
             if s.floors.contains_key(&k) || s.floors.try_reserve(1).is_err() {s.ready=false;break}
@@ -27,7 +27,9 @@ impl Cache {
             || (!self.floors.contains_key(&key) && (self.floors.len()>=self.capacity || self.floors.try_reserve(1).is_err())) {
             self.ready=false; return false;
         }
-        self.floors.insert(key,version); self.cursor=seq; true
+        self.floors.insert(key,version); self.cursor=seq;
+        if seq==u64::MAX {self.ready=false}
+        true
     }
     /// Required identity tuple is derived by trusted adapter, not request-selected scopes.
     pub fn check(&mut self, ids:[u64;4], versions:[u64;4], envelope_valid:bool,strong:bool,cert:Certificate,now:u64)->Decision {
@@ -35,7 +37,7 @@ impl Cache {
         self.last_now=self.last_now.max(now);
         if !envelope_valid {return Decision::Invalid}
         if strong || !self.ready || !cert.authenticated || cert.generation!=self.generation || cert.cursor!=self.cursor
-            || now<cert.issued || now>cert.expires {return Decision::CheckAuthority}
+            || now<cert.issued || now>=cert.expires {return Decision::CheckAuthority}
         let keys=[Scope::User(ids[0]),Scope::Session(ids[1]),Scope::Tenant(ids[2]),Scope::Policy(ids[3])];
         if keys.iter().zip(versions).any(|(k,v)| v<self.floors.get(k).copied().unwrap_or(0)) {Decision::CheckAuthority}
         else {Decision::ClaimsEligible}
@@ -55,6 +57,18 @@ mod tests {
             assert_eq!(c.check([7;4],[2;4],true,false,cert(1),11),Decision::ClaimsEligible);
             assert_eq!(c.check([7;4],[2;4],true,true,cert(1),11),Decision::CheckAuthority);
         }
+    }
+    #[test] fn exclusive_expiry_and_exhaustion() {
+        for now in 9..=21 {
+            let mut c=Cache::from_snapshot(1,0,4,&[],true);
+            let expected=if (10..20).contains(&now) {Decision::ClaimsEligible} else {Decision::CheckAuthority};
+            assert_eq!(c.check([7;4],[0;4],true,false,cert(0),now),expected);
+        }
+        let mut c=Cache::from_snapshot(1,u64::MAX-1,4,&[],true);
+        assert!(c.apply(1,u64::MAX,Scope::User(7),1,true));
+        assert_eq!(c.check([7;4],[1;4],true,false,cert(u64::MAX),10),Decision::CheckAuthority);
+        let mut c=Cache::from_snapshot(1,u64::MAX,4,&[],true);
+        assert_eq!(c.check([7;4],[0;4],true,false,cert(u64::MAX),10),Decision::CheckAuthority);
     }
     #[test] fn sticky_failure_and_expiry() {
         let mut c=Cache::from_snapshot(1,0,1,&[],true);
