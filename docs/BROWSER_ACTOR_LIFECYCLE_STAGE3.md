@@ -152,6 +152,111 @@ memory limits, arbitrary Wasm exports, dynamic resource capabilities,
 untrusted host JavaScript, tenant process isolation, general async
 suspension and per-actor heap/stack enforcement remain separate gates.
 
+## Stage 4A — host-owned supervisor terminal CONTROL path (browser subset)
+
+The browser parent owns a separate SupervisorControl instance with four
+reserved actor slots, matching the maximum four actor Workers per guest run.
+Each ActorSession registers an opaque parent-owned capability token before
+worker initialization. The token is never sent to child Wasm or to a nested
+Web Worker. Child messages cannot author a terminal CONTROL event: only
+the parent's own verified lifecycle state transition records one.
+
+A terminal notice is an immutable record with:
+- route=CONTROL and kind=terminated | panic | failure | cancelled | timeout
+- state=completed | failed | cancelled
+- actor_handle, actor_id (source actor type ID), parent_id
+- bounded error code (or OK), processed-message count
+
+The first terminal event is permanently journaled for its actor handle,
+and subsequently delivered at most once via take_control, drain_control, or
+wait_control. The priority take_next API consumes queued CONTROL notices
+before any ordinary actor messages. CONTROL slots are independent of the
+actor's 32-message FIFO, so normal mailbox saturation cannot drop a terminal
+event. Four actor sessions each reserve a slot before their worker starts;
+a fifth session fails closed. The journal is retained even after dequeue.
+
+The parent publishes terminal records before resolving/rejecting its
+get_done Promise. A genuine close/processed ACK yields terminated;
+a runtime panic yielded by the trusted child execution wrapper yields
+panic; explicit cancellation yields cancelled; timeout and other host
+failure events retain distinct kinds. Late/duplicate child replies,
+post-termination errors and repeated cancellation cannot rewrite the
+journal or create duplicate terminal notices. This is trusted-host
+capability gating, not cryptographic child authentication.
+
+The browser compiler Worker exposes a control array in its test-facing
+postMessage result. The playground UI continues to display the existing
+output; no new public release is authorized. Integration tests execute
+actual source-compiled actor Wasm in nested Web Workers and inspect host
+CONTROL notices for multiple normal terminations, handler panic, main
+panic/cancellation, and full-mailbox shutdown. Deterministic Node
+tests cover priority delivery, spoofed child CONTROL messages,
+fault classification, four reserved slots, and races.
+
+**Scope limit:** these terminal notices are host-private and run-scoped,
+not yet a general language-level Supervisor actor API or a distinct OS
+priority queue. Java/LLVM/Forge/.NET parity, multi-tenant hard isolation,
+actor-private allocator domains, general Task/await continuations, and
+fully preemptive watchdog enforcement remain unimplemented.
+
+## Stage 4B — typed source-level supervisor watch admission (narrow browser subset)
+
+The compiler now admits **empty nominal supervisor declarations** and typed,
+host-mediated supervisor creation and watch admission:
+
+```text
+define supervisor Monitor as end
+define actor Worker as receive(msg: int) -> int { return msg + 1; } end
+
+pub fnc main(): void {
+    val monitor: Monitor = spawn Monitor();
+    val child: Worker = spawn Worker();
+    val receipt: Result<void, SupervisionError> = monitor.watch(child);
+    val admitted: Result<void, SendError> = child.send(41);
+    await child.get_done();
+}
+```
+
+- `spawn Monitor()` creates a **host-owned** supervisor handle, distinct from
+  a normal actor handle. It does **not** create a separate nested Worker, an
+  actor message mailbox, or a Wasm guest allocator.
+- `monitor.watch(child)` requires a compiler-typed supervisor and a
+  compiler-typed actor. It returns only the specialized
+  `Result<void, SupervisionError>` admission result (0 = Ok, nonzero =
+  Err); `is_ok()` and `is_err()` are supported but a successful watch does
+  not mean a child has executed or terminated.
+- Two new exact function imports, `atto.supervisor_create(i32)->i32`
+  and `atto.supervisor_watch(i32,i32)->i32`, are checked against the
+  raw Wasm binary's canonical type/import sections in the **same** strict
+  ABI validator as existing actor imports. Invalid kinds, signatures,
+  aliases, duplicates, modules and unsafe nested effects fail closed.
+- Watch registration changes only the **parent_id** of future host-owned
+  CONTROL terminal records. An unregistered child stays with the run-level
+  default parent. Each child may have at most one watched parent, forever;
+  duplicate watching returns Err, and terminal actors cannot be adopted.
+  The parent attribution is committed before terminal success/failure.
+  As soon as structured drain begins, host watch admission is sealed.
+  A late attempt returns Err even if no terminal acknowledgement has arrived,
+  preventing mid-flight reparenting after message execution begins. Sealing
+  requires the parent-only actor-registration capability.
+- There are at most **four supervisor instances** and **four actor instances**
+  per run. Actor mailboxes remain bounded at 32 pending messages each.
+  Watch registration never consumes an actor data-message slot. Host
+  supervisor handles cannot be used as pointers or message payloads.
+- Child actors are **never** supplied the supervisor imports as effective
+  capabilities: the child Worker binds both imports to fail-closed traps.
+  The type checker also rejects direct and transitive supervisor host
+  effects from a scalar actor `receive()` handler.
+
+**Deferred behavior:** Source-level `on_child_terminated` callbacks, dynamically
+implemented `extends Supervisor` actor inheritance, supervisor strategies or restart
+policies, rich `ActorExit` typed values, arbitrary `Task<T>` suspension, arbitrary
+continuations after `await`, independently preempted actor execution, dynamic
+revocation, cross-tenant security isolation and five-backend parity are **not
+claimed**. This milestone is *typed source-to-runtime watch admission* and
+checked routing of the existing trusted browser host's CONTROL journal,
+not full language-level supervision.
+
 ## Stage 4a — independent browser watchdog and bounded output
 
 The page owns a per-run watchdog independent of the compiler Web Worker

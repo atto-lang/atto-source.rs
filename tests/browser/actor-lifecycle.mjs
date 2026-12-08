@@ -1,6 +1,7 @@
 // Stage-3 browser actor lifecycle: genuine asynchronous completion, not mailbox
 // admission. This module runs in the browser compiler's module Web Worker and
 // has no access to user JavaScript or source evaluation.
+import { SupervisorControl } from './actor-supervisor.mjs';
 export const ACTOR_MAILBOX_CAPACITY = 32;
 export const ACTOR_ADMISSION = Object.freeze({
   OK: 0, CLOSED: 1, FULL: 2, INVALID: 3,
@@ -11,11 +12,21 @@ function actor_error(code) {
 }
 
 export class ActorSession {
-  constructor(worker, actor_id, wasm, { timeout_ms = 2000 } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
+  constructor(worker, actor_id, wasm, { timeout_ms = 2000, supervisor = null, actor_handle = null } = {}) {
+    if (!worker || typeof worker.postMessage !== 'function' ||
+        typeof worker.terminate !== 'function' || !Number.isSafeInteger(actor_id) || actor_id < 0 ||
         !Number.isInteger(timeout_ms) || timeout_ms < 1) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
+    // The parent registers an unforgeable CONTROL capability before init.
+    // The child never receives it and cannot manufacture terminal notices.
+    if (supervisor !== null &&
+        (!(supervisor instanceof SupervisorControl) ||
+         !Number.isSafeInteger(actor_handle) || actor_handle < 1)) {
+      throw actor_error('E_CONTROL_CONFIG');
+    }
+    this.supervisor = supervisor;
+    this.control_token = supervisor ? supervisor.register_actor(actor_handle, actor_id) : null;
     this.worker = worker;
     this.actor_id = actor_id;
     this.timeout_ms = timeout_ms;
@@ -44,10 +55,18 @@ export class ActorSession {
     this.ready.catch(() => {});
     this.done.catch(() => {});
 
-    worker.onmessage = ({ data }) => this.on_message(data);
-    worker.onerror = () => this.fail('E_ACTOR_WORKER');
-    worker.onmessageerror = () => this.fail('E_ACTOR_MESSAGE_CLONE');
-    this.ready_timer = setTimeout(() => this.fail('E_ACTOR_READY_TIMEOUT'), timeout_ms);
+    // Once registered, setup failures must settle the session and journal its
+    // terminal event; throwing here would strand the reserved CONTROL slot.
+    try {
+      worker.onmessage = event => this.on_message(event?.data);
+      worker.onerror = () => this.fail('E_ACTOR_WORKER');
+      worker.onmessageerror = () => this.fail('E_ACTOR_MESSAGE_CLONE');
+      this.ready_timer = setTimeout(() => this.fail('E_ACTOR_READY_TIMEOUT'), timeout_ms);
+    } catch {
+      this.fail('E_ACTOR_INIT_SETUP');
+      return;
+    }
+    if (this.is_terminal()) return;
     try {
       worker.postMessage({ kind: 'init', actorId: actor_id, wasm });
     } catch {
@@ -82,6 +101,11 @@ export class ActorSession {
   }
 
   terminate() {
+    // Cleanup attempts are independent: one hostile/faulting setter must
+    // not prevent the other handlers from being detached or termination.
+    for (const key of ['onmessage', 'onerror', 'onmessageerror']) {
+      try { this.worker[key] = null; } catch { /* adapter setup/teardown fault */ }
+    }
     try { this.worker.terminate(); } catch { /* worker may already be closed */ }
   }
 
@@ -90,6 +114,12 @@ export class ActorSession {
     const error = actor_error(code);
     this.terminal_error = error;
     this.state = cancelled ? 'cancelled' : 'failed';
+    // Reserved CONTROL notice takes precedence over all mailbox admission,
+    // Promise rejection, and child teardown; one record per actor.
+    if (this.supervisor) {
+      this.supervisor.record_terminal(
+        this.control_token, this.state, code, this.processed);
+    }
     this.closed = true;
     this.queue.length = 0;
     clearTimeout(this.ready_timer);
@@ -140,6 +170,10 @@ export class ActorSession {
         }
         clearTimeout(this.done_timer);
         this.state = 'completed';
+        if (this.supervisor) {
+          this.supervisor.record_terminal(
+            this.control_token, 'completed', 'OK', this.processed);
+        }
         this.resolve_done({
           kind: 'completed', actor_id: this.actor_id, processed: this.processed,
         });
@@ -176,6 +210,9 @@ export class ActorSession {
   // terminal ack. It is the *only* path that resolves get_done() successfully.
   drain_and_close(on_reply = () => {}) {
     if (this.drain_task) return this.drain_task;
+    // Source watch admission is irrevocably sealed before asynchronous
+    // execution begins, eliminating mid-drain parent reassignment.
+    if (this.supervisor) this.supervisor.seal_actor_watch(this.control_token);
     this.closed = true;
     this.drain_task = (async () => {
       await this.ready;
