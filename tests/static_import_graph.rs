@@ -311,7 +311,6 @@ fn nominal_identity_preserves_aliases_and_distinguishes_authenticated_locks() {
     assert_ne!(identities[0],identities[2]);
 }
 
-
 #[test]
 fn incremental_decl_id_from_resolved_nominal_alias_and_exact_lock() {
     use atto_compiler::incremental_declaration_id::DeclId;

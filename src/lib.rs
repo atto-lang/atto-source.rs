@@ -7,8 +7,6 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
-/// Canonical host-side declaration identity for incremental compiler metadata.
-pub mod incremental_declaration_id;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
@@ -97,8 +95,13 @@ mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
+/// Canonical bounded declaration identity v1 for incremental compiler metadata.
+/// This identity is not itself cache admission or artifact reuse authority.
+pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
+/// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
+pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
@@ -327,6 +330,18 @@ pub fn compile_with_scalar_loop_frame(source: &str) -> Result<(Vec<u8>, check::s
     let mut typed = None;
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let graph = check::scalar_frame_events::derive_loop_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Diagnostic checked arithmetic graph with separate success and trap exits.
+pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::CheckedTrapGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed checked scalar trap graph only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_checked_trap(&typed.ok_or_else(deny)?)?;
     Ok((bytes, graph))
 }
 
@@ -704,7 +719,9 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
+type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
+
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
