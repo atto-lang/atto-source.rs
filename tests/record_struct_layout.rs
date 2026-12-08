@@ -7,7 +7,7 @@ use atto_compiler::{
     parser::Parser,
     record_struct_layout::{
         decide_access, Error, FieldDecision, FieldType, LayoutInterner, ShapeKind,
-        MAX_LAYOUT_NAME_BYTES, MAX_STATIC_FIELDS,
+        MAX_LAYOUT_NAME_BYTES, MAX_STATIC_FIELDS, MAX_TYPE_DEPTH, MAX_TYPE_NODES,
     },
 };
 
@@ -276,4 +276,43 @@ fn existing_declared_struct_guest_constructor_uses_checked_fixed_fields() {
         .expect("restricted declared Struct uses checked nominal class lowering");
     assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
     assert_eq!(bytes, atto_compiler::compile(source).unwrap());
+}
+
+#[test]
+fn aggregate_type_budget_is_shared_across_fields_and_failure_is_atomic() {
+    let mut layouts = LayoutInterner::new();
+    let half = T::Tuple(vec![T::Int; MAX_TYPE_NODES / 2 - 1]);
+    let exact = vec![named("a", half.clone()), named("b", half)];
+    let shape = layouts.closed_record(&exact).unwrap();
+    assert_eq!(layouts.len(), 1);
+    let mut excessive = exact;
+    excessive.push(named("c", T::Bool));
+    assert_eq!(layouts.closed_record(&excessive), Err(Error::TypeBudget));
+    assert_eq!(layouts.nominal_struct("Over", &excessive), Err(Error::TypeBudget));
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts.shape(shape.shape_id).unwrap().slot("a"), Some(0));
+}
+
+#[test]
+fn nesting_is_bounded_before_recursive_interner_operations() {
+    let mut ty = T::Int;
+    for _ in 1..MAX_TYPE_DEPTH {
+        ty = T::Array(Box::new(ty));
+    }
+    let mut layouts = LayoutInterner::new();
+    layouts.closed_record(&[named("exact", ty.clone())]).unwrap();
+    assert_eq!(layouts.closed_record(&[named("deep", T::Array(Box::new(ty)))]),
+        Err(Error::TypeBudget));
+    assert_eq!(layouts.len(), 1);
+}
+
+#[test]
+fn nested_names_and_wide_tuples_charge_before_interning() {
+    let mut layouts = LayoutInterner::new();
+    let nested = T::Record(vec![named(&"x".repeat(MAX_LAYOUT_NAME_BYTES - 1), T::Int)]);
+    layouts.closed_record(&[named("a", nested.clone())]).unwrap();
+    assert_eq!(layouts.closed_record(&[named("ab", nested)]), Err(Error::TooManyNameBytes));
+    let wide = T::Tuple(vec![T::Int; MAX_TYPE_NODES]);
+    assert_eq!(layouts.closed_record(&[named("wide", wide)]), Err(Error::TypeBudget));
+    assert_eq!(layouts.len(), 1);
 }

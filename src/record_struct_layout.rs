@@ -17,7 +17,8 @@ use crate::collection_types::LiteralType;
 pub const MAX_STATIC_SHAPES: usize = 4096;
 pub const MAX_STATIC_FIELDS: usize = 1024;
 pub const MAX_LAYOUT_NAME_BYTES: usize = 65_536;
-const MAX_TYPE_NODES: usize = 32_768;
+pub const MAX_TYPE_NODES: usize = 32_768;
+pub const MAX_TYPE_DEPTH: usize = 128;
 
 pub type FieldType = (String, LiteralType);
 
@@ -232,6 +233,7 @@ fn validate_fields(fields: &[FieldType], is_struct: bool) -> Result<(), Error> {
         return Err(Error::TooManyFields);
     }
     let mut name_bytes = 0usize;
+    let mut remaining = MAX_TYPE_NODES;
     let mut seen = std::collections::BTreeSet::new();
     for (name, ty) in fields {
         if is_struct && !valid_identifier(name) {
@@ -246,22 +248,32 @@ fn validate_fields(fields: &[FieldType], is_struct: bool) -> Result<(), Error> {
         if !seen.insert(name) {
             return Err(Error::DuplicateField);
         }
-        validate_resolved_type(ty)?;
+        validate_resolved_type(ty, &mut remaining, &mut name_bytes)?;
     }
     Ok(())
 }
 
-/// Bounded, iterative walk: a fabricated caller cannot induce deep recursive
-/// stack growth or claim static layout for unresolved dynamic element types.
-fn validate_resolved_type(root: &LiteralType) -> Result<(), Error> {
-    let mut pending = vec![root];
-    let mut remaining = MAX_TYPE_NODES;
-    while let Some(next) = pending.pop() {
-        if remaining == 0 {
+/// Charge the whole shape, not one independent budget per field. Charge
+/// children before queuing them; temporary pending storage is bounded too.
+fn reserve_nodes(remaining: &mut usize, count: usize) -> Result<(), Error> {
+    *remaining = remaining.checked_sub(count).ok_or(Error::TypeBudget)?;
+    Ok(())
+}
+
+/// Bound depth before recursive Clone/Ord operations in the interner.
+/// Caller-owned input destruction and total interner RSS are outside this gate.
+fn validate_resolved_type(
+    root: &LiteralType,
+    remaining: &mut usize,
+    name_bytes: &mut usize,
+) -> Result<(), Error> {
+    reserve_nodes(remaining, 1)?;
+    let mut pending = vec![(root, 1usize)];
+    while let Some((next, depth)) = pending.pop() {
+        if depth > MAX_TYPE_DEPTH {
             return Err(Error::TypeBudget);
         }
-        remaining -= 1;
-        match next {
+        let count = match next {
             LiteralType::Bottom | LiteralType::OpenRecord | LiteralType::AnyTuple => {
                 return Err(Error::UnresolvedType)
             }
@@ -269,17 +281,35 @@ fn validate_resolved_type(root: &LiteralType) -> Result<(), Error> {
                 if fields.len() > MAX_STATIC_FIELDS {
                     return Err(Error::TooManyFields);
                 }
-                for (_, child) in fields {
-                    pending.push(child);
+                fields.len()
+            }
+            LiteralType::Array(_) | LiteralType::List(_) => 1,
+            LiteralType::Map(_, _) | LiteralType::Entry(_, _) => 2,
+            LiteralType::Tuple(items) => items.len(),
+            LiteralType::Int | LiteralType::Bool | LiteralType::Float | LiteralType::String => 0,
+        };
+        if count != 0 && depth == MAX_TYPE_DEPTH {
+            return Err(Error::TypeBudget);
+        }
+        reserve_nodes(remaining, count)?;
+        let child_depth = depth + 1;
+        match next {
+            LiteralType::Record(fields) => {
+                for (name, child) in fields {
+                    *name_bytes = name_bytes.checked_add(name.len()).ok_or(Error::TooManyNameBytes)?;
+                    if *name_bytes > MAX_LAYOUT_NAME_BYTES {
+                        return Err(Error::TooManyNameBytes);
+                    }
+                    pending.push((child, child_depth));
                 }
             }
-            LiteralType::Array(t) | LiteralType::List(t) => pending.push(t),
+            LiteralType::Array(t) | LiteralType::List(t) => pending.push((t.as_ref(), child_depth)),
             LiteralType::Map(k, v) | LiteralType::Entry(k, v) => {
-                pending.push(k);
-                pending.push(v);
+                pending.push((k.as_ref(), child_depth));
+                pending.push((v.as_ref(), child_depth));
             }
-            LiteralType::Tuple(items) => pending.extend(items),
-            LiteralType::Int | LiteralType::Bool | LiteralType::Float | LiteralType::String => {}
+            LiteralType::Tuple(items) => pending.extend(items.iter().map(|t| (t, child_depth))),
+            _ => {}
         }
     }
     Ok(())
