@@ -11,6 +11,7 @@ const files=new Map([
   ['/index.html',[new URL('./browser/index.html',import.meta.url),'text/html; charset=utf-8']],
   ['/worker.mjs',[new URL('./browser/worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/actor-lifecycle.mjs',[new URL('./browser/actor-lifecycle.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/actor-import-contract.mjs',[new URL('./browser/actor-import-contract.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/actor-worker.mjs',[new URL('./browser/actor-worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/atto_compiler.wasm',[new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
 ]);
@@ -59,7 +60,7 @@ try{
   }
   const evaluate=async code=>{
     const result=await command('Runtime.evaluate',{expression:code,returnByValue:true,awaitPromise:true});
-    if(result.exceptionDetails)throw new Error(result.exceptionDetails.text);
+    if(result.exceptionDetails)throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result?.value;
   };
   await command('Page.enable');await command('Runtime.enable');
@@ -92,6 +93,42 @@ try{
   ].join('\n');
   assert.match(await run(classExample,'main() -> 73'),/73/);
   console.log('PASS browser: native Rust-compiled Wasm compiler generates and runs a class allocation guest');
+  // User-reported /play/ repro. This runs in real Chromium using the actual
+  // Rust->Wasm compiler and then the compiler-produced guest Wasm, not an
+  // editor parser approximation or JavaScript fallback.
+  const userPointExample = [
+    'define class Point as',
+    '  int x: 40',
+    '  int y: 2',
+    '  bool active: true',
+    'end',
+    '',
+    'pub fnc main(): int {',
+    '  val p = new Point();',
+    '  if p.active then',
+    '    return p.x + p.y;',
+    '  else',
+    '    return 0;',
+    '  fi',
+    '}',
+  ].join('\n');
+  assert.match(await run(userPointExample, 'main() -> 42'), /^main\(\) -> 42$/);
+  console.log('PASS browser: exact user Point/new constructor, bool field and two int fields return 42');
+  assert.match(await run(userPointExample.replace('new Point()', 'Point()'), 'E_NEW_REQUIRED'), /E_NEW_REQUIRED/);
+  console.log('PASS browser: exact user Point without new rejects and worker enforces zero Wasm artifact');
+  assert.match(await run(userPointExample.replace('p.x + p.y', 'p.missing'), 'E_UNKNOWN_FIELD'), /E_UNKNOWN_FIELD/);
+  console.log('PASS browser: invalid class field rejects with E_UNKNOWN_FIELD and zero Wasm artifact');
+  const enumExample = [
+    'define enum Status as Pending, Ready end',
+    'pub fnc main(): int {',
+    '  val s: Status = Status.Ready;',
+    '  if s eq Status.Ready then return 42; else return 0; fi',
+    '}',
+  ].join('\n');
+  assert.match(await run(enumExample, 'main() -> 42'), /^main\(\) -> 42$/);
+  console.log('PASS browser: nominal enum variant compiles and executes to 42');
+  assert.match(await run(userPointExample, 'main() -> 42'), /^main\(\) -> 42$/);
+  console.log('PASS browser: real compiler recovers after two rejected class programs');
   assert.match(await run(classExample.replace('new Point()', 'Point()'),'E_NEW_REQUIRED'), /E_NEW_REQUIRED/);
   console.log('PASS browser: bare class calls are diagnosed without guest execution');
   assert.match(await run(classExample,'main() -> 73'),/73/);
@@ -206,7 +243,7 @@ try{
   const sourceReady=sourceAwait.replace('await worker.get_done();',
     'await worker.get_ready();');
   assert.equal(await run(sourceReady,'main() -> 0'),
-    'actor[1] receive(41) -> 42\\nmain() -> 0');
+    'actor[1] receive(41) -> 42\nmain() -> 0');
   console.log('PASS browser: compiled terminal get_ready awaits child READY then closes its structured scope');
   assert.match(await run(sourceReady.replace('get_ready()','get_ready(42)'),'E_ARITY'),/E_ARITY/);
   assert.match(await run(sourceReady.replace('  await worker.get_ready();',
@@ -226,6 +263,221 @@ try{
     '  await worker.get_done(); stdio.println(99);');
   assert.match(await run(illegalAwait,'E_UNSUPPORTED'),/E_UNSUPPORTED/);
   console.log('PASS browser: suspension with arbitrary continuation fails closed');
+
+  // Stage-3+ true browser regressions: compiler-generated messages must round
+  // trip signed i64 boundaries with sequence-correlated worker replies.
+  const signedBoundaries=[
+    'define actor Worker as receive(msg: int) -> int { return msg; } end',
+    'pub fnc main(): void {',
+    '  val worker = spawn Worker();',
+    '  val lower = worker.send(-9223372036854775808);',
+    '  val upper = worker.send(9223372036854775807);',
+    '  await worker.get_done();',
+    '}',
+  ].join('\n');
+  assert.equal(await run(signedBoundaries,'main() -> 0'),
+    'actor[1] receive(-9223372036854775808) -> -9223372036854775808\n'+
+    'actor[1] receive(9223372036854775807) -> 9223372036854775807\n'+
+    'main() -> 0');
+  console.log('PASS browser: signed i64 min and max survive actual actor Web Worker transport');
+
+  const emptyJoin=[
+    'define actor Worker as receive(msg: int) -> int { return msg; } end',
+    'pub fnc main(): void {',
+    '  val worker = spawn Worker();',
+    '  await worker.get_done();',
+    '}',
+  ].join('\n');
+  assert.equal(await run(emptyJoin,'main() -> 0'),'main() -> 0');
+  console.log('PASS browser: zero-message actor completes only after explicit child shutdown');
+
+  const twoActorJoin=[
+    'define actor Worker as receive(msg: int) -> int { return msg + 1; } end',
+    'pub fnc main(): void {',
+    '  val first = spawn Worker();',
+    '  val second = spawn Worker();',
+    '  val a = first.send(40);',
+    '  val b = second.send(50);',
+    '  await second.get_done();',
+    '}',
+  ].join('\n');
+  assert.equal(await run(twoActorJoin,'main() -> 0'),
+    'actor[1] receive(40) -> 41\nactor[2] receive(50) -> 51\nmain() -> 0');
+  console.log('PASS browser: separate actor joins preserve independent FIFO execution');
+
+  const fourActors=[
+    'define actor Worker as receive(msg: int) -> int { return msg + 1; } end',
+    'pub fnc main(): void {',
+    '  val first = spawn Worker();',
+    '  val second = spawn Worker();',
+    '  val third = spawn Worker();',
+    '  val fourth = spawn Worker();',
+    '  val a = first.send(1);',
+    '  val b = second.send(2);',
+    '  val c = third.send(3);',
+    '  val d = fourth.send(4);',
+    '  await fourth.get_done();',
+    '}',
+  ].join('\n');
+  assert.equal(await run(fourActors,'main() -> 0'),
+    'actor[1] receive(1) -> 2\nactor[2] receive(2) -> 3\n'+
+    'actor[3] receive(3) -> 4\nactor[4] receive(4) -> 5\nmain() -> 0');
+  console.log('PASS browser: four real actor Workers terminate independently within host quota');
+
+  const panicAfterReply=[
+    'define actor Worker as',
+    '  receive(msg: int) -> int {',
+    '    if msg eq 0 then return msg; fi',
+    '    return msg + 9223372036854775807;',
+    '  }',
+    'end',
+    'pub fnc main(): void {',
+    '  val worker = spawn Worker();',
+    '  val first = worker.send(0);',
+    '  val second = worker.send(1);',
+    '  await worker.get_done();',
+    '}',
+  ].join('\n');
+  const panicAfterReplyOutput=await run(panicAfterReply,'E_ACTOR_PANIC_1');
+  assert.match(panicAfterReplyOutput,/^E_HOST: E_ACTOR_PANIC_1$/);
+  assert.ok(!panicAfterReplyOutput.includes('main() ->'),
+    'one successful reply cannot certify later panicked shutdown');
+  console.log('PASS browser: successful first reply cannot mask later actor panic');
+
+  const fullAwait=[
+    'define actor Worker as receive(msg: int) -> int { return msg + 1; } end',
+    'pub fnc main(): void {',
+    '  val worker = spawn Worker();',
+    '  for (let i = 0; i < 33; i++) do',
+    '    val attempt = worker.send(i);',
+    '  done',
+    '  await worker.get_done();',
+    '}',
+  ].join('\n');
+  const fullAwaitOutput=await run(fullAwait,'main() -> 0');
+  assert.equal((fullAwaitOutput.match(/receive\(/g)||[]).length,32);
+  assert.ok(!fullAwaitOutput.includes('receive(32)'), '33rd payload cannot bypass admission');
+  assert.match(fullAwaitOutput,/actor\[1\] receive\(31\) -> 32\nmain\(\) -> 0$/);
+  console.log('PASS browser: terminal join drains exactly 32 admitted messages after mailbox-full');
+
+  // The browser must never run an arbitrary post-suspension continuation
+  // without a compiled resumable frame. Assert recovery after failure.
+  assert.match(await run(
+    sourceAwait.replace('  await worker.get_done();',
+      '  await worker.get_done(); return;'), 'E_UNSUPPORTED'),/E_UNSUPPORTED/);
+  assert.equal(await run(emptyJoin,'main() -> 0'),'main() -> 0');
+  console.log('PASS browser: forbidden continuation rejects without poisoning next actor run');
+
+  // Directly test the real child worker's protocol gate. These are NOT fake
+  // worker replies: a real browser-generated guest Wasm module is instantiated
+  // inside a dedicated Chromium Web Worker; hostile host messages are injected.
+  const protocolProbe = await evaluate(`(async()=>{
+    const raw=await (await fetch('/atto_compiler.wasm')).arrayBuffer();
+    const api=new WebAssembly.Instance(new WebAssembly.Module(raw),{}).exports;
+    const code=new TextEncoder().encode(
+      'define actor Worker as receive(msg: int) -> int { return msg + 1; } end '+
+      'pub fnc main(): int { return 0; }');
+    if(code.length>api.input_capacity())throw new Error('compiler capacity');
+    new Uint8Array(api.memory.buffer,api.input_ptr(),code.length).set(code);
+    if(api.compile(code.length)!==0)throw new Error('direct probe compile failed');
+    const guest=new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+    if(!WebAssembly.validate(guest))throw new Error('invalid guest in direct probe');
+    async function probe(kind){
+      const worker=new Worker('/actor-worker.mjs',{type:'module'});
+      const next=()=>new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(new Error('probe worker timeout')),2000);
+        worker.onmessage=({data})=>{clearTimeout(timer);resolve(data)};
+        worker.onerror=()=>{clearTimeout(timer);reject(new Error('probe worker error'))};
+      });
+      try{
+        let response=next();
+        worker.postMessage({kind:'init',actorId:0,incarnation:1,wasm:guest});
+        if((await response).kind!=='ready')throw new Error('probe init');
+        response=next();
+        if(kind==='future')worker.postMessage({kind:'message',incarnation:1,seq:1,value:41n});
+        if(kind==='missing')worker.postMessage({kind:'message',incarnation:1,value:41n});
+        if(kind==='invalid')worker.postMessage({kind:'message',incarnation:1,seq:0,value:{pointer:42}});
+        if(kind==='replay'){
+          worker.postMessage({kind:'message',incarnation:1,seq:0,value:41n});
+          const reply=await response;
+          if(reply.kind!=='reply'||reply.seq!==0||reply.value!==42n)
+            throw new Error('probe first reply not correlated');
+          response=next();
+          worker.postMessage({kind:'message',incarnation:1,seq:0,value:42n});
+        }
+        const outcome=await response;
+        if(outcome.kind!=='error')throw new Error('hostile actor message accepted: '+outcome.kind);
+        return outcome.message;
+      }finally{worker.terminate()}
+    }
+    return {
+      future:await probe('future'),
+      replay:await probe('replay'),
+      missing:await probe('missing'),
+      invalid:await probe('invalid'),
+    };
+  })()`);
+  assert.deepEqual(protocolProbe,{
+    future:'E_ACTOR_MESSAGE_SEQ',
+    replay:'E_ACTOR_MESSAGE_SEQ',
+    missing:'E_ACTOR_MESSAGE_SEQ',
+    invalid:'E_MESSAGE_TYPE',
+  });
+  console.log('PASS browser: real actor Worker rejects future sequence IDs');
+  console.log('PASS browser: real actor Worker rejects replayed sequence IDs');
+  console.log('PASS browser: real actor Worker rejects missing sequence IDs');
+  console.log('PASS browser: real actor Worker rejects object/pointer-shaped messages');
+
+  // Exercise the *real child Worker*, not just a unit-test import checker:
+  // crafted valid Wasm modules with duplicate/nonfunction/foreign imports
+  // must be refused before receiving any actor message.
+  const guestImportAttacks=await evaluate(`(async()=>{
+    const utf8=new TextEncoder();
+    const leb=n=>{const out=[];do{let b=n&127;n=Math.floor(n/128);out.push(n?b|128:b)}while(n);return out};
+    const name=s=>{const bytes=[...utf8.encode(s)];return [...leb(bytes.length),...bytes]};
+    const sec=(id,v)=>[id,...leb(v.length),...v];
+    function guest(specs){
+      let imports=[];
+      for(const spec of specs){
+        imports.push(...name(spec.module||'atto'),...name(spec.field||'actor_send'));
+        if(spec.kind==='global')imports.push(3,127,0);
+        else imports.push(0,0);
+      }
+      const bytes=new Uint8Array([
+        0,97,115,109,1,0,0,0,
+        ...sec(1,[1,96,0,0]),...sec(2,[...leb(specs.length),...imports])
+      ]);
+      if(!WebAssembly.validate(bytes))throw new Error('invalid test Wasm fixture');
+      return bytes;
+    }
+    async function invalid_import(specs){
+      const worker=new Worker('/actor-worker.mjs',{type:'module'});
+      try{
+        const received=new Promise((resolve,reject)=>{
+          const timeout=setTimeout(()=>reject(new Error('import probe timed out')),2000);
+          worker.onmessage=({data})=>{clearTimeout(timeout);resolve(data)};
+          worker.onerror=()=>{clearTimeout(timeout);reject(new Error('actor init failed'))};
+        });
+        worker.postMessage({kind:'init',actorId:0,incarnation:1,wasm:guest(specs)});
+        const message=await received;
+        if(message.kind!=='error')throw new Error('bad import unexpectedly admitted');
+        return message.message;
+      }finally{worker.terminate()}
+    }
+    return {
+      duplicate:await invalid_import([{field:'actor_send'},{field:'actor_send'}]),
+      wrong_kind:await invalid_import([{field:'actor_send',kind:'global'}]),
+      foreign_module:await invalid_import([{module:'env',field:'actor_send'}]),
+    };
+  })()`);
+  assert.deepEqual(guestImportAttacks,{
+    duplicate:'E_ACTOR_IMPORT_DUPLICATE',
+    wrong_kind:'E_ACTOR_IMPORT_KIND',
+    foreign_module:'E_ACTOR_IMPORT_NAME',
+  });
+  console.log('PASS browser: child rejects duplicate actor capability imports');
+  console.log('PASS browser: child rejects wrong-kind global imports');
+  console.log('PASS browser: child rejects foreign namespace capability imports');
 
   assert.ok(requests.some(x=>x.path==='/atto_compiler.wasm'));
   assert.ok(requests.every(x=>x.method==='GET'));

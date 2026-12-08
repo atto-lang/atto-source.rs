@@ -1,5 +1,6 @@
 // Private actor execution domain: each actor owns a separate Web Worker and
 // a separate WebAssembly.Instance. Host may send only signed i64 payloads.
+import { validate_actor_guest_imports } from './actor-import-contract.mjs';
 let receiver=null, guest=null, processed=0, incarnation=null;
 self.onmessage=({data})=>{
   try{
@@ -11,10 +12,7 @@ self.onmessage=({data})=>{
       if(!Number.isInteger(data.actorId)||data.actorId<0||data.actorId>1024)throw new Error('E_ACTOR_ID');
       if(!(data.wasm instanceof Uint8Array)||!WebAssembly.validate(data.wasm))throw new Error('E_ACTOR_WASM');
       const module=new WebAssembly.Module(data.wasm);
-      const allow=new Set(['actor_spawn','print_i64','print_bool','print_str','print_newline','actor_send','actor_join','actor_ready']);
-      for(const imp of WebAssembly.Module.imports(module)){
-        if(imp.module!=='atto'||!allow.has(imp.name))throw new Error('E_ACTOR_IMPORT');
-      }
+      validate_actor_guest_imports(module);
       const atto={
         actor_spawn:()=>{throw new Error('E_ACTOR_NESTED_SPAWN')},
         actor_send:()=>{throw new Error('E_ACTOR_NESTED_SEND')},
@@ -38,10 +36,11 @@ self.onmessage=({data})=>{
       if(data.incarnation!==incarnation)throw new Error('E_ACTOR_INCAR_MISMATCH');
       if(!receiver)throw new Error('E_ACTOR_NOT_READY');
       if(typeof data.value!=='bigint'||BigInt.asIntN(64,data.value)!==data.value)throw new Error('E_MESSAGE_TYPE');
+      if(!Number.isSafeInteger(data.seq)||data.seq!==processed)throw new Error('E_ACTOR_MESSAGE_SEQ');
       const result=receiver(data.value);
       if(typeof result!=='bigint')throw new Error('E_ACTOR_RESULT');
       processed++;
-      self.postMessage({kind:'reply',incarnation,value:result});
+      self.postMessage({kind:'reply',incarnation,seq:data.seq,value:result});
       return;
     }
     if(data?.kind==='close'){
