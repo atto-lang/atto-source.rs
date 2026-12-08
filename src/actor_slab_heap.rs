@@ -129,6 +129,14 @@ pub struct Stats {
     pub quarantined_handles: u32,
 }
 
+/// Exact slab-local logical payload charge and configured commitment budget.
+/// This is not total actor heap usage, a physical reservation, or process RSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlabLogicalChargeV1 {
+    pub committed_bytes: u64,
+    pub budget_bytes: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Unused,
@@ -394,6 +402,24 @@ impl ActorSlabHeap {
 
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Host-side primitive for a canonical private-heap adapter. The caller must
+    /// establish that this slab covers the entire private heap accounting domain
+    /// before mapping this pair to actor-wide used/limit. Retirement is not zero.
+    /// No allocation, cumulative ledger, RSS, or disjointness is inferred.
+    pub fn slab_logical_charge_v1(&self) -> Option<SlabLogicalChargeV1> {
+        if self.retired || self.stats.committed_bytes != self.mem.len()
+            || self.stats.committed_bytes > self.budget
+        {
+            return None;
+        }
+        let committed_bytes = u64::try_from(self.stats.committed_bytes).ok()?;
+        let budget_bytes = u64::try_from(self.budget).ok()?;
+        if budget_bytes > i64::MAX as u64 {
+            return None;
+        }
+        Some(SlabLogicalChargeV1 { committed_bytes, budget_bytes })
     }
     /// Reserved worst-case sidecar payload, excluding allocator overhead.
     pub fn ownership_metadata_reservation_bytes(&self) -> usize {
@@ -876,6 +902,39 @@ mod tests {
         ActorSlabHeap::new(Config::new(reserve, budget)).expect("config")
     }
 
+
+    #[test]
+    fn logical_charge_is_bounded_slab_local_and_retirement_is_unavailable() {
+        let mut c = Config::new(1 << 20, 1 << 18);
+        c.commit_granule = PAGE_BYTES;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        assert_eq!(h.slab_logical_charge_v1(), Some(SlabLogicalChargeV1 {
+            committed_bytes: 0, budget_bytes: 1 << 18,
+        }));
+        let r = h.allocate(100, 8).unwrap();
+        let charge = h.slab_logical_charge_v1().unwrap();
+        assert_eq!(charge.committed_bytes, h.mem.len() as u64);
+        assert_eq!(charge.budget_bytes, 1 << 18);
+        assert!(charge.committed_bytes >= 100);
+        assert_ne!(charge.committed_bytes, h.stats.live_block_bytes as u64);
+        h.free(r).unwrap();
+        assert_eq!(h.slab_logical_charge_v1().unwrap().committed_bytes, h.mem.len() as u64);
+        h.retire();
+        assert_eq!(h.slab_logical_charge_v1(), None);
+    }
+
+    #[test]
+    fn logical_charge_rejects_inconsistent_or_out_of_budget_stats() {
+        let mut h = heap(1 << 20, 1 << 20);
+        h.stats.committed_bytes = 1;
+        assert_eq!(h.slab_logical_charge_v1(), None);
+        h.stats.committed_bytes = 0;
+        assert!(h.slab_logical_charge_v1().is_some());
+        h.budget = 0;
+        h.mem.push(0);
+        h.stats.committed_bytes = 1;
+        assert_eq!(h.slab_logical_charge_v1(), None);
+    }
 
     #[test]
     fn mixed_release_authority_preserves_handle_and_raw_reuse() {
