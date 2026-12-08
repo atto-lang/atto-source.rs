@@ -1,6 +1,6 @@
 //! Standalone bounded authorization-cache host reference. Not guest std integration.
 //! Caller must authenticate events/certificates and derive canonical partition-local IDs.
-//! No eviction or in-place recovery: disabled instances require authoritative replacement.
+//! No eviction: recovery requires a fresh verified generation and every retained floor.
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -31,6 +31,16 @@ impl Cache {
         if seq==u64::MAX {self.ready=false}
         true
     }
+    /// Caller must establish current authoritative completeness and trusted monotonic time.
+    /// Recovery is conservative: no floor reclamation, no same-generation resurrection.
+    pub fn recover(&mut self,generation:u64,cursor:u64,entries:&[(Scope,u64)],verified:bool,clock_trusted:bool,now:u64)->bool {
+        if self.ready || !verified || !clock_trusted || now<self.last_now || generation<=self.generation {return false}
+        let mut candidate=Self::from_snapshot(generation,cursor,self.capacity,entries,true);
+        if !candidate.ready || self.floors.iter().any(|(k,v)| candidate.floors.get(k).map_or(true, |n| n<v)) {return false}
+        candidate.last_now=now;
+        *self=candidate;
+        true
+    }
     /// Required identity tuple is derived by trusted adapter, not request-selected scopes.
     pub fn check(&mut self, ids:[u64;4], versions:[u64;4], envelope_valid:bool,strong:bool,cert:Certificate,now:u64)->Decision {
         if now<self.last_now {self.ready=false}
@@ -47,6 +57,23 @@ impl Cache {
 mod tests {
     use super::*;
     fn cert(cursor:u64)->Certificate {Certificate{generation:1,cursor,issued:10,expires:20,authenticated:true}}
+    #[test] fn recovery_preserves_floors_and_clock() {
+        let key=Scope::User(7);
+        let mut c=Cache::from_snapshot(1,1,4,&[(key,2)],true);
+        assert_eq!(c.check([7;4],[2;4],true,false,cert(1),11),Decision::ClaimsEligible);
+        assert!(!c.apply(1,3,key,3,true));
+        assert!(!c.recover(1,1,&[(key,2)],true,true,12));
+        assert!(!c.recover(2,0,&[],true,true,12));
+        assert!(!c.recover(2,0,&[(key,1)],true,true,12));
+        assert!(!c.recover(2,0,&[(key,2)],false,true,12));
+        assert!(!c.recover(2,0,&[(key,2)],true,false,12));
+        assert!(!c.recover(2,0,&[(key,2)],true,true,10));
+        assert!(c.recover(2,0,&[(key,3)],true,true,12));
+        assert_eq!(c.check([7;4],[3;4],true,false,cert(0),12),Decision::CheckAuthority);
+        let fresh=Certificate{generation:2,..cert(0)};
+        assert_eq!(c.check([7;4],[2;4],true,false,fresh,12),Decision::CheckAuthority);
+        assert_eq!(c.check([7;4],[3;4],true,false,fresh,12),Decision::ClaimsEligible);
+    }
     #[test] fn all_scopes_and_cursor_fenced() {
         for key in [Scope::User(7),Scope::Session(7),Scope::Tenant(7),Scope::Policy(7)] {
             let mut c=Cache::from_snapshot(1,0,4,&[],true);
