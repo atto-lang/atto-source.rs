@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'src/collection_layout_storage.rs'
+      - 'formal/initialized_prefix_v1.smt2'
       - 'src/collection_layout_plan.rs'
       - 'src/collection_layout.rs'
       - '.github/workflows/initialized-row-storage.yml'
@@ -28,3 +29,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           cargo test --lib collection_layout_storage::tests
           cargo test --release --lib collection_layout_storage::tests
+      - name: Verify initialized SoA prefix model
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -T:30 formal/initialized_prefix_v1.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
