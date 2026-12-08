@@ -447,7 +447,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("attoc: {error}");
+            eprintln!("{}: {error}", env!("CARGO_BIN_NAME"));
             ExitCode::from(1)
         }
     }

@@ -225,3 +225,30 @@ fn legacy_compiler_alias_matches_canonical_cli_admission() {
     assert_eq!(canonical.stdout, legacy.stdout);
     assert_eq!(canonical.stderr, legacy.stderr);
 }
+
+#[test]
+fn legacy_alias_preserves_diagnostic_prefix_and_canonical_error() {
+    let scratch = Scratch::new();
+    fs::write(
+        scratch.0.join("bad.atto"),
+        "pub fnc main(): int { return absent_scalar; }",
+    )
+    .unwrap();
+    let invoke = |binary: &str| {
+        Command::new(binary)
+            .current_dir(&scratch.0)
+            .args(["--check", "bad.atto"])
+            .output()
+            .unwrap()
+    };
+    let canonical = invoke(env!("CARGO_BIN_EXE_attoc"));
+    let legacy = invoke(env!("CARGO_BIN_EXE_oresc"));
+    assert!(!canonical.status.success());
+    assert_eq!(canonical.status.code(), legacy.status.code());
+    assert_eq!(canonical.stdout, legacy.stdout);
+    let canonical_error = String::from_utf8(canonical.stderr).unwrap();
+    let legacy_error = String::from_utf8(legacy.stderr).unwrap();
+    let diagnostic = canonical_error.strip_prefix("attoc: ").unwrap();
+    assert!(diagnostic.contains("unknown_name"));
+    assert_eq!(legacy_error.strip_prefix("oresc: "), Some(diagnostic));
+}
