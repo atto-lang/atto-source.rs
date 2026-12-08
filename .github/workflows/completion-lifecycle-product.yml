@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/actor_task_lifecycle.rs)" = 043db5097e1f85d4bf7f176c517a487b1017789c
+          test "$(git hash-object src/actor_task_lifecycle.rs)" = ebc0137b87c87d28fd32db7aea4e59be1d8efa4a
           test "$(git hash-object tests/actor_task_lifecycle_product.rs)" = f902de03c3c80d16363f7c68cf0bf882369450a0
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'

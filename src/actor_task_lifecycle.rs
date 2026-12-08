@@ -2,7 +2,17 @@
 //! Actor execution and carrier authenticity MUST be checked by the native
 //! scheduler before calling this ledger. No guest closure is executed here.
 //! The ledger deliberately never invents a physical quiescence receipt.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// In-process authority: separate ledgers may have identical numeric actor and
+// task fields. Do not let their logical receipts alias. Exhaustion is terminal.
+static NEXT_LEDGER: AtomicU64 = AtomicU64::new(1);
+fn issue_ledger_identity(counter: &AtomicU64) -> Result<u64, TaskError> {
+    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        if current == 0 { None } else { current.checked_add(1) }
+    }).map_err(|_| TaskError::ExhaustedIds)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActorIncarnation {
@@ -17,6 +27,7 @@ pub struct TaskId(pub u64);
 /// Private fields prevent caller construction, not theft of a copied ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskWakeTicket {
+    ledger: u64,
     owner: ActorIncarnation,
     task: TaskId,
     generation: u64,
@@ -27,6 +38,7 @@ pub struct TaskWakeTicket {
 /// Each ordinal is consumed once after the task leaves guest execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskCleanupReceipt {
+    ledger: u64,
     owner: ActorIncarnation,
     task: TaskId,
     ordinal: u8,
@@ -78,6 +90,7 @@ struct Entry {
 /// the actor's completion barrier until the runtime explicitly calls `retire`.
 /// An awaited Future producer does not hold the actor's physical carrier lease.
 pub struct ActorTaskLedger {
+    ledger: u64,
     incarnation: ActorIncarnation,
     capacity: usize,
     next_id: u64,
@@ -89,7 +102,7 @@ impl ActorTaskLedger {
         if incarnation.id == 0 || incarnation.generation == 0 || capacity == 0 || capacity > 1024 {
             return Err(TaskError::InvalidTransition);
         }
-        Ok(Self { incarnation, capacity, next_id: 0, stopped: false, tasks: BTreeMap::new() })
+        Ok(Self { ledger: issue_ledger_identity(&NEXT_LEDGER)?, incarnation, capacity, next_id: 0, stopped: false, tasks: BTreeMap::new() })
     }
     fn check_owner(&self, owner: ActorIncarnation) -> Result<(), TaskError> {
         if owner != self.incarnation { Err(TaskError::StaleActor) } else { Ok(()) }
@@ -150,7 +163,7 @@ impl ActorTaskLedger {
         // Reject wrong task/replay before revealing another actor turn state.
         let task = self.tasks.get(&id).ok_or(TaskError::MissingTask)?;
         if task.cancel_requested { return Err(TaskError::Cancelled); }
-        if task.stage != TaskStage::Suspended || ticket.owner != owner
+        if task.stage != TaskStage::Suspended || ticket.ledger != self.ledger || ticket.owner != owner
             || ticket.task != id || ticket.generation != task.wake_generation {
             return Err(TaskError::InvalidWake);
         }
@@ -174,7 +187,7 @@ impl ActorTaskLedger {
         // This callback still owns the physical lease until the trusted
         // carrier has returned, not merely until the Future was registered.
         task.stage = TaskStage::Suspending;
-        Ok(TaskWakeTicket { owner, task: id, generation: task.wake_generation })
+        Ok(TaskWakeTicket { ledger: self.ledger, owner, task: id, generation: task.wake_generation })
     }
     /// Trusted scheduler-only physical-turn retirement acknowledgement.
     /// Logical Future readiness on an external producer cannot call this.
@@ -183,7 +196,7 @@ impl ActorTaskLedger {
     ) -> Result<(), TaskError> {
         self.check_owner(owner)?;
         let task = self.tasks.get_mut(&id).ok_or(TaskError::MissingTask)?;
-        if task.stage != TaskStage::Suspending || ticket.owner != owner
+        if task.stage != TaskStage::Suspending || ticket.ledger != self.ledger || ticket.owner != owner
             || ticket.task != id || ticket.generation != task.wake_generation {
             return Err(TaskError::InvalidWake);
         }
@@ -198,15 +211,6 @@ impl ActorTaskLedger {
         task.stage = if task.cleanup_mask == 0 { TaskStage::Done } else { TaskStage::CleanupReady };
         Ok(())
     }
-    fn is_descendant_or_self(&self, mut id: TaskId, ancestor: TaskId) -> bool {
-        loop {
-            if id == ancestor { return true; }
-            let Some(parent) = self.tasks.get(&id).and_then(|task| task.parent) else {
-                return false;
-            };
-            id = parent;
-        }
-    }
     /// Cancellation is a request. It does NOT imply physical completion.
     /// A completed parent's result remains settled, but live children are
     /// still marked for cancellation.
@@ -215,8 +219,16 @@ impl ActorTaskLedger {
     ) -> Result<(), TaskError> {
         self.check_owner(owner)?;
         if !self.tasks.contains_key(&id) { return Err(TaskError::MissingTask); }
-        let descendants: Vec<_> = self.tasks.keys().copied()
-            .filter(|child| self.is_descendant_or_self(*child, id)).collect();
+        // IDs strictly increase on admission, and a parent cannot retire
+        // while any child remains. BTreeMap iteration therefore visits each
+        // parent before its children. Collect the exact subtree in one ordered
+        // pass, then publish under the existing exclusive ledger borrow.
+        let mut descendants = BTreeSet::new();
+        for (&child, entry) in &self.tasks {
+            if child == id || entry.parent.is_some_and(|p| descendants.contains(&p)) {
+                descendants.insert(child);
+            }
+        }
         for child in descendants {
             self.tasks.get_mut(&child).expect("live descendant").cancel_requested = true;
         }
@@ -277,7 +289,7 @@ impl ActorTaskLedger {
             return Err(TaskError::ActorBusy);
         }
         let ordinal = (63 - task.cleanup_mask.leading_zeros()) as u8;
-        let receipt = TaskCleanupReceipt { owner, task: id, ordinal };
+        let receipt = TaskCleanupReceipt { ledger: self.ledger, owner, task: id, ordinal };
         let task = self.tasks.get_mut(&id).expect("validated task");
         task.cleanup_receipt = Some(receipt);
         task.stage = TaskStage::Cleaning;
@@ -344,6 +356,78 @@ mod tests {
     const OWNER: ActorIncarnation = ActorIncarnation { id: 7, generation: 11 };
     fn ledger(n: usize) -> ActorTaskLedger { ActorTaskLedger::new(OWNER, n).unwrap() }
     #[test]
+    fn separate_ledgers_reject_identical_numeric_wake_and_cleanup_receipts() {
+        for _ in 0..128 {
+            let mut a = ledger(2); let mut b = ledger(2);
+            let x = a.admit_in_authenticated_turn(OWNER, None).unwrap();
+            let y = b.admit_in_authenticated_turn(OWNER, None).unwrap();
+            assert_eq!(x, y); // local IDs deliberately collide
+            a.start_or_resume(OWNER, x).unwrap(); b.start_or_resume(OWNER, y).unwrap();
+            a.commit_cleanup(OWNER,x,0).unwrap(); b.commit_cleanup(OWNER,y,0).unwrap();
+            let wa=a.suspend(OWNER,x).unwrap(); let wb=b.suspend(OWNER,y).unwrap();
+            assert_ne!(wa,wb);
+            assert_eq!(b.confirm_suspended_turn_returned(OWNER,y,wa),Err(TaskError::InvalidWake));
+            assert_eq!(b.stage(y),Some(TaskStage::Suspending));
+            a.confirm_suspended_turn_returned(OWNER,x,wa).unwrap();
+            b.confirm_suspended_turn_returned(OWNER,y,wb).unwrap();
+            assert_eq!(b.resume_from_authenticated_wake(OWNER,y,wa),Err(TaskError::InvalidWake));
+            assert_eq!(b.stage(y),Some(TaskStage::Suspended));
+            a.resume_from_authenticated_wake(OWNER,x,wa).unwrap();
+            b.resume_from_authenticated_wake(OWNER,y,wb).unwrap();
+            a.complete_turn(OWNER,x).unwrap(); b.complete_turn(OWNER,y).unwrap();
+            let ra=a.claim_cleanup(OWNER,x).unwrap(); let rb=b.claim_cleanup(OWNER,y).unwrap();
+            assert_ne!(ra,rb);
+            assert_eq!(b.confirm_cleanup_turn_returned(OWNER,y,ra),Err(TaskError::InvalidCleanup));
+            assert_eq!(b.quarantine_cleanup_turn(OWNER,y,ra),Err(TaskError::InvalidCleanup));
+            assert_eq!(b.stage(y),Some(TaskStage::Cleaning));
+            a.confirm_cleanup_turn_returned(OWNER,x,ra).unwrap();
+            b.confirm_cleanup_turn_returned(OWNER,y,rb).unwrap();
+            a.retire(OWNER,x).unwrap(); b.retire(OWNER,y).unwrap();
+        }
+    }
+    #[test]
+    fn ledger_identity_exhaustion_and_concurrent_issuance() {
+        let counter=AtomicU64::new(u64::MAX-64);
+        let mut ids=std::thread::scope(|scope| {
+            let mut workers=Vec::new();
+            for _ in 0..8 {
+                let c=&counter;
+                workers.push(scope.spawn(move || {
+                    (0..16).filter_map(|_|issue_ledger_identity(c).ok()).collect::<Vec<_>>()
+                }));
+            }
+            workers.into_iter().flat_map(|w|w.join().unwrap()).collect::<Vec<_>>()
+        });
+        ids.sort_unstable();
+        assert_eq!(ids, ((u64::MAX-64)..u64::MAX).collect::<Vec<_>>());
+        for _ in 0..64 { assert_eq!(issue_ledger_identity(&counter),Err(TaskError::ExhaustedIds)); }
+    }
+    #[test]
+    fn cancellation_visits_deep_subtree_and_preserves_unrelated_root() {
+        let mut l=ledger(1024);
+        let root=l.admit_in_authenticated_turn(OWNER,None).unwrap();
+        let sibling=l.admit_in_authenticated_turn(OWNER,None).unwrap();
+        let mut chain=vec![root];
+        for _ in 0..1022 {
+            let p=*chain.last().unwrap();
+            l.start_or_resume(OWNER,p).unwrap();
+            let c=l.admit_in_authenticated_turn(OWNER,Some(p)).unwrap();
+            l.complete_turn(OWNER,p).unwrap();
+            chain.push(c);
+        }
+        l.request_cancel(OWNER,root).unwrap();
+        for &id in &chain { assert_eq!(l.is_cancel_requested(id),Some(true)); }
+        assert_eq!(l.is_cancel_requested(sibling),Some(false));
+        assert_eq!(l.retire(OWNER,root),Err(TaskError::HasLiveChildren));
+        let last=*chain.last().unwrap();
+        l.cleanup_cancelled(OWNER,last).unwrap();
+        for id in chain.into_iter().rev() { l.retire(OWNER,id).unwrap(); }
+        l.start_or_resume(OWNER,sibling).unwrap();
+        l.complete_turn(OWNER,sibling).unwrap();
+        l.retire(OWNER,sibling).unwrap();
+        assert!(l.is_physically_quiescent());
+    }
+    #[test]
     fn completed_parent_still_owns_and_cancels_nested_child() {
         let mut l = ledger(8);
         let p = l.admit_in_authenticated_turn(OWNER, None).unwrap();
@@ -408,7 +492,7 @@ mod tests {
         let ghost = TaskId(999);
         assert_eq!(l.start_or_resume(OWNER, ghost), Err(TaskError::MissingTask));
         let bogus = TaskWakeTicket {
-            owner: OWNER, task: ghost, generation: 1
+            ledger: l.ledger, owner: OWNER, task: ghost, generation: 1
         };
         assert_eq!(l.resume_from_authenticated_wake(OWNER, ghost, bogus),
             Err(TaskError::MissingTask));
