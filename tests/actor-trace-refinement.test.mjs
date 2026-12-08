@@ -89,14 +89,30 @@ function runProjectionCorpus(verify){
    events.push(ev("actor_close",actor));
   }
   const result=verify(events);
+  assert.deepEqual(verify_actor_trace(events),{actor_count:2,admitted:a+b,completed:a+b});
   if(result.actor_count!==2||result.admitted!==a+b||result.completed!==a+b||result.peak_outstanding!==Math.max(a,b))throw Error("positive count mismatch");
   positive++;
   const bad=[events.slice(0,-1),[...events,ev("send_accept",1,b+1)], [ev("actor_spawn",0),...events], [ev("actor_spawn",0),ev("receive_start",0,1),ev("actor_close",0)], [ev("actor_spawn",0),ev("receive_complete",0,1),ev("actor_close",0)], [ev("actor_spawn",0),ev("send_accept",0,1,2),ev("actor_close",0)]];
   if(a+b>0)bad.push(events.filter((e,i)=>i!==events.findIndex(x=>x.kind==="receive_complete")));
-  for(const trace of bad){let rejected=false;try{verify(trace)}catch{rejected=true}if(!rejected)throw Error("mutant accepted");negative++;}
+  for(const trace of bad){let rejected=false;try{verify(trace)}catch{rejected=true}if(!rejected)throw Error("mutant accepted");assert.throws(()=>verify_actor_trace(trace),/./);negative++;}
  }
  return {positive,negative};
 }
 test('scalar mailbox conservation projection: exhaustive bounded two-actor send interleavings', () => {
   assert.deepEqual(runProjectionCorpus(verifyMailboxProjection), {"positive":923,"negative":6460});
+});
+
+
+test('scalar conservation is necessary but insufficient for identity and FIFO admission',()=>{
+  const controls=[
+    events=>{events[5].message_id=2;},
+    events=>{events[6].message_id=2;},
+    events=>{events[3].message_id=1;},
+    events=>{for(const e of events)if(e.actor_id===0)e.generation=2;},
+  ];
+  for(const mutate of controls){
+    const events=copy();mutate(events);
+    assert.equal(verifyMailboxProjection(events).completed,3);
+    assert.throws(()=>verify_actor_trace(events),/./);
+  }
 });
