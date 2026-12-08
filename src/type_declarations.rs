@@ -469,3 +469,46 @@ pub fn resolve_closed_source(source: &str) -> R<ClosedShapes> {
     }
     Ok(ClosedShapes { symbols, nodes })
 }
+
+fn sum_scalar_leaves<'a>(
+    children: impl IntoIterator<Item = &'a usize>,
+    prior: &[Result<u64, &'static str>],
+    limit: u64,
+) -> Result<u64, &'static str> {
+    let mut total = 0u64;
+    for &child in children {
+        // Every DAG edge must point to an earlier node. No recursion, and
+        // count each occurrence: shared type identity is NOT shared storage.
+        let count = (*prior.get(child).ok_or("E_UNSUPPORTED")?)?;
+        total = total.checked_add(count).filter(|&n| n <= limit)
+            .ok_or("E_SOURCE_LIMIT")?;
+    }
+    Ok(total)
+}
+
+impl ClosedShapes {
+    /// Abstract scalar-slot expansion cost, NOT a physical byte layout.
+    /// Only bool/int/float and their closed record/tuple products qualify.
+    /// String, Map and nominal contracts have no scalar-slot lowering here.
+    /// Evaluate one node once; even enormous repeated products use bounded
+    /// metadata space. Empty products consume zero scalar leaves.
+    pub fn scalar_leaf_count(&self, root: usize, limit: u64) -> R<u64> {
+        if root >= self.nodes.len() {
+            return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "unknown shape root"));
+        }
+        let mut counts = Vec::with_capacity(root + 1);
+        for node in &self.nodes[..=root] {
+            let result = match node {
+                ResolvedShape::Scalar(n) if matches!(n.as_str(), "bool" | "int" | "float") => {
+                    if limit >= 1 { Ok(1) } else { Err("E_SOURCE_LIMIT") }
+                }
+                ResolvedShape::Record(fields) => sum_scalar_leaves(fields.iter().map(|(_, id)| id), &counts, limit),
+                ResolvedShape::Tuple(items) => sum_scalar_leaves(items.iter(), &counts, limit),
+                _ => Err("E_UNSUPPORTED"),
+            };
+            counts.push(result);
+        }
+        counts[root].map_err(|code| Diagnostic::new(Pos::default(), code,
+            "shape has unsupported scalar leaves or exceeds the expansion budget"))
+    }
+}

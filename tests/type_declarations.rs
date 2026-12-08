@@ -258,3 +258,32 @@ fn leading_legacy_record_keeps_existing_executable_pipeline() {
     assert!(contains_type_declaration(&lex(proposed).unwrap()));
     assert_eq!(atto_compiler::compile(proposed).unwrap_err().code, "E_UNSUPPORTED");
 }
+
+#[test]
+fn scalar_leaf_budget_counts_occurrences_not_unique_shape_ids() {
+    use atto_compiler::type_declarations::resolve_closed_source;
+    let mut src = String::from("define type A0 as int;");
+    for i in 1..=20 {
+        src.push_str(&format!("define tuple A{i} (A{},A{});", i-1, i-1));
+    }
+    src.push_str("define tuple Empty (); define record Named { A2 x; bool y; } define map M <int,bool>;");
+    let r = resolve_closed_source(&src).unwrap();
+    assert_eq!(r.scalar_leaf_count(r.symbols["A20"], 1 << 20).unwrap(), 1 << 20);
+    assert_eq!(r.scalar_leaf_count(r.symbols["A20"], (1 << 20) - 1).unwrap_err().code, "E_SOURCE_LIMIT");
+    assert_eq!(r.scalar_leaf_count(r.symbols["Named"], 5).unwrap(), 5);
+    assert_eq!(r.scalar_leaf_count(r.symbols["Empty"], 0).unwrap(), 0);
+    assert_eq!(r.scalar_leaf_count(r.symbols["M"], u64::MAX).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(r.scalar_leaf_count(r.symbols["string"], u64::MAX).unwrap_err().code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn scalar_leaf_budget_rejects_overflow_and_forged_graph_edges() {
+    use atto_compiler::type_declarations::{ClosedShapes, ResolvedShape};
+    let mut r = ClosedShapes { symbols: Default::default(), nodes: vec![ResolvedShape::Scalar("int".into())] };
+    for i in 0..64 { r.nodes.push(ResolvedShape::Tuple(vec![i,i])); }
+    assert_eq!(r.scalar_leaf_count(63,u64::MAX).unwrap(),1u64 << 63);
+    assert_eq!(r.scalar_leaf_count(64,u64::MAX).unwrap_err().code,"E_SOURCE_LIMIT");
+    r.nodes.push(ResolvedShape::Tuple(vec![65])); // self edge
+    assert_eq!(r.scalar_leaf_count(65,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+    assert_eq!(r.scalar_leaf_count(66,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+}
