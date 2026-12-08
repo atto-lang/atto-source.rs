@@ -421,3 +421,45 @@ fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
     assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
     assert_eq!(planner.parsed_units(), attempts+1);
 }
+
+#[test]
+fn cold_warm_edit_invalid_rollback_differential_history() {
+    let mut cache = IncrementalCompiler::default();
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    let edited = graph3(MATH_TRIPLE);
+    let mut invalid = graph3(MATH_TRIPLE);
+    invalid[0].source = "import module";
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    let mut reordered = graph3(MATH);
+    reordered.reverse();
+    let mut rebound = graph3(MATH);
+    rebound[2].package = "acme@2.0.0";
+    let scenarios = [&initial[..], &edited[..], &invalid[..], &duplicate[..],
+        &reordered[..], &rebound[..], &initial[..2], &[][..]];
+    // Compare exact results including diagnostics; a failed editor update
+    // must leave the last admitted graph available for rollback.
+    for i in 0..scenarios.len() {
+        for j in 0..scenarios.len() {
+            for snapshot in [scenarios[i], scenarios[j], &initial[..], &initial[..]] {
+                let direct = compile_linked("src/main.atto", snapshot);
+                assert_eq!(cache.compile("src/main.atto", snapshot), direct,
+                    "cold/warm differential history {i},{j}");
+                let expected = ImportGraph::build(snapshot);
+                if snapshot.is_empty() {
+                    assert!(planner.update(snapshot).is_ok());
+                } else {
+                    match expected {
+                        Ok(_) => { planner.update(snapshot).unwrap(); },
+                        Err(e) => {
+                            assert_eq!(planner.update(snapshot).unwrap_err(), e);
+                        }
+                    }
+                }
+            }
+            assert!(planner.update(&initial).unwrap().is_empty());
+        }
+    }
+    println!("COLD_WARM_EDIT_ROLLBACK comparisons=256 histories=64");
+}
