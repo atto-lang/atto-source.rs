@@ -52,6 +52,43 @@ fn expr(e:&TE,reads:&mut Vec<u32>,calls:&mut Vec<u32>,depth:usize,fuel:&mut usiz
  }
  Ok(())
 }
+/// A separately parsed source witness, retained outside the checker recorder.
+/// Narrow closed main profile only; this is not a second independent parser
+/// implementation or a certificate of arbitrary nested expression facts.
+pub(crate) struct SourceWitness{
+ issues:Vec<(usize,bool)>,
+ statements:usize,
+}
+pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
+ use crate::ast::{ExprKind,OwnershipOp,Stmt};
+ let program=crate::parser::Parser::new(crate::lexer::lex(source)?).parse_program()?;
+ let mut mains=program.funcs.iter().filter(|f|f.name=="main");
+ let f=mains.next().ok_or_else(||deny("source main missing"))?;
+ if mains.next().is_some()||!f.params.is_empty()||f.is_generator||f.is_suspending||f.body.len()>4096{
+  return Err(deny("source main profile"));
+ }
+ let mut issues=Vec::new();
+ for (i,stmt) in f.body.iter().enumerate(){
+  match stmt{
+   Stmt::Bind{init,..}=>{
+    if let ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=&init.kind{
+     if issues.len()>=1024{return Err(deny("source loan budget"))}
+     issues.push((i,*mutable));
+    }
+   },
+   Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)=>{},
+   _=>return Err(deny("unmodelled source statement"))
+  }
+ }
+ Ok(SourceWitness{issues,statements:f.body.len()})
+}
+pub(crate) fn reconcile_with_source(p:&TProgram,r:Record,w:&SourceWitness)->R<Vec<Binding>>{
+ let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
+ if w.statements!=f.body.len()||w.issues!=r.source_issues{
+  return Err(deny("independently parsed source witness mismatch"));
+ }
+ reconcile(p,r)
+}
 pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  if !r.valid||r.function!=p.main||p.strings||!p.data.is_empty()||!p.imports.is_empty()||!p.actors.is_empty()||!p.globals.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth{return Err(deny("outside loan census profile"))}
  if r.source_issues!=r.bindings.iter().map(|b|(b.issue,b.kind==Kind::MutableClass)).collect::<Vec<_>>(){return Err(deny("source binding census mismatch"))}
@@ -314,5 +351,35 @@ mod mutation_tests{
   assert_eq!(r.source_issues,vec![(1,true)]);
   r.bindings[0].kind=Kind::SharedClass;
   assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS");
+ }
+
+ #[test]
+ fn separate_source_witness_rejects_coordinated_authority_mutation(){
+  let source="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; return a.x; }";
+  let witness=source_witness(source).unwrap();
+  let _guard=Guard::begin().unwrap();
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let mut r=_guard.finish().unwrap();
+  assert_eq!(r.source_issues,vec![(1,false)]);
+  let original=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+  assert!(reconcile_with_source(&p,original,&witness).is_ok());
+  r.source_issues[0].1=true;
+  r.bindings[0].kind=Kind::MutableClass;
+  assert_eq!(reconcile_with_source(&p,r,&witness).unwrap_err().code,"E_LOAN_CENSUS");
+ }
+ #[test]
+ fn separate_source_witness_rejects_omitted_scalar_snapshot(){
+  let source="pub fnc main(): int { let n = 21; val v = borrow! n; return v+v; }";
+  let witness=source_witness(source).unwrap();
+  let _guard=Guard::begin().unwrap();
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let mut r=_guard.finish().unwrap();
+  assert_eq!(r.bindings[0].kind,Kind::ScalarSnapshot);
+  r.bindings.clear();
+  r.source_issues.clear();
+  assert!(reconcile(&p,Record{function:r.function,bindings:vec![],source_issues:vec![],valid:r.valid}).is_ok());
+  assert_eq!(reconcile_with_source(&p,r,&witness).unwrap_err().code,"E_LOAN_CENSUS");
  }
 }

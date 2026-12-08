@@ -348,13 +348,15 @@ pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::
 /// Diagnostic provenance for actual checked straight-line main loan bindings.
 /// Normal compile semantics and guest bytes are unchanged.
 pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
+    if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let witness=loan_binding_census::source_witness(source)?;
+    let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let bindings=loan_binding_census::reconcile_with_source(&p,_guard.finish()?,&witness)?;
     Ok((bytes,bindings))
 }
 
@@ -362,13 +364,15 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
 /// This returns the same guest bytes as ordinary compilation. The manifest
 /// is not a production safety certificate or a complete program effect census.
 pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
+    if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let witness=loan_binding_census::source_witness(source)?;
+    let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let bindings=loan_binding_census::reconcile_with_source(&p,_guard.finish()?,&witness)?;
     let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
     Ok((bytes,wire))
 }
