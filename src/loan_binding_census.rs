@@ -57,6 +57,7 @@ fn expr(e:&TE,reads:&mut Vec<u32>,calls:&mut Vec<u32>,depth:usize,fuel:&mut usiz
 /// implementation or a certificate of arbitrary nested expression facts.
 pub(crate) struct SourceWitness{
  issues:Vec<(usize,bool)>,
+ owner_sites:Vec<(usize,usize,bool)>,
  statements:usize,
 }
 // Recursively census the entire supported expression tree, not merely its
@@ -86,21 +87,30 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
   return Err(deny("source main profile"));
  }
  let mut issues=Vec::new();
+ let mut owner_sites=Vec::new();
+ let mut declared=std::collections::BTreeMap::new();
  let mut fuel=100_000;
  for (i,stmt) in f.body.iter().enumerate(){
   match stmt{
-   Stmt::Bind{init,..}=>{
+   Stmt::Bind{name,init,..}=>{
     if let ExprKind::Ownership(OwnershipOp::Borrow,mutable,inner)=&init.kind{
      if issues.len()>=1024{return Err(deny("source loan budget"))}
      // Only a directly named local or its single named field is in scope.
-     match &inner.kind{
-      ExprKind::Var(_)=>{},
-      ExprKind::Member(base,_) if matches!(&base.kind,ExprKind::Var(_))=>{},
+     let (target,projected)=match &inner.kind{
+      ExprKind::Var(name)=>(name,false),
+      ExprKind::Member(base,_)=>match &base.kind{
+       ExprKind::Var(name)=>(name,true),
+       _=>return Err(deny("unmodelled source borrow target")),
+      },
       _=>return Err(deny("unmodelled source borrow target")),
-     }
+     };
+     let owner=*declared.get(target).ok_or_else(||deny("source owner declaration missing"))?;
      source_expr(inner,0,&mut fuel)?;
      issues.push((i,*mutable));
+     owner_sites.push((i,owner,projected));
     }else{source_expr(init,0,&mut fuel)?;}
+    // An initializer resolves the previous lexical binding, not itself.
+    declared.insert(name.clone(),i);
    },
    Stmt::Assign{value,..}=>source_expr(value,0,&mut fuel)?,
    Stmt::FieldAssign{target,value,..}=>{
@@ -111,14 +121,22 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
    _=>return Err(deny("unmodelled source statement"))
   }
  }
- Ok(SourceWitness{issues,statements:f.body.len()})
+ Ok(SourceWitness{issues,owner_sites,statements:f.body.len()})
 }
 pub(crate) fn reconcile_with_source(p:&TProgram,r:Record,w:&SourceWitness)->R<Vec<Binding>>{
  let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
  if w.statements!=f.body.len()||w.issues!=r.source_issues{
   return Err(deny("independently parsed source witness mismatch"));
  }
- reconcile(p,r)
+ let bindings=reconcile(p,r)?;
+ if bindings.len()!=w.owner_sites.len(){return Err(deny("source owner census count"))}
+ for (b,&(issue,owner_site,projected)) in bindings.iter().zip(&w.owner_sites){
+  let Some(TStmt::Set(owner,_))=f.body.get(owner_site) else{return Err(deny("source owner declaration not typed assignment"))};
+  if b.issue!=issue||b.owner!=*owner||projected!=(b.kind==Kind::FieldSnapshot){
+   return Err(deny("source owner declaration mismatch"));
+  }
+ }
+ Ok(bindings)
 }
 pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  if !r.valid||r.function!=p.main||p.strings||!p.data.is_empty()||!p.imports.is_empty()||!p.actors.is_empty()||!p.globals.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth{return Err(deny("outside loan census profile"))}
@@ -435,5 +453,34 @@ mod mutation_tests{
   assert_eq!(w.statements,3);
   let w=source_witness("pub fnc main(): int { let n=21; val v=borrow! n; return v+v; }").unwrap();
   assert_eq!(w.issues,vec![(1,false)]);
+ }
+
+ #[test]
+ fn independently_parsed_source_rejects_coordinated_owner_substitution(){
+  let source="define class C as pub let int x = 21; end pub fnc main(): int { val c = new C(); val d = new C(); val a = borrow! c; return a.x; }";
+  let w=source_witness(source).unwrap();
+  let _guard=Guard::begin().unwrap();
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let mut p=crate::check::check(&ast).unwrap();
+  let mut r=_guard.finish().unwrap();
+  assert_eq!(w.owner_sites,vec![(2,0,false)]);
+  let original=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+  assert!(reconcile_with_source(&p,original,&w).is_ok());
+  let f=&mut p.funcs[p.main as usize];
+  let TStmt::Set(other,_)=&f.body[1] else{panic!("fixture")};
+  let other=*other;
+  let TStmt::Set(_,v)=&mut f.body[2] else{panic!("fixture")};
+  v.e=TExpr::Local(other);
+  r.bindings[0].owner=other;
+  let forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+  assert!(reconcile(&p,forged).is_ok());
+  assert_eq!(reconcile_with_source(&p,r,&w).unwrap_err().code,"E_LOAN_CENSUS");
+ }
+ #[test]
+ fn source_owner_resolution_uses_previous_lexical_declaration(){
+  let w=source_witness("pub fnc main(): int { let n=1; let n=2; val v=borrow! n; return v; }").unwrap();
+  assert_eq!(w.owner_sites,vec![(2,1,false)]);
+  let w=source_witness("define class C as pub let int x=21; end pub fnc main(): int { val c=new C(); val v=borrow! c.x; return v; }").unwrap();
+  assert_eq!(w.owner_sites,vec![(1,0,true)]);
  }
 }
