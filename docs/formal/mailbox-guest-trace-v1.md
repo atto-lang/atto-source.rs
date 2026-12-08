@@ -64,3 +64,9 @@ Next: implement a shared versioned JSONL trace contract with actor generations,
 linearization points, CONTROL priority, cancellation and terminal barriers,
 then add independent adapters for production runtimes; test true interleavings
 using a model checker instead of treating this serial-host oracle as full parity.
+
+## Scalar accounting refinement on the actual guest trace path
+
+The existing identity/FIFO verifier now independently projects every validated trace into the scalar mailbox settlement reference (model blob 9ec08afc69eb883f389bf2a372c4f36f3694896f). The projection tracks q (queued), i (in-flight), a (admitted), c (completed) and d=0 for this successful serial subset. At each transition it checks a=q+i+c, queue capacity, one in-flight receive, and zero terminal debt; final counts must agree with the original identity oracle. Actual cancellation, drop, restart, and reservation events are not observed by this browser host and remain unqualified.
+
+Authoring-tool replay: 923 canonical two-actor send interleavings accepted and 6460 malformed trace variants rejected, using the projection function. These are synthetic host tests; hosted Node suite and compiled guest execution remain required. Existing compiler workflow invokes the original verifier, now including this projection, with no change to guest acceptance expectations.

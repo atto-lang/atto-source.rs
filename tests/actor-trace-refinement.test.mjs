@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { verify_actor_trace } from './actor-trace-refinement.mjs';
+import { verify_actor_trace, verifyMailboxProjection } from './actor-trace-refinement.mjs';
 
 const event = (kind, actor_id, message_id, generation = 1) => ({
   kind, actor_id, generation, ...(message_id === undefined ? {} : { message_id }),
@@ -70,4 +70,33 @@ test('browser-specific limits reject 10001 outstanding sends', () => {
   const events = [event('actor_spawn', 0)];
   for (let id = 1; id <= 10_001; id++) events.push(event('send_accept', 0, id));
   assert.throws(() => verify_actor_trace(events), /mailbox capacity exceeded/);
+});
+
+function runProjectionCorpus(verify){
+ const ev=(kind,actor_id,message_id,generation=1)=>({kind,actor_id,generation,...(message_id===undefined?{}:{message_id})});
+ function schedules(a,b,prefix=[],out=[]){
+  if(!a&&!b){out.push(prefix);return out}
+  if(a)schedules(a-1,b,[...prefix,0],out);
+  if(b)schedules(a,b-1,[...prefix,1],out);
+  return out;
+ }
+ let positive=0,negative=0;
+ for(let a=0;a<=5;a++)for(let b=0;b<=5;b++)for(const order of schedules(a,b)){
+  const ids=[0,0],events=[ev("actor_spawn",0),ev("actor_spawn",1)];
+  for(const actor of order)events.push(ev("send_accept",actor,++ids[actor]));
+  for(let actor=0;actor<2;actor++){
+   for(let id=1;id<=ids[actor];id++)events.push(ev("receive_start",actor,id),ev("receive_complete",actor,id));
+   events.push(ev("actor_close",actor));
+  }
+  const result=verify(events);
+  if(result.actor_count!==2||result.admitted!==a+b||result.completed!==a+b||result.peak_outstanding!==Math.max(a,b))throw Error("positive count mismatch");
+  positive++;
+  const bad=[events.slice(0,-1),[...events,ev("send_accept",1,b+1)], [ev("actor_spawn",0),...events], [ev("actor_spawn",0),ev("receive_start",0,1),ev("actor_close",0)], [ev("actor_spawn",0),ev("receive_complete",0,1),ev("actor_close",0)], [ev("actor_spawn",0),ev("send_accept",0,1,2),ev("actor_close",0)]];
+  if(a+b>0)bad.push(events.filter((e,i)=>i!==events.findIndex(x=>x.kind==="receive_complete")));
+  for(const trace of bad){let rejected=false;try{verify(trace)}catch{rejected=true}if(!rejected)throw Error("mutant accepted");negative++;}
+ }
+ return {positive,negative};
+}
+test('scalar mailbox conservation projection: exhaustive bounded two-actor send interleavings', () => {
+  assert.deepEqual(runProjectionCorpus(verifyMailboxProjection), {"positive":923,"negative":6460});
 });
