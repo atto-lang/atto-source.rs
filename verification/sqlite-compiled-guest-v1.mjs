@@ -32,6 +32,23 @@ try{
  eq(g.instance.exports.main(),0);eq(g.instance.exports.main(),1);g.revoke();eq(g.instance.exports.main(),4);
  const db=new DatabaseSync(path);
  try{eq(db.prepare('SELECT count(*) n FROM receipts').get().n,1);const row=db.prepare('SELECT v,b FROM records WHERE k=?').get('key');eq(row.v,1);eq(new TextDecoder().decode(row.b),'hello');}finally{db.close();}
+ const bound=input.replace('return sqlite.put(', 'const id: string = "op"; const rev: int = 0; return sqlite.put(').replace('sqlite.put("op",','sqlite.put(id,').replace('0, "hello"','rev, "hello"');
+ eq(compile(bound,grants,'bound',0),bytes);
+ for(const [i,bad] of [bound.replace('id: string','id: int'),bound.replace('rev: int','rev: string'),bound.replace('const rev: int = 0;','const id: string = "duplicate";'),bound.replace('sqlite.put(id,','sqlite.put(unknown,'),bound.replace('rev, "hello"','id, "hello"'),bound.replace('const id: string = "op";','const sqlite: string = "op";'),bound.replace('const rev: int = 0;','const rev: int = 9223372036854775807;'),bound.replace('const rev: int = 0;','const rev: int = 0; set rev = 1;')].entries())
+  compile(bad,grants,'bad-binding'+i,1);
+ // Exercise emitted UTF-8 offsets and signed LEB128 revision encodings by
+ // executing actual generated modules, not reading their instruction bytes.
+ const digest='ab'.repeat(32);
+ for(const [i,n] of [0n,1n,63n,64n,127n,128n,16383n,16384n,2147483647n,2147483648n,9223372036854775806n].entries()){
+  const id='id-'+i+'-é',key='鍵-'+i,payload='μ'.repeat(i+1);
+  const literal='import std.sqlite; int main() { return sqlite.put("'+id+'", "'+digest+'", "'+key+'", '+n+', "'+payload+'"); }';
+  const variable='import std.sqlite; int main() { const op: string = "'+id+'"; const rev: int = '+n+'; return sqlite.put(op, "'+digest+'", "'+key+'", rev, "'+payload+'"); }';
+  const w=compile(literal,grants,'literal-'+i,0);
+  eq(compile(variable,grants,'variable-'+i,0),w);
+  const file=join(tmp,'variant-'+i+'.db'),instance=admitSqliteGuest(w,cap,cap,{...config,path:file});
+  eq(instance.instance.exports.main(),n===0n?0:2);instance.revoke();
+  const q=new DatabaseSync(file);try{eq(q.prepare('SELECT count(*) n FROM receipts').get().n,n===0n?1:0);if(n===0n){const v=q.prepare('SELECT id,d,k,b FROM receipts').get();eq(v.id,id);eq(v.k,key);eq(Buffer.from(v.d).toString('hex'),digest);eq(new TextDecoder().decode(v.b),payload);}}finally{q.close();}
+ }
  const changed=compile(input.replace('"hello"','"world"'),grants,'collision',0);
  const next=admitSqliteGuest(changed,cap,cap,{...config,owner:{...config.owner,incarnation:2n,issuer:4n}});
  eq(next.instance.exports.main(),3);next.revoke();

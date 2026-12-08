@@ -1,10 +1,13 @@
-//! Opt-in literal SQLite mutation source profile. Uses production lexer;
+//! Opt-in literal and immutable binding SQLite mutation source profile. Uses production lexer;
 //! no ambient capability, arbitrary SQL, paths, loops, or general lowering.
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{lex, Tok, Token};
+use std::collections::BTreeMap;
 
 fn err(pos:Pos,code:&'static str,msg:&str)->Diagnostic{Diagnostic::new(pos,code,msg)}
-struct Parser{tokens:Vec<Token>,i:usize}
+#[derive(Clone)]
+enum Binding{Text(String),Revision(i64)}
+struct Parser{tokens:Vec<Token>,i:usize,bindings:BTreeMap<String,Binding>}
 impl Parser{
  fn pos(&self)->Pos{self.tokens.get(self.i).map_or(Pos::default(),|t|t.pos)}
  fn take(&mut self,want:Tok)->Result<(),Diagnostic>{
@@ -12,18 +15,55 @@ impl Parser{
   else{Err(err(self.pos(),"E_SQLITE_PROFILE","unexpected token in literal SQLite guest"))}
  }
  fn word(&mut self,w:&str)->Result<(),Diagnostic>{self.take(Tok::Ident(w.into()))}
- fn string(&mut self,nonempty:bool)->Result<String,Diagnostic>{
+ fn literal_string(&mut self,nonempty:bool)->Result<String,Diagnostic>{
   match self.tokens.get(self.i).map(|t|&t.tok){
    Some(Tok::Str(s)) if (!nonempty||!s.is_empty())&&!s.contains('\0')&&s.len()<=4096=>{
     self.i+=1;Ok(s.clone())
    },_=>Err(err(self.pos(),"E_SQLITE_LITERAL","bounded UTF-8 string literal required"))
   }
  }
- fn revision(&mut self)->Result<i64,Diagnostic>{
+ fn literal_revision(&mut self)->Result<i64,Diagnostic>{
   match self.tokens.get(self.i).map(|t|&t.tok){
    Some(Tok::Int(Some(n))) if *n<i64::MAX as u64=>{self.i+=1;Ok(*n as i64)},
    _=>Err(err(self.pos(),"E_SQLITE_REVISION","nonnegative revision below i64 maximum required"))
   }
+ }
+ fn peek_word(&self,w:&str)->bool{matches!(self.tokens.get(self.i).map(|t|&t.tok),Some(Tok::Ident(n)) if n==w)}
+ fn binding(&mut self)->Result<(),Diagnostic>{
+  self.word("const")?;
+  let pos=self.pos();
+  let n=match self.tokens.get(self.i).map(|t|&t.tok){
+   Some(Tok::Ident(n)) if n.len()<=64&&n.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')=>n.clone(),
+   _=>return Err(err(pos,"E_SQLITE_BINDING","bounded ASCII binding name required"))
+  };
+  if self.bindings.len()>=16||self.bindings.contains_key(&n)||matches!(n.as_str(),"const"|"let"|"set"|"return"|"main"|"sqlite"|"std"|"string"|"int"|"import"|"put"|"true"|"false"){
+   return Err(err(pos,"E_SQLITE_BINDING","duplicate, reserved or excessive binding"));
+  }
+  self.i+=1;self.take(Tok::Colon)?;
+  let is_text=self.peek_word("string");
+  if is_text{self.word("string")?;}else{self.word("int")?;}
+  self.take(Tok::Assign)?;
+  let value=if is_text{Binding::Text(self.literal_string(false)?)}else{Binding::Revision(self.literal_revision()?)};
+  self.take(Tok::Semi)?;
+  self.bindings.insert(n,value);Ok(())
+ }
+ fn string(&mut self,nonempty:bool)->Result<String,Diagnostic>{
+  if let Some(Tok::Ident(n))=self.tokens.get(self.i).map(|t|&t.tok){
+   match self.bindings.get(n){
+    Some(Binding::Text(s)) if !nonempty||!s.is_empty()=>{self.i+=1;return Ok(s.clone());},
+    _=>return Err(err(self.pos(),"E_SQLITE_BINDING","bound string of required length expected"))
+   }
+  }
+  self.literal_string(nonempty)
+ }
+ fn revision(&mut self)->Result<i64,Diagnostic>{
+  if let Some(Tok::Ident(n))=self.tokens.get(self.i).map(|t|&t.tok){
+   match self.bindings.get(n){
+    Some(Binding::Revision(n))=>{self.i+=1;return Ok(*n);},
+    _=>return Err(err(self.pos(),"E_SQLITE_BINDING","bound integer revision expected"))
+   }
+  }
+  self.literal_revision()
  }
 }
 fn uleb(out:&mut Vec<u8>,mut n:u64){loop{let b=(n&127) as u8;n>>=7;out.push(b|if n!=0{128}else{0});if n==0{break;}}}
@@ -54,9 +94,10 @@ fn emit(id:&str,digest:&[u8;32],key:&str,expected:i64,payload:&str)->Vec<u8>{
 pub fn compile(source:&str,disk:bool,fs_write:bool)->Result<Vec<u8>,Diagnostic>{
  if !disk||!fs_write{return Err(err(Pos::default(),"E_SQLITE_CAPABILITY","SQLITE_DISK and FILESYSTEM_WRITE required"));}
  if source.len()>65536||source.starts_with('\u{feff}'){return Err(err(Pos::default(),"E_SQLITE_PROFILE","source budget"));}
- let mut p=Parser{tokens:lex(source)?,i:0};
+ let mut p=Parser{tokens:lex(source)?,i:0,bindings:BTreeMap::new()};
  p.word("import")?;p.word("std")?;p.take(Tok::Dot)?;p.word("sqlite")?;p.take(Tok::Semi)?;
  p.word("int")?;p.word("main")?;p.take(Tok::LParen)?;p.take(Tok::RParen)?;p.take(Tok::LBrace)?;
+ while p.peek_word("const"){p.binding()?;}
  p.word("return")?;p.word("sqlite")?;p.take(Tok::Dot)?;p.word("put")?;p.take(Tok::LParen)?;
  let id=p.string(true)?;p.take(Tok::Comma)?;let hex=p.string(true)?;p.take(Tok::Comma)?;
  if hex.len()!=64||!hex.bytes().all(|b|b.is_ascii_hexdigit()){return Err(err(p.pos(),"E_SQLITE_DIGEST","64 hex digits required"));}
@@ -71,4 +112,10 @@ mod tests{
  const GOOD:&str="import std.sqlite; int main() { return sqlite.put(\"op\", \"0000000000000000000000000000000000000000000000000000000000000000\", \"key\", 0, \"hello\"); }";
  #[test]fn capability_matrix(){for (d,w) in [(false,false),(true,false),(false,true)]{assert_eq!(compile(GOOD,d,w).unwrap_err().code,"E_SQLITE_CAPABILITY");}assert!(compile(GOOD,true,true).is_ok());}
  #[test]fn fail_closed(){for s in [GOOD.replace("0, \"hello\"","-1, \"hello\""),GOOD.replace("\"key\"","\"\""),GOOD.replace("sqlite.put","sqlite.raw"),format!("{GOOD} int extra() {{}}"),GOOD.replace("0000000000000000","abcd")]{assert!(compile(&s,true,true).is_err(),"{s}");}}
+ #[test]fn immutable_bindings(){
+  let bound=GOOD.replace("return sqlite.put(", "const id: string = \"op\"; const rev: int = 0; return sqlite.put(").replace("sqlite.put(\"op\",","sqlite.put(id,").replace("0, \"hello\"","rev, \"hello\"");
+  assert_eq!(compile(&bound,true,true).unwrap(),compile(GOOD,true,true).unwrap());
+  for bad in [bound.replace("id: string","id: int"),bound.replace("rev: int","rev: string"),bound.replace("const rev: int = 0;","const id: string = \"other\";"),bound.replace("sqlite.put(id,","sqlite.put(unknown,"),bound.replace("rev, \"hello\"","id, \"hello\""),bound.replace("const id: string = \"op\";","const sqlite: string = \"op\";"),bound.replace("const rev: int = 0;","const rev: int = 9223372036854775807;"),bound.replace("const rev: int = 0;","const rev: int = 0; set rev = 1;")]{assert!(compile(&bad,true,true).is_err(),"{bad}");}
+ }
+
 }
