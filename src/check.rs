@@ -2933,6 +2933,72 @@ fn returns(body: &[TStmt]) -> bool {
     })
 }
 
+// Independently re-establish the parser's restricted critical-write profile.
+// Do not trust source rewrites or public AST construction to preserve it.
+// Bound traversal before ordinary recursive expression checking.
+fn state_write_ast(body: &[Stmt]) -> bool {
+    let mut budget = 65536usize;
+    for stmt in body {
+        let Stmt::FieldAssign { target, value, .. } = stmt else { return false; };
+        if !matches!(&target.kind, ExprKind::SelfRef) { return false; }
+        let mut todo = vec![(value, 0usize)];
+        while let Some((e, depth)) = todo.pop() {
+            if budget == 0 || depth > 256 { return false; }
+            budget -= 1;
+            match &e.kind {
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => {},
+                ExprKind::Var(name) if name != "s" => {},
+                ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
+                ExprKind::Unary(_, a) => todo.push((a.as_ref(), depth + 1)),
+                ExprKind::Binary(_, a, b) => {
+                    todo.push((b.as_ref(), depth + 1));
+                    todo.push((a.as_ref(), depth + 1));
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+// Only locally checked scalar expressions and exact-self state projections
+// may survive lowering. A source-level variable is not itself proof that
+// the lowered expression cannot access a global, call, or allocate.
+fn state_write_ir(body: &[TStmt], receiver: Type) -> bool {
+    let mut budget = 65536usize;
+    for stmt in body {
+        let TStmt::StateFieldWrite { obj, ty, value, .. } = stmt else { return false; };
+        if obj.ty != receiver || !matches!(&obj.e, TExpr::Local(0))
+            || !matches!(ty, Type::Int | Type::Bool) || value.ty != *ty {
+            return false;
+        }
+        let mut todo = vec![(value, 0usize)];
+        while let Some((e, depth)) = todo.pop() {
+            if budget == 0 || depth > 256 || !matches!(e.ty, Type::Int | Type::Bool | Type::Float) {
+                return false;
+            }
+            budget -= 1;
+            match &e.e {
+                TExpr::I64(_) if e.ty == Type::Int => {},
+                TExpr::Bool(_) if e.ty == Type::Bool => {},
+                TExpr::F64(_) if e.ty == Type::Float => {},
+                TExpr::Local(slot) if *slot != 0 => {},
+                TExpr::StateFieldRead { obj, .. }
+                    if obj.ty == receiver && matches!(&obj.e, TExpr::Local(0))
+                        && matches!(e.ty, Type::Int | Type::Bool) => {},
+                TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) =>
+                    todo.push((a.as_ref(), depth + 1)),
+                TExpr::Bin(_, a, b) => {
+                    todo.push((b.as_ref(), depth + 1));
+                    todo.push((a.as_ref(), depth + 1));
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
 /// Exhaustive, allowlisted purity verification over the fully typed tree.
 ///
 /// Unlike a denylist, these matches intentionally have NO wildcard arm:
@@ -3700,17 +3766,25 @@ impl<'a> FnCx<'a> {
                 TStmt::Set(slot, v)
             }
             Stmt::StateWrite { body, pos } => {
-                let allowed = matches!(self.owner,
+                let receiver = match self.owner {
                     Owner::Class { c, ctor: false, is_static: false }
-                    if self.g.classes[c as usize].state_container);
-                if !allowed || self.state_write_scope {
+                        if self.g.classes[c as usize].state_container => Type::Class(c),
+                    _ => return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
+                        "critical-write requires a protected state container method")),
+                };
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
                     return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
-                        "critical-write requires a non-nested protected state container method"));
+                        "critical-write requires non-nested pure state assignments"));
                 }
                 self.state_write_scope = true;
                 let checked = self.scoped(body);
                 self.state_write_scope = false;
-                TStmt::StateCriticalWrite(checked?)
+                let checked = checked?;
+                if !state_write_ir(&checked, receiver) {
+                    return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
+                        "critical-write lowered outside the verified scalar assignment profile"));
+                }
+                TStmt::StateCriticalWrite(checked)
             }
             Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
