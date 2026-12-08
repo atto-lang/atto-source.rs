@@ -65,16 +65,16 @@ impl<'a> Turn<'a> {
     }
     pub fn debt(&self) -> usize { self.local.lock().unwrap().debt }
     pub fn try_exit(&self) -> bool {
-        {
-            let mut s = self.local.lock().unwrap();
-            if !s.active { return true; }
-            if s.debt != 0 { return false; }
-            s.active = false;
-            self.sealed.store(true, Ordering::SeqCst);
-        }
-        // Exactly one successful active-to-exited transition returns the obligation.
-        // A racing duplicate exit may return before this refund completes.
+        let mut s = self.local.lock().unwrap();
+        if !s.active { return true; }
+        if s.debt != 0 { return false; }
+        // Nested gate acquisition is strictly child-to-parent. Parent-side
+        // admission/cancellation never acquires a descendant gate.
+        // Keep the child gate through the parent refund: a duplicate exit
+        // or reclamation query cannot observe a completed exit prematurely.
+        self.sealed.store(true, Ordering::SeqCst);
         if let Some(parent) = self.parent { parent.return_child(); }
+        s.active = false;
         true
     }
 }
@@ -151,6 +151,38 @@ mod tests {
         }
         let root = Turn::root();
         descend(&root, 1);
+    }
+    #[test]
+    fn exit_receipt_waits_for_parent_refund() {
+        use std::sync::TryLockError;
+        use std::time::{Duration, Instant};
+        for _ in 0..64 {
+            let root = Turn::root();
+            let child = root.reserve_child().unwrap().commit();
+            child.retire();
+            std::thread::scope(|scope| {
+                let parent_gate = root.local.lock().unwrap();
+                let first = scope.spawn(|| child.try_exit());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !child.sealed.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                let reached = child.sealed.load(Ordering::SeqCst);
+                let blocked = matches!(child.local.try_lock(), Err(TryLockError::WouldBlock));
+                let second = scope.spawn(|| {
+                    assert!(child.try_exit());
+                    assert_eq!(root.debt(), 0);
+                });
+                // Release the parent gate before any assertion or join.
+                drop(parent_gate);
+                assert!(reached && blocked, "exit must hold child gate through refund");
+                assert!(first.join().unwrap());
+                second.join().unwrap();
+            });
+            assert_eq!(root.debt(), 0);
+            assert!(child.reclaimable());
+            assert!(root.try_exit());
+        }
     }
     #[test]
     fn concurrent_cancel_admission() {
