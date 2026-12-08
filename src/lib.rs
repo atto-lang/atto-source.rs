@@ -76,6 +76,10 @@ fn compile_inner(source: &str, portable_version: u8) -> Result<Vec<u8>, Diagnost
         return Err(Diagnostic::new(pipe.pos, "E_UNSUPPORTED",
             "continuous pipe requires a typed channel/stream/actor transport runtime; syntax is recognized but the browser guest ABI is not implemented"));
     }
+    // Retain the original unary read lexical guard. The canonical typed
+    // await/Channel checker remains the authority for effects and loans.
+    let unary_reads = io_shorthand::inspect_unary_reads(&toks)?;
+    io_shorthand::validate_unary_read_suspension(&toks, &unary_reads)?;
     // The browser guest already has a typed stdio.print output import.
     // Permit the exact stdio.out << value statement form to lower through
     // that existing checked path. All other channels, streams, read
@@ -89,8 +93,15 @@ fn compile_inner(source: &str, portable_version: u8) -> Result<Vec<u8>, Diagnost
         {
             continue;
         }
+        if io.direction == io_shorthand::Direction::Read
+            && io.context == io_shorthand::Context::Standalone
+            && io.mode == io_shorthand::Mode::Direct
+            && io.read_binder_on_left
+        {
+            continue;
+        }
         return Err(Diagnostic::new(io.pos, "E_UNSUPPORTED",
-            "I/O direction shorthand recognized, but this capability is not supported by the browser compiler; only standalone stdio.out writes are executable"));
+            "I/O direction shorthand recognized, but this capability is not supported by the browser compiler; only standalone stdio.out writes and checked direct read bindings are executable"));
     }
     // Detect target declarations at any file-scope position, not only at
     // source byte zero. Ignore comments/strings (the lexer already tokenizes

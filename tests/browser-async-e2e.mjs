@@ -226,6 +226,20 @@ try{
   assert.match(await run(channelFullSource,'main() -> 42'),/^main\(\) -> 42$/);
   assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
   console.log('PASS compiled guest Channel<int>: Full Err preserves queued i64 and release succeeds');
+  // Direct receive aliases use the same live Worker-owned checked ABI.
+  const directReadOriginal='val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val outcome: Result<Option<int>,IoError> = await pending;';
+  for (const replacement of [
+    'val outcome: Result<Option<int>,IoError> = << channel;',
+    'val outcome: Result<Option<int>,IoError> << channel;',
+    'val Result<Option<int>,IoError> outcome << channel;',
+    'let outcome << channel;',
+  ]) {
+    const source=channelFullSource.replace(directReadOriginal,replacement);
+    assert.notEqual(source,channelFullSource,'direct read fixture must exercise the alias');
+    assert.match(await run(source,'main() -> 42'),/main\(\) -> 42/);
+    assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,'direct read cooperates exactly once');
+  }
+  console.log('PASS compiled direct read aliases on buffered Channel<int>');
   const channelCancelled="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val cancelled: Result<void,IoError> = pending.cancel();\n      val before_await: Result<void,IoError> = channel.close();\n      val still_busy: Result<void,IoError> = channel.release();\n      val resolved: Result<Option<int>,IoError> = await pending;\n      val released: Result<void,IoError> = channel.release();\n      ^ match still_busy over\n        on Ok -> { return -11; }\n        on Err(error) -> {\n          ^ match cancelled over\n            on Err(error) -> { return -12; }\n            on Ok -> {\n              ^ match released over\n                on Err(error) -> { return -13; }\n                on Ok -> {\n                  ^ match resolved over\n                    on Ok(item) -> { return -14; }\n                    on Err(error) -> { return 42; }\n                  end\n                }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
   assert.match(await run(channelCancelled,'main() -> 42'),/^main\(\) -> 42$/);
   assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);

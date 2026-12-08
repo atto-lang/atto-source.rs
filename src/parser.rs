@@ -577,7 +577,8 @@ impl Parser {
             // A class or enum name; the checker resolves it.
             n => Type::Named(self.type_name(n.to_string(), pos)),
         };
-        if matches!(self.peek(), Tok::Lt | Tok::LBracket | Tok::Question | Tok::Pipe) {
+        if matches!(self.peek(), Tok::Lt | Tok::LBracket | Tok::Question | Tok::Pipe)
+            && !self.at_direct_channel_read() {
             return Err(unsupported(self.pos(), "generic, optional, union and sequence types"));
         }
         Ok(ty)
@@ -2259,15 +2260,18 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_UNINITIALIZED",
-                format!("binding '{name}' needs an initializer"),
-            ));
-        }
-        self.advance();
-        let init = self.parse_expr()?;
+        let init = if self.eat(&Tok::Assign) {
+            self.parse_expr()?
+        } else if self.at_direct_channel_read() {
+            if kind == BindKind::Const {
+                return Err(Diagnostic::new(self.pos(), "E_CONST_EFFECT",
+                    "runtime channel reads cannot initialize const; use val or let"));
+            }
+            self.parse_direct_channel_read()?
+        } else {
+            return Err(Diagnostic::new(self.pos(), "E_UNINITIALIZED",
+                format!("binding '{name}' needs '=' or a contiguous '<<' readable initializer")));
+        };
         Ok(Stmt::Bind { kind, name, ty, init, pos })
     }
 
@@ -3016,8 +3020,26 @@ impl Parser {
         r
     }
 
+    fn at_direct_channel_read(&self) -> bool {
+        *self.peek() == Tok::Lt && *self.peek_at(1) == Tok::Lt
+            && self.toks[self.i].pos.line == self.toks[self.i + 1].pos.line
+            && self.toks[self.i].pos.col.checked_add(1) == Some(self.toks[self.i + 1].pos.col)
+    }
+
+    // Use the parent's already-typed Channel<int> Future read and await.
+    // There is no second emitter, handle encoding, dequeue or effect path.
+    fn parse_direct_channel_read(&mut self) -> R<Expr> {
+        let pos = self.pos();
+        self.advance();
+        self.advance();
+        let channel = self.parse_postfix()?;
+        let pending = Expr { kind: ExprKind::Call("$atto_ch_read".into(), vec![channel]), pos };
+        Ok(Expr { kind: ExprKind::Await(Box::new(pending)), pos })
+    }
+
     fn parse_unary_inner(&mut self) -> R<Expr> {
         let pos = self.pos();
+        if self.at_direct_channel_read() { return self.parse_direct_channel_read(); }
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
