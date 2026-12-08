@@ -134,6 +134,101 @@ impl I64RecordArray {
     }
 }
 
+/// Host-side owned Array slot: shallow copying duplicates only the outer
+/// slot and retains the same allocation. Every alias loses write authority
+/// until the last competing slot has detached or dropped. This is a local
+/// Rust reference model for future guest lowering, not an actor-transfer
+/// capability or a guest ABI. No implicit copy-on-write.
+#[derive(Debug)]
+pub struct I64ArraySlot {
+    storage: std::rc::Rc<I64RecordArray>,
+    replaceable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArraySlotError {
+    ReadOnly,
+    FixedSlot,
+    Shape,
+    Storage(StorageError),
+}
+impl From<StorageError> for ArraySlotError {
+    fn from(value: StorageError) -> Self { Self::Storage(value) }
+}
+
+impl I64ArraySlot {
+    pub fn new(storage: I64RecordArray, replaceable: bool) -> Self {
+        Self { storage: std::rc::Rc::new(storage), replaceable }
+    }
+
+    /// Explicit independent outer slot, retaining exactly one backing identity.
+    /// Rust's Rc is deliberately local (not Send/Sync); no Weak or Rc escapes.
+    pub fn shallow_copy(&self) -> Self {
+        Self { storage: std::rc::Rc::clone(&self.storage), replaceable: self.replaceable }
+    }
+
+    /// Explicit deep allocation: construct independent bounded storage first,
+    /// then copy its complete physical contents, including any layout padding.
+    pub fn deep_copy(&self) -> Result<Self, ArraySlotError> {
+        let source = &*self.storage;
+        let mut owned = I64RecordArray::with_initialized_length(source.plan.layout(), source.plan.fields().len(), source.capacity(), source.len())?;
+        owned.words.copy_from_slice(&source.words);
+        Ok(Self::new(owned, self.replaceable))
+    }
+
+    pub fn len(&self) -> u64 { self.storage.len() }
+    pub fn is_empty(&self) -> bool { self.storage.is_empty() }
+    pub fn capacity(&self) -> u64 { self.storage.capacity() }
+    pub fn append_zeroed_row(&mut self) -> Result<u64, ArraySlotError> {
+        std::rc::Rc::get_mut(&mut self.storage)
+            .ok_or(ArraySlotError::ReadOnly)?.append_zeroed_row().map_err(Into::into)
+    }
+    pub fn get(&self, row: u64, field: usize) -> Result<i64, ArraySlotError> {
+        self.storage.get(row, field).map_err(Into::into)
+    }
+
+    /// Keep the old allocation and its ownership intact on denial. The
+    /// caller supplies a separately owned array; no arbitrary alias injection.
+    /// A replacement may change logical length but not the physical schema.
+    pub fn replace(&mut self, fresh: I64RecordArray) -> Result<(), ArraySlotError> {
+        if !self.replaceable { return Err(ArraySlotError::FixedSlot); }
+        if self.storage.plan.layout() != fresh.plan.layout() ||
+            self.storage.plan.fields() != fresh.plan.fields() {
+            return Err(ArraySlotError::Shape);
+        }
+        self.storage = std::rc::Rc::new(fresh);
+        Ok(())
+    }
+
+    pub fn set(&mut self, row: u64, field: usize, value: i64) -> Result<(), ArraySlotError> {
+        std::rc::Rc::get_mut(&mut self.storage)
+            .ok_or(ArraySlotError::ReadOnly)?.set(row, field, value)?;
+        Ok(())
+    }
+
+    pub fn add_checked(&mut self, row: u64, field: usize, delta: i64) -> Result<(), ArraySlotError> {
+        std::rc::Rc::get_mut(&mut self.storage)
+            .ok_or(ArraySlotError::ReadOnly)?.add_checked(row, field, delta)?;
+        Ok(())
+    }
+
+    /// Lexical read projections retain Rust's borrow of the outer slot.
+    pub fn row(&self, row: u64) -> Result<Row<'_>, ArraySlotError> {
+        self.storage.row(row).map_err(Into::into)
+    }
+    pub fn column(&self, field: usize) -> Result<Column<'_>, ArraySlotError> {
+        self.storage.column(field).map_err(Into::into)
+    }
+    pub fn row_mut(&mut self, row: u64) -> Result<RowMut<'_>, ArraySlotError> {
+        std::rc::Rc::get_mut(&mut self.storage)
+            .ok_or(ArraySlotError::ReadOnly)?.row_mut(row).map_err(Into::into)
+    }
+    pub fn column_mut(&mut self, field: usize) -> Result<ColumnMut<'_>, ArraySlotError> {
+        std::rc::Rc::get_mut(&mut self.storage)
+            .ok_or(ArraySlotError::ReadOnly)?.column_mut(field).map_err(Into::into)
+    }
+}
+
 pub struct Row<'a> { owner: &'a I64RecordArray, row: u64 }
 impl Row<'_> {
     pub fn get(&self, field: usize) -> Result<i64, StorageError> {
@@ -291,5 +386,69 @@ mod tests {
         let empty = I64RecordArray::new(Storage::Aosoa(16), 3, 0).unwrap();
         assert!(empty.is_empty());
         assert_eq!(empty.get(0, 0), Err(StorageError::Bounds));
+    }
+}
+
+#[cfg(test)]
+mod array_slot_forward_tests {
+    use super::*;
+    fn array(layout: Storage, fields: usize, capacity: u64, len: u64) -> I64RecordArray {
+        I64RecordArray::with_initialized_length(layout, fields, capacity, len).unwrap()
+    }
+    #[test]
+    fn array_slot_symmetric_write_denial_and_release() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            let mut a = I64ArraySlot::new(array(layout, 2, 5, 2), true);
+            a.set(0,0,7).unwrap();
+            let mut b = a.shallow_copy();
+            let mut c = b.shallow_copy();
+            for slot in [&mut a,&mut b,&mut c] {
+                assert_eq!(slot.set(0,0,99),Err(ArraySlotError::ReadOnly));
+                assert_eq!(slot.add_checked(0,0,1),Err(ArraySlotError::ReadOnly));
+                assert_eq!(slot.append_zeroed_row(),Err(ArraySlotError::ReadOnly));
+                assert!(matches!(slot.row_mut(0),Err(ArraySlotError::ReadOnly)));
+                assert!(matches!(slot.column_mut(0),Err(ArraySlotError::ReadOnly)));
+                assert_eq!(slot.get(0,0),Ok(7));
+            }
+            drop(c);
+            assert_eq!(a.set(0,0,8),Err(ArraySlotError::ReadOnly));
+            b.replace(array(layout,2,5,2)).unwrap();
+            a.set(0,0,8).unwrap(); b.set(0,0,9).unwrap();
+            assert_eq!(a.get(0,0),Ok(8));assert_eq!(b.get(0,0),Ok(9));
+        }
+    }
+    #[test]
+    fn array_slot_deep_copy_preserves_reserved_capacity_and_initialized_prefix() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            for len in [0,1,3,5] {
+                let mut a=I64ArraySlot::new(array(layout,2,5,len),false);
+                if len>0 {a.set(0,1,42).unwrap();}
+                let mut b=a.deep_copy().unwrap();
+                assert_eq!(b.capacity(),5);assert_eq!(b.len(),len);
+                assert_eq!(b.get(len,0),Err(ArraySlotError::Storage(StorageError::Bounds)));
+                if len>0 {b.set(0,1,99).unwrap();assert_eq!(a.get(0,1),Ok(42));}
+                if len<5 {assert_eq!(b.append_zeroed_row(),Ok(len));assert_eq!(b.get(len,1),Ok(0));}
+                else {assert_eq!(b.append_zeroed_row(),Err(ArraySlotError::Storage(StorageError::Capacity)));}
+                assert_eq!(a.len(),len);
+                assert_eq!(b.replace(array(layout,2,5,1)),Err(ArraySlotError::FixedSlot));
+            }
+        }
+    }
+    #[test]
+    fn array_slot_failed_replacement_preserves_alias_authority() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            let mut a=I64ArraySlot::new(array(layout,2,3,1),true);
+            let mut b=a.shallow_copy();
+            assert_eq!(b.replace(array(layout,3,3,1)),Err(ArraySlotError::Shape));
+            assert_eq!(a.set(0,0,1),Err(ArraySlotError::ReadOnly));
+            drop(b);a.set(0,0,i64::MAX).unwrap();
+            assert_eq!(a.add_checked(0,0,1),Err(ArraySlotError::Storage(StorageError::Overflow)));
+            assert_eq!(a.get(0,0),Ok(i64::MAX));
+            let mut fixed=I64ArraySlot::new(array(layout,2,3,1),false);
+            let mut alias=fixed.shallow_copy();
+            assert_eq!(alias.replace(array(layout,2,3,1)),Err(ArraySlotError::FixedSlot));
+            assert_eq!(fixed.set(0,0,1),Err(ArraySlotError::ReadOnly));
+            drop(alias);fixed.set(0,0,1).unwrap();
+        }
     }
 }
