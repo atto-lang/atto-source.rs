@@ -1364,3 +1364,6 @@ pub mod virtual_timer_host;
 
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
+
+/// Experimental literal-only SQLite mutation guest; not default lowering.
+pub mod sqlite_mutation_guest_v1;

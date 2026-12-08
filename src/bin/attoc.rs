@@ -30,6 +30,31 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--sqlite-mutation-guest-v1"){
+        let mut disk=false;let mut write=false;let mut i=1;
+        while i<raw.len(){
+            match raw[i].as_str(){
+                "--grant=SQLITE_DISK" if !disk=>disk=true,
+                "--grant=FILESYSTEM_WRITE" if !write=>write=true,
+                _=>break,
+            }
+            i+=1;
+        }
+        if raw.len()!=i+3||raw[i+1]!="-o"||raw[i].starts_with('-')||!raw[i+2].ends_with(".wasm"){return usage();}
+        if !std::fs::symlink_metadata(&raw[i]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[i]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::sqlite_mutation_guest_v1::compile(&source,disk,write){
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[i+2]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[i+2]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
     if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
