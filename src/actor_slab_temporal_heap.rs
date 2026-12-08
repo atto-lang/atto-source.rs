@@ -9,8 +9,15 @@ impl From<SlabError> for Error { fn from(e:SlabError)->Self { Self::Slab(e) } }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode { Read, Write }
 struct Slot { handle: ScopedHandle32, extent:usize, readers:usize, writer:bool, draining:bool }
-struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize }
+struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize, payload_cap:Option<usize> }
 impl State {
+    fn admit_payload(&self, bytes:usize)->Result<(),Error>{
+        if let Some(cap)=self.payload_cap {
+            let used=self.slots.iter().flatten().try_fold(0usize,|sum,slot|sum.checked_add(slot.extent)).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+            if used>cap || bytes>cap-used{return Err(Error::Slab(SlabError::BudgetExceeded))}
+        }
+        Ok(())
+    }
     fn index(&self,h:&ScopedHandle32)->Result<usize,Error>{
         self.slab.resolve_scoped_handle(h)?;
         let i=((h.word() & ((1u32 << self.slab.handle_slot_bits())-1))-1) as usize;
@@ -53,13 +60,18 @@ pub struct Lease { state:Arc<Mutex<State>>, index:usize, handle:ScopedHandle32, 
 fn lock(s:&Mutex<State>)->Result<MutexGuard<'_,State>,Error>{s.lock().map_err(|_|Error::Poisoned)}
 impl TemporalHeap {
     pub fn new(config:Config,slot_cap:usize,loan_cap:usize)->Result<Self,Error>{
-        Self::new_with_profile(config,slot_cap,loan_cap,None)
+        Self::new_with_profile(config,slot_cap,loan_cap,None,None)
     }
     /// Explicit aggregate slab backing cap; temporal slot storage is separate.
     pub fn new_with_aggregate_peak_budget(config:Config,slot_cap:usize,loan_cap:usize,cap:usize)->Result<Self,Error>{
-        Self::new_with_profile(config,slot_cap,loan_cap,Some(cap))
+        Self::new_with_profile(config,slot_cap,loan_cap,Some(cap),None)
     }
-    fn new_with_profile(config:Config,slot_cap:usize,loan_cap:usize,peak:Option<usize>)->Result<Self,Error>{
+    /// Optional logical payload ceiling, independent of the slab backing ceiling.
+    /// All admissions are serialized with allocation and publication under the heap lock.
+    pub fn new_with_payload_budget(config:Config,slot_cap:usize,loan_cap:usize,payload_cap:usize,backing_cap:Option<usize>)->Result<Self,Error>{
+        Self::new_with_profile(config,slot_cap,loan_cap,backing_cap,Some(payload_cap))
+    }
+    fn new_with_profile(config:Config,slot_cap:usize,loan_cap:usize,peak:Option<usize>,payload_cap:Option<usize>)->Result<Self,Error>{
         if config.handle_capacity==0 || config.handle_capacity as usize>slot_cap || loan_cap==0 {
             return Err(Error::Slab(SlabError::InvalidConfig));
         }
@@ -67,11 +79,12 @@ impl TemporalHeap {
         slots.try_reserve_exact(config.handle_capacity as usize).map_err(|_|Error::Slab(SlabError::OutOfMemory))?;
         slots.resize_with(config.handle_capacity as usize,||None);
         let slab=match peak {Some(cap)=>ActorSlabHeap::new_with_aggregate_peak_budget(config,cap)?,None=>ActorSlabHeap::new(config)?};
-        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap}))})
+        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap,payload_cap}))})
     }
     pub fn allocate(&self,bytes:usize)->Result<ScopedHandle32,Error>{
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
+        s.admit_payload(bytes)?;
         let h=s.slab.allocate_scoped_handle(bytes,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
@@ -90,6 +103,7 @@ impl TemporalHeap {
         let input=source.as_ref().ok_or(Error::Authority)?;
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
+        s.admit_payload(N)?;
         let h=s.slab.allocate_scoped_handle(N,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
@@ -98,7 +112,12 @@ impl TemporalHeap {
         if let Err(e)=copied {
             // An unexpected allocator contradiction must never publish a handle.
             // Preserve source; close admission if rollback itself fails.
-            if s.slab.free_scoped_handle(&h).is_err(){let _=s.stop();return Err(Error::Poisoned)}
+            if s.slab.free_scoped_handle(&h).is_err(){
+                // Keep the unpublished allocation represented for diagnostic accounting
+                // and retirement retry; never reopen admission on this heap.
+                s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:true});
+                let _=s.stop();return Err(Error::Poisoned)
+            }
             return Err(e.into())
         }
         s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:false});
@@ -442,6 +461,28 @@ mod tests {
             drop(loan);
             let end=h.memory_usage().unwrap();
             assert_eq!((end.live_payload_bytes,end.retiring_payload_bytes,end.charged_payload_bytes,end.active_loans),(0,0,0,0));
+        }
+    }
+    #[test] fn payload_budget_retirement_and_rollback(){
+        for cap in 1..=64usize {
+            let mut c=Config::new(65536,65536);c.commit_granule=4096;c.handle_capacity=4;
+            let h=TemporalHeap::new_with_payload_budget(c,4,4,cap,None).unwrap();
+            let a=h.allocate(cap).unwrap();
+            let r=h.acquire(&a,Mode::Read).unwrap();
+            h.destroy(&a).unwrap();
+            let before=h.memory_usage().unwrap();
+            assert_eq!(before.retiring_payload_bytes,cap);
+            assert!(matches!(h.allocate(1),Err(Error::Slab(SlabError::BudgetExceeded))));
+            let mut src=Some([42u8;1]);
+            assert!(matches!(h.promote_bytes(&mut src),Err(Error::Slab(SlabError::BudgetExceeded))));
+            assert_eq!(src,Some([42]));assert_eq!(h.memory_usage().unwrap(),before);
+            drop(r);assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
+            assert!(matches!(h.promote_bytes_impl::<1,true>(&mut src),Err(Error::Slab(SlabError::InvalidRef))));
+            assert_eq!(src,Some([42]));assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
+            let b=h.promote_bytes(&mut src).unwrap();assert!(src.is_none());
+            assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,1);
+            h.destroy(&b).unwrap();h.stop().unwrap();
+            assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
         }
     }
     #[test] fn concurrent_stop(){
