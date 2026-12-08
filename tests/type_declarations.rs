@@ -287,3 +287,43 @@ fn scalar_leaf_budget_rejects_overflow_and_forged_graph_edges() {
     assert_eq!(r.scalar_leaf_count(65,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
     assert_eq!(r.scalar_leaf_count(66,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
 }
+
+#[test]
+fn candidate_scalar_layout_is_canonical_aligned_and_bounded() {
+    use atto_compiler::type_declarations::{resolve_closed_source, CandidateScalarLayout};
+    let r = resolve_closed_source(concat!(
+        "define record R { bool a; int b; bool c; }",
+        "define record S { bool c; int b; bool a; }",
+        "define tuple T (bool,int,bool); define tuple U (int,bool,bool);",
+        "define tuple Nested (R,R); define tuple Empty ();",
+        "define tuple WithEmpty (Empty,bool,Empty); define map M <int,bool>;",
+    )).unwrap();
+    let plan = |name: &str, cap| r.candidate_scalar_layout(r.symbols[name],cap);
+    let want = CandidateScalarLayout { bytes:24, alignment:8, offsets:vec![0,8,16] };
+    assert_eq!(plan("R",24).unwrap(),want);
+    assert_eq!(plan("S",24).unwrap(),want);
+    assert_eq!(plan("T",24).unwrap(),want);
+    assert_eq!(plan("U",16).unwrap(),CandidateScalarLayout {bytes:16,alignment:8,offsets:vec![0,8,9]});
+    assert_eq!(plan("Nested",48).unwrap(),CandidateScalarLayout {bytes:48,alignment:8,offsets:vec![0,24]});
+    assert_eq!(plan("Empty",0).unwrap(),CandidateScalarLayout {bytes:0,alignment:1,offsets:vec![]});
+    assert_eq!(plan("WithEmpty",1).unwrap(),CandidateScalarLayout {bytes:1,alignment:1,offsets:vec![0,0,1]});
+    assert_eq!(plan("R",23).unwrap_err().code,"E_LAYOUT_OVERFLOW");
+    assert_eq!(plan("M",u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+    assert_eq!(plan("string",u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+}
+
+#[test]
+fn candidate_layout_rejects_overflow_and_forged_shapes() {
+    use atto_compiler::type_declarations::{ClosedShapes, ResolvedShape};
+    let mut r = ClosedShapes {symbols:Default::default(),nodes:vec![ResolvedShape::Scalar("int".into())]};
+    for i in 0..61 { r.nodes.push(ResolvedShape::Tuple(vec![i,i])); }
+    assert_eq!(r.candidate_scalar_layout(60,u64::MAX).unwrap().bytes,1u64<<63);
+    assert_eq!(r.candidate_scalar_layout(61,u64::MAX).unwrap_err().code,"E_LAYOUT_OVERFLOW");
+    r.nodes.push(ResolvedShape::Tuple(vec![62]));
+    assert_eq!(r.candidate_scalar_layout(62,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+    r.nodes.push(ResolvedShape::Record(vec![("b".into(),0),("a".into(),0)]));
+    assert_eq!(r.candidate_scalar_layout(63,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+    r.nodes.push(ResolvedShape::Tuple(vec![0;129]));
+    assert_eq!(r.candidate_scalar_layout(64,u64::MAX).unwrap_err().code,"E_SOURCE_LIMIT");
+    assert_eq!(r.candidate_scalar_layout(65,u64::MAX).unwrap_err().code,"E_UNSUPPORTED");
+}

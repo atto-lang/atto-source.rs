@@ -512,3 +512,81 @@ impl ClosedShapes {
             "shape has unsupported scalar leaves or exceeds the expansion budget"))
     }
 }
+
+/** Candidate ScalarAbiV1 layout metadata; not a guest ABI or allocation proof.
+ * Widths agree with the staged flat scalar plan in #280. Each offset belongs
+ * to an immediate child occurrence, never an expanded transitive field list.
+ */
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateScalarLayout {
+    pub bytes: u64,
+    pub alignment: u64,
+    pub offsets: Vec<u64>,
+}
+
+fn candidate_align(value: u64, alignment: u64, cap: u64) -> Result<u64, &'static str> {
+    if !matches!(alignment, 1 | 8) { return Err("E_UNSUPPORTED"); }
+    let padding = (alignment - value % alignment) % alignment;
+    value.checked_add(padding).filter(|&n| n <= cap).ok_or("E_LAYOUT_OVERFLOW")
+}
+
+fn product_layout<'a>(
+    children: impl IntoIterator<Item = &'a usize>,
+    prior: &[Result<CandidateScalarLayout, &'static str>],
+    cap: u64,
+) -> Result<CandidateScalarLayout, &'static str> {
+    let mut cursor = 0u64;
+    let mut alignment = 1u64;
+    let mut offsets = Vec::new();
+    for &child in children {
+        if offsets.len() == 128 { return Err("E_SOURCE_LIMIT"); }
+        let layout = prior.get(child).ok_or("E_UNSUPPORTED")?
+            .as_ref().map_err(|&code| code)?;
+        let start = candidate_align(cursor, layout.alignment, cap)?;
+        cursor = start.checked_add(layout.bytes).filter(|&n| n <= cap)
+            .ok_or("E_LAYOUT_OVERFLOW")?;
+        alignment = alignment.max(layout.alignment);
+        offsets.push(start);
+    }
+    Ok(CandidateScalarLayout { bytes: candidate_align(cursor, alignment, cap)?,
+        alignment, offsets })
+}
+
+impl ClosedShapes {
+    /// Opt-in metadata for closed bool/int/float products. No String, Map,
+    /// nominal, imported, or ownership-bearing representations are inferred.
+    /// The caller chooses a byte cap; no host pointer arithmetic or guest
+    /// allocation occurs. Record slots follow canonical names, Tuple slots
+    /// follow source type order, and empty products have size 0 / align 1.
+    pub fn candidate_scalar_layout(&self, root: usize, cap: u64) -> R<CandidateScalarLayout> {
+        if root >= self.nodes.len() {
+            return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "unknown shape root"));
+        }
+        if root > MAX_FUNCS.saturating_mul(2).saturating_add(4) {
+            return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "too many shape nodes"));
+        }
+        let mut plans = Vec::with_capacity(root + 1);
+        for node in &self.nodes[..=root] {
+            let result = match node {
+                ResolvedShape::Scalar(n) if matches!(n.as_str(), "bool" | "int" | "float") => {
+                    let bytes = if n == "bool" { 1 } else { 8 };
+                    if bytes <= cap {
+                        Ok(CandidateScalarLayout { bytes, alignment: bytes, offsets: Vec::new() })
+                    } else { Err("E_LAYOUT_OVERFLOW") }
+                }
+                ResolvedShape::Record(fields) => {
+                    if !fields.windows(2).all(|w| w[0].0 < w[1].0) {
+                        Err("E_UNSUPPORTED")
+                    } else {
+                        product_layout(fields.iter().map(|(_, id)| id), &plans, cap)
+                    }
+                }
+                ResolvedShape::Tuple(items) => product_layout(items.iter(), &plans, cap),
+                _ => Err("E_UNSUPPORTED"),
+            };
+            plans.push(result);
+        }
+        plans.pop().expect("checked nonempty root").map_err(|code|
+            Diagnostic::new(Pos::default(), code, "candidate scalar layout unsupported or over budget"))
+    }
+}
