@@ -72,6 +72,25 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
   if b.kind==Kind::ScalarSnapshot{if b.end.is_some(){return Err(deny("snapshot marked as loan"))}}
   else if !b.end.is_some_and(|e|e>=b.issue&&e<f.body.len()){return Err(deny("missing lifetime end"))}
  }
+ // The producer's source_issues and bindings can be forged consistently.
+ // Enumerate typed class-to-class local assignments separately. In this
+ // closed diagnostic profile every such assignment must have an accounted
+ // loan; ordinary moves/aliases outside that subset are unsupported here.
+ let mut typed_class_issues=BTreeSet::new();
+ for (i,stmt) in f.body.iter().enumerate(){
+  if let TStmt::Set(slot,v)=stmt{
+   if matches!(v.ty,Type::Class(_)){
+    if let TExpr::Local(owner)=&v.e{
+     if ty(*owner)?!=v.ty||ty(*slot)?!=v.ty{return Err(deny("typed class alias type mismatch"))}
+     typed_class_issues.insert((i,*slot,*owner));
+    }
+   }
+  }
+ }
+ let recorded_class_issues:BTreeSet<_>=r.bindings.iter()
+  .filter(|b|matches!(b.kind,Kind::SharedClass|Kind::MutableClass))
+  .map(|b|(b.issue,b.alias,b.owner)).collect();
+ if typed_class_issues!=recorded_class_issues{return Err(deny("independent typed class alias census mismatch"))}
  // Independently reconcile same-owner exclusivity at the checker-issued
  // statement boundaries. End is after the statement, so equal endpoints
  // overlap. Snapshot scalars carry no storage loan; field snapshots retain
@@ -247,7 +266,7 @@ mod mutation_tests{
  }
  #[test]
  fn independently_detect_malformed_checked_binding_provenance(){
-  for mode in 0..7{
+  for mode in 0..8{
    let (mut p,mut r)=fixture();
    match mode{
     0=>r.bindings.clear(),
@@ -257,9 +276,26 @@ mod mutation_tests{
     4=>r.bindings[0].kind=Kind::ScalarSnapshot,
     5=>{let b=r.bindings[0].clone();r.bindings.push(b);},
     6=>{let f=&mut p.funcs[p.main as usize];if let TStmt::Set(_,v)=&mut f.body[1]{v.e=TExpr::Local(99);}else{panic!("fixture");}},
+    7=>{r.bindings.clear();r.source_issues.clear();},
     _=>unreachable!()
    }
    assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS","mutant {mode}");
+  }
+ }
+
+ #[test]
+ fn independently_detect_partial_class_loan_omission(){
+  let _guard=Guard::begin().unwrap();
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; val b = borrow! c; return a.x+b.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let r=_guard.finish().unwrap();
+  assert_eq!(r.bindings.len(),2);
+  for i in 0..2{
+   let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+   forged.bindings.remove(i);
+   forged.source_issues=forged.bindings.iter().map(|b|b.issue).collect();
+   assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
   }
  }
 }
