@@ -5,6 +5,9 @@ on:
       - 'src/type_declarations.rs'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
+      - 'tests/preview_data_shapes.rs'
+      - 'tests/playground_previews/**'
+      - 'src/shape_lower.rs'
       - '.github/workflows/define-structural-alias-preflight.yml'
   workflow_dispatch:
 permissions:
@@ -26,10 +29,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 2f67d52f3c20328002fa4fd7eab83aa2edbf6737
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = b65e7da4983945e0951200a1abe7dd175ac0eeb3
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
-          test "$(git hash-object --no-filters tests/type_declarations.rs)" = 2c2e93a842bf13e15552134c8d026267358a14a9
+          test "$(git hash-object --no-filters tests/type_declarations.rs)" = 7c856c79dd04dc68ddc4135d83e53cbe1cdda1e4
           rustc --version
           cargo --version
-          cargo test --locked --offline --test type_declarations -- --nocapture
+          cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
           echo 'STRUCTURAL_DEFINE_PREFLIGHT_PASS no new guest emission'

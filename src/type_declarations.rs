@@ -253,9 +253,15 @@ pub fn contains_type_declaration(toks: &[Token]) -> bool {
     // Restrict newly admitted contextual kinds to the leading file-only
     // preflight. Do not intercept contextual words in ordinary expressions,
     // member access, comments, strings or end-delimited callable bodies.
-    if matches!(toks.first().map(|t| &t.tok), Some(Tok::Ident(w)) if w == "define") &&
-        matches!(toks.get(1).map(|t| &t.tok), Some(Tok::Ident(w)) if matches!(w.as_str(), "record" | "tuple" | "map")) {
-        return true;
+    if matches!(toks.first().map(|t| &t.tok), Some(Tok::Ident(w)) if w == "define") {
+        // The existing executable Record profile uses "define record R as ... end"
+        // and is handled by shape_lower, later in the ordinary compile pipeline.
+        // Do not divert that profile into the new type-only preflight.
+        match (toks.get(1).map(|t| &t.tok), toks.get(3).map(|t| &t.tok)) {
+            (Some(Tok::Ident(kind)), Some(Tok::LBrace)) if kind == "record" => return true,
+            (Some(Tok::Ident(kind)), _) if matches!(kind.as_str(), "tuple" | "map") => return true,
+            _ => {}
+        }
     }
     let mut braces = 0usize;
     for (i, token) in toks.iter().enumerate() {

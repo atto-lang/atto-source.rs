@@ -241,3 +241,20 @@ fn malformed_token_stream_rejected_instead_of_stalling_or_hiding_input() {
     toks.push(eof);
     assert_eq!(parse_tokens(&toks).unwrap_err().code,"E_EOF");
 }
+
+#[test]
+fn leading_legacy_record_keeps_existing_executable_pipeline() {
+    let legacy = r#"
+        define record Receipt as int id; string status; end
+        pub fnc main(): int {
+            val receipt = Receipt{status:"ok",id:42};
+            return receipt.id;
+        }
+    "#;
+    assert!(!contains_type_declaration(&lex(legacy).unwrap()));
+    let wasm = atto_compiler::compile(legacy).unwrap_or_else(|e| panic!("legacy Record regression: {}", e.render()));
+    assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
+    let proposed = "define record Receipt { int id; string status; }";
+    assert!(contains_type_declaration(&lex(proposed).unwrap()));
+    assert_eq!(atto_compiler::compile(proposed).unwrap_err().code, "E_UNSUPPORTED");
+}
