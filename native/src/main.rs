@@ -78,6 +78,106 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
+#[cfg(target_os = "linux")]
+fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // The caller must control the output parent. This protocol does not
+    // defend against a hostile writer replacing its directory components.
+    let requested = Path::new(path);
+    let parent = requested
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let name = requested.file_name().ok_or("bundle requires a filename")?;
+    let destination = parent.join(name);
+    let destination_c =
+        CString::new(destination.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let parent_file = fs::File::open(&parent).map_err(|e| e.to_string())?;
+
+    struct Stage {
+        path: std::path::PathBuf,
+        armed: bool,
+    }
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut stage = (0..64)
+        .find_map(|_| {
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!(
+                ".atto-source-id-{}-{nonce}.tmp",
+                std::process::id()
+            ));
+            if dir == destination {
+                return None;
+            }
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => Some(Ok(Stage {
+                    path: dir,
+                    armed: true,
+                })),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e.to_string())),
+            }
+        })
+        .ok_or("unable to reserve source-ID staging directory")??;
+
+    for (filename, bytes) in [("object.o", object), ("source-map.json", map)] {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage.path.join(filename))
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::File::open(&stage.path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
+    let stage_c = CString::new(stage.path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: both C strings are valid, NUL-terminated paths and live for
+    // the duration of the call. RENAME_NOREPLACE is required; no fallback
+    // to a replacing rename is permitted.
+    let status = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            stage_c.as_ptr(),
+            libc::AT_FDCWD,
+            destination_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "source-ID bundle publication: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // Rename is the visibility commit point. Disarm cleanup: the old
+    // staging name is no longer ours. A later sync failure is indeterminate
+    // durability, not proof that publication did not happen.
+    stage.armed = false;
+    parent_file
+        .sync_all()
+        .map_err(|e| format!("source-ID bundle published, parent durability uncertain: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn publish_source_id_bundle(_path: &str, _object: &[u8], _map: &[u8]) -> Result<(), String> {
+    Err("atomic source-ID bundle publication requires Linux renameat2".into())
+}
+
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
@@ -115,67 +215,79 @@ fn main() -> ExitCode {
         // Independent Rust source-ID verification runs on THIS compiler's parsed
         // and type-checked MIR and emits a paired native object plus sidecar.
         // It deliberately does not claim logging syntax, probe insertion or JIT.
-        if let [_, flag, input, registry, source_unit, object, map] = args.as_slice() {
-            if flag == "--compile-with-source-ids" {
-                if profile_seen || freestanding || checked_i64 {
-                    return Err(
-                        "source-ID object mode currently supports default scalar profile only"
-                            .into(),
-                    );
+        let source_id_args = match args.as_slice() {
+            [_, flag, input, registry, source_unit, object, map]
+                if flag == "--compile-with-source-ids" =>
+            {
+                Some((input, registry, source_unit, object, Some(map)))
+            }
+            [_, flag, input, registry, source_unit, bundle]
+                if flag == "--compile-with-source-id-bundle" =>
+            {
+                Some((input, registry, source_unit, bundle, None))
+            }
+            _ => None,
+        };
+        if let Some((input, registry, source_unit, object, map)) = source_id_args {
+            if profile_seen || freestanding || checked_i64 {
+                return Err(
+                    "source-ID object mode currently supports default scalar profile only".into(),
+                );
+            }
+            // Only real regular source/registry files can enter this mode;
+            // neither FIFOs nor symlink leaf substitutions may park the compiler.
+            let bounded_read = |path: &str| -> Result<String, String> {
+                let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+                if !before.is_file() {
+                    return Err("source-ID input must be a regular non-symlink file".into());
                 }
-                // Only real regular source/registry files can enter this mode;
-                // neither FIFOs nor symlink leaf substitutions may park the compiler.
-                let bounded_read = |path: &str| -> Result<String, String> {
-                    let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-                    if !before.is_file() {
-                        return Err("source-ID input must be a regular non-symlink file".into());
-                    }
-                    let mut opts = fs::OpenOptions::new();
-                    opts.read(true);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::OpenOptionsExt;
-                        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-                    }
-                    let file = opts.open(path).map_err(|e| e.to_string())?;
-                    let opened = file.metadata().map_err(|e| e.to_string())?;
-                    if !opened.is_file() {
-                        return Err("source-ID input changed to a nonregular file".into());
-                    }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        if opened.dev() != before.dev() || opened.ino() != before.ino() {
-                            return Err("source-ID input changed before opening".into());
-                        }
-                    }
-                    let mut data = String::new();
-                    file.take(MAX_SOURCE_BYTES as u64 + 1)
-                        .read_to_string(&mut data)
-                        .map_err(|e| e.to_string())?;
-                    if data.len() > MAX_SOURCE_BYTES {
-                        return Err("source/registry exceeds 1 MiB admission budget".into());
-                    }
-                    Ok(data)
-                };
-                let input_id = fs::canonicalize(input).map_err(|e| e.to_string())?;
-                let registry_id = fs::canonicalize(registry).map_err(|e| e.to_string())?;
-                let package_root = fs::canonicalize(".").map_err(|e| e.to_string())?;
-                // In this scalar candidate, logical units are relative to the
-                // compiler's package-root working directory, not user-provided
-                // arbitrary labels or aliases for a different file.
-                if input_id != package_root.join(source_unit)
-                    || !registry_id.starts_with(&package_root)
+                let mut opts = fs::OpenOptions::new();
+                opts.read(true);
+                #[cfg(unix)]
                 {
-                    return Err(
-                        "source-ID path does not match physical package-root source or registry"
-                            .into(),
-                    );
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
                 }
+                let file = opts.open(path).map_err(|e| e.to_string())?;
+                let opened = file.metadata().map_err(|e| e.to_string())?;
+                if !opened.is_file() {
+                    return Err("source-ID input changed to a nonregular file".into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if opened.dev() != before.dev() || opened.ino() != before.ino() {
+                        return Err("source-ID input changed before opening".into());
+                    }
+                }
+                let mut data = String::new();
+                file.take(MAX_SOURCE_BYTES as u64 + 1)
+                    .read_to_string(&mut data)
+                    .map_err(|e| e.to_string())?;
+                if data.len() > MAX_SOURCE_BYTES {
+                    return Err("source/registry exceeds 1 MiB admission budget".into());
+                }
+                Ok(data)
+            };
+            let input_id = fs::canonicalize(input).map_err(|e| e.to_string())?;
+            let registry_id = fs::canonicalize(registry).map_err(|e| e.to_string())?;
+            let package_root = fs::canonicalize(".").map_err(|e| e.to_string())?;
+            // In this scalar candidate, logical units are relative to the
+            // compiler's package-root working directory, not user-provided
+            // arbitrary labels or aliases for a different file.
+            if input_id != package_root.join(source_unit) || !registry_id.starts_with(&package_root)
+            {
+                return Err(
+                    "source-ID path does not match physical package-root source or registry".into(),
+                );
+            }
+            if input_id == registry_id {
+                return Err("source and registry must be distinct files".into());
+            }
+            if let Some(map_path) = map {
                 let object_id = canonical_destination(object)?;
-                let map_id = canonical_destination(map)?;
-                if input_id == registry_id
-                    || input_id == object_id
+                let map_id = canonical_destination(map_path)?;
+                if input_id == object_id
                     || input_id == map_id
                     || registry_id == object_id
                     || registry_id == map_id
@@ -185,33 +297,32 @@ fn main() -> ExitCode {
                         "source, registry, object and source map must be distinct files".into(),
                     );
                 }
-                let source = bounded_read(input)?;
-                let registry_json = bounded_read(registry)?;
-                let (bytes, source_map) = oreslang_source_rs::compile_with_source_ids(
-                    &source,
-                    source_unit,
-                    &registry_json,
-                )?;
-                let map_bytes =
-                    serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
-                // Never replace an existing output (including hardlinks or
-                // symlinks to a source). create_new makes the leaf check and
-                // open one operation, unlike fs::write after canonicalize.
-                // The two output files are deliberately not transactional.
-                let mut object_file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(object)
-                    .map_err(|e| format!("source-ID object output: {e}"))?;
-                let mut map_file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(map)
-                    .map_err(|e| format!("source-ID map output: {e}"))?;
-                object_file.write_all(&bytes).map_err(|e| e.to_string())?;
-                map_file.write_all(&map_bytes).map_err(|e| e.to_string())?;
-                return Ok(());
             }
+            let source = bounded_read(input)?;
+            let registry_json = bounded_read(registry)?;
+            let (bytes, source_map) =
+                oreslang_source_rs::compile_with_source_ids(&source, source_unit, &registry_json)?;
+            let map_bytes = serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
+            let Some(map) = map else {
+                return publish_source_id_bundle(object, &bytes, &map_bytes);
+            };
+            // Never replace an existing output (including hardlinks or
+            // symlinks to a source). create_new makes the leaf check and
+            // open one operation, unlike fs::write after canonicalize.
+            // The two output files are deliberately not transactional.
+            let mut object_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(object)
+                .map_err(|e| format!("source-ID object output: {e}"))?;
+            let mut map_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(map)
+                .map_err(|e| format!("source-ID map output: {e}"))?;
+            object_file.write_all(&bytes).map_err(|e| e.to_string())?;
+            map_file.write_all(&map_bytes).map_err(|e| e.to_string())?;
+            return Ok(());
         }
 
         let (mode, input, output, effects_output, budget) = match args.as_slice() {
@@ -229,7 +340,7 @@ fn main() -> ExitCode {
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
             [_, input, output] if !input.starts_with("--") =>
                 ("object", input.as_str(), Some(output.as_str()), None, None),
-            _ => return Err("usage: oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
+            _ => return Err("usage: attoc --compile-with-source-id-bundle <source.atto> <registry.json> <logical/source.atto> <new-bundle-directory> | attoc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | attoc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.atto> [abstract-budget] | --flow <max-uninterrupted-units> <source.atto> | --check <source.atto> | --effects <source.atto> | --static-facts <source.atto> | --cfg-ir <source.atto> [abstract-budget] | --compile-with-effects <source.atto> <out.o> <out.json> | <source.atto> <out.o>".into()),
         };
         // Current analysis exporters model only linear scalar computations.
         // Refuse to issue falsely complete facts for checked overflow traps.
@@ -328,7 +439,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("oresc: {error}");
+            eprintln!("{}: {error}", env!("CARGO_BIN_NAME"));
             ExitCode::from(1)
         }
     }
