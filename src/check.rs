@@ -75,10 +75,11 @@ pub enum Import {
     PrintNewline,
     ActorSpawn,
     ActorSend,
+    ActorClose,
 }
 
 impl Import {
-    pub const ALL: [Import; 6] = [Import::PrintI64, Import::PrintBool, Import::PrintStr, Import::PrintNewline, Import::ActorSpawn, Import::ActorSend];
+    pub const ALL: [Import; 7] = [Import::PrintI64, Import::PrintBool, Import::PrintStr, Import::PrintNewline, Import::ActorSpawn, Import::ActorSend, Import::ActorClose];
     pub fn name(self) -> &'static str {
         match self {
             Import::PrintI64 => "print_i64",
@@ -87,6 +88,7 @@ impl Import {
             Import::PrintNewline => "print_newline",
             Import::ActorSpawn => "actor_spawn",
             Import::ActorSend => "actor_send",
+            Import::ActorClose => "actor_close",
         }
     }
 }
@@ -98,10 +100,12 @@ pub enum TExpr {
     /// Compact, checked variant index of a distinct nominal enum type.
     EnumTag(u32),
     SpawnActor(u16),
-    /// Admission attempt only; Result<void, SendError> uses a zero Ok tag.
+    /// A send returns a typed Result<void, SendError> represented as an
+    /// internal i32 status (0=Ok, 1=Full, 2=Closed).
     ActorSend(Box<TE>, Box<TE>),
-    /// Result inspection: true for a zero admission status, or its complement.
-    SendStatus(Box<TE>, bool),
+    ActorClose(Box<TE>),
+    /// Statically checked predicate on a SendResult status.
+    SendResultCheck(Box<TE>, u32),
     /// Allocate an independently owned guest instance with immutable defaults.
     NewClass { size: u32, fields: Vec<(u32, FieldValue)> },
     /// Load a scalar class field at a checked, compiler-derived byte offset.
@@ -361,15 +365,10 @@ pub fn check(p: &Program) -> R<TProgram> {
             body,
         });
     }
-
-    // The stage-1 actor worker grants no stdio or nested-spawn capabilities.
-    // Direct calls are rejected during lowering; this closed-world call-graph
-    // walk also rejects helper functions that *transitively* reach those effects.
-    // A bounded recursion guard permits pure mutually recursive helpers.
-    for (_, idx) in &actor_handlers {
-        let mut visiting = vec![false; funcs.len()];
-        if actor_func_requires_host(*idx as usize, &funcs, &mut visiting) {
-            return Err(Diagnostic::new(all_funcs[*idx as usize].pos, "E_UNSUPPORTED",
+    let host_effects = actor_host_effects(&funcs);
+    for &(_, idx) in &actor_handlers {
+        if host_effects[idx as usize] {
+            return Err(Diagnostic::new(all_funcs[idx as usize].pos, "E_UNSUPPORTED",
                 "actor receive() transitively requires host capabilities not granted to the worker"));
         }
     }
@@ -386,56 +385,67 @@ pub fn check(p: &Program) -> R<TProgram> {
 }
 
 
-// Host-effect reachability, scoped to actor receive() entrypoints. This is
-// deliberately conservative: even a branch that is never taken cannot grant
-// an implicit host capability to a separately instantiated actor worker.
-fn actor_func_requires_host(index: usize, funcs: &[TFunc], visiting: &mut [bool]) -> bool {
-    if visiting[index] { return false; }
-    visiting[index] = true;
-    let found = funcs[index].body.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting));
-    visiting[index] = false;
-    found
-}
-
-fn actor_stmt_requires_host(stmt: &TStmt, funcs: &[TFunc], visiting: &mut [bool]) -> bool {
-    match stmt {
-        TStmt::Set(_, expr) | TStmt::Expr(expr) | TStmt::Return(Some(expr)) =>
-            actor_expr_requires_host(expr, funcs, visiting),
-        TStmt::If(arms, other) =>
-            arms.iter().any(|(cond, body)|
-                actor_expr_requires_host(cond, funcs, visiting) ||
-                body.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting))) ||
-            other.as_ref().is_some_and(|body|
-                body.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting))),
-        TStmt::Loop { cond, body, update } =>
-            cond.as_ref().is_some_and(|expr| actor_expr_requires_host(expr, funcs, visiting)) ||
-            body.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting)) ||
-            update.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting)),
-        TStmt::Block(body) =>
-            body.iter().any(|stmt| actor_stmt_requires_host(stmt, funcs, visiting)),
-        TStmt::Return(None) | TStmt::Break | TStmt::Continue => false,
+ // Closed-world capability analysis. Walk bounded typed syntax once per
+ // function; propagate direct host effects to callers with a worklist.
+ // No recursive traversal of the call graph or exponential path revisits.
+fn actor_host_effects(funcs: &[TFunc]) -> Vec<bool> {
+    fn expr(e: &TE, calls: &mut Vec<usize>, host: &mut bool) {
+        match &e.e {
+            TExpr::Print { .. } | TExpr::PrintStr { .. } |
+            TExpr::SpawnActor(_) | TExpr::ActorSend(_, _) | TExpr::ActorClose(_) => *host = true,
+            TExpr::SendResultCheck(v, _) | TExpr::Field(v, _) | TExpr::Neg(v) | TExpr::Not(v) => expr(v, calls, host),
+            TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
+                expr(a, calls, host); expr(b, calls, host);
+            }
+            TExpr::Ternary(a, b, c) => {
+                expr(a, calls, host); expr(b, calls, host); expr(c, calls, host);
+            }
+            TExpr::Call(index, args) => {
+                calls.push(*index as usize);
+                for arg in args { expr(arg, calls, host); }
+            }
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::EnumTag(_) |
+            TExpr::NewClass { .. } | TExpr::Local(_) => {}
+        }
     }
-}
-
-fn actor_expr_requires_host(expr: &TE, funcs: &[TFunc], visiting: &mut [bool]) -> bool {
-    match &expr.e {
-        TExpr::Print { .. } | TExpr::PrintStr { .. } | TExpr::SpawnActor(_) | TExpr::ActorSend(_, _) => true,
-        TExpr::SendStatus(expr, _) => actor_expr_requires_host(expr, funcs, visiting),
-        TExpr::Field(inner, _) | TExpr::Neg(inner) | TExpr::Not(inner) =>
-            actor_expr_requires_host(inner, funcs, visiting),
-        TExpr::Bin(_, lhs, rhs) | TExpr::Builtin(_, lhs, rhs) =>
-            actor_expr_requires_host(lhs, funcs, visiting) ||
-            actor_expr_requires_host(rhs, funcs, visiting),
-        TExpr::Ternary(cond, yes, no) =>
-            actor_expr_requires_host(cond, funcs, visiting) ||
-            actor_expr_requires_host(yes, funcs, visiting) ||
-            actor_expr_requires_host(no, funcs, visiting),
-        TExpr::Call(index, args) =>
-            args.iter().any(|arg| actor_expr_requires_host(arg, funcs, visiting)) ||
-            actor_func_requires_host(*index as usize, funcs, visiting),
-        TExpr::I64(_) | TExpr::Bool(_) | TExpr::EnumTag(_) |
-        TExpr::NewClass { .. } | TExpr::Local(_) => false,
+    fn body(stmts: &[TStmt], calls: &mut Vec<usize>, host: &mut bool) {
+        for stmt in stmts {
+            match stmt {
+                TStmt::Set(_, e) | TStmt::Expr(e) | TStmt::Return(Some(e)) => expr(e, calls, host),
+                TStmt::If(arms, other) => {
+                    for (cond, b) in arms { expr(cond, calls, host); body(b, calls, host); }
+                    if let Some(b) = other { body(b, calls, host); }
+                }
+                TStmt::Loop { cond, body: b, update } => {
+                    if let Some(e) = cond { expr(e, calls, host); }
+                    body(b, calls, host); body(update, calls, host);
+                }
+                TStmt::Block(b) => body(b, calls, host),
+                TStmt::Return(None) | TStmt::Break | TStmt::Continue => {}
+            }
+        }
     }
+    let mut reverse = vec![Vec::new(); funcs.len()];
+    let mut effect = vec![false; funcs.len()];
+    let mut work = Vec::new();
+    for (i, f) in funcs.iter().enumerate() {
+        let mut calls = Vec::new();
+        body(&f.body, &mut calls, &mut effect[i]);
+        for callee in calls {
+            if let Some(callers) = reverse.get_mut(callee) { callers.push(i); }
+            else { effect[i] = true; } // fail closed on invalid typed call
+        }
+        if effect[i] { work.push(i); }
+    }
+    let mut cursor = 0;
+    while cursor < work.len() {
+        let callee = work[cursor];
+        cursor += 1;
+        for &caller in &reverse[callee] {
+            if !effect[caller] { effect[caller] = true; work.push(caller); }
+        }
+    }
+    effect
 }
 
 /// Definite-return analysis matching the Java reference: an `if` returns
@@ -869,7 +879,6 @@ impl FnCx<'_> {
                 }
             }
             ExprKind::NewClass(name, args) => self.construct_class(name, args, pos)?,
-            ExprKind::MethodCall(receiver, name, args) => self.method_call(receiver, name, args, pos)?,
             ExprKind::SpawnActor(name, args) => {
                 if self.in_actor_handler { return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "nested actor spawn from receive() is not admitted without a supervisor")); }
@@ -882,51 +891,50 @@ impl FnCx<'_> {
                 self.imports.push(Import::ActorSpawn);
                 TE { e: TExpr::SpawnActor(*id), ty: Type::Actor(*id) }
             },
+            ExprKind::MethodCall(receiver, name, args) => self.method_call(receiver, name, args, pos)?,
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
         })
     }
 
-
-    /// Only scalar actor handles can send. The return value is a distinct
-    /// Result<void, SendError>, not a boolean or a completion acknowledgement.
+    // Separate method checker keeps the recursive generic expression checker
+    // stack frame bounded: nested operator chains must fail at the parser's
+    // 256-height budget, never overflow a 2 MiB host stack.
     fn method_call(&mut self, receiver: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
-        let value = self.value(receiver)?;
-        match (value.ty, name) {
-            (Type::Actor(_), "send") => {
-                if self.in_actor_handler {
-                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                        "actor receive() cannot send without an explicit capability"));
-                }
-                if args.len() != 1 {
-                    return Err(Diagnostic::new(pos, "E_ARITY",
-                        "actor send() requires exactly one int message"));
-                }
-                let message = self.value(&args[0])?;
-                if message.ty != Type::Int {
-                    return Err(Diagnostic::new(args[0].pos, "E_UNSUPPORTED",
-                        "actor send transport admits only owned scalar int values; references and pointers cannot cross workers"));
-                }
-                self.imports.push(Import::ActorSend);
-                Ok(TE { e: TExpr::ActorSend(Box::new(value), Box::new(message)),
-                    ty: Type::SendResult })
-            }
-            (Type::Actor(_), "get_done") =>
-                Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "get_done() requires async completion/task semantics; mailbox admission is not handler completion")),
-            (Type::SendResult, "is_ok" | "is_err") => {
-                if !args.is_empty() {
-                    return Err(Diagnostic::new(pos, "E_ARITY",
-                        "Result.is_ok() / is_err() takes no arguments"));
-                }
-                Ok(TE { e: TExpr::SendStatus(Box::new(value), name == "is_ok"),
-                    ty: Type::Bool })
-            }
-            (Type::Actor(_), _) | (Type::SendResult, _) =>
-                Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    format!("member '{name}' is not part of the admitted actor/Result subset"))),
-            _ => Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                format!("method '{name}' is not supported on type {}", value.ty.name()))),
-        }
+                let object = self.value(receiver)?;
+                Ok(match (object.ty, name) {
+                    (Type::Actor(_), "send") => {
+                        if self.in_actor_handler { return Err(Diagnostic::new(pos,"E_UNSUPPORTED",
+                            "actor-to-actor send from receive() requires capability checks")); }
+                        if args.len()!=1 { return Err(Diagnostic::new(pos,"E_ARITY",
+                            "actor.send expects exactly one int message")); }
+                        let message = self.value(&args[0])?;
+                        if message.ty != Type::Int { return Err(type_err(args[0].pos,
+                            "actor.send requires a Sendable int; no pointers, handles or references")); }
+                        self.imports.push(Import::ActorSend);
+                        TE { e:TExpr::ActorSend(Box::new(object),Box::new(message)),ty:Type::SendResult }
+                    }
+                    (Type::Actor(_), "close") => {
+                        if self.in_actor_handler { return Err(Diagnostic::new(pos,"E_UNSUPPORTED",
+                            "actor.close from receive() is not admitted")); }
+                        if !args.is_empty() { return Err(Diagnostic::new(pos,"E_ARITY",
+                            "actor.close expects no arguments")); }
+                        self.imports.push(Import::ActorClose);
+                        TE { e:TExpr::ActorClose(Box::new(object)),ty:Type::Bool }
+                    }
+                    (Type::SendResult, "is_ok" | "is_err" | "is_full" | "is_closed") => {
+                        if !args.is_empty() { return Err(Diagnostic::new(pos,"E_ARITY",
+                            "Result predicate expects no arguments")); }
+                        let code = match name { "is_ok"=>0, "is_full"=>1, "is_closed"=>2,
+                            _=>3 /* nonzero admission error */ };
+                        TE { e:TExpr::SendResultCheck(Box::new(object),code),ty:Type::Bool }
+                    }
+                    (Type::Actor(_), _) => return Err(Diagnostic::new(pos,"E_UNSUPPORTED",
+                        "only actor.send(int) and actor.close() are admitted")),
+                    (Type::SendResult, _) => return Err(Diagnostic::new(pos,"E_UNSUPPORTED",
+                        "only is_ok/is_err/is_full/is_closed Result predicates are admitted")),
+                    _ => return Err(Diagnostic::new(pos,"E_UNSUPPORTED",
+                        "method calls on this receiver type are not admitted")),
+                })
     }
 
     /// Allocation is only authorized by an explicit syntax node from `new`.

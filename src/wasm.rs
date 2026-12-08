@@ -230,15 +230,24 @@ impl Emit<'_> {
                 self.i32c(*id as i32);
                 self.call(self.l.import(Import::ActorSpawn));
             }
-            TExpr::ActorSend(handle, value) => {
-                self.expr(handle);
+            TExpr::ActorSend(actor, value) => {
+                self.expr(actor);
                 self.expr(value);
                 self.call(self.l.import(Import::ActorSend));
             }
-            TExpr::SendStatus(result, is_ok) => {
+            TExpr::ActorClose(actor) => {
+                self.expr(actor);
+                self.call(self.l.import(Import::ActorClose));
+            }
+            TExpr::SendResultCheck(result, code) => {
                 self.expr(result);
-                self.op(0x45); // i32.eqz: status 0 == admitted
-                if !is_ok { self.op(0x45); } // opposite status
+                if *code == 3 {
+                    self.op(0x45); // i32.eqz
+                    self.op(0x45); // not zero -> Err
+                } else {
+                    self.i32c(*code as i32);
+                    self.op(0x46); // i32.eq
+                }
             }
             TExpr::NewClass { size, fields } => {
                 // Every constructor call allocates fresh storage; all defaults
@@ -466,6 +475,7 @@ pub fn emit(p: &TProgram) -> Vec<u8> {
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::ActorSpawn => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![I32]),
+            Import::ActorClose => Sig(vec![I32], vec![I32]),
         };
         name(&mut import_sec, "atto");
         name(&mut import_sec, imp.name());
