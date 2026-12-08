@@ -268,3 +268,72 @@ fn legacy_alias_preserves_diagnostic_prefix_and_canonical_error() {
     assert!(diagnostic.contains("unknown_name"));
     assert_eq!(legacy_error.strip_prefix("oresc: "), Some(diagnostic));
 }
+
+#[test]
+fn verified_loader_owns_bytes_used_after_path_replacement() {
+    use oreslang_source_rs::{bundle_binding, bundle_loader};
+    let scratch = Scratch::new();
+    assert!(compile_bundle(&scratch).status.success());
+    let bundle = scratch.0.join("bundle");
+    let binding = fs::read(bundle.join("binding.v1")).unwrap();
+    let pin = bundle_binding::digest(&binding);
+    let admitted = bundle_loader::load(&bundle, &pin).unwrap();
+    let original = admitted.object().to_vec();
+    fs::rename(&bundle, scratch.0.join("original")).unwrap();
+    fs::create_dir(&bundle).unwrap();
+    fs::write(bundle.join("object.o"), b"untrusted replacement").unwrap();
+    assert_eq!(admitted.object(), original);
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    // Link the verified owned bytes, not the replaced source path.
+    fs::write(scratch.0.join("verified.o"), admitted.object()).unwrap();
+    let link = Command::new("cc")
+        .current_dir(&scratch.0)
+        .args(["verified.o", "-o", "verified-guest"])
+        .status()
+        .unwrap();
+    assert!(link.success());
+    assert_eq!(
+        Command::new(scratch.0.join("verified-guest"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn verified_loader_rejects_invalid_paths_entries_and_budget() {
+    use oreslang_source_rs::{bundle_binding, bundle_loader};
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    assert!(compile_bundle(&scratch).status.success());
+    let bundle = scratch.0.join("bundle");
+    let binding = fs::read(bundle.join("binding.v1")).unwrap();
+    let pin = bundle_binding::digest(&binding);
+    assert!(bundle_loader::load(&bundle, &pin).is_ok());
+    assert!(bundle_loader::load(&bundle, &"0".repeat(64)).is_err());
+    assert!(bundle_loader::load(&bundle, &pin.to_uppercase()).is_err());
+    let alias = scratch.0.join("alias");
+    symlink(&bundle, &alias).unwrap();
+    assert!(bundle_loader::load(&alias, &pin).is_err());
+    let object = bundle.join("object.o");
+    let original = fs::read(&object).unwrap();
+    fs::remove_file(&object).unwrap();
+    symlink(scratch.0.join("main.atto"), &object).unwrap();
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    fs::remove_file(&object).unwrap();
+    fs::create_dir(&object).unwrap();
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    fs::remove_dir(&object).unwrap();
+    let file = fs::File::create(&object).unwrap();
+    file.set_len(bundle_loader::MAX_OBJECT_BYTES as u64 + 1)
+        .unwrap();
+    drop(file);
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    fs::write(&object, b"").unwrap();
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    fs::write(&object, b"mutated").unwrap();
+    assert!(bundle_loader::load(&bundle, &pin).is_err());
+    fs::write(&object, original).unwrap();
+    assert!(bundle_loader::load(&bundle, &pin).is_ok());
+}

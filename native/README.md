@@ -49,3 +49,7 @@ Use `attoc --compile-with-source-id-bundle <source.atto> <registry.json> <logica
 
 
 The canonical native compiler executable is `attoc` (build from `native/`); `atto` is the developer CLI. The deprecated `oresc` binary remains an alias to the same compiler implementation for existing scripts. The browser compiler is a distinct Cargo package with its own `attoc` target; select the appropriate package/target rather than installing both to the same path. Legacy `.ores` fixtures remain supported during migration.
+
+### Verified native bundle loading (Linux)
+
+The library `bundle_loader::load(path, expected_digest)` returns an owned `VerifiedBundle` with read-only object and source-map byte slices. The caller must obtain the expected digest independently from a trusted producer. The selected directory is pinned, final symlinks and nonregular entries are denied, and child file descriptors are pinned before reopening through Linux procfs. The loader caps object bytes at 64 MiB, map bytes at 16 MiB, and binding bytes at 184. It returns no bytes until role-specific digest verification succeeds. Consumers must use these owned bytes, not reopen original bundle paths. Ancestor path selection, trusted procfs, linker staging, ABI admission, provenance and replay protection remain separate concerns; this is not a linker or executor. Other platforms reject the load operation.
