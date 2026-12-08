@@ -8,6 +8,7 @@ on:
       - 'tests/fixtures/sqlite-mutation-guest-v1.atto'
       - 'verification/sqlite-compiled-guest-v1.mjs'
       - 'verification/sqlite-compiler-mutants-v1.py'
+      - 'formal/sqlite-revision-guard-v1.smt2'
       - '.github/workflows/sqlite-compiled-guest-v1.yml'
 permissions:
   contents: read
@@ -38,3 +39,9 @@ jobs:
           node verification/sqlite-compiled-guest-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto
       - name: Compile and reject SQLite checker negative controls
         run: python3 verification/sqlite-compiler-mutants-v1.py .
+      - name: Prove signed revision guard and overflow safety
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          test "$(z3 formal/sqlite-revision-guard-v1.smt2)" = "$(printf 'unsat\nunsat\nsat\nsat\nsat\nsat')"
