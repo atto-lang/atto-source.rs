@@ -19,6 +19,8 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          cargo test --locked --lib memory_usage_tracks_pinned_retirement_and_stale_identity -- --nocapture
+          cargo test --locked --lib memory_usage_tracks_pinned_retirement_and_stale_identity -- --nocapture | tee /tmp/memory-usage-test.txt
+          grep -E 'test .*memory_usage_tracks_pinned_retirement_and_stale_identity \.\.\. ok' /tmp/memory-usage-test.txt
+          grep -F '1 passed; 0 failed' /tmp/memory-usage-test.txt
