@@ -12,14 +12,28 @@ pub(crate) struct Prepared {
     pub(crate) work: package_resolver::SnapshotWork,
 }
 fn error(detail:&str)->Diagnostic{Diagnostic::new(Pos::default(),"E_CACHE_KEY",detail)}
-pub(crate) fn prepare(entry:&str,manifest:&str,lock:&str,pin:&str,inputs:&[SnapshotSource<'_>],
-    target:TargetOs,compiler_digest:&str,toolchain_digest:&str)->Result<Prepared,Diagnostic>{
-    prepare_memoized(entry,manifest,lock,pin,inputs,target,compiler_digest,toolchain_digest,&package_resolver::SnapshotMemo::default())
+// Keep the authenticated source closure together at each internal call site.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotInput<'a> {
+    pub(crate) entry: &'a str,
+    pub(crate) manifest: &'a str,
+    pub(crate) lock: &'a str,
+    pub(crate) pin: &'a str,
+    pub(crate) inputs: &'a [SnapshotSource<'a>],
 }
-pub(crate) fn prepare_memoized(entry:&str,manifest:&str,lock:&str,pin:&str,inputs:&[SnapshotSource<'_>],
-    target:TargetOs,compiler_digest:&str,toolchain_digest:&str,previous:&package_resolver::SnapshotMemo)->Result<Prepared,Diagnostic>{
+#[cfg(test)]
+pub(crate) fn prepare(snapshot:SnapshotInput<'_>,
+    target:TargetOs,compiler_digest:&str,toolchain_digest:&str)->Result<Prepared,Diagnostic>{
+    prepare_memoized(snapshot,target,compiler_digest,toolchain_digest,None)
+}
+pub(crate) fn prepare_memoized(snapshot:SnapshotInput<'_>,
+    target:TargetOs,compiler_digest:&str,toolchain_digest:&str,previous:Option<&package_resolver::SnapshotMemo>)->Result<Prepared,Diagnostic>{
+    let SnapshotInput{entry,manifest,lock,pin,inputs}=snapshot;
     library::with_target_os(target,|| {
-        let graph=package_resolver::prepare_locked_snapshot_memoized(entry,manifest,lock,pin,inputs,previous)?;
+        let graph=match previous {
+            Some(previous)=>package_resolver::prepare_locked_snapshot_memoized(entry,manifest,lock,pin,inputs,previous)?,
+            None=>package_resolver::prepare_locked_snapshot(entry,manifest,lock,pin,inputs)?,
+        };
         let target_digest=hex_digest(format!("atto-wasm-stage-v1|wasm32|abi={}|os={}",
             crate::ABI_VERSION,match target{TargetOs::Posix=>"posix",TargetOs::Windows=>"windows"}).as_bytes());
         let configuration=hex_digest(b"locked-snapshot-v1|single-package|no-external-host-grants|ordinary-compiler");

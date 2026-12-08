@@ -6,7 +6,7 @@
 //! there is no durable external anti-rollback provider.
 use crate::{compiler_artifact_store::{ArtifactStore,authority::Authority},compiler_artifact_receipt as receipt,
     compiler_cache_witness as witness,
-    diag::{Diagnostic,Pos},library::TargetOs,package_resolver::SnapshotSource};
+    diag::{Diagnostic,Pos},library::TargetOs};
 
 pub(crate) enum Mode { Cold, Incremental }
 #[derive(Debug,PartialEq,Eq)]
@@ -26,14 +26,15 @@ pub(crate) struct Session<'a>{
     pub(crate) target:TargetOs,
 }
 impl Session<'_>{
+    #[cfg(test)]
     pub(crate) fn build(&self,mode:Mode,authority:&Authority,current_pin:&[u8;32],master:[u8;32],
-        entry:&str,manifest:&str,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>])->Result<Build,Diagnostic>{
-        self.build_memoized(mode,authority,current_pin,master,entry,manifest,lock,source_pin,inputs,&mut crate::package_resolver::SnapshotMemo::default())
+        snapshot:witness::SnapshotInput<'_>)->Result<Build,Diagnostic>{
+        self.build_memoized(mode,authority,current_pin,master,snapshot,&mut crate::package_resolver::SnapshotMemo::default())
     }
     /// Process-local memo commits only after authenticated artifact reuse or
     /// successful compilation AND publication. Failures leave it unchanged.
     pub(crate) fn build_memoized(&self,mode:Mode,authority:&Authority,current_pin:&[u8;32],master:[u8;32],
-        entry:&str,manifest:&str,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>],
+        snapshot:witness::SnapshotInput<'_>,
         memo:&mut crate::package_resolver::SnapshotMemo)->Result<Build,Diagnostic>{
         // A final-artifact hit cannot recreate the ownership event stream.
         // Do not let cold mode publish partial evidence either: the caller
@@ -44,7 +45,7 @@ impl Session<'_>{
         let secret=lease.secret();
         let empty=crate::package_resolver::SnapshotMemo::default();
         let previous=if matches!(mode,Mode::Cold){&empty}else{&*memo};
-        let prepared=witness::prepare_memoized(entry,manifest,lock,source_pin,inputs,self.target,self.compiler_digest,self.toolchain_digest,previous)?;
+        let prepared=witness::prepare_memoized(snapshot,self.target,self.compiler_digest,self.toolchain_digest,Some(previous))?;
         if matches!(mode,Mode::Incremental){
             if let Some(bytes)=self.store.load(&prepared.key,&secret).map_err(|_|cache_error("E_CACHE_READ"))?{
                 let source_work=prepared.work;

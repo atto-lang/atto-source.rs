@@ -115,8 +115,9 @@ impl HostSession {
         let session=session::Session{store:&self.cache,scope:&self.scope,compiler_digest:&self.compiler,
             toolchain_digest:&self.toolchain,target:self.target};
         let result=session.build_memoized(match mode{Mode::Cold=>session::Mode::Cold,Mode::Incremental=>session::Mode::Incremental},
-            &self.authority,current_pin,master,snapshot.entry,snapshot.manifest,snapshot.lockfile,
-            snapshot.trusted_lock_sha256,snapshot.sources,&mut self.memo)?;
+            &self.authority,current_pin,master,crate::compiler_cache_witness::SnapshotInput{
+                entry:snapshot.entry,manifest:snapshot.manifest,lock:snapshot.lockfile,
+                pin:snapshot.trusted_lock_sha256,inputs:snapshot.sources},&mut self.memo)?;
         Ok(Build{bytes:result.bytes,outcome:match result.outcome{session::Outcome::Compiled=>Outcome::Compiled,
             session::Outcome::Reused=>Outcome::Reused},rewritten_sources:result.source_work.rewritten,
             reused_source_transforms:result.source_work.reused})

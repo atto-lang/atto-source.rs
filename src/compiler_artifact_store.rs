@@ -292,7 +292,7 @@ export pub[pkg] module Math;
 define module Math as
  pub fnc double(int x): int { return x * 2; }
 end"#;
-    fn package_inputs<'a>(math:&'a str)->[crate::package_resolver::SnapshotSource<'a>;3]{
+    fn package_inputs(math:&str)->[crate::package_resolver::SnapshotSource<'_>;3]{
         use crate::package_resolver::SnapshotSource;
         [SnapshotSource{path:"src/main.atto",source:MAIN},
          SnapshotSource{path:"lib/orders.atto",source:ORDERS},
@@ -314,7 +314,7 @@ end"#;
         assert!(binary.len()<=128*1024*1024);
         let compiler=hex_digest(&binary);
         let toolchain=hex_digest(b"fixture: same executable includes complete compiler");
-        crate::compiler_cache_witness::prepare("src/main.atto",MANIFEST,lock,pin,inputs,target,&compiler,&toolchain)
+        crate::compiler_cache_witness::prepare(crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:lock,pin:pin,inputs:inputs},target,&compiler,&toolchain)
     }
     fn prepare_package(inputs:&[crate::package_resolver::SnapshotSource<'_>],lock:&str,pin:&str)
         -> Result<crate::compiler_cache_witness::Prepared,crate::Diagnostic>{
@@ -388,7 +388,7 @@ end"#;
         let compiler=hex_digest(&binary);
         let toolchain=hex_digest(b"fixture: same executable includes complete compiler");
         let identity_ns=start.elapsed().as_nanos();
-        let prepare=||witness::prepare("src/main.atto",MANIFEST,&lock,&pin,&inputs,TargetOs::Posix,&compiler,&toolchain).unwrap();
+        let prepare=||witness::prepare(crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&pin,inputs:&inputs},TargetOs::Posix,&compiler,&toolchain).unwrap();
         let prepared=prepare();let baseline=prepared.compile().unwrap();
         store.publish(&prepared.key,&receipt::seal(&prepared.key,&baseline,&SECRET).unwrap(),&SECRET).unwrap();
         let (mut cold,mut warm,mut admission,mut emission,mut retrieval)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
@@ -437,7 +437,7 @@ end"#;
         let session=Session{store:&store,scope:"tenant/a",compiler_digest:&compiler,toolchain_digest:&toolchain,target:TargetOs::Posix};
         let inputs=package_inputs(MATH);let lock=package_lock(&inputs);let source_pin=hex_digest(lock.as_bytes());
         let build=|mode,pin:&[u8;32],master,inputs:&[crate::package_resolver::SnapshotSource<'_>]|
-            session.build(mode,&authority,pin,master,"src/main.atto",MANIFEST,&lock,&source_pin,inputs);
+            session.build(mode,&authority,pin,master,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&source_pin,inputs:inputs});
         let cold=build(Mode::Cold,&pin,SECRET,&inputs).unwrap();
         assert_eq!(cold.outcome,Outcome::Compiled);
         let warm=build(Mode::Incremental,&pin,SECRET,&inputs).unwrap();
@@ -464,7 +464,7 @@ end"#;
         let fresh=build(Mode::Cold,&new_pin,[7;32],&inputs).unwrap();
         assert_eq!(fresh.outcome,Outcome::Compiled);assert_eq!(fresh.bytes,cold.bytes);
         assert_eq!(build(Mode::Incremental,&new_pin,[7;32],&inputs).unwrap().outcome,Outcome::Reused);
-        let prepared=crate::compiler_cache_witness::prepare("src/main.atto",MANIFEST,&lock,&source_pin,&inputs,TargetOs::Posix,&compiler,&toolchain).unwrap();
+        let prepared=crate::compiler_cache_witness::prepare(crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&source_pin,inputs:&inputs},TargetOs::Posix,&compiler,&toolchain).unwrap();
         let path=cache.join(slot(&prepared.key));let mut corrupted=fs::read(&path).unwrap();corrupted[112]^=1;
         fs::write(&path,&corrupted).unwrap();
         assert_eq!(build(Mode::Incremental,&new_pin,[7;32],&inputs).unwrap_err().code,"E_CACHE_READ");
@@ -477,19 +477,19 @@ end"#;
         assert_eq!(build(Mode::Cold,&new_pin,[7;32],&inputs).unwrap().outcome,Outcome::Compiled);
         let changed_inputs=package_inputs(&changed);let changed_lock=package_lock(&changed_inputs);
         let changed_pin=hex_digest(changed_lock.as_bytes());
-        let changed_build=session.build(Mode::Incremental,&authority,&new_pin,[7;32],"src/main.atto",MANIFEST,&changed_lock,&changed_pin,&changed_inputs).unwrap();
+        let changed_build=session.build(Mode::Incremental,&authority,&new_pin,[7;32],crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&changed_lock,pin:&changed_pin,inputs:&changed_inputs}).unwrap();
         assert_eq!(changed_build.outcome,Outcome::Compiled);assert_ne!(changed_build.bytes,cold.bytes);
         let expected=crate::package_resolver::compile_locked_snapshot("src/main.atto",MANIFEST,&changed_lock,&changed_pin,&changed_inputs).unwrap();
         assert_eq!(expected,changed_build.bytes);
         fs::write(host.join("changed.wasm"),&expected).unwrap();execute_wasm_result(&host.join("changed.wasm"),"63");
-        assert_eq!(session.build(Mode::Incremental,&authority,&new_pin,[7;32],"src/main.atto",MANIFEST,&changed_lock,&changed_pin,&changed_inputs).unwrap().outcome,Outcome::Reused);
+        assert_eq!(session.build(Mode::Incremental,&authority,&new_pin,[7;32],crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&changed_lock,pin:&changed_pin,inputs:&changed_inputs}).unwrap().outcome,Outcome::Reused);
         // Independently pinned, syntactically valid but ill-typed source must
         // never publish or reuse an executable. The clean diagnostic agrees.
         let bad=MATH.replace("return x * 2;","return true;");
         let bad_inputs=package_inputs(&bad);let bad_lock=package_lock(&bad_inputs);let bad_pin=hex_digest(bad_lock.as_bytes());
         let clean=crate::package_resolver::compile_locked_snapshot("src/main.atto",MANIFEST,&bad_lock,&bad_pin,&bad_inputs).unwrap_err();
         let before:std::collections::BTreeMap<_,_>=fs::read_dir(&cache).unwrap().map(|e|{let e=e.unwrap();(e.file_name(),fs::read(e.path()).unwrap())}).collect();
-        let actual=session.build(Mode::Cold,&authority,&new_pin,[7;32],"src/main.atto",MANIFEST,&bad_lock,&bad_pin,&bad_inputs).unwrap_err();
+        let actual=session.build(Mode::Cold,&authority,&new_pin,[7;32],crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&bad_lock,pin:&bad_pin,inputs:&bad_inputs}).unwrap_err();
         assert_eq!(actual.code,clean.code);
         let after:std::collections::BTreeMap<_,_>=fs::read_dir(&cache).unwrap().map(|e|{let e=e.unwrap();(e.file_name(),fs::read(e.path()).unwrap())}).collect();
         assert_eq!(before,after);
@@ -506,7 +506,7 @@ end"#;
             let compiler=session_compiler_identity();let toolchain=hex_digest(b"fixture toolchain attestation");
             let session=Session{store:&store,scope:"tenant/a",compiler_digest:&compiler,toolchain_digest:&toolchain,target:TargetOs::Posix};
             let inputs=package_inputs(MATH);let lock=package_lock(&inputs);let source_pin=hex_digest(lock.as_bytes());
-            let warm=session.build(Mode::Incremental,&authority,&pin,SECRET,"src/main.atto",MANIFEST,&lock,&source_pin,&inputs).unwrap();
+            let warm=session.build(Mode::Incremental,&authority,&pin,SECRET,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&source_pin,inputs:&inputs}).unwrap();
             assert_eq!(warm.outcome,Outcome::Reused);
             assert_eq!(warm.bytes,fs::read(root.join("host/guest.wasm")).unwrap());
             println!("CACHE_SESSION_CHILD|ledger-admitted|reused");
@@ -580,7 +580,7 @@ end"#;
         ];
         let lock=package_lock(&inputs);let source_pin=hex_digest(lock.as_bytes());
         let mut memo=crate::package_resolver::SnapshotMemo::default();
-        let mut build=|mode,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>]|session.build_memoized(mode,&authority,&pin,SECRET,"src/main.atto",MANIFEST,lock,source_pin,inputs,&mut memo);
+        let mut build=|mode,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>]|session.build_memoized(mode,&authority,&pin,SECRET,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:lock,pin:source_pin,inputs:inputs},&mut memo);
         let cold=build(Mode::Cold,&lock,&source_pin,&inputs).unwrap();
         assert_eq!(cold.outcome,Outcome::Compiled);
         assert_eq!((cold.source_work.rewritten,cold.source_work.reused),(12,0));

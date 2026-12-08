@@ -422,6 +422,7 @@ pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
 pub(crate) fn prepare_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<crate::lexer::Token>> {
     prepare_registry_guest_inner(source, packages, None, None, None)
 }
+#[cfg(all(feature = "experimental-incremental-cache", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) fn prepare_registry_guest_memoized(source:&str,packages:&[&FrozenRegistry],
     pass:&mut crate::registry_check_memo::Pass<'_>)->R<Vec<crate::lexer::Token>> {
     prepare_registry_guest_inner(source,packages,None,None,Some(pass))
