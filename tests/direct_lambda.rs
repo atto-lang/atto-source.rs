@@ -241,8 +241,11 @@ fn multi_lambda_rejects_unverified_links_shadowing_and_excessive_bindings() {
         let diagnostic = atto_compiler::compile(source).expect_err("must fail closed");
         assert_eq!(diagnostic.code, code, "{diagnostic}");
     }
-    let bindings = (0..9).map(|i| format!("val f_{i} = || -> {i};"))
-        .collect::<String>();
+    let mut bindings = String::new();
+    for i in 0..9 {
+        use std::fmt::Write as _;
+        write!(&mut bindings, "val f_{i} = || -> {i};").unwrap();
+    }
     let src = format!("pub fnc main(): int {{ {bindings} return f_0(); }}");
     let diagnostic = atto_compiler::compile(&src).expect_err("per-function helper budget");
     assert_eq!(diagnostic.code, "E_SOURCE_LIMIT", "{diagnostic}");
@@ -374,4 +377,15 @@ fn named_stage_closed_body_limits_and_recovery() {
     source.push_str("pub fnc main(): int { return 0; }");
     assert_eq!(atto_compiler::compile(&source).unwrap_err().code, "E_SOURCE_LIMIT");
     assert!(atto_compiler::compile("pub fnc main(): int { return 42 |> fnc f(int v): int { return v; }; }").is_ok());
+}
+
+#[test]
+fn named_stage_rejects_newer_suspension_and_omission_profiles() {
+    for source in [
+        "pub susp fnc main(): int { return 1 |> fnc f(int v): int { return v; }; }",
+        "pub fnc main(): int { return 1 |> fnc f(int v?): int { return v; }; }",
+        "pub fnc main(): int { return 1 |> fnc f(int v? ??= 1): int { return v; }; }",
+    ] {
+        assert!(atto_compiler::compile(source).is_err(), "{source}");
+    }
 }
