@@ -1,0 +1,31 @@
+name: Rust ownership mailbox writer guard reference
+on:
+  pull_request:
+    paths:
+      - 'experiments/mailbox-writer-guard-v1.rs'
+      - '.github/workflows/mailbox-writer-guard-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object experiments/mailbox-writer-guard-v1.rs)" = 489be868bd78383749b790a08ae21a6c19c60f00
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" experiments/mailbox-writer-guard-v1.rs -o "$RUNNER_TEMP/guard-$opt"
+            timeout 30 "$RUNNER_TEMP/guard-$opt" --nocapture
+          done
