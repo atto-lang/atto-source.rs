@@ -242,6 +242,9 @@ impl Cx {
             }
             let mut lambda_env = env.clone();
             for (p, t) in &typed {
+                if lambda_env.contains_key(p) {
+                    return Err(err(pos, "E_TASK_CAPTURE", "suspending lambda parameter shadows enclosing binding"));
+                }
                 lambda_env.insert(p.clone(), Some(Binding { ty: Some(*t), mutable: false }));
             }
             let ret = match ret {
@@ -548,6 +551,13 @@ fn collect_bindings(body: &[Stmt], env: &mut BTreeMap<String, Option<Binding>>,
         binds.push((name.clone(), *kind == BindKind::Let, *ty, init.clone()));
     });
     let _ = depth;
+    // These binders do not have a flat, function-wide capture identity.
+    // Poison their names, including otherwise identical enclosing locals.
+    visit_stmts(body, &mut |s| {
+        for name in special_capture_binders(s) {
+            env.insert(name.to_owned(), None);
+        }
+    });
     for (name, mutable, ty, init) in binds {
         let ty = ty.or_else(|| infer(&init, env, rets));
         let next = Binding { ty, mutable };
@@ -668,6 +678,28 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// Binders which the existing flat capture census does not represent
+/// consistently. Their lexical regions are deliberately not inferred.
+fn special_capture_binders(s: &Stmt) -> Vec<&str> {
+    match s {
+        Stmt::ForIn { name, .. } => vec![name.as_str()],
+        Stmt::Try { catch: Some((name, _)), .. } => vec![name.as_str()],
+        Stmt::UsingTelemetry { alias, .. } => vec![alias.as_str()],
+        Stmt::Defer { params, .. } => params.iter().map(|(n, _, _)| n.as_str()).collect(),
+        Stmt::Recover { params, err, cursor, .. } => {
+            let mut names: Vec<_> = params.iter().map(|(n, _, _)| n.as_str()).collect();
+            names.extend([err.as_str(), cursor.as_str()]);
+            names
+        }
+        Stmt::Match { arms, .. } => arms.iter().filter_map(|arm| match &arm.pattern {
+            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) |
+            Pattern::Approval { binding: name, .. } => Some(name.as_str()),
+            _ => None,
+        }).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Conservative guard for the existing name-set capture profile. A local
 /// shadow can hide a free use outside its lexical scope, or in its own
 /// initializer. Reject those names rather than treating them as no capture.
@@ -684,9 +716,14 @@ fn reject_capture_shadowing(body: &[Stmt], outer: &BTreeSet<String>, pos: Pos) -
                 invalid = true;
                 return;
             }
+            // Reject binder-bearing constructs until the census understands
+            // their exact lexical regions (including pattern guards).
+            if !special_capture_binders(s).is_empty() {
+                invalid = true;
+                return;
+            }
             let binder = match s {
-                Stmt::Bind { name, .. } | Stmt::ForIn { name, .. } => Some(name),
-                Stmt::Try { catch: Some((name, _)), .. } => Some(name),
+                Stmt::Bind { name, .. } => Some(name),
                 _ => None,
             };
             if let Some(name) = binder {
@@ -860,5 +897,27 @@ mod capture_shadow_tests {
         let captures: Vec<_> = lowered.funcs.iter().filter(|f| f.name.contains("__task"))
             .map(|f| f.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()).collect();
         assert_eq!(captures, vec![vec!["x"], vec!["x"]]);
+    }
+
+    #[test]
+    fn special_binder_inventory_includes_pattern_and_cleanup_names() {
+        let pos = Pos { line: 1, col: 1 };
+        let expr = Expr { kind: ExprKind::Int(Some(1)), pos };
+        let match_stmt = Stmt::Match {
+            subject: expr.clone(),
+            arms: vec![MatchArm { pattern: Pattern::Adt("Some".into(), Some("x".into())),
+                guard: None, body: vec![], pos }],
+            pos,
+        };
+        let recovery = Stmt::Recover {
+            params: vec![("arg".into(), Type::Int, pos)], err: "error".into(),
+            cursor: "cursor".into(), body: vec![], args: vec![expr], pos,
+        };
+        assert_eq!(special_capture_binders(&match_stmt), vec!["x"]);
+        assert_eq!(special_capture_binders(&recovery), vec!["arg", "error", "cursor"]);
+        for statement in [match_stmt, recovery] {
+            assert_eq!(reject_capture_shadowing(&[statement], &BTreeSet::new(), pos)
+                .unwrap_err().code, "E_TASK_CAPTURE");
+        }
     }
 }
