@@ -1,0 +1,42 @@
+name: Sampling doubling abstract invariants
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'verification/formal/perf-sampling-doubling-v1.smt2'
+      - 'verification/formal/perf-sampling-termination-v1.smt2'
+      - '.github/workflows/perf-sampling-doubling-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay source-bound abstract proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters core/perf_policy.atto)" = 9f007dae8df3e315697298dd9af3ef9439e85cfa
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(z3 verification/formal/perf-sampling-doubling-v1.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          echo 'SAMPLING_ABSTRACT_MODEL_PASS unsat=6 sat=2; GUEST_EXECUTION=NOT_EXECUTED'
+          actual="$(z3 verification/formal/perf-sampling-termination-v1.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          echo 'SAMPLING_TERMINATION_MODEL_PASS unsat=5 sat=2; GUEST_EXECUTION=NOT_EXECUTED'
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
