@@ -124,7 +124,50 @@ pub(super) fn analyze(f: &Func, steps: &[TGenStep], locals: u32) -> R<Vec<u16>> 
         }
         if !changed { break; }
     }
+    // Independent reverse-reachability check over the extracted typed flow.
+    // It uses a per-slot worklist instead of the original whole-mask sweeps.
+    if !verify_live_out(&flow, &reachable, locals, &live_out) {
+        return Err(error(f, "generator liveness verification disagreement"));
+    }
     Ok(live_out)
+}
+
+/// For one slot, a use seeds the live-in set, and a definition blocks
+/// propagation through its instruction unless that instruction reads it.
+/// The reverse graph contains only reachable instructions. Each slot visits
+/// each node at most once; no source evaluation or allocation is performed.
+fn verify_live_out(flow: &[Flow], reachable: &[bool], locals: u32, claimed: &[u16]) -> bool {
+    let n = flow.len();
+    if n == 0 || n > crate::generator_cfg::MAX_GENERATOR_INSTRUCTIONS
+        || locals > 16 || reachable.len() != n || claimed.len() != n { return false; }
+    let mut predecessors = vec![Vec::new(); n];
+    for (pc, node) in flow.iter().enumerate() {
+        if !reachable[pc] { continue; }
+        for &next in &node.successors {
+            if next >= n || !reachable[next] { return false; }
+            predecessors[next].push(pc);
+        }
+    }
+    let mut expected = vec![0u16; n];
+    for slot in 0..locals {
+        let bit = 1u16 << slot;
+        let mut seen = vec![false; n];
+        let mut work = Vec::new();
+        for (pc, node) in flow.iter().enumerate() {
+            if reachable[pc] && node.uses & bit != 0 {
+                seen[pc] = true; work.push(pc);
+            }
+        }
+        while let Some(pc) = work.pop() {
+            for &pred in &predecessors[pc] {
+                expected[pred] |= bit;
+                if !seen[pred] && flow[pred].defines & bit == 0 {
+                    seen[pred] = true; work.push(pred);
+                }
+            }
+        }
+    }
+    expected == claimed
 }
 
 
@@ -220,4 +263,36 @@ mod tests {
         assert_eq!(analyze(&fake(), &bad_slot, 1).unwrap_err().code,
                    "E_GENERATOR_LIVENESS");
     }
+    #[test]
+    fn independent_liveness_verifier_rejects_corrupted_masks() {
+        // Exhaust all directed three-node graphs and single-slot use/def
+        // assignments. Compare the worklist to synchronous fixed-point
+        // equations, then flip each claimed bit as a negative control.
+        let mut cases=0usize;
+        for graph in 0u16..512 {
+            for uses in 0u16..8 {
+                for defs in 0u16..8 {
+                    let flow:Vec<Flow>=(0..3).map(|i|Flow{
+                        uses:(uses>>i)&1, defines:(defs>>i)&1,
+                        successors:(0..3).filter(|&j|graph&(1u16<<(3*i+j))!=0).collect()
+                    }).collect();
+                    let mut input=[0u16;3];
+                    loop {
+                        let next=core::array::from_fn(|i|flow[i].uses|
+                            (flow[i].successors.iter().fold(0,|a,&j|a|input[j])&!flow[i].defines));
+                        if next==input{break;}input=next;
+                    }
+                    let out:Vec<u16>=flow.iter().map(|f|f.successors.iter().fold(0,|a,&j|a|input[j])).collect();
+                    assert!(verify_live_out(&flow,&[true;3],1,&out));
+                    for i in 0..3{
+                        let mut bad=out.clone();bad[i]^=1;
+                        assert!(!verify_live_out(&flow,&[true;3],1,&bad));
+                    }
+                    cases+=1;
+                }
+            }
+        }
+        assert_eq!(cases,32768);
+    }
+
 }
