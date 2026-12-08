@@ -3,7 +3,7 @@ on:
   push:
     branches: ['integration/incremental-namespace-mainline-20261205']
   pull_request:
-    paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/incremental-namespace-current.yml']
+    paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/incremental_refresh_refinement.rs','verification/formal/import-union-closure.smt2','verification/formal/run-import-union-closure.sh','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/incremental-namespace-current.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
           rustc --edition=2021 --test -D warnings src/incremental_declaration_id.rs -o "$RUNNER_TEMP/identity-tests"
           "$RUNNER_TEMP/identity-tests"
       - name: Existing compiler integration tests
-        run: cargo test --locked --test incremental_build --test static_import_graph
+        run: cargo test --locked --test incremental_build --test static_import_graph --test incremental_refresh_refinement -- --nocapture
       - name: Verify both formal transcripts and wire mutation controls
         run: |
           set -euo pipefail
@@ -49,6 +49,7 @@ jobs:
           cat "$RUNNER_TEMP/refresh.out"
           test "$(git hash-object verification/formal/run-identity-wire-framing.sh)" = 0ecbb79c4c2e03d619acfb99cde91e0080dc617a
           PATH="$RUNNER_TEMP/z3-env/bin:$PATH" bash verification/formal/run-identity-wire-framing.sh
+          PATH="$RUNNER_TEMP/z3-env/bin:$PATH" bash verification/formal/run-import-union-closure.sh
       - name: Verify immutable source
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
