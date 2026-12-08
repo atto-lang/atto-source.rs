@@ -268,3 +268,17 @@ fn explicit_record_row_shape_errors_never_emit_guest_code() {
         "E_TYPE_ARITY",
     );
 }
+
+#[test]
+fn entry_and_map_factory_delimiters_remain_distinct() {
+    let p = parsed(r#"pub fnc main(): int {
+        val e = ("k" => 7) as Entry<string,int>;
+        val m = Map.of("a" => 1, "b" => 2);
+        val n = Map.of("a", 1, "b", 2);
+        return 0;
+    }"#);
+    let typed = collection_types::analyze(&p).expect("Entry and both Map forms");
+    assert_eq!(typed[0].value.ty, LiteralType::Entry(Box::new(LiteralType::String), Box::new(LiteralType::Int)));
+    assert_eq!(typed[1].value.ty, typed[2].value.ty);
+    assert!(matches!(&p.funcs[0].body[1], Stmt::Bind {init,..} if matches!(&init.kind, ExprKind::Map(items) if items.len()==2)));
+}

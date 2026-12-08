@@ -274,7 +274,7 @@ fn validate_resolved_type(root: &LiteralType) -> Result<(), Error> {
                 }
             }
             LiteralType::Array(t) | LiteralType::List(t) => pending.push(t),
-            LiteralType::Map(k, v) => {
+            LiteralType::Map(k, v) | LiteralType::Entry(k, v) => {
                 pending.push(k);
                 pending.push(v);
             }
