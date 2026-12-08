@@ -13,6 +13,8 @@ pub mod perf_probe_registry;
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+/// Host-only SQLite ownership and completion admission; no guest imports enabled.
+pub mod sqlite_owned_gate_v1;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
