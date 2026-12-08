@@ -58,8 +58,12 @@ fn expr(e:&TE,reads:&mut Vec<u32>,calls:&mut Vec<u32>,depth:usize,fuel:&mut usiz
 pub(crate) struct SourceWitness{
  issues:Vec<(usize,bool)>,
  owner_sites:Vec<(usize,usize,bool)>,
+ fields:Vec<Option<FieldWitness>>,
  statements:usize,
 }
+/// Original source declaration geometry for a scalar field snapshot.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct FieldWitness{class:u32,offset:u32,ty:Type}
 // Recursively census the entire supported expression tree, not merely its
 // root. Every unmodelled expression, including nested ownership, fails
 // closed. This intentionally does not certify lambdas or called bodies.
@@ -88,6 +92,7 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
  }
  let mut issues=Vec::new();
  let mut owner_sites=Vec::new();
+ let mut fields=Vec::new();
  let mut declared=std::collections::BTreeMap::new();
  let mut fuel=100_000;
  for (i,stmt) in f.body.iter().enumerate(){
@@ -108,6 +113,23 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
      source_expr(inner,0,&mut fuel)?;
      issues.push((i,*mutable));
      owner_sites.push((i,owner,projected));
+     // Restrict the layout witness to an explicitly constructed source class.
+     // Do not guess the nominal type from recorder/typed field evidence.
+     let field=if let ExprKind::Member(_,field_name)=&inner.kind{
+      let Stmt::Bind{init:owner_init,..}=&f.body[owner] else{return Err(deny("source field owner declaration"))};
+      let ExprKind::New(class_name,_)=&owner_init.kind else{return Err(deny("field owner requires direct source construction"))};
+      let mut classes=program.classes.iter().enumerate().filter(|(_,c)|&c.name==class_name);
+      let (class,c)=classes.next().ok_or_else(||deny("source nominal class missing"))?;
+      if classes.next().is_some()||c.state_container{return Err(deny("source nominal class ambiguous or protected"))}
+      let mut matches=c.fields.iter().enumerate().filter(|(_,field)|&field.name==field_name);
+      let (index,field)=matches.next().ok_or_else(||deny("source field missing"))?;
+      if matches.next().is_some()||!matches!(field.ty,Type::Int|Type::Bool){return Err(deny("source scalar field profile"))}
+      let class=u32::try_from(class).map_err(|_|deny("source class index overflow"))?;
+      // Current Rust browser class ABI uses eight-byte slots, not natural C alignment.
+      let offset=u32::try_from(index).ok().and_then(|n|n.checked_mul(8)).ok_or_else(||deny("source field offset overflow"))?;
+      Some(FieldWitness{class,offset,ty:field.ty})
+     }else{None};
+     fields.push(field);
     }else{source_expr(init,0,&mut fuel)?;}
     // An initializer resolves the previous lexical binding, not itself.
     declared.insert(name.clone(),i);
@@ -121,7 +143,7 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
    _=>return Err(deny("unmodelled source statement"))
   }
  }
- Ok(SourceWitness{issues,owner_sites,statements:f.body.len()})
+ Ok(SourceWitness{issues,owner_sites,fields,statements:f.body.len()})
 }
 pub(crate) fn reconcile_with_source(p:&TProgram,r:Record,w:&SourceWitness)->R<Vec<Binding>>{
  let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
@@ -129,11 +151,20 @@ pub(crate) fn reconcile_with_source(p:&TProgram,r:Record,w:&SourceWitness)->R<Ve
   return Err(deny("independently parsed source witness mismatch"));
  }
  let bindings=reconcile(p,r)?;
- if bindings.len()!=w.owner_sites.len(){return Err(deny("source owner census count"))}
- for (b,&(issue,owner_site,projected)) in bindings.iter().zip(&w.owner_sites){
+ if bindings.len()!=w.owner_sites.len()||bindings.len()!=w.fields.len(){return Err(deny("source owner census count"))}
+ for ((b,&(issue,owner_site,projected)),field) in bindings.iter().zip(&w.owner_sites).zip(&w.fields){
   let Some(TStmt::Set(owner,_))=f.body.get(owner_site) else{return Err(deny("source owner declaration not typed assignment"))};
   if b.issue!=issue||b.owner!=*owner||projected!=(b.kind==Kind::FieldSnapshot){
    return Err(deny("source owner declaration mismatch"));
+  }
+  if let Some(field)=field{
+   let TStmt::Set(_,v)=&f.body[b.issue] else{return Err(deny("source field assignment missing"))};
+   let TExpr::FieldGet{obj,offset}=&v.e else{return Err(deny("source field projection missing"))};
+   if f.locals.get(b.owner as usize)!=Some(&Type::Class(field.class))||
+      obj.ty!=Type::Class(field.class)||v.ty!=field.ty||
+      *offset!=field.offset||b.field!=Some(field.offset){
+    return Err(deny("source field identity or layout mismatch"));
+   }
   }
  }
  Ok(bindings)
@@ -210,6 +241,7 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
    if b.kind!=Kind::ScalarSnapshot&&i>b.issue&&i<=b.end.unwrap(){
     if b.kind==Kind::MutableClass&&reads.contains(&b.owner){return Err(deny("owner read during exclusive loan"))}
     if assignment==Some(b.owner){return Err(deny("owner redefined during loan"))}
+    if calls.contains(&b.owner){return Err(deny("unmodelled call with active storage owner"))}
     if let Some((slot,offset))=write{
      if (slot==b.alias&&b.kind!=Kind::MutableClass)||(slot==b.owner&&(b.field.is_none()||b.field==Some(offset))){return Err(deny("write conflicts with loan"))}
     }
@@ -482,5 +514,33 @@ mod mutation_tests{
   assert_eq!(w.owner_sites,vec![(2,1,false)]);
   let w=source_witness("define class C as pub let int x=21; end pub fnc main(): int { val c=new C(); val v=borrow! c.x; return v; }").unwrap();
   assert_eq!(w.owner_sites,vec![(1,0,true)]);
+ }
+
+ #[test]
+ fn independent_field_witness_rejects_same_type_sibling_substitution(){
+  let source="define class C as pub let int x = 21; pub let int y = 22; end pub fnc main(): int { val c = new C(); val a = borrow! c.x; return a+a; }";
+  let w=source_witness(source).unwrap();
+  assert_eq!(w.fields,vec![Some(FieldWitness{class:0,offset:0,ty:Type::Int})]);
+  let _guard=Guard::begin().unwrap();
+  let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
+  let mut p=crate::check::check(&ast).unwrap();
+  let mut r=_guard.finish().unwrap();
+  let original=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+  assert!(reconcile_with_source(&p,original,&w).is_ok());
+  let f=&mut p.funcs[p.main as usize];
+  let TStmt::Set(_,v)=&mut f.body[1] else{panic!("fixture")};
+  let TExpr::FieldGet{offset,..}=&mut v.e else{panic!("fixture")};
+  *offset=8;
+  r.bindings[0].field=Some(8);
+  let forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+  assert!(reconcile(&p,forged).is_ok());
+  assert_eq!(reconcile_with_source(&p,r,&w).unwrap_err().code,"E_LOAN_CENSUS");
+ }
+ #[test]
+ fn field_layout_witness_uses_current_browser_slot_abi(){
+  let source="define class C as pub let bool flag = true; pub let int n = 21; end pub fnc main(): int { val c=new C(); val v=borrow! c.n; return v; }";
+  let w=source_witness(source).unwrap();
+  assert_eq!(w.fields,vec![Some(FieldWitness{class:0,offset:8,ty:Type::Int})]);
+  assert_eq!(crate::check::FIELD_BYTES,8);
  }
 }
