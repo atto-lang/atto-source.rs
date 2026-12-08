@@ -1,10 +1,10 @@
 name: Named integer normalization proof
 on:
   pull_request:
-    paths: ['verification/named_integer_normalization.smt2', '.github/workflows/named-integer-normalization.yml']
+    paths: ['verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
   push:
     branches: [main]
-    paths: ['verification/named_integer_normalization.smt2', '.github/workflows/named-integer-normalization.yml']
+    paths: ['verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
 permissions:
   contents: read
 jobs:
@@ -30,3 +30,8 @@ jobs:
           test ! -s "$RUNNER_TEMP/proof.err"
           cat "$RUNNER_TEMP/proof.out"
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
+          test "$(git hash-object verification/named_integer_normalization_bv.smt2)" = b0be94e45b7e552e857744b63890ab810fee1ada
+          timeout 60s z3 -smt2 verification/named_integer_normalization_bv.smt2 > "$RUNNER_TEMP/proof-bv.out" 2> "$RUNNER_TEMP/proof-bv.err"
+          test ! -s "$RUNNER_TEMP/proof-bv.err"
+          cat "$RUNNER_TEMP/proof-bv.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof-bv.out"
