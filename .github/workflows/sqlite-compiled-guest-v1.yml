@@ -1,0 +1,37 @@
+name: Rust SQLite source guest profile v1
+on:
+  pull_request:
+    paths:
+      - 'src/sqlite_mutation_guest_v1.rs'
+      - 'src/lib.rs'
+      - 'src/bin/attoc.rs'
+      - 'tests/fixtures/sqlite-mutation-guest-v1.atto'
+      - 'verification/sqlite-compiled-guest-v1.mjs'
+      - '.github/workflows/sqlite-compiled-guest-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-source.js
+          ref: 31c7e034b8a8eec67c23b21707913bb331fcf3eb
+          path: .sqlite-provider
+          persist-credentials: false
+      - name: Compile actual attoc and execute SQLite source guest
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git -C .sqlite-provider rev-parse HEAD)" = "31c7e034b8a8eec67c23b21707913bb331fcf3eb"
+          cargo test --lib sqlite_mutation_guest_v1
+          cargo build --bin attoc
+          node verification/sqlite-compiled-guest-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto

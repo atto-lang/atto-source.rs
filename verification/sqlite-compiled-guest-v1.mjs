@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+const [compiler,provider,fixture]=process.argv.slice(2).map(resolvePath=>resolve(resolvePath));
+const {admitSqliteGuest}=await import(pathToFileURL(join(provider,'runtime/sqlite-guest-admission-v1.node.mjs')));
+const tmp=mkdtempSync(join(tmpdir(),'atto-compiled-sqlite-')),cap={};
+const input=readFileSync(fixture,'utf8');
+let checks=0;
+function eq(a,b){checks++;assert.deepEqual(a,b);}
+function compile(source,grants,label,expected){
+ const src=join(tmp,label+'.atto'),out=join(tmp,label+'.wasm');writeFileSync(src,source);
+ const p=spawnSync(compiler,['--sqlite-mutation-guest-v1',...grants,src,'-o',out],{encoding:'utf8',timeout:10000});
+ eq(p.status,expected);eq(existsSync(out),expected===0);
+ if(expected!==0)return p.stderr;
+ return readFileSync(out);
+}
+const grants=['--grant=SQLITE_DISK','--grant=FILESYSTEM_WRITE'];
+try{
+ for(const [i,g] of [[],[grants[0]],[grants[1]]].entries()){
+  checks++;assert.match(compile(input,g,'denied'+i,1),/E_SQLITE_CAPABILITY/);
+ }
+ for(const [i,s] of [input.replace('sqlite.put','sqlite.raw'),input.replace('0, "hello"','-1, "hello"'),input.replace('"key"','""'),input+' int extra() {}',input.replace('0000000000000000','abcd')].entries())
+  compile(s,grants,'invalid'+i,1);
+ const bytes=compile(input,grants,'ok',0),path=join(tmp,'storage.db');
+ const config={path,owner:{tenant:1n,actor:2n,incarnation:1n,issuer:3n},maxOperations:2,maxBytes:64};
+ checks++;assert.throws(()=>admitSqliteGuest(bytes,{},cap,config),/capability denied/);eq(existsSync(path),false);
+ const g=admitSqliteGuest(bytes,cap,cap,config);
+ eq(g.instance.exports.main(),0);eq(g.instance.exports.main(),1);g.revoke();eq(g.instance.exports.main(),4);
+ const db=new DatabaseSync(path);
+ try{eq(db.prepare('SELECT count(*) n FROM receipts').get().n,1);const row=db.prepare('SELECT v,b FROM records WHERE k=?').get('key');eq(row.v,1);eq(new TextDecoder().decode(row.b),'hello');}finally{db.close();}
+ const changed=compile(input.replace('"hello"','"world"'),grants,'collision',0);
+ const next=admitSqliteGuest(changed,cap,cap,{...config,owner:{...config.owner,incarnation:2n,issuer:4n}});
+ eq(next.instance.exports.main(),3);next.revoke();
+ console.log('PASS source-compiled SQLite mutation profile: '+checks+' assertions; real WASM SQLite commit/replay/collision/denial');
+}finally{rmSync(tmp,{recursive:true,force:true});}
