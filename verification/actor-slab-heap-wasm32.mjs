@@ -8,6 +8,8 @@ assert.equal(e.probe_mixed(),15);
 assert.equal(e.probe_goldens(),2672);
 assert.equal(e.probe_metadata(),1);
 assert.equal(e.probe_fixed_metadata(),1);
+assert.equal(e.probe_scoped_heap(),1);
+console.log('SCOPED_HEAP_AUTHORITY_PASS wasm32');
 console.log('FIXED_OWNERSHIP_METADATA_PASS wasm32');
 console.log('OWNERSHIP_METADATA_BUDGET_PASS wasm32');
 console.log('WASM32_ACTUAL_SLAB_PASS width=1 mixed=15 golden_v1=1924 golden_v3=2672');
