@@ -1,0 +1,36 @@
+name: Fixed binary graph actual Rust compiler Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/graph-cell/**'
+      - '.github/workflows/graph-cell-guest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head Rust compiler and emitted Wasm
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/graph-cell/graph-cell.atto)" = 90cd680609dc5f4551a54f3cca4dec4aa0b4837e
+          test "$(git hash-object tests/graph-cell/graph-cell-oracle.mjs)" = abe3919454b8f71b795d772fc93daf43dc55acdc
+          cargo build --locked --bin attoc
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat tests/graph-cell/graph-cell.atto tests/graph-cell/driver.atto > "$tmp/graph.atto"
+          target/debug/attoc "$tmp/graph.atto" -o "$tmp/graph.wasm"
+          node tests/graph-cell/stream-probe.mjs "$tmp/graph.wasm"
