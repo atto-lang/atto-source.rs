@@ -2,6 +2,9 @@
 // admission. This module runs in the browser compiler's module Web Worker and
 // has no access to user JavaScript or source evaluation.
 export const ACTOR_MAILBOX_CAPACITY = 32;
+// Parent-worker local monotonically increasing identity. One token is bound
+// to one dedicated child Worker and never reused within this process.
+let next_actor_incarnation = 1;
 export const ACTOR_ADMISSION = Object.freeze({
   OK: 0, CLOSED: 1, FULL: 2, INVALID: 3,
 });
@@ -12,44 +15,47 @@ function actor_error(code) {
 
 export class ActorSession {
   constructor(worker, actor_id, wasm, { timeout_ms = 2000 } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
+    if (!worker || typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function' || !Number.isInteger(actor_id) || actor_id < 0 ||
         !Number.isInteger(timeout_ms) || timeout_ms < 1) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
+    if (!Number.isSafeInteger(next_actor_incarnation)) {
+      throw actor_error('E_ACTOR_INCAR_LIMIT');
+    }
     this.worker = worker;
     this.actor_id = actor_id;
+    this.incarnation = next_actor_incarnation++;
     this.timeout_ms = timeout_ms;
     this.state = 'starting';
     this.closed = false;
     this.queue = [];
     this.processed = 0;
-    // Monotonic per-message sequence identity prevents reply/replay substitution.
     this.pending = null;
     this.ready_timer = null;
     this.done_timer = null;
     this.drain_task = null;
-    // Preserve the first terminal error for in-flight await continuations.
     this.terminal_error = null;
 
-    this.ready = new Promise((resolve, reject) => {
+    this._ready_task = new Promise((resolve, reject) => {
       this.resolve_ready = resolve;
       this.reject_ready = reject;
     });
-    this.done = new Promise((resolve, reject) => {
+    this._done_task = new Promise((resolve, reject) => {
       this.resolve_done = resolve;
       this.reject_done = reject;
     });
     // Register handlers now: admission-only programs may never request the task.
     // A failed actor must not create an unhandled rejection in that case.
-    this.ready.catch(() => {});
-    this.done.catch(() => {});
+    this._ready_task.catch(() => {});
+    this._done_task.catch(() => {});
 
     worker.onmessage = ({ data }) => this.on_message(data);
     worker.onerror = () => this.fail('E_ACTOR_WORKER');
     worker.onmessageerror = () => this.fail('E_ACTOR_MESSAGE_CLONE');
     this.ready_timer = setTimeout(() => this.fail('E_ACTOR_READY_TIMEOUT'), timeout_ms);
     try {
-      worker.postMessage({ kind: 'init', actorId: actor_id, wasm });
+      worker.postMessage({ kind: 'init', actorId: actor_id,
+        incarnation: this.incarnation, wasm });
     } catch {
       this.fail('E_ACTOR_INIT_CLONE');
     }
@@ -67,8 +73,13 @@ export class ActorSession {
     return ACTOR_ADMISSION.OK;
   }
 
+  get_ready() {
+    // Stable, shareable initialization observer; never cancels the actor.
+    return this._ready_task;
+  }
+
   get_done() {
-    return this.done;
+    return this._done_task;
   }
 
   is_terminal() {
@@ -111,6 +122,10 @@ export class ActorSession {
   on_message(msg) {
     if (this.is_terminal()) return; // stale messages cannot resurrect the task
     if (!msg || typeof msg !== 'object') return this.fail('E_ACTOR_PROTOCOL');
+    // An old/different actor incarnation must never resolve this session's
+    // READY, pending DATA acknowledgement or physically quiescent DONE.
+    if (msg.incarnation !== this.incarnation)
+      return this.fail('E_ACTOR_INCAR_MISMATCH');
     switch (msg.kind) {
       case 'ready':
         if (this.state !== 'starting') return this.fail('E_ACTOR_PROTOCOL');
@@ -120,8 +135,7 @@ export class ActorSession {
         return;
       case 'reply': {
         if (this.state !== 'draining' || !this.pending ||
-            !Number.isSafeInteger(msg.seq) ||
-            msg.seq !== this.pending.seq ||
+            !Number.isSafeInteger(msg.seq) || msg.seq !== this.pending.seq ||
             typeof msg.value !== 'bigint' ||
             BigInt.asIntN(64, msg.value) !== msg.value) {
           return this.fail('E_ACTOR_REPLY_PROTOCOL');
@@ -147,8 +161,7 @@ export class ActorSession {
         return;
       case 'error':
         return this.fail(typeof msg.message === 'string' &&
-          msg.message.length <= 128 && /^E_[A-Z0-9_]+$/.test(msg.message)
-          ? msg.message : 'E_ACTOR_FAULT');
+          msg.message.length <= 128 && /^E_[A-Z0-9_]+$/.test(msg.message) ? msg.message : 'E_ACTOR_FAULT');
       default:
         return this.fail('E_ACTOR_PROTOCOL');
     }
@@ -164,7 +177,8 @@ export class ActorSession {
       const seq = this.processed;
       this.pending = { resolve, reject, timer, seq };
       try {
-        this.worker.postMessage({ kind: 'message', seq, value });
+        this.worker.postMessage({ kind: 'message',
+          incarnation: this.incarnation, seq, value });
       } catch {
         this.fail('E_ACTOR_MESSAGE_CLONE');
       }
@@ -178,19 +192,14 @@ export class ActorSession {
     if (this.drain_task) return this.drain_task;
     this.closed = true;
     this.drain_task = (async () => {
-      await this.ready;
-      // ready.then() runs on a microtask: cancellation may have happened
-      // after ready resolved but before this continuation resumed.
+      await this.get_ready();
       if (this.is_terminal()) throw this.terminal_error;
       this.state = 'draining';
       try {
         for (const payload of this.queue) {
           const result = await this.send_to_worker(payload);
-          // A reply may have resolved just before cancellation. Neither the
-          // observer nor close may execute after terminal cancellation.
           if (this.is_terminal()) throw this.terminal_error;
           on_reply(payload, result);
-          // An observer can itself cancel an actor: never undo that state.
           if (this.is_terminal()) throw this.terminal_error;
         }
         if (this.is_terminal()) throw this.terminal_error;
@@ -198,7 +207,8 @@ export class ActorSession {
         this.state = 'closing';
         this.done_timer = setTimeout(
           () => this.fail('E_ACTOR_DONE_TIMEOUT'), this.timeout_ms);
-        this.worker.postMessage({ kind: 'close' });
+        this.worker.postMessage({ kind: 'close',
+          incarnation: this.incarnation });
       } catch (error) {
         if (!this.is_terminal()) this.fail('E_ACTOR_DRAIN_FAULT');
         throw error;

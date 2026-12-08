@@ -60,8 +60,7 @@ try{
   }
   const evaluate=async code=>{
     const result=await command('Runtime.evaluate',{expression:code,returnByValue:true,awaitPromise:true});
-    if(result.exceptionDetails)throw new Error(
-      result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    if(result.exceptionDetails)throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result?.value;
   };
   await command('Page.enable');await command('Runtime.enable');
@@ -202,6 +201,20 @@ try{
   assert.equal(await run(sourceAwait,'main() -> 0'),
     'actor[1] receive(41) -> 42\nmain() -> 0');
   console.log('PASS browser: terminal source await joins acknowledged actor shutdown asynchronously');
+  // Distinct terminal READY source request: the Rust/Wasm compiler emits
+  // actor_ready instead of actor_join and the host waits for actual Worker
+  // initialization (not an invented synchronous readiness result).
+  const sourceReady=sourceAwait.replace('await worker.get_done();',
+    'await worker.get_ready();');
+  assert.equal(await run(sourceReady,'main() -> 0'),
+    'actor[1] receive(41) -> 42\nmain() -> 0');
+  console.log('PASS browser: compiled terminal get_ready awaits child READY then closes its structured scope');
+  assert.match(await run(sourceReady.replace('get_ready()','get_ready(42)'),'E_ARITY'),/E_ARITY/);
+  assert.match(await run(sourceReady.replace('  await worker.get_ready();',
+    '  await worker.get_ready(); stdio.println(99);'),'E_UNSUPPORTED'),/E_UNSUPPORTED/);
+  assert.match(await run(sourceReady.replace('  await worker.get_ready();',
+    '  val task = worker.get_ready();'),'E_UNSUPPORTED'),/E_UNSUPPORTED/);
+  console.log('PASS browser: wrong arity, nonterminal and unawaited READY Future have no guest fallback');
   assert.ok(requests.some(x=>x.path==='/actor-lifecycle.mjs'),
     'real lifecycle module fetched by browser Worker');
   const panicAwait=sourceAwait.replace('msg + 1','msg + 9223372036854775807');
@@ -214,7 +227,6 @@ try{
     '  await worker.get_done(); stdio.println(99);');
   assert.match(await run(illegalAwait,'E_UNSUPPORTED'),/E_UNSUPPORTED/);
   console.log('PASS browser: suspension with arbitrary continuation fails closed');
-
 
   // Stage-3+ true browser regressions: compiler-generated messages must round
   // trip signed i64 boundaries with sequence-correlated worker replies.
@@ -343,19 +355,19 @@ try{
       });
       try{
         let response=next();
-        worker.postMessage({kind:'init',actorId:0,wasm:guest});
+        worker.postMessage({kind:'init',actorId:0,incarnation:1,wasm:guest});
         if((await response).kind!=='ready')throw new Error('probe init');
         response=next();
-        if(kind==='future')worker.postMessage({kind:'message',seq:1,value:41n});
-        if(kind==='missing')worker.postMessage({kind:'message',value:41n});
-        if(kind==='invalid')worker.postMessage({kind:'message',seq:0,value:{pointer:42}});
+        if(kind==='future')worker.postMessage({kind:'message',incarnation:1,seq:1,value:41n});
+        if(kind==='missing')worker.postMessage({kind:'message',incarnation:1,value:41n});
+        if(kind==='invalid')worker.postMessage({kind:'message',incarnation:1,seq:0,value:{pointer:42}});
         if(kind==='replay'){
-          worker.postMessage({kind:'message',seq:0,value:41n});
+          worker.postMessage({kind:'message',incarnation:1,seq:0,value:41n});
           const reply=await response;
           if(reply.kind!=='reply'||reply.seq!==0||reply.value!==42n)
             throw new Error('probe first reply not correlated');
           response=next();
-          worker.postMessage({kind:'message',seq:0,value:42n});
+          worker.postMessage({kind:'message',incarnation:1,seq:0,value:42n});
         }
         const outcome=await response;
         if(outcome.kind!=='error')throw new Error('hostile actor message accepted: '+outcome.kind);
@@ -410,7 +422,7 @@ try{
           worker.onmessage=({data})=>{clearTimeout(timeout);resolve(data)};
           worker.onerror=()=>{clearTimeout(timeout);reject(new Error('actor init failed'))};
         });
-        worker.postMessage({kind:'init',actorId:0,wasm:guest(specs)});
+        worker.postMessage({kind:'init',actorId:0,incarnation:1,wasm:guest(specs)});
         const message=await received;
         if(message.kind!=='error')throw new Error('bad import unexpectedly admitted');
         return message.message;

@@ -27,6 +27,7 @@ self.onmessage=async ({data})=>{
     validate_actor_guest_imports(guest);
     let stdout='',instance;
     const awaited_handles=new Set();
+    const awaited_ready_handles=new Set();
     const atto={
       print_i64:v=>{stdout+=String(v)},
       print_bool:v=>{stdout+=v?'true':'false'},
@@ -52,6 +53,14 @@ self.onmessage=async ({data})=>{
         if(awaited_handles.has(handle))throw new Error('E_ACTOR_DUP_JOIN');
         awaited_handles.add(handle);
       },
+      // As with the terminal DONE marker, this sync Wasm import ONLY records
+      // the requested barrier. The enclosing host task truly suspends until
+      // the separate actor Worker reports its READY acknowledgement.
+      actor_ready:handle=>{
+        if(!Number.isInteger(handle)||handle<1||handle>actors.length)
+          throw new Error('E_ACTOR_HANDLE');
+        awaited_ready_handles.add(handle);
+      },
     };
     instance=new WebAssembly.Instance(guest,{atto});
     let value;
@@ -76,6 +85,9 @@ self.onmessage=async ({data})=>{
           if(!actor)throw new Error('E_ACTOR_HANDLE');
           if(actor.admit(big)!==ACTOR_ADMISSION.OK)throw new Error('E_ACTOR_MAILBOX_FULL');
         }
+      }
+      for(const handle of awaited_ready_handles){
+        await actors[handle-1].get_ready();
       }
       // The structured scope always drains and explicitly closes each child.
       // This is a real asynchronous task: worker messages and shutdown must be

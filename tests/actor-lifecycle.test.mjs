@@ -10,26 +10,31 @@ class FakeActorWorker {
     this.messages = [];
     this.terminated = 0;
     this.received = 0;
+    this.incarnation = null;
   }
   emit(data) {
-    this.onmessage?.({data});
+    this.onmessage?.({data:data===null?null:{incarnation:this.incarnation,...data}});
   }
   postMessage(msg) {
     this.messages.push(msg);
     if (msg.kind === 'init') {
+      this.incarnation=msg.incarnation;
       if (!this.options.hold_ready) queueMicrotask(() => this.emit({kind:'ready'}));
       return;
     }
     if (msg.kind === 'message') {
+      if (msg.incarnation!==this.incarnation)
+        throw new Error('E_FAKE_INCAR_MISMATCH');
       if (this.options.panic) {
         queueMicrotask(() => this.emit({kind:'error',message:'E_ACTOR_PANIC_1'}));
       } else if (!this.options.hold_reply) {
         this.received++;
-        queueMicrotask(() => this.emit({kind:'reply',seq:msg.seq,
-          value:this.options.identity?msg.value:msg.value+1n}));
+        queueMicrotask(() => this.emit({kind:'reply',seq:msg.seq,value:this.options.identity?msg.value:msg.value+1n}));
       }
       return;
     }
+    if (msg.kind === 'close' && msg.incarnation!==this.incarnation)
+      throw new Error('E_FAKE_INCAR_MISMATCH');
     if (msg.kind === 'close' && !this.options.hold_done) {
       const processed = this.received + (this.options.bad_done_count ? 1 : 0);
       queueMicrotask(() => this.emit({kind:'done',processed}));
@@ -144,6 +149,115 @@ test('a stuck receive times out without blocking the parent event loop', async (
   assert.equal(worker.terminated,1);
 });
 
+test('get_ready() is one stable initialization Future independent of terminal DONE', async () => {
+  const worker=new FakeActorWorker({hold_ready:true,hold_done:true});
+  const actor=new ActorSession(worker,7,new Uint8Array(),{timeout_ms:400});
+  assert.strictEqual(actor.get_ready(),actor.get_ready(),'stable readiness observer');
+  assert.notStrictEqual(actor.get_ready(),actor.get_done(),'READY is not DONE');
+  assert.equal(Object.hasOwn(actor,'ready'),false,'no public .ready lifecycle property');
+  assert.equal(Object.hasOwn(actor,'done'),false,'no public .done lifecycle property');
+
+  let observed_ready=false;
+  void actor.get_ready().then(()=>{observed_ready=true;});
+  assert.equal(actor.admit(19n),ACTOR_ADMISSION.OK,'spawned actor has registered mailbox before READY');
+  assert.equal(worker.messages.filter(m=>m.kind==='message').length,0);
+  worker.emit({kind:'ready'});
+  await actor.get_ready();
+  assert.equal(observed_ready,true);
+  assert.notEqual(actor.state,'completed');
+
+  const closing=actor.drain_and_close();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actor.state,'closing');
+  assert.equal(worker.messages.filter(m=>m.kind==='message').length,1);
+  worker.emit({kind:'done',processed:1});
+  await closing;
+  assert.equal(actor.state,'completed');
+  await actor.get_ready(); // Late observer sees the same successful READY.
+  assert.strictEqual(actor.get_ready(),actor.get_ready());
+});
+
+test('failed startup rejects get_ready and get_done and ignores forged late READY', async () => {
+  const worker=new FakeActorWorker({hold_ready:true});
+  const actor=new ActorSession(worker,8,new Uint8Array(),{timeout_ms:300});
+  const ready=actor.get_ready(),done=actor.get_done();
+  worker.emit({kind:'error',message:'E_ACTOR_START_FAILED'});
+  await assert.rejects(ready,/E_ACTOR_START_FAILED/);
+  await assert.rejects(done,/E_ACTOR_START_FAILED/);
+  worker.emit({kind:'ready'});
+  assert.equal(actor.state,'failed');
+  assert.strictEqual(actor.get_ready(),ready);
+  await assert.rejects(actor.get_ready(),/E_ACTOR_START_FAILED/);
+  assert.equal(actor.admit(1n),ACTOR_ADMISSION.CLOSED);
+});
+
+test('readiness waiter does not close or cancel the actor', async () => {
+  const worker=new FakeActorWorker();
+  const actor=new ActorSession(worker,9,new Uint8Array(),{timeout_ms:300});
+  await actor.get_ready();
+  assert.equal(actor.state,'ready');
+  assert.equal(actor.admit(2n),ACTOR_ADMISSION.OK);
+  const settled=await actor.drain_and_close();
+  assert.equal(settled.processed,1);
+  assert.equal(actor.state,'completed');
+  assert.strictEqual(actor.get_ready(),actor.get_ready());
+});
+
+test('stale READY from another incarnation cannot satisfy initialization', async () => {
+  const worker=new FakeActorWorker({hold_ready:true});
+  const actor=new ActorSession(worker,10,new Uint8Array(),{timeout_ms:300});
+  assert.equal(worker.messages[0].incarnation,actor.incarnation);
+  assert.ok(Number.isSafeInteger(actor.incarnation)&&actor.incarnation>0);
+  worker.emit({kind:'ready',incarnation:actor.incarnation+1});
+  await assert.rejects(actor.get_ready(),/E_ACTOR_INCAR_MISMATCH/);
+  await assert.rejects(actor.get_done(),/E_ACTOR_INCAR_MISMATCH/);
+  assert.equal(actor.state,'failed');
+  worker.emit({kind:'ready'});
+  assert.equal(actor.state,'failed','late correct READY cannot resurrect rejected actor');
+});
+
+test('stale reply cannot deliver a different incarnation DATA acknowledgement', async () => {
+  const worker=new FakeActorWorker({hold_reply:true});
+  const actor=new ActorSession(worker,11,new Uint8Array(),{timeout_ms:300});
+  assert.equal(actor.admit(11n),ACTOR_ADMISSION.OK);
+  const drain=actor.drain_and_close();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actor.state,'draining');
+  assert.equal(worker.messages.filter(m=>m.kind==='message').length,1);
+  assert.equal(worker.messages.find(m=>m.kind==='message').incarnation,actor.incarnation);
+  worker.emit({kind:'reply',incarnation:actor.incarnation+1,value:12n});
+  await assert.rejects(drain,/E_ACTOR_INCAR_MISMATCH/);
+  await assert.rejects(actor.get_done(),/E_ACTOR_INCAR_MISMATCH/);
+  assert.equal(actor.processed,0);
+  assert.equal(actor.state,'failed');
+});
+
+test('stale DONE cannot retire a live actor incarnation', async () => {
+  const worker=new FakeActorWorker({hold_done:true});
+  const actor=new ActorSession(worker,12,new Uint8Array(),{timeout_ms:300});
+  const drain=actor.drain_and_close();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actor.state,'closing');
+  const close=worker.messages.find(m=>m.kind==='close');
+  assert.equal(close.incarnation,actor.incarnation);
+  worker.emit({kind:'done',incarnation:actor.incarnation+1,processed:0});
+  await assert.rejects(drain,/E_ACTOR_INCAR_MISMATCH/);
+  await assert.rejects(actor.get_done(),/E_ACTOR_INCAR_MISMATCH/);
+  assert.equal(actor.state,'failed');
+});
+
+test('sequential sessions cannot share incarnation identity', async () => {
+  const firstWorker=new FakeActorWorker();
+  const secondWorker=new FakeActorWorker();
+  const first=new ActorSession(firstWorker,0,new Uint8Array(),{timeout_ms:300});
+  const second=new ActorSession(secondWorker,0,new Uint8Array(),{timeout_ms:300});
+  assert.notEqual(first.incarnation,second.incarnation);
+  await Promise.all([first.get_ready(),second.get_ready()]);
+  assert.deepEqual((await first.drain_and_close()).kind,'completed');
+  assert.deepEqual((await second.drain_and_close()).kind,'completed');
+  assert.equal(first.state,'completed');
+  assert.equal(second.state,'completed');
+});
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -282,7 +396,7 @@ test('ready cannot repeat and unknown messages fail closed', async () => {
   for(const injected of [{kind:'ready'},{kind:'undocumented'},null]) {
     const worker=new FakeActorWorker();
     const actor=new ActorSession(worker,0,new Uint8Array());
-    await actor.ready;
+    await actor.get_ready();
     worker.emit(injected);
     await assert.rejects(actor.get_done(),/E_ACTOR_PROTOCOL/);
     assert.equal(actor.state,'failed');

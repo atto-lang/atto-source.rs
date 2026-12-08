@@ -2,7 +2,7 @@
 // A name allowlist alone accepts import-kind confusion and duplicate slots.
 export const ACTOR_GUEST_IMPORTS = Object.freeze([
   'print_i64', 'print_bool', 'print_str', 'print_newline',
-  'actor_spawn', 'actor_send', 'actor_join',
+  'actor_spawn', 'actor_send', 'actor_join', 'actor_ready',
 ]);
 const allowed = new Set(ACTOR_GUEST_IMPORTS);
 export function validate_actor_guest_imports(module) {

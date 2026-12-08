@@ -52,7 +52,7 @@ test('each named Atto guest capability is granted once as a function',()=>{
   }
 });
 
-test('all seven distinct imports can coexist without duplicates',()=>{
+test('all eight distinct imports can coexist without duplicates',()=>{
   const declarations=ACTOR_GUEST_IMPORTS.map(field=>({field}));
   const imports=validate_actor_guest_imports(moduleWithImports(declarations));
   assert.equal(imports.length,ACTOR_GUEST_IMPORTS.length);
