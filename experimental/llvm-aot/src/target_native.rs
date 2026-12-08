@@ -163,6 +163,9 @@ fn lower_method_body(tokens: &[Token], body_start: usize, body_end: usize,
             // would discard lexical authority before the production parser
             // and checker (which now independently enforce sealed state).
             let (_,next) = lower_callback(tokens,open,body_end,params)?;
+            if next > body_end {
+                return Err(error("E_INTERNAL", "critical callback crosses receiver body boundary"));
+            }
             out.extend_from_slice(&tokens[i..next]);
             i=next;
         } else {
@@ -341,4 +344,32 @@ pub fn lower(tokens: &[Token]) -> Result<Program,String> {
     // legacy actors. Never emit a partial interface or unchecked body.
     program.actor_interface=None;
     Ok(program)
+}
+
+#[cfg(test)]
+mod lexical_callback_tests {
+    use super::*;
+    use atto_compiler::lexer::lex;
+
+    #[test]
+    fn validated_callbacks_keep_original_tokens_and_positions() {
+        let source = "{ self.handle_state(critical-write |s| -> { s.count = s.count + value; }); return self.handle_state(critical-read |s| -> s.count); }";
+        let tokens = lex(source).expect("lex callback");
+        let end = tokens.len() - 1; // EOF is not part of the body.
+        let kept = lower_method_body(&tokens, 0, end, &["value".to_owned()])
+            .expect("valid callbacks");
+        assert_eq!(kept.len(), end);
+        for (got, original) in kept.iter().zip(&tokens[..end]) {
+            assert_eq!(got.tok, original.tok);
+            assert_eq!(got.pos.line, original.pos.line);
+            assert_eq!(got.pos.col, original.pos.col);
+        }
+    }
+
+    #[test]
+    fn unsupported_callback_does_not_reach_production_parser() {
+        let source = "{ self.handle_state(critical-write |s| -> { s.count = helper(value); }); }";
+        let tokens = lex(source).expect("lex callback");
+        assert!(lower_method_body(&tokens, 0, tokens.len() - 1, &["value".to_owned()]).is_err());
+    }
 }
