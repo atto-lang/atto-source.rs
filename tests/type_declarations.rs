@@ -126,3 +126,65 @@ fn a_negative_type_contract_cannot_emit_wasm() {
         assert!(atto_compiler::compile(src).is_err(), "{src}");
     }
 }
+
+
+#[test]
+fn structural_declaration_shapes_are_transparent_and_deterministic() {
+    let v = parse_source("define record A { int x; bool y; } define record B { bool y; int x; }").unwrap();
+    assert_eq!(v[0].expression, v[1].expression);
+    assert_eq!(v[0].expression, TypeExpression::Record(vec![("x".into(),"int".into()),("y".into(),"bool".into())]));
+    let v = parse_source("define tuple A (int, bool); define tuple B (bool, int); define tuple C (); define tuple D (int,);").unwrap();
+    assert_ne!(v[0].expression, v[1].expression);
+    assert_eq!(v[2].expression, TypeExpression::Tuple(vec![]));
+    assert_eq!(v[3].expression, TypeExpression::Tuple(vec!["int".into()]));
+    let v = parse_source("declare type Headers = Map<string,string>; define map Headers <string,string>; define type Alias as Map<string,string>;").unwrap();
+    assert_eq!(v[0].expression, v[1].expression);
+    assert_eq!(v[1].expression, v[2].expression);
+}
+
+#[test]
+fn structural_alias_rejects_malformed_and_recursive_types() {
+    for s in [
+        "define record Bad { int x; bool x; }",
+        "define map A <int,int>; define tuple A (int);",
+    ] { rejects(s,"E_DUPLICATE"); }
+    for s in [
+        "define record Bad { int x }",
+        "define tuple Bad (int,,bool);",
+        "define map Bad <int>;",
+        "define map Bad <int,bool,int>;",
+        "define map Map <int,bool>;",
+        "define map Bad <Map<int,int>,bool>;",
+        "declare record R { int x; }",
+        "define type A = Map<int,int>;",
+    ] { rejects(s,"E_SYNTAX"); }
+    for s in [
+        "define record R { R x; }",
+        "define tuple A (B); define map B <int,A>;",
+        "define map A <int,A>;",
+    ] { rejects(s,"E_TYPE_CYCLE"); }
+    rejects("declare type A = Map<int,bool>; define map A <bool,int>;","E_SIGNATURE");
+    let fields=(0..129).map(|i|format!("int f{i};")).collect::<String>();
+    rejects(&format!("define record R {{ {fields} }}"),"E_SOURCE_LIMIT");
+    let items=vec!["int";129].join(",");
+    rejects(&format!("define tuple R ({items});"),"E_SOURCE_LIMIT");
+}
+
+#[test]
+fn structural_header_detection_is_contextual_and_cannot_emit_wasm() {
+    for s in [
+        "define record R { int x; }",
+        "define tuple T (int,bool);",
+        "define map M <int,bool>;",
+    ] {
+        assert!(contains_type_declaration(&lex(s).unwrap()));
+        accepts(s);
+        assert_eq!(atto_compiler::compile(s).unwrap_err().code,"E_UNSUPPORTED");
+    }
+    for s in [
+        "fnc main(): int { /* define record X {} */ return 42; }",
+        "fnc main(): int { let map = 42; return map; }",
+        "fnc main(): int { stdio.println(\"define tuple Fake ()\"); return 42; }",
+    ] { assert!(!contains_type_declaration(&lex(s).unwrap())); }
+    assert!(atto_compiler::compile("define record R { int x; } pub fnc main(): int { return 42; }").is_err());
+}
