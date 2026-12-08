@@ -144,10 +144,13 @@ impl TemporalHeap {
         let mut draining = 0usize;
         let mut active = 0usize;
         for slot in s.slots.iter().flatten() {
-            if slot.writer && slot.readers != 0 { return Err(Error::Poisoned); }
+            if (slot.writer && slot.readers != 0)
+                || (slot.draining && slot.readers == 0 && !slot.writer) {
+                return Err(Error::Poisoned);
+            }
             if slot.draining { draining += 1; } else { live += 1; }
             active = active.checked_add(slot.readers)
-                .and_then(|n| n.checked_add(usize::from(slot.writer)))
+                .and_then(|n| n.checked_add(if slot.writer { 1 } else { 0 }))
                 .ok_or(Error::Poisoned)?;
         }
         if active != s.active || active > s.cap || (!s.open && live != 0) {
