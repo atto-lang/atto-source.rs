@@ -14,8 +14,14 @@ static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE: AtomicU64 = AtomicU64::new(1);
 fn issue_id(counter: &AtomicU64, error: LeaseError) -> Result<u64, LeaseError> {
-    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| error)
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(error)?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
