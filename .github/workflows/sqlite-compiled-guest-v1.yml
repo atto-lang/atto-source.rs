@@ -7,6 +7,7 @@ on:
       - 'src/bin/attoc.rs'
       - 'tests/fixtures/sqlite-mutation-guest-v1.atto'
       - 'verification/sqlite-compiled-guest-v1.mjs'
+      - 'verification/sqlite-dynamic-guard-mutants-v1.py'
       - 'verification/sqlite-compiler-mutants-v1.py'
       - 'formal/sqlite-revision-guard-v1.smt2'
       - '.github/workflows/sqlite-compiled-guest-v1.yml'
@@ -45,3 +46,5 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           test "$(z3 formal/sqlite-revision-guard-v1.smt2)" = "$(printf 'unsat\nunsat\nsat\nsat\nsat\nsat')"
+      - name: Execute actual generated WASM guard and four emitter mutants
+        run: python3 verification/sqlite-dynamic-guard-mutants-v1.py .
