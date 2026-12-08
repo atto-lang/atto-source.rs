@@ -1,0 +1,27 @@
+name: Rust bounded actual waiter refinement
+on:
+  pull_request:
+    paths:
+      - verification/mutex_wait_queue_v1.rs
+      - verification/mutex-waiter-exhaustive-v1.rs
+      - .github/workflows/mutex-waiter-exhaustive-v1.yml
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual source against bounded FIFO oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cat verification/mutex_wait_queue_v1.rs verification/mutex-waiter-exhaustive-v1.rs > "$RUNNER_TEMP/actual.rs"
+          rustc --edition=2021 --test -O "$RUNNER_TEMP/actual.rs" -o "$RUNNER_TEMP/actual"
+          timeout 120s "$RUNNER_TEMP/actual" --nocapture
