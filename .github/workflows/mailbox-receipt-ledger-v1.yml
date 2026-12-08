@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/mailbox_receipt_ledger_v1.rs'
+      - 'src/mailbox_receipt_heap_v1.rs'
+      - 'src/actor_slab_temporal_heap.rs'
       - 'src/lib.rs'
       - '.github/workflows/mailbox-receipt-ledger-v1.yml'
 permissions:
@@ -30,3 +32,10 @@ jobs:
           grep -F '2 passed; 0 failed' /tmp/receipt-ledger.txt
       - name: Check crate module integration
         run: cargo test --locked --lib mailbox_receipt_ledger_v1::tests
+      - name: Execute physical binding tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib mailbox_receipt_heap_v1::tests | tee /tmp/receipt-heap.txt
+          grep -F 'physical_receipt_binding_transfer_and_reclaim ... ok' /tmp/receipt-heap.txt
+          grep -F 'physical_receipt_binding_failed_admission_stutters ... ok' /tmp/receipt-heap.txt
+          grep -F '2 passed; 0 failed' /tmp/receipt-heap.txt
