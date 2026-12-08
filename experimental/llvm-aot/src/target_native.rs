@@ -66,11 +66,11 @@ fn field_name(tokens: &[Token], at: usize, binder: &str) -> Option<String> {
 /// Single field read or single assignment under an already validated critical
 /// callback. A receiver's guarded read/write is executed only on its own
 /// mailbox worker. There are no exposed state references or suspension points.
-fn lower_callback(tokens: &[Token], open: usize, end: usize,
-    params: &[String]) -> Result<(Vec<Token>, usize), String> {
+fn validate_callback(tokens: &[Token], open: usize, end: usize,
+    params: &[String]) -> Result<usize, String> {
     let close = enclosing_paren(tokens, open, end)?;
     let k = open + 1;
-    if !is_word(tokens, k, "critical")
+    if close <= k+6 || !is_word(tokens, k, "critical")
         || !matches!(tokens.get(k+1).map(|x| &x.tok), Some(Tok::Minus))
         || !(is_word(tokens, k+2, "read") || is_word(tokens, k+2, "write"))
         || !matches!(tokens.get(k+3).map(|x| &x.tok), Some(Tok::Pipe))
@@ -83,27 +83,25 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
         _ => return Err(error("E_SEALED", "invalid critical callback binder")),
     };
     let start = k+7;
-    let pos = tokens[open].pos;
     if is_word(tokens, k+2, "read") {
         if close != start + 3 {
             return Err(error("E_UNSUPPORTED_CRITICAL",
                 "only one scalar field read is currently native-lowered"));
         }
-        let field = field_name(tokens, start, binder)
+        field_name(tokens, start, binder)
             .ok_or_else(|| error("E_SEALED", "critical-read requires s.field"))?;
-        return Ok((vec![t(Tok::Ident("self".into()),pos),
-                        t(Tok::Dot,pos),t(Tok::Ident(field),pos)],close+1));
+        return Ok(close+1);
     }
 
     // Exactly one assignment in a braced critical-write callback.
-    if !matches!(tokens.get(start).map(|x| &x.tok), Some(Tok::LBrace))
+    if close < start+7 || !matches!(tokens.get(start).map(|x| &x.tok), Some(Tok::LBrace))
         || !matches!(tokens.get(close-1).map(|x| &x.tok), Some(Tok::RBrace))
         || !matches!(tokens.get(close-2).map(|x| &x.tok), Some(Tok::Semi)) {
         return Err(error("E_UNSUPPORTED_CRITICAL",
             "critical-write must contain one braced scalar assignment"));
     }
     let left = start+1;
-    let field = field_name(tokens, left, binder)
+    field_name(tokens, left, binder)
         .ok_or_else(|| error("E_SEALED", "critical-write needs s.field assignment"))?;
     if !matches!(tokens.get(left+3).map(|x| &x.tok), Some(Tok::Assign)) {
         return Err(error("E_SEALED", "critical-write requires plain assignment"));
@@ -113,14 +111,9 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
     if rhs >= rhs_end {
         return Err(error("E_UNSUPPORTED_CRITICAL", "empty critical-write RHS"));
     }
-    let mut out = vec![t(Tok::Ident("self".into()),pos),t(Tok::Dot,pos),
-                       t(Tok::Ident(field),pos),t(Tok::Assign,pos)];
     let mut i = rhs;
     while i < rhs_end {
-        if let Some(member) = field_name(tokens,i,binder) {
-            out.push(t(Tok::Ident("self".into()),tokens[i].pos));
-            out.push(t(Tok::Dot,tokens[i].pos));
-            out.push(t(Tok::Ident(member),tokens[i].pos));
+        if i+3 <= rhs_end && field_name(tokens,i,binder).is_some() {
             i+=3;
             continue;
         }
@@ -131,17 +124,15 @@ fn lower_callback(tokens: &[Token], open: usize, end: usize,
             _ => return Err(error("E_UNSUPPORTED_CRITICAL",
                 "only pure integer expressions of s.field, params and literals are admitted")),
         }
-        out.push(tokens[i].clone());
         i+=1;
     }
-    out.push(t(Tok::Semi,pos));
     // Write callbacks are statements. Do not accidentally accept a callback
     // as an expression or silently create a stray second semicolon.
-    if !matches!(tokens.get(close+1).map(|x| &x.tok), Some(Tok::Semi)) {
+    if close+1 >= end || !matches!(tokens.get(close+1).map(|x| &x.tok), Some(Tok::Semi)) {
         return Err(error("E_UNSUPPORTED_CRITICAL",
             "critical-write must be a standalone statement"));
     }
-    Ok((out,close+2))
+    Ok(close+2)
 }
 fn lower_method_body(tokens: &[Token], body_start: usize, body_end: usize,
     params: &[String]) -> Result<Vec<Token>, String> {
@@ -162,7 +153,7 @@ fn lower_method_body(tokens: &[Token], body_start: usize, body_end: usize,
             // mode and statement terminator. Erasing it into raw self.field
             // would discard lexical authority before the production parser
             // and checker (which now independently enforce sealed state).
-            let (_,next) = lower_callback(tokens,open,body_end,params)?;
+            let next = validate_callback(tokens,open,body_end,params)?;
             if next > body_end {
                 return Err(error("E_INTERNAL", "critical callback crosses receiver body boundary"));
             }
@@ -363,6 +354,20 @@ mod lexical_callback_tests {
             assert_eq!(got.tok, original.tok);
             assert_eq!(got.pos.line, original.pos.line);
             assert_eq!(got.pos.col, original.pos.col);
+        }
+    }
+
+    #[test]
+    fn validator_cannot_borrow_tokens_beyond_receiver_boundary() {
+        let tokens = lex("self.handle_state(critical-write |s| -> { s.count = 1; });")
+            .expect("lex callback");
+        let end = tokens.len() - 1;
+        assert_eq!(validate_callback(&tokens, 3, end, &[]).unwrap(), end);
+        // The semicolon still exists in the backing token buffer, but
+        // belongs outside this deliberately shortened receiver body.
+        assert!(validate_callback(&tokens, 3, end - 1, &[]).is_err());
+        for cut in 4..end {
+            assert!(validate_callback(&tokens, 3, cut, &[]).is_err());
         }
     }
 
