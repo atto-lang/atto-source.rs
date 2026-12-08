@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/mailbox-writer-guard-v1.rs'
+      - 'experiments/mailbox-writer-guard-compile-fail-v1.sh'
       - '.github/workflows/mailbox-writer-guard-v1.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +30,4 @@ jobs:
             rustc --edition=2021 --test -D warnings -C opt-level="$opt" experiments/mailbox-writer-guard-v1.rs -o "$RUNNER_TEMP/guard-$opt"
             timeout 30 "$RUNNER_TEMP/guard-$opt" --nocapture
           done
+          bash experiments/mailbox-writer-guard-compile-fail-v1.sh
