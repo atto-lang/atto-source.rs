@@ -1,0 +1,26 @@
+name: Independent alias authority kind model (host only)
+on:
+  pull_request:
+    paths:
+      - 'formal/independent-class-alias-kind-model.mjs'
+      - '.github/workflows/independent-class-alias-kind.yml'
+      - 'src/loan_binding_census.rs'
+      - 'src/check.rs'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and finite model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node formal/independent-class-alias-kind-model.mjs
