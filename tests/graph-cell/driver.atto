@@ -1,0 +1,36 @@
+pub fnc main(): int {
+    let int mask = 0;
+    while mask < 65536 {
+        let int c = 0;
+        while c < 2 {
+            let int y = 0;
+            while y < 4 {
+                let int x = 0;
+                while x < 4 {
+                    stdio.println(graph_cell(mask,c,y,x));
+                    set x = x+1;
+                }
+                set y = y+1;
+            }
+            set c = c+1;
+        }
+        set mask = mask+1;
+    }
+    stdio.println(graph_cell(-1,0,0,0));
+    stdio.println(graph_cell(65536,0,0,0));
+    stdio.println(graph_cell((-9223372036854775807-1),0,0,0));
+    stdio.println(graph_cell(9223372036854775807,0,0,0));
+    stdio.println(graph_cell(0,-1,0,0));
+    stdio.println(graph_cell(0,2,0,0));
+    stdio.println(graph_cell(0,(-9223372036854775807-1),0,0));
+    stdio.println(graph_cell(0,9223372036854775807,0,0));
+    stdio.println(graph_cell(0,0,-1,0));
+    stdio.println(graph_cell(0,0,4,0));
+    stdio.println(graph_cell(0,0,(-9223372036854775807-1),0));
+    stdio.println(graph_cell(0,0,9223372036854775807,0));
+    stdio.println(graph_cell(0,0,0,-1));
+    stdio.println(graph_cell(0,0,0,4));
+    stdio.println(graph_cell(0,0,0,(-9223372036854775807-1)));
+    stdio.println(graph_cell(0,0,0,9223372036854775807));
+    return 0;
+}
