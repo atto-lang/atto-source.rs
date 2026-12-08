@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object src/actor_slab_heap.rs)" = '29bd032deb128b51b7a53bccbf8802af1eea3adf'
+          test "$(git hash-object src/actor_slab_heap.rs)" = 'fe027e8972325931f53c50d25ed0436255657d4a'
           test "$(git hash-object formal/SlabLogicalChargeV1.smt2)" = 'ae12123d9f8d8fc22e0e58e8598fcd3639576767'
           rustc --version
           for opt in 0 3; do
