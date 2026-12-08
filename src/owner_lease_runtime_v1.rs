@@ -114,6 +114,7 @@ pub enum LeaseError {
     WrongScope,
     WrongThread,
     ScopeHasLiveLeases,
+    ScopeCancelled,
 }
 impl From<ArenaError> for LeaseError {
     fn from(error: ArenaError) -> Self { Self::Arena(error) }
@@ -166,6 +167,7 @@ impl OwnerLeaseRuntimeV1 {
             thread: thread::current().id(),
             live_leases: HashSet::new(),
             active: true,
+            cancelled: false,
             _thread_bound: PhantomData,
         })
     }
@@ -240,17 +242,21 @@ pub struct ExecutionScope<'a> {
     thread: ThreadId,
     live_leases: HashSet<LeaseToken>,
     active: bool,
+    cancelled: bool,
     // Prevent safe transfer or sharing of a scope across OS threads, including Drop.
     _thread_bound: PhantomData<Rc<()>>,
 }
 
 impl ExecutionScope<'_> {
     fn check_thread(&self) -> Result<(), LeaseError> {
-        if self.thread != thread::current().id() { Err(LeaseError::WrongThread) } else { Ok(()) }
+        if self.thread != thread::current().id() { Err(LeaseError::WrongThread) }
+        else if !self.active { Err(LeaseError::ScopeCancelled) }
+        else { Ok(()) }
     }
 
     fn check_active(&self) -> Result<(), LeaseError> {
         self.check_thread()?;
+        if self.cancelled { return Err(LeaseError::ScopeCancelled); }
         let domain = self.runtime.domains.get(&self.domain).ok_or(LeaseError::InvalidDomain)?;
         if domain.poisoned { return Err(LeaseError::Poisoned); }
         match domain.phase {
@@ -380,6 +386,9 @@ impl ExecutionScope<'_> {
         kind: LeaseKind, trusted: bool,
     ) -> Result<LeaseToken, LeaseError> {
         self.check_thread()?;
+        // Cancellation forbids all new pins, including trusted host acquisition.
+        // Existing authorized pins remain usable for cooperative cleanup.
+        if self.cancelled { return Err(LeaseError::ScopeCancelled); }
         let domain_phase = self.runtime.domains.get(&self.domain)
             .ok_or(LeaseError::InvalidDomain)?.phase;
         if trusted {
@@ -473,6 +482,29 @@ impl ExecutionScope<'_> {
         Ok(())
     }
 
+    /// Cooperative cancellation of this exact scope. Does not revoke existing
+    /// leases, retire the domain, or permit cross-thread scope transfer.
+    /// The scheduler must invoke this at an authorized synchronous safepoint.
+    pub fn request_cancellation(&mut self) -> Result<(), LeaseError> {
+        self.check_thread()?;
+        self.cancelled = true;
+        Ok(())
+    }
+
+    pub fn is_cancelled(&self) -> bool { self.cancelled }
+
+    /// Non-consuming exit attempt lets a cancelled caller release outstanding
+    /// pins and retry. On success the scope is terminal and admits no work.
+    pub fn try_finish(&mut self) -> Result<(), LeaseError> {
+        if self.thread != thread::current().id() { return Err(LeaseError::WrongThread); }
+        if !self.active { return Ok(()); }
+        if !self.live_leases.is_empty() { return Err(LeaseError::ScopeHasLiveLeases); }
+        self.runtime.leave_scope(self.domain);
+        self.active = false;
+        self.cancelled = true;
+        Ok(())
+    }
+
     pub fn begin_retirement(&mut self) -> Result<(), LeaseError> {
         self.check_thread()?;
         let domain = self.runtime.domains.get_mut(&self.domain).ok_or(LeaseError::InvalidDomain)?;
@@ -482,14 +514,8 @@ impl ExecutionScope<'_> {
     }
 
     /// Finish the domain only after this scope exits and all pins are gone.
-    pub fn finish(self) -> Result<(), LeaseError> {
-        self.check_thread()?;
-        if !self.live_leases.is_empty() { return Err(LeaseError::ScopeHasLiveLeases); }
-        self.runtime.leave_scope(self.domain);
-        // The destructor must not decrement this scope a second time.
-        let mut this = self;
-        this.active = false;
-        Ok(())
+    pub fn finish(mut self) -> Result<(), LeaseError> {
+        self.try_finish()
     }
 }
 
@@ -764,6 +790,49 @@ mod tests {
         scope.release(writer).unwrap();
         assert_eq!(scope.append_row(owner, generation, &[8]), Err(LeaseError::Capacity));
         scope.finish().unwrap();
+    }
+
+    #[test]
+    fn cancelled_scope_preserves_pins_and_denies_all_new_admissions() {
+        let mut r = OwnerLeaseRuntimeV1::new();
+        let d = r.activate_domain().unwrap();
+        for i in 0..64 {
+            let mut s = r.enter_scope(d).unwrap();
+            let a = s.register_owner(2, 1).unwrap();
+            let b = s.register_owner(2, 1).unwrap();
+            let (_, ga) = s.append_row(a, 1, &[i]).unwrap();
+            let (_, gb) = s.append_row(b, 1, &[i + 10]).unwrap();
+            let x = s.acquire_guest_write(a, 0, 0, ga).unwrap();
+            let y = s.acquire_guest_read(b, 0, 0, gb).unwrap();
+            s.request_cancellation().unwrap();
+            s.request_cancellation().unwrap();
+            assert!(s.is_cancelled());
+            assert_eq!(s.try_finish(), Err(LeaseError::ScopeHasLiveLeases));
+            for (o,g) in [(a,ga),(b,gb)] {
+                assert_eq!(s.acquire_guest_read(o,0,0,g),Err(LeaseError::ScopeCancelled));
+                assert_eq!(s.acquire_guest_write(o,0,0,g),Err(LeaseError::ScopeCancelled));
+                assert_eq!(s.acquire_trusted_read(o,0,0,g),Err(LeaseError::ScopeCancelled));
+                assert_eq!(s.acquire_trusted_write(o,0,0,g),Err(LeaseError::ScopeCancelled));
+                assert_eq!(s.append_row(o,g,&[99]),Err(LeaseError::ScopeCancelled));
+            }
+            assert_eq!(s.register_owner(1,1), Err(LeaseError::ScopeCancelled));
+            assert_eq!(s.read_i64(x),Ok(i));
+            assert_eq!(s.read_i64(y),Ok(i+10));
+            s.write_i64(x,i+1).unwrap();
+            assert_eq!(s.read_i64(x),Ok(i+1));
+            s.release(x).unwrap();
+            assert_eq!(s.try_finish(),Err(LeaseError::ScopeHasLiveLeases));
+            s.release(y).unwrap();
+            s.try_finish().unwrap();
+            s.try_finish().unwrap();
+            assert_eq!(s.begin_retirement(),Err(LeaseError::ScopeCancelled));
+            assert_eq!(s.acquire_guest_read(a,0,0,ga),Err(LeaseError::ScopeCancelled));
+            s.finish().unwrap();
+        }
+        assert_eq!(r.active_lease_count(d),0);
+        r.begin_retirement(d).unwrap();
+        r.finish_retirement(d).unwrap();
+        assert!(r.owners.is_empty());
     }
 
     #[test]
