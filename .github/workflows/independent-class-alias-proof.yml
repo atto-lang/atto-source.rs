@@ -4,6 +4,8 @@ on:
     paths:
       - 'formal/IndependentClassAliasCensus.smt2'
       - 'formal/IndependentAliasAuthorityKind.smt2'
+      - 'formal/IndependentSourceLoanWitness.smt2'
+      - 'src/lib.rs'
       - 'src/check.rs'
       - '.github/workflows/independent-class-alias-proof.yml'
       - 'src/loan_binding_census.rs'
@@ -36,3 +38,7 @@ jobs:
           z3 formal/IndependentAliasAuthorityKind.smt2 > authority-actual.txt
           printf '%s\n' unsat unsat unsat unsat sat sat > authority-expected.txt
           diff -u authority-expected.txt authority-actual.txt
+          test "$(git hash-object formal/IndependentSourceLoanWitness.smt2)" = 65ab36e8c331b5265d9a52dfaa236b9b66d16da4
+          z3 formal/IndependentSourceLoanWitness.smt2 > witness-actual.txt
+          printf '%s\n' unsat unsat unsat sat sat > witness-expected.txt
+          diff -u witness-expected.txt witness-actual.txt
