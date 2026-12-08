@@ -14,7 +14,7 @@ pub struct Binding{
  pub issue:usize,pub end:Option<usize>,pub reads:Vec<usize>,
 }
 #[derive(Debug,Default)]
-pub(crate) struct Record{pub function:u32,pub bindings:Vec<Binding>,pub source_issues:Vec<usize>,pub valid:bool}
+pub(crate) struct Record{pub function:u32,pub bindings:Vec<Binding>,pub source_issues:Vec<(usize,bool)>,pub valid:bool}
 impl Record{
  pub(crate) fn issue(&mut self,alias:u32,owner:u32,field:Option<u32>,kind:Kind){
   self.bindings.push(Binding{alias,owner,field,kind,issue:usize::MAX,end:None,reads:vec![]});
@@ -54,7 +54,7 @@ fn expr(e:&TE,reads:&mut Vec<u32>,calls:&mut Vec<u32>,depth:usize,fuel:&mut usiz
 }
 pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  if !r.valid||r.function!=p.main||p.strings||!p.data.is_empty()||!p.imports.is_empty()||!p.actors.is_empty()||!p.globals.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth{return Err(deny("outside loan census profile"))}
- if r.source_issues!=r.bindings.iter().map(|b|b.issue).collect::<Vec<_>>(){return Err(deny("source binding census mismatch"))}
+ if r.source_issues!=r.bindings.iter().map(|b|(b.issue,b.kind==Kind::MutableClass)).collect::<Vec<_>>(){return Err(deny("source binding census mismatch"))}
  let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
  if f.name!="main"||!f.params.is_empty()||f.ret!=Type::Int||f.body.len()>4096||r.bindings.len()>1024{return Err(deny("main profile"))}
  let ty=|s:u32|f.locals.get(s as usize).copied().ok_or_else(||deny("unknown slot"));
@@ -266,7 +266,7 @@ mod mutation_tests{
  }
  #[test]
  fn independently_detect_malformed_checked_binding_provenance(){
-  for mode in 0..8{
+  for mode in 0..9{
    let (mut p,mut r)=fixture();
    match mode{
     0=>r.bindings.clear(),
@@ -277,6 +277,7 @@ mod mutation_tests{
     5=>{let b=r.bindings[0].clone();r.bindings.push(b);},
     6=>{let f=&mut p.funcs[p.main as usize];if let TStmt::Set(_,v)=&mut f.body[1]{v.e=TExpr::Local(99);}else{panic!("fixture");}},
     7=>{r.bindings.clear();r.source_issues.clear();},
+    8=>r.bindings[0].kind=Kind::MutableClass,
     _=>unreachable!()
    }
    assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS","mutant {mode}");
@@ -294,8 +295,22 @@ mod mutation_tests{
   for i in 0..2{
    let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
    forged.bindings.remove(i);
-   forged.source_issues=forged.bindings.iter().map(|b|b.issue).collect();
+   forged.source_issues=forged.bindings.iter().map(|b|(b.issue,b.kind==Kind::MutableClass)).collect();
    assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
   }
+ }
+
+ #[test]
+ fn source_borrow_mutability_cannot_be_silently_downgraded(){
+  let _guard=Guard::begin().unwrap();
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! mut c; return a.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let mut r=_guard.finish().unwrap();
+  assert_eq!(r.bindings.len(),1);
+  assert_eq!(r.bindings[0].kind,Kind::MutableClass);
+  assert_eq!(r.source_issues,vec![(1,true)]);
+  r.bindings[0].kind=Kind::SharedClass;
+  assert_eq!(reconcile(&p,r).unwrap_err().code,"E_LOAN_CENSUS");
  }
 }
