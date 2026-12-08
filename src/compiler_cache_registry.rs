@@ -35,7 +35,7 @@ impl Prepared {
 // image. Exhaustive token tags, payload lengths and source positions.
 fn token_digest(tokens:&[Token])->Result<String,Diagnostic>{
     if tokens.len()>crate::lexer::MAX_TOKENS{return Err(err("E_SOURCE_LIMIT","registry token budget exceeded"));}
-    let mut out=b"atto.registry.bound-tokens.v1\0".to_vec();
+    let mut out=b"atto.registry.bound-tokens.v2\0".to_vec();
     out.extend_from_slice(&(tokens.len() as u32).to_be_bytes());
     for t in tokens {
         out.extend_from_slice(&t.pos.line.to_be_bytes());out.extend_from_slice(&t.pos.col.to_be_bytes());
@@ -86,6 +86,10 @@ fn token_digest(tokens:&[Token])->Result<String,Diagnostic>{
             Tok::Tilde=>out.push(42),
             Tok::At=>out.push(43),
             Tok::Eof=>out.push(44),
+            Tok::Duration(n)=>{out.push(45);out.extend_from_slice(&n.to_be_bytes());}
+            Tok::SignatureBullet=>out.push(46),
+            Tok::UnicodeNot=>out.push(47),
+            Tok::CheckedFileExport=>out.push(48),
         }
         if out.len()>AGGREGATE_CAP{return Err(err("E_SOURCE_LIMIT","registry bound token witness budget exceeded"));}
     }
@@ -161,4 +165,18 @@ pub(crate) fn prepare(root:Snapshot<'_>,deps:&[RegistryDependency<'_>],target:Ta
         let mut bytes=[0u8;32];for(i,b)in bytes.iter_mut().enumerate(){*b=u8::from_str_radix(&encoded[i*2..i*2+2],16).map_err(|_|err("E_CACHE_KEY","invalid encoded key"))?;}
         Ok(Prepared{key:bytes,tokens,target,memo,work})
     })
+}
+
+#[cfg(test)]
+mod token_identity_tests {
+    use super::*;
+    #[test]
+    fn current_lexer_tokens_have_disjoint_versioned_witnesses() {
+        use std::collections::BTreeSet;
+        let tokens = [Tok::Duration(0), Tok::Duration(1), Tok::Duration(u64::MAX), Tok::Int(Some(1)), Tok::Float(1), Tok::SignatureBullet, Tok::UnicodeNot, Tok::Bang, Tok::CheckedFileExport, Tok::Eof];
+        let mut digests = BTreeSet::new();
+        for tok in tokens {
+            assert!(digests.insert(token_digest(&[Token {tok, pos:Pos::default()}]).unwrap()));
+        }
+    }
 }
