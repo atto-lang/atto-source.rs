@@ -4,19 +4,43 @@
 use super::*;
 
 const FRAME_LIVE_SLOTS: usize = crate::check::GENERATOR_MAX_LIVE_I64_LOCALS;
-const GENERATOR_FRAME_BYTES: i32 = 56 + (FRAME_LIVE_SLOTS as i32) * 8;
+const FIXED_HEADER_BYTES: u32 = 56;
 const FUEL_LOCAL: u32 = 7 + FRAME_LIVE_SLOTS as u32;
 const MAX_STEPS_PER_PULL: i32 = 65536;
 
+// Stable per-generator dense mapping of locals live at ANY yield.
+// A local absent from the union exists only in the Wasm invocation locals.
+// All generator types in this module use the maximum of these dense counts,
+// preserving a single equal-sized free list. Legacy delegation/CountTo
+// retain their existing header fields and have no typed local slots.
+fn persistent_slots(gen: &TGenerator) -> Vec<u32> {
+    assert!(gen.locals as usize <= FRAME_LIVE_SLOTS);
+    if gen.live_after.is_empty() {
+        assert_eq!(gen.locals, 0);
+        return Vec::new();
+    }
+    assert_eq!(gen.live_after.len(), gen.steps.len());
+    let mut union = 0u16;
+    for (pc, step) in gen.steps.iter().enumerate() {
+        let mask = gen.live_after[pc];
+        assert_eq!((mask as u32) >> gen.locals, 0);
+        if matches!(step, TGenStep::Yield(_)) { union |= mask; }
+    }
+    (0..gen.locals).filter(|&local| union & (1u16 << local) != 0).collect()
+}
+
 /// Four guest functions after source callables: new, checked_ptr, next, close.
-/// Every generator frame has the same bounded size so a recycled frame
-/// cannot be too small for its next owner, even when local counts differ.
+/// Every generator frame within a compiled module has the same bounded size
+/// derived from the maximum persistent local count, not the maximum ABI cap.
 /// All loads from a handle go through the generation/bounds validator.
 pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     assert!(p.heap && !p.generators.is_empty());
     let free = l.gen_free_global.expect("generator free-list global");
     let first = l.func(l.gen_first_func);
     let mut out = Vec::with_capacity(4);
+    let maps: Vec<Vec<u32>> = p.generators.iter().map(persistent_slots).collect();
+    let frame_slots = maps.iter().map(Vec::len).max().unwrap_or(0);
+    let frame_bytes = (FIXED_HEADER_BYTES + 8 * frame_slots as u32) as i32;
 
     let make = |params: u32, locals: &[Type]| Emit {
         l,
@@ -49,7 +73,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.i32c(-8);
     e.op(0x71);
     e.global_set(1);
-    e.i32c(GENERATOR_FRAME_BYTES);
+    e.i32c(frame_bytes);
     e.call(l.helper(H_ALLOC));
     e.set(2);
     e.i32c(1);
@@ -90,8 +114,8 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(2); e.i64c(0); e.store_i64(40); // persistent counter local
     e.get(2); e.i64c(0); e.store_i64(48); // delegated child handle
     // Clear all persistent slots on create and reuse (no stale data flow).
-    for n in 0..FRAME_LIVE_SLOTS {
-        e.get(2); e.i64c(0); e.store_i64(56 + 8 * n as u32);
+    for n in 0..frame_slots {
+        e.get(2); e.i64c(0); e.store_i64(FIXED_HEADER_BYTES + 8 * n as u32);
     }
     for (gen_type, gen) in p.generators.iter().enumerate() {
         if let Some(TGenStep::CountTo { start }) = gen.steps.iter()
@@ -113,14 +137,14 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(0); e.op(0xA7); e.set(1); // i32.wrap_i64
     e.get(1); e.i32c(8); e.op(0x49); // ptr < 8
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    e.get(1); e.i32c(HEAP_PAGES as i32 * 65536 - GENERATOR_FRAME_BYTES);
+    e.get(1); e.i32c(HEAP_PAGES as i32 * 65536 - frame_bytes);
     e.op(0x4B); // ptr > last complete frame start
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1); e.i32c(7); e.op(0x71); // alignment
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     // Address must refer to a *completed* allocation, not simply an
     // in-bounds location within the fixed guest memory.
-    e.get(1); e.i32c(GENERATOR_FRAME_BYTES); e.op(0x6A);
+    e.get(1); e.i32c(frame_bytes); e.op(0x6A);
     e.global_get(1); e.op(0x4B); // frame end > bump pointer?
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(0); e.i64c(32); e.op(0x88); e.op(0xA7); // generation
@@ -155,11 +179,18 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1); e.i32c(1); e.store_i32(8); // RUNNING
     e.get(1); e.load_i32(0); e.set(3);
-    // Reload scalar locals each pull; each SET writes through immediately.
+    // Reload only the current type's persistent locals. Other Wasm locals
+    // start zero and must be defined before use on every resume path.
     e.get(1); e.load_i64(32); e.set(6);
-    for n in 0..FRAME_LIVE_SLOTS {
-        e.get(1); e.load_i64(56 + 8 * n as u32);
-        e.set(7 + n as u32);
+    for (gen_id, slots) in maps.iter().enumerate() {
+        if slots.is_empty() { continue; }
+        e.get(3); e.i32c(gen_id as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        for (dense, &local) in slots.iter().enumerate() {
+            e.get(1); e.load_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
+            e.set(7 + local);
+        }
+        e.close();
     }
     e.i32c(MAX_STEPS_PER_PULL); e.set(FUEL_LOCAL);
     // A completed delegate may be followed by more outer yields. Loop
@@ -186,10 +217,10 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
                     // This reduces stale frame data while preserving all
                     // loop-carried variables across suspension.
                     if let Some(&live) = gen.live_after.get(pc) {
-                        for local in 0..gen.locals {
+                        for (dense, &local) in maps[gen_id].iter().enumerate() {
                             if live & (1u16 << local) == 0 {
                                 e.get(1); e.i64c(0);
-                                e.store_i64(56 + local * 8);
+                                e.store_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
                             }
                         }
                     }
@@ -239,8 +270,10 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
                     let local_idx = 7 + *local;
                     e.expr(value);
                     e.set(local_idx);
-                    e.get(1); e.get(local_idx);
-                    e.store_i64(56 + *local * 8);
+                    if let Some(dense) = maps[gen_id].iter().position(|x| x == local) {
+                        e.get(1); e.get(local_idx);
+                        e.store_i64(FIXED_HEADER_BYTES + 8 * dense as u32);
+                    }
                     e.get(1); e.i32c(pc as i32 + 1); e.store_i32(4);
                     e.br_to(Frame::Top);
                 }
@@ -346,9 +379,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.i64c(0); e.store_i64(16);
     e.get(1); e.i64c(0); e.store_i64(32);
     e.get(1); e.i64c(0); e.store_i64(40);
-    for local in 0..FRAME_LIVE_SLOTS {
+    for dense in 0..frame_slots {
         e.get(1); e.i64c(0);
-        e.store_i64(56 + local as u32 * 8);
+        e.store_i64(FIXED_HEADER_BYTES + dense as u32 * 8);
     }
     e.get(1); e.i32c(0); e.store_i32(4); // clear resume PC
     e.get(1); e.i32c(5); e.store_i32(8); // CLOSED, preserve epoch
