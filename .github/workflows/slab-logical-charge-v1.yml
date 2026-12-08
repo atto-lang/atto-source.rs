@@ -1,7 +1,7 @@
 name: Slab logical charge v1
 on:
   pull_request:
-    paths: ['src/actor_slab_heap.rs', 'formal/SlabLogicalChargeV1.smt2', '.github/workflows/slab-logical-charge-v1.yml']
+    paths: ['src/actor_slab_heap.rs', 'src/actor_slab_temporal_heap.rs', 'verification/actor-slab-temporal-standalone.rs', 'formal/temporal-weighted-charge-v1.mjs', 'formal/SlabLogicalChargeV1.smt2', '.github/workflows/slab-logical-charge-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object src/actor_slab_heap.rs)" = 'fe027e8972325931f53c50d25ed0436255657d4a'
+          test "$(git hash-object src/actor_slab_heap.rs)" = '1363ebd8c1c010c688eef826b094ba8f8fca3dba'
           test "$(git hash-object formal/SlabLogicalChargeV1.smt2)" = 'ae12123d9f8d8fc22e0e58e8598fcd3639576767'
           rustc --version
           for opt in 0 3; do
@@ -40,3 +40,15 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/slab-charge.out"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+      - name: Execute coherent temporal heap snapshot regression
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/actor_slab_temporal_heap.rs)" = '3ed166bd52ee1ceb138a9b83417c594e02207223'
+          test "$(git hash-object verification/actor-slab-temporal-standalone.rs)" = 'f8ecc05b78631b4ba798af65351dc0e102bd6edf'
+          rustc --edition=2021 --test -C opt-level=3 -C overflow-checks=yes verification/actor-slab-temporal-standalone.rs -o "$RUNNER_TEMP/temporal-pressure"
+          "$RUNNER_TEMP/temporal-pressure" memory_snapshot --nocapture
+      - name: Execute weighted bounded lifecycle model
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/temporal-weighted-charge-v1.mjs)" = '9cd8967bb7be92f7b3488af141a000022eabedf9'
+          node formal/temporal-weighted-charge-v1.mjs | grep -Fx 'TEMPORAL_WEIGHTED_CHARGE_PASS {"baseline":{"states":260,"edges":4680,"observations":260,"admitted":1280},"mutants":[{"m":"omit-draining","bad":"snapshot availability or charge","edges":486,"observations":28},{"m":"retired-zero","bad":"snapshot availability or charge","edges":72,"observations":5},{"m":"early-free","bad":"lease conservation","edges":486,"observations":28},{"m":"denial-charge","bad":"denial not atomic","edges":19,"observations":2}]}'
