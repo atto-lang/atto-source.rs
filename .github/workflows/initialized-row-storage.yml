@@ -1,0 +1,30 @@
+name: Rust initialized row storage
+on:
+  push:
+    branches: ['feat/initialized-i64-record-rows-v1-20261207']
+  pull_request:
+    paths:
+      - 'src/collection_layout_storage.rs'
+      - 'src/collection_layout_plan.rs'
+      - 'src/collection_layout.rs'
+      - '.github/workflows/initialized-row-storage.yml'
+permissions:
+  contents: read
+jobs:
+  storage:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact source storage tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cargo test --lib collection_layout_storage::tests
+          cargo test --release --lib collection_layout_storage::tests
