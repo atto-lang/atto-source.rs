@@ -192,3 +192,26 @@ for (const [path, expectedPanic] of [
   assert.equal(view.getBigInt64(8+56,true),0n);
   console.log('PASS compact one-slot generator output and scrub');
 }
+
+{
+  const path = 'tests/fixtures/pass/148-generator-disjoint-yield-slots.atto';
+  const native = viaNativeCompiler(path);
+  const browser = viaWasmCompiler(readFileSync(path,'utf8'));
+  assert.equal(native.rejected,false,native.diagnostic);
+  assert.equal(browser.rejected,false);
+  assert.deepEqual(native.wasm,browser.wasm);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(native.wasm),{});
+  assert.equal(instance.exports.main(),21n);
+  assert.equal(instance.exports.panic_code.value,0);
+  const view = new DataView(instance.exports.memory.buffer);
+  // Module has a legacy outer and a typed child with two disjoint live
+  // locals. Both frames must use the one-slot class (64 bytes).
+  for (const offset of [8,72]) {
+    assert.equal(view.getUint32(offset+8,true),5);
+    assert.equal(view.getUint32(offset+12,true),1);
+    assert.equal(view.getBigInt64(offset+56,true),0n);
+  }
+  assert.equal(view.getUint32(8+24,true),72);
+  assert.equal(view.getUint32(72+24,true),0);
+  console.log('PASS disjoint yield slots and nested 64-byte frame spacing');
+}
