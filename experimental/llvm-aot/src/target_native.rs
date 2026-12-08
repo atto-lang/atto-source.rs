@@ -158,8 +158,12 @@ fn lower_method_body(tokens: &[Token], body_start: usize, body_end: usize,
                 return Err(error("E_UNSUPPORTED_CRITICAL",
                     "critical-write must be a standalone statement"));
             }
-            let (expanded,next) = lower_callback(tokens,open,body_end,params)?;
-            out.extend(expanded);
+            // Retain the validated source callback, including its binder,
+            // mode and statement terminator. Erasing it into raw self.field
+            // would discard lexical authority before the production parser
+            // and checker (which now independently enforce sealed state).
+            let (_,next) = lower_callback(tokens,open,body_end,params)?;
+            out.extend_from_slice(&tokens[i..next]);
             i=next;
         } else {
             out.push(tokens[i].clone());
@@ -302,7 +306,7 @@ pub fn lower(tokens: &[Token]) -> Result<Program,String> {
     }
     // Forbid raw self.state outside the guarded target receiver callbacks.
     // This applies to receive handlers too (which are parsed from the
-    // concrete actor). The callback transformer never changes these tokens.
+    // concrete actor). The callback validator never changes these tokens.
     for i in 0..tokens.len().saturating_sub(3) {
         if is_word(tokens,i,"self")
             && matches!(tokens[i+1].tok,Tok::Dot)
