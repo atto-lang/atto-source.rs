@@ -389,3 +389,9 @@ fn named_stage_rejects_newer_suspension_and_omission_profiles() {
         assert!(atto_compiler::compile(source).is_err(), "{source}");
     }
 }
+
+#[test]
+fn named_stage_cannot_bypass_ensemble_publication_preflight() {
+    let source = "pub fnc main(): int { return 1 |> fnc f(int v): int { return topic.try_publish(share! v); }; }";
+    assert_eq!(atto_compiler::compile(source).unwrap_err().code, "E_ACTOR_PUBSUB_UNSUPPORTED");
+}
