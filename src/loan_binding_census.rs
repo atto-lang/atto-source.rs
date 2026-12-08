@@ -261,6 +261,8 @@ mod mutation_tests{
   for i in 0..2{
    let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
    forged.bindings[i].kind=Kind::MutableClass;
+   // Keep source kind consistent to exercise the independent overlap guard.
+   forged.source_issues[i].1=true;
    assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
   }
  }
