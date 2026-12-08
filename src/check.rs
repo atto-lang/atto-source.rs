@@ -155,7 +155,7 @@ pub enum TExpr {
     Local(u32),
     Neg(Box<TE>),
     Not(Box<TE>),
-    /// operand type is the type of `l`
+    /// Same-type binary operation, or exact mixed int/float comparison.
     Bin(BinOp, Box<TE>, Box<TE>),
     Ternary(Box<TE>, Box<TE>, Box<TE>),
     Call(u32, Vec<TE>),
@@ -5498,6 +5498,13 @@ impl<'a> FnCx<'a> {
                 };
             }
             let numeric = |t: Type| matches!(t, Type::Int | Type::Float);
+            // Preserve both operand types for comparison. Widening an i64
+            // before comparing silently loses precision beyond 2^53.
+            if numeric(a.ty) && numeric(b.ty) && a.ty != b.ty
+                && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+            {
+                return Ok(TE { e: TExpr::Bin(*op, Box::new(a), Box::new(b)), ty: Type::Bool });
+            }
             if matches!(
                 op,
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
