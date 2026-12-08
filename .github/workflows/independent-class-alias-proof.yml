@@ -1,0 +1,32 @@
+name: Independent class alias census (abstract proof)
+on:
+  pull_request:
+    paths:
+      - 'formal/IndependentClassAliasCensus.smt2'
+      - '.github/workflows/independent-class-alias-proof.yml'
+      - 'src/loan_binding_census.rs'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and solve abstract census obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/IndependentClassAliasCensus.smt2)" = e2562b42ab3ac4e2a569105a3a7560cf86f2da71
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+          z3 formal/IndependentClassAliasCensus.smt2 > actual.txt
+          cat actual.txt
+          printf '%s\n' unsat unsat unsat sat sat > expected.txt
+          diff -u expected.txt actual.txt
