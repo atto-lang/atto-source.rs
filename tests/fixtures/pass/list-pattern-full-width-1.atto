@@ -1,3 +1,5 @@
+// expect-exit: 1
+// java: target-only
 // Exact-width match with no rests must compare all source elements.
 pub fnc main(): int {
   val items: List<int> = List.of(10, 20, 30);
