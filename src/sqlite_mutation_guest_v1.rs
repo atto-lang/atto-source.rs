@@ -115,7 +115,7 @@ mod tests{
  #[test]fn immutable_bindings(){
   let bound=GOOD.replace("return sqlite.put(", "const id: string = \"op\"; const rev: int = 0; return sqlite.put(").replace("sqlite.put(\"op\",","sqlite.put(id,").replace("0, \"hello\"","rev, \"hello\"");
   assert_eq!(compile(&bound,true,true).unwrap(),compile(GOOD,true,true).unwrap());
-  for bad in [bound.replace("id: string","id: int"),bound.replace("rev: int","rev: string"),bound.replace("const rev: int = 0;","const id: string = \"other\";"),bound.replace("sqlite.put(id,","sqlite.put(unknown,"),bound.replace("rev, \"hello\"","id, \"hello\""),bound.replace("const id: string = \"op\";","const sqlite: string = \"op\";"),bound.replace("const rev: int = 0;","const rev: int = 9223372036854775807;"),bound.replace("const rev: int = 0;","const rev: int = 0; set rev = 1;")]{assert!(compile(&bad,true,true).is_err(),"{bad}");}
+  for bad in [bound.replace("id: string","id: int"),bound.replace("rev: int","rev: string"),bound.replace("const rev: int = 0;","const id: string = \"other\"; const rev: int = 0;"),bound.replace("sqlite.put(id,","sqlite.put(unknown,"),bound.replace("rev, \"hello\"","id, \"hello\""),bound.replace("const id: string = \"op\";","const sqlite: string = \"op\";"),bound.replace("const rev: int = 0;","const rev: int = 9223372036854775807;"),bound.replace("const rev: int = 0;","const rev: int = 0; set rev = 1;")]{assert!(compile(&bad,true,true).is_err(),"{bad}");}
  }
 
 }

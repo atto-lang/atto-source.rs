@@ -34,7 +34,7 @@ try{
  try{eq(db.prepare('SELECT count(*) n FROM receipts').get().n,1);const row=db.prepare('SELECT v,b FROM records WHERE k=?').get('key');eq(row.v,1);eq(new TextDecoder().decode(row.b),'hello');}finally{db.close();}
  const bound=input.replace('return sqlite.put(', 'const id: string = "op"; const rev: int = 0; return sqlite.put(').replace('sqlite.put("op",','sqlite.put(id,').replace('0, "hello"','rev, "hello"');
  eq(compile(bound,grants,'bound',0),bytes);
- for(const [i,bad] of [bound.replace('id: string','id: int'),bound.replace('rev: int','rev: string'),bound.replace('const rev: int = 0;','const id: string = "duplicate";'),bound.replace('sqlite.put(id,','sqlite.put(unknown,'),bound.replace('rev, "hello"','id, "hello"'),bound.replace('const id: string = "op";','const sqlite: string = "op";'),bound.replace('const rev: int = 0;','const rev: int = 9223372036854775807;'),bound.replace('const rev: int = 0;','const rev: int = 0; set rev = 1;')].entries())
+ for(const [i,bad] of [bound.replace('id: string','id: int'),bound.replace('rev: int','rev: string'),bound.replace('const rev: int = 0;','const id: string = "duplicate"; const rev: int = 0;'),bound.replace('sqlite.put(id,','sqlite.put(unknown,'),bound.replace('rev, "hello"','id, "hello"'),bound.replace('const id: string = "op";','const sqlite: string = "op";'),bound.replace('const rev: int = 0;','const rev: int = 9223372036854775807;'),bound.replace('const rev: int = 0;','const rev: int = 0; set rev = 1;')].entries())
   compile(bad,grants,'bad-binding'+i,1);
  // Exercise emitted UTF-8 offsets and signed LEB128 revision encodings by
  // executing actual generated modules, not reading their instruction bytes.
