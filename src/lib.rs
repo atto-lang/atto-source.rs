@@ -836,7 +836,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
         return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-            "type declarations require verified union layout and nominal linking before browser Wasm emission"));
+            "type and structural alias declarations require verified type resolution, layout and linking before browser Wasm emission"));
     }
     // Only fully validated actor-local interface methods are attached to
     // an existing actor receive. No generic ActorRef or struct shortcut.
