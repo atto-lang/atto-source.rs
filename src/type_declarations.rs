@@ -288,6 +288,13 @@ pub fn parse_tokens(toks: &[Token]) -> R<Vec<TypeDeclaration>> {
     if toks.is_empty() {
         return Err(Diagnostic::new(Pos::default(), "E_EOF", "empty token stream"));
     }
+    // Cursor::next deliberately stops at the last token. A caller-supplied
+    // stream without a unique terminal EOF must not cause a stalled parser
+    // or conceal trailing tokens after an early EOF.
+    if toks.last().map(|t| &t.tok) != Some(&Tok::Eof)
+        || toks[..toks.len() - 1].iter().any(|t| t.tok == Tok::Eof) {
+        return Err(Diagnostic::new(Pos::default(), "E_EOF", "expected exactly one final EOF token"));
+    }
     let mut c = Cursor { toks, i: 0 };
     let mut headers = Vec::new();
     while *c.tok() != Tok::Eof {
@@ -343,4 +350,116 @@ pub fn parse_tokens(toks: &[Token]) -> R<Vec<TypeDeclaration>> {
     }
     verify(&headers)?;
     Ok(headers)
+}
+
+/** File-local structural identity only. IDs are arena-local, never ABI IDs.
+ * This closed slice does not infer visibility, ownership, union equivalence,
+ * imported identities, layout, key admissibility or executable semantics.
+ */
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResolvedShape {
+    Scalar(String),
+    Nominal { kind: &'static str, name: String },
+    Record(Vec<(String, usize)>),
+    Tuple(Vec<usize>),
+    Map(usize, usize),
+}
+
+#[derive(Debug)]
+pub struct ClosedShapes {
+    pub symbols: BTreeMap<String, usize>,
+    pub nodes: Vec<ResolvedShape>,
+}
+
+fn intern_shape(
+    shape: ResolvedShape,
+    index: &mut BTreeMap<ResolvedShape, usize>,
+    nodes: &mut Vec<ResolvedShape>,
+) -> usize {
+    if let Some(&id) = index.get(&shape) { return id; }
+    let id = nodes.len();
+    index.insert(shape.clone(), id);
+    nodes.push(shape);
+    id
+}
+
+fn ready_shape(e: &TypeExpression, symbols: &BTreeMap<String, usize>) -> Option<ResolvedShape> {
+    let get = |n: &String| symbols.get(n).copied();
+    match e {
+        TypeExpression::Record(fields) => Some(ResolvedShape::Record(
+            fields.iter().map(|(name, ty)| Some((name.clone(), get(ty)?)))
+                .collect::<Option<Vec<_>>>()?)),
+        TypeExpression::Tuple(items) => Some(ResolvedShape::Tuple(
+            items.iter().map(get).collect::<Option<Vec<_>>>()?)),
+        TypeExpression::Map(k, v) => Some(ResolvedShape::Map(get(k)?, get(v)?)),
+        _ => None,
+    }
+}
+
+/// Opt-in closed-source resolution, after the historical syntax preflight.
+/// All composite nodes contain only child IDs: repeated references cannot
+/// expand exponentially. Unresolved/external references and union resolution
+/// are unsupported; historical preflight continues to permit external names.
+pub fn resolve_closed_source(source: &str) -> R<ClosedShapes> {
+    let headers = parse_source(source)?;
+    let mut selected = BTreeMap::<&str, &TypeDeclaration>::new();
+    for h in &headers {
+        if h.kind == TypeDeclarationKind::Define || !selected.contains_key(h.name.as_str()) {
+            selected.insert(h.name.as_str(), h);
+        }
+    }
+    let mut symbols = BTreeMap::new();
+    let mut nodes = Vec::new();
+    let mut index = BTreeMap::new();
+    // Deliberately narrow scalar profile. Do not infer equivalence of
+    // historical spelling aliases or admit void as an aggregate value.
+    for scalar in ["bool", "int", "float", "string"] {
+        let id = intern_shape(ResolvedShape::Scalar(scalar.into()), &mut index, &mut nodes);
+        symbols.insert(scalar.to_owned(), id);
+    }
+    let reserved_aggregate = |n: &str| matches!(n,
+        "Map" | "Record" | "Tuple" | "Array" | "List" | "Set" | "Vector" |
+        "Pair" | "Entry" | "Option" | "Result" | "Unit");
+    for (&name, h) in &selected {
+        if symbols.contains_key(name) || reserved_aggregate(name) {
+            return Err(Diagnostic::new(h.pos, "E_SYNTAX", "cannot shadow a built-in shape"));
+        }
+        match &h.expression {
+            TypeExpression::Interface(n) | TypeExpression::Trait(n) => {
+                if symbols.contains_key(n) || reserved_aggregate(n) {
+                    return Err(Diagnostic::new(h.pos, "E_SYNTAX", "nominal shadows a built-in shape"));
+                }
+                let kind = if matches!(&h.expression, TypeExpression::Interface(_)) { "interface" } else { "trait" };
+                let id = intern_shape(ResolvedShape::Nominal { kind, name: n.clone() }, &mut index, &mut nodes);
+                symbols.insert(n.clone(), id);
+                symbols.insert(name.to_owned(), id);
+            }
+            TypeExpression::Union(_) => return Err(Diagnostic::new(h.pos, "E_UNSUPPORTED",
+                "union identity is outside the closed structural profile")),
+            _ => {}
+        }
+    }
+    let mut pending: Vec<&TypeDeclaration> = selected.values().copied()
+        .filter(|h| !symbols.contains_key(&h.name)).collect();
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut remaining = Vec::new();
+        for h in pending {
+            let id = match &h.expression {
+                TypeExpression::Name(n) => symbols.get(n).copied(),
+                e => ready_shape(e, &symbols).map(|shape| intern_shape(shape, &mut index, &mut nodes)),
+            };
+            if let Some(id) = id {
+                symbols.insert(h.name.clone(), id);
+            } else {
+                remaining.push(h);
+            }
+        }
+        if remaining.len() == before {
+            return Err(Diagnostic::new(remaining[0].pos, "E_UNSUPPORTED",
+                "closed structural resolution requires known local or supported scalar types"));
+        }
+        pending = remaining;
+    }
+    Ok(ClosedShapes { symbols, nodes })
 }

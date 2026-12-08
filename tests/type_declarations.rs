@@ -188,3 +188,56 @@ fn structural_header_detection_is_contextual_and_cannot_emit_wasm() {
     ] { assert!(!contains_type_declaration(&lex(s).unwrap())); }
     assert!(atto_compiler::compile("define record R { int x; } pub fnc main(): int { return 42; }").is_err());
 }
+
+#[test]
+fn closed_alias_resolution_interns_shapes_without_erasing_nominal_identity() {
+    use atto_compiler::type_declarations::{resolve_closed_source, ResolvedShape};
+    let r = resolve_closed_source(concat!(
+        "define type A as int; define type B as A;",
+        "define record R { A x; bool y; } define record S { bool y; B x; }",
+        "define tuple T (R,S); define tuple U (S,R);",
+        "define tuple V (int,bool); define tuple W (bool,int);",
+        "define map M <A,R>; define type N as Map<int,S>;",
+        "define map O <R,A>;",
+        "define type I as interface First {} define type J as interface Second {}",
+        "define record NI { I x; } define record NJ { J x; }",
+    )).unwrap();
+    let id = |name: &str| r.symbols[name];
+    assert_eq!(id("A"), id("B"));
+    assert_eq!(id("R"), id("S"));
+    assert_eq!(id("T"), id("U"));
+    assert_ne!(id("V"), id("W"));
+    assert_eq!(id("M"), id("N"));
+    assert_ne!(id("M"), id("O"));
+    assert_eq!(id("I"), id("First"));
+    assert_ne!(id("I"), id("J"));
+    assert_ne!(id("NI"), id("NJ"));
+    assert_eq!(r.nodes[id("T")], ResolvedShape::Tuple(vec![id("R"),id("R")]));
+}
+
+#[test]
+fn closed_resolution_is_bounded_and_rejects_unknown_types() {
+    use atto_compiler::type_declarations::resolve_closed_source;
+    let mut src = String::from("define type A0 as int;");
+    for i in 1..=20 {
+        src.push_str(&format!("define tuple A{i} (A{},A{});",i-1,i-1));
+    }
+    let r = resolve_closed_source(&src).unwrap();
+    assert_eq!(r.nodes.len(), 24); // four scalars and twenty shared DAG nodes
+    assert!(resolve_closed_source("define tuple T (Unknown,int);").is_err());
+    assert!(resolve_closed_source("define map A <int,A>;").is_err());
+    assert!(resolve_closed_source("define type A as int | bool;").is_err());
+    assert!(resolve_closed_source("define type Map as int;").is_err());
+    assert!(parse_source("define tuple T (Unknown,int);").is_ok()); // old preflight only
+}
+
+#[test]
+fn malformed_token_stream_rejected_instead_of_stalling_or_hiding_input() {
+    use atto_compiler::type_declarations::parse_tokens;
+    let mut toks = lex("define type A as int;").unwrap();
+    let eof = toks.pop().unwrap();
+    assert_eq!(parse_tokens(&toks).unwrap_err().code,"E_EOF");
+    toks.insert(1,eof.clone());
+    toks.push(eof);
+    assert_eq!(parse_tokens(&toks).unwrap_err().code,"E_EOF");
+}
