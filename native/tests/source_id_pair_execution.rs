@@ -113,3 +113,95 @@ fn stale_registry_rejects_before_either_output_is_created() {
         stale
     );
 }
+
+fn compile_bundle(scratch: &Scratch) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oresc"))
+        .current_dir(&scratch.0)
+        .args([
+            "--compile-with-source-id-bundle",
+            "main.atto",
+            "registry.json",
+            "main.atto",
+            "bundle",
+        ])
+        .output()
+        .unwrap()
+}
+
+fn no_bundle_staging(scratch: &Scratch) {
+    for entry in fs::read_dir(&scratch.0).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(!name.to_string_lossy().starts_with(".atto-source-id-"));
+    }
+}
+
+fn verify_bundle(scratch: &Scratch) {
+    let bundle = scratch.0.join("bundle");
+    let bytes = fs::read(bundle.join("object.o")).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF"));
+    let map: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join("source-map.json")).unwrap()).unwrap();
+    assert_eq!(
+        map["functions"][0]["routine_id"],
+        "rid_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(map["instrumentation_status"], "not_implemented");
+    assert_eq!(fs::read_dir(bundle).unwrap().count(), 2);
+}
+
+#[test]
+fn atomic_bundle_links_executes_and_does_not_replace() {
+    let scratch = Scratch::new();
+    let result = compile_bundle(&scratch);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    verify_bundle(&scratch);
+    let object = scratch.0.join("bundle/object.o");
+    let map = scratch.0.join("bundle/source-map.json");
+    let before = (fs::read(&object).unwrap(), fs::read(&map).unwrap());
+    let link = Command::new("cc")
+        .current_dir(&scratch.0)
+        .args(["bundle/object.o", "-o", "guest"])
+        .output()
+        .unwrap();
+    assert!(link.status.success());
+    assert_eq!(
+        Command::new(scratch.0.join("guest"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+    assert!(!compile_bundle(&scratch).status.success());
+    assert_eq!((fs::read(&object).unwrap(), fs::read(&map).unwrap()), before);
+    no_bundle_staging(&scratch);
+}
+
+#[test]
+fn bundle_collision_preserves_existing_empty_directory() {
+    let scratch = Scratch::new();
+    let destination = scratch.0.join("bundle");
+    fs::create_dir(&destination).unwrap();
+    assert!(!compile_bundle(&scratch).status.success());
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    no_bundle_staging(&scratch);
+}
+
+#[test]
+fn competing_bundle_publishers_have_exactly_one_winner() {
+    let scratch = Scratch::new();
+    let outcomes = std::thread::scope(|scope| {
+        let first = scope.spawn(|| compile_bundle(&scratch));
+        let second = scope.spawn(|| compile_bundle(&scratch));
+        [
+            first.join().unwrap().status.success(),
+            second.join().unwrap().status.success(),
+        ]
+    });
+    assert_eq!(outcomes.into_iter().filter(|success| *success).count(), 1);
+    verify_bundle(&scratch);
+    no_bundle_staging(&scratch);
+}
