@@ -19,11 +19,15 @@ use crate::diag::{Diagnostic, Pos};
 mod generator_lower;
 mod loan_liveness;
 pub mod typed_cfg_census;
+pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+mod inline_factory;
+pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
+pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
 
 pub const MAX_LOCALS: usize = 1024;
@@ -330,6 +334,24 @@ pub enum TSuspend {
     Sleep(TE),
 }
 
+// A typed immediately-ready scalar await is an ordinary value evaluation,
+// not a host request. Keep this internal to checking; no new task ABI status.
+enum CheckedSuspension {
+    Ready(TE),
+    Pending(TSuspend),
+}
+impl CheckedSuspension {
+    fn into_stmt(self, dest: Option<u32>) -> TStmt {
+        match self {
+            Self::Ready(value) => match dest {
+                Some(slot) => TStmt::Set(slot, value),
+                None => TStmt::Expr(value),
+            },
+            Self::Pending(op) => TStmt::Suspend { op, dest },
+        }
+    }
+}
+
 /// One step of a planned task state machine; addressed by its resume PC.
 #[derive(Clone, Debug)]
 pub enum TTaskStep {
@@ -563,6 +585,8 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
+    return_divisor: Option<u32>,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
     /// Directly constructed class roots, never aliases received from calls/fields.
@@ -598,6 +622,8 @@ struct FnCx<'a> {
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
     consuming_future: bool,
+    // Exact original scalar return literal mismatch, not a guessed global span.
+    project_return_mismatch: Option<Pos>,
 }
 
 type R<T> = Result<T, Diagnostic>;
@@ -918,12 +944,28 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    let desugared = task_desugar::desugar(p)?;
-    let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered)
+    check_with_return_origin(p, &BTreeMap::new(), &mut None)
 }
 
-fn check_lowered(p: &Program) -> R<TProgram> {
+/// Preserve ordinary inline-factory optimization; only fallback checker errors
+/// may carry original project provenance.
+pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    *origin = None;
+    // Strict complete source-shape admission, then production typed checking.
+    // Unsupported forms follow the unchanged checker path.
+    if let Some(inline) = inline_factory::inline_scalar_returns(p) {
+        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
+            if inline_factory_certificate::derive(&candidate).is_some() { return Ok(candidate); }
+        }
+    }
+    let desugared = task_desugar::desugar(p)?;
+    let lowered = direct_lambda::lower(&desugared)?;
+    check_lowered(&lowered, bodies, origin)
+}
+
+fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1452,14 +1494,22 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
             .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
         named.extend(hidden_names.iter().map(|n| (n.as_str(), Type::Bool, false)));
-        let mut body = body_check(
+        let mut return_origin = None;
+        let mut body = body_check_with_return_origin(
             &g,
             BodyCheckInput {
                 owner: Owner::TopLevel, index: i as u32, named: &named, mail: None,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
-            &mut imports, &mut data,
-        )?;
+            &mut imports, &mut data, &mut return_origin,
+        ).inspect_err(|d| {
+            if bodies.get(&f.name).is_some_and(|(_, original, calls)|
+                crate::project_body_origin::proves_body_error(original, f, d, calls)) {
+                *origin = Some((f.name.clone(), d.pos, true));
+            } else if let Some(pos) = return_origin {
+                *origin = Some((f.name.clone(), pos, false));
+            }
+        })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.
         let mut prelude = Vec::new();
@@ -1487,6 +1537,13 @@ fn check_lowered(p: &Program) -> R<TProgram> {
                     TStmt::If(vec![(supplied, vec![branch])], None)
                 } else { branch });
             }
+        }
+        // UnwindFrame is function metadata, not an executable statement.
+        // The emitter recognizes it only at index zero. Keep it before the
+        // callee default-value prelude so early return/raise still routes
+        // through the cleanup epilogue.
+        if matches!(body.0.first(), Some(TStmt::UnwindFrame { .. })) {
+            prelude.insert(0, body.0.remove(0));
         }
         prelude.append(&mut body.0);
         body.0 = prelude;
@@ -1766,6 +1823,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
+    for f in &funcs { audit_cleanup_slots(f)?; }
     audit_cleanup_call_effects(&funcs, &p.funcs)?;
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
     // Even uncalled match-only functions emit tag and payload loads.
@@ -1793,6 +1851,244 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         raise_tag,
         catch_depth,
     })
+}
+
+// The synchronous Wasm emitter reads activation/capture slots directly.
+// Audit their typed local provenance before returning the checked program.
+// This is a structural guard, not an allocation or general escape proof:
+// evaluation of the captured expression and the host engine may allocate.
+fn audit_cleanup_slots(f: &TFunc) -> R<()> {
+    let registration = |s: &TStmt| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. });
+    if !stmt_exists(&f.body, &registration) { return Ok(()); }
+    let fail = |pos: Pos, why: &str| Diagnostic::new(pos, "E_CLEANUP_STORAGE",
+        format!("cleanup storage in '{}': {why}", f.name));
+    let Some(TStmt::UnwindFrame { ret, saved, msg, kind, pending }) = f.body.first() else {
+        return Err(fail(Pos::default(), "missing owning unwind frame"));
+    };
+    let mut reserved = BTreeSet::new();
+    let mut reserve = |slot: u32, ty: Type, pos: Pos| -> R<()> {
+        let local = (slot as usize).checked_sub(f.params.len())
+            .and_then(|index| f.locals.get(index));
+        if local != Some(&ty) {
+            return Err(fail(pos, "slot is not a declared local of the expected type"));
+        }
+        if !reserved.insert(slot) {
+            return Err(fail(pos, "aliased cleanup or unwind slot"));
+        }
+        Ok(())
+    };
+    let frame_pos = Pos::default();
+    match (*ret, f.ret) {
+        (None, Type::Void) => {},
+        (Some(slot), ty) if ty != Type::Void => reserve(slot, ty, frame_pos)?,
+        _ => return Err(fail(frame_pos, "invalid snapshotted return slot")),
+    }
+    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Int),
+                       (*kind, Type::Bool), (*pending, Type::Bool)] {
+        reserve(slot, ty, frame_pos)?;
+    }
+    let persistent_scalar = task_plan::scalar_cleanup_profile(f);
+    let forbidden = |s: &TStmt| registration(s) ||
+        matches!(s, TStmt::UnwindFrame { .. } | TStmt::Suspend { .. });
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { flag, args, body, pos } |
+            TStmt::Recover { flag, args, body, pos } => {
+                reserve(*flag, Type::Bool, *pos)?;
+                for (slot, value) in args {
+                    if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::Float) {
+                        return Err(fail(*pos, "capture type outside synchronous local profile"));
+                    }
+                    reserve(*slot, value.ty, *pos)?;
+                }
+                if stmt_exists(body, &forbidden) {
+                    return Err(fail(*pos, "nested cleanup frame or suspension in handler"));
+                }
+            }
+            _ if stmt_exists(std::slice::from_ref(stmt), &|s| registration(s) ||
+                matches!(s, TStmt::UnwindFrame { .. }) ||
+                (!persistent_scalar && matches!(s, TStmt::Suspend { .. }))) => {
+                return Err(fail(frame_pos, "nested registration, frame or suspension outside synchronous profile"));
+            }
+            _ => {},
+        }
+    }
+    // Registration slots are private to their handler. Factory arguments
+    // execute in the enclosing scope, never in a published handler's scope.
+    // Preserve the separate unwind metadata (e.g. ErrorView message/kind and
+    // catch prologues); this check concerns only capture and activation slots.
+    let mut capture_slots = BTreeSet::new();
+    let mut activation_slots = BTreeSet::new();
+    for stmt in &f.body[1..] {
+        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
+            activation_slots.insert(*flag);
+            capture_slots.extend(args.iter().map(|(slot, _)| *slot));
+        }
+    }
+    let private_slot = |e: &TE| matches!(&e.e, TExpr::Local(slot)
+        if capture_slots.contains(slot) || activation_slots.contains(slot));
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { args, body, pos, .. } |
+            TStmt::Recover { args, body, pos, .. } => {
+                if args.iter().any(|(_, e)| any_in(e, &private_slot)) {
+                    return Err(fail(*pos, "factory reads private cleanup storage"));
+                }
+                let owned: BTreeSet<u32> = args.iter().map(|(slot, _)| *slot).collect();
+                if any_in_stmts(body, &|e| matches!(&e.e, TExpr::Local(slot)
+                    if activation_slots.contains(slot)
+                        || (capture_slots.contains(slot) && !owned.contains(slot)))) {
+                    return Err(fail(*pos, "handler reads foreign cleanup storage"));
+                }
+            }
+            _ if any_in_stmts(std::slice::from_ref(stmt), &private_slot) => {
+                return Err(fail(frame_pos, "ordinary statement reads private cleanup storage"));
+            }
+            _ => {}
+        }
+    }
+    // Source assignments and unrelated loop/try metadata may not alias the
+    // compiler-owned registration/activation/unwind destinations.
+    if stmt_exists(&f.body[1..], &|s| match s {
+        TStmt::Set(slot, _) => reserved.contains(slot),
+        TStmt::Suspend { dest:Some(slot), .. } => reserved.contains(slot),
+        TStmt::Try { saved, .. } => reserved.contains(saved),
+        TStmt::ForIn { handle_slot, value_slot, .. } =>
+            reserved.contains(handle_slot) || reserved.contains(value_slot),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "ordinary statement writes a reserved cleanup slot"));
+    }
+    // Expression emitters also write scratch locals, including inside factory
+    // arguments and cleanup bodies. Check every such destination recursively.
+    if any_in_stmts(&f.body[1..], &|e| match &e.e {
+        TExpr::PrintStrVal { tmp, .. } | TExpr::PrintObj { tmp, .. } |
+        TExpr::AdtNew { tmp, .. } | TExpr::AdtExpect { tmp, .. } |
+        TExpr::AdtPropagate { tmp, .. } => reserved.contains(tmp),
+        TExpr::Trap { value_tmp, some_tmp, none_tmp, .. } =>
+            [value_tmp, some_tmp, none_tmp].iter().any(|slot| reserved.contains(*slot)),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "expression scratch aliases a reserved cleanup slot"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cleanup_slot_integrity_tests {
+    use super::*;
+
+    fn integer() -> TE { TE { e: TExpr::I64(7), ty: Type::Int } }
+    fn valid() -> TFunc {
+        let pos = Pos::default();
+        TFunc {
+            name: "cleanup_slot_fixture".into(),
+            params: vec![Type::Int],
+            ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                         Type::Bool, Type::Int, Type::Bool],
+            body: vec![
+                TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
+                TStmt::Defer { flag: 6, args: vec![(7, integer())], body: vec![], pos },
+                TStmt::Recover { flag: 8, args: vec![], body: vec![], pos },
+                TStmt::Return(Some(integer())),
+            ],
+        }
+    }
+    fn rejected(f: &TFunc) { assert!(audit_cleanup_slots(f).is_err()); }
+
+    #[test]
+    fn valid_distinct_typed_local_slots() { assert!(audit_cleanup_slots(&valid()).is_ok()); }
+
+    #[test]
+    fn reject_parameter_bounds_type_and_alias_mutations() {
+        for slot in [0, 1, 2, 6, 8, 9, u32::MAX] {
+            let mut f = valid();
+            if let TStmt::Defer { args, .. } = &mut f.body[1] { args[0].0 = slot; }
+            rejected(&f);
+        }
+        let mut f = valid();
+        if let TStmt::Recover { flag, .. } = &mut f.body[2] { *flag = 6; }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { args, .. } = &mut f.body[1] { args.push((7, integer())); }
+        rejected(&f);
+    }
+
+    #[test]
+    fn private_capture_reads_are_scoped_to_their_own_handler() {
+        let local = |slot, ty| TE { e: TExpr::Local(slot), ty };
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Expr(local(7, Type::Int)));
+        }
+        assert!(audit_cleanup_slots(&f).is_ok());
+        let mut f = valid();
+        if let TStmt::Recover { body, .. } = &mut f.body[2] {
+            body.push(TStmt::Expr(local(7, Type::Int)));
+        }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Expr(local(6, Type::Bool)));
+        }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { args, .. } = &mut f.body[1] {
+            args[0].1 = local(7, Type::Int);
+        }
+        rejected(&f);
+        let mut f = valid();
+        f.body.insert(2, TStmt::Block(vec![TStmt::Expr(local(7, Type::Int))]));
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Recover { body, .. } = &mut f.body[2] {
+            body.push(TStmt::Expr(local(3, Type::Str)));
+            body.push(TStmt::Expr(local(4, Type::Bool)));
+        }
+        assert!(audit_cleanup_slots(&f).is_ok()); // compiler-issued ErrorView
+    }
+
+    #[test]
+    fn reject_expression_scratch_alias_in_factory_and_handler() {
+        let mut f = valid();
+        if let TStmt::Defer { args, .. } = &mut f.body[1] {
+            args[0].1 = TE { e: TExpr::AdtExpect {
+                source: Box::new(integer()), tmp: 7, success_tag: 1
+            }, ty: Type::Int };
+        }
+        rejected(&f);
+        let mut f = valid();
+        if let TStmt::Recover { body, .. } = &mut f.body[2] {
+            body.push(TStmt::Expr(TE { e: TExpr::Trap {
+                value: Box::new(integer()), value_tmp: 9, some_tmp: 10, none_tmp: 8
+            }, ty: Type::OptionInt }));
+        }
+        rejected(&f);
+        // Non-reserved expression scratch remains outside this guard.
+        let mut f = valid();
+        f.locals.push(Type::Int);
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Expr(TE { e: TExpr::AdtExpect {
+                source: Box::new(integer()), tmp: 9, success_tag: 1
+            }, ty: Type::Int }));
+        }
+        assert!(audit_cleanup_slots(&f).is_ok());
+    }
+
+    #[test]
+    fn reject_missing_frame_nested_registration_and_reserved_write() {
+        let mut f = valid(); f.body.remove(0); rejected(&f);
+        let mut f = valid();
+        let registration = f.body.remove(1); f.body.insert(1, TStmt::Block(vec![registration]));
+        rejected(&f);
+        let mut f = valid(); f.body.insert(2, TStmt::Set(7, integer())); rejected(&f);
+        let mut f = valid();
+        if let TStmt::Defer { body, .. } = &mut f.body[1] {
+            body.push(TStmt::Suspend { op: TSuspend::Sleep(integer()), dest: None });
+        }
+        rejected(&f);
+    }
 }
 
 /// The source guest exception channels. Panic/trap is deliberately absent:
@@ -2476,6 +2772,17 @@ fn body_check(
     imports: &mut Vec<Import>,
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
+    body_check_with_return_origin(g, input, imports, data, &mut None)
+}
+
+fn body_check_with_return_origin(
+    g: &Globals,
+    input: BodyCheckInput<'_>,
+    imports: &mut Vec<Import>,
+    data: &mut Vec<u8>,
+    return_origin: &mut Option<Pos>,
+) -> R<(Vec<TStmt>, Vec<Type>)> {
+    *return_origin = None;
     let BodyCheckInput { owner, index, named, mail, ret, body, label, pos } = input;
     // This is shared by inline class constructors and out-of-line headers
     // after they are lowered to the same production ClassDecl AST.
@@ -2528,6 +2835,9 @@ fn body_check(
     }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
+    if let (Some(p), Err(d)) = (cx.project_return_mismatch, &checked) {
+        if d.code == "E_TYPE" && d.pos == p { *return_origin = Some(p); }
+    }
     let unwind = cx.unwind;
     let checked = checked.and_then(|mut tbody| {
         if let Some((ret, saved, msg, kind, pending)) = unwind {
@@ -2790,6 +3100,7 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            return_divisor: None,
             moved: BTreeSet::new(),
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
@@ -2811,6 +3122,7 @@ impl<'a> FnCx<'a> {
             ix: None,
             suspending: false,
             consuming_future: false,
+            project_return_mismatch: None,
         }
     }
 
@@ -3080,14 +3392,129 @@ impl<'a> FnCx<'a> {
         checked
     }
 
+    // This is deliberately not general flow-sensitive range analysis. Only a
+    // typed single-arm terminal guard on an immutable parameter can provide
+    // a fact, and only to the immediately following direct return statement.
+    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
+        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
+            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
+            || self.suspending || self.unwind.is_some() || self.cleanup_depth != 0
+        {
+            return None;
+        }
+        let TStmt::If(arms, None) = prior? else { return None; };
+        let [(condition, body)] = arms.as_slice() else { return None; };
+        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
+            return None;
+        }
+        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
+        let TExpr::Local(slot) = &left.e else { return None; };
+        if left.ty != Type::Int || right.ty != Type::Int
+            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
+        {
+            return None;
+        }
+        self.scopes.first()?.iter().any(|local| {
+            local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
+        }).then_some(*slot)
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         if let Some(r)=self.loan_census.as_mut(){if self.scopes.len()!=2||self.cleanup_depth!=0{r.valid=false;}}
         let mut checked = Vec::with_capacity(body.len());
         // A syntactic future-use witness is stable within this immutable body.
         // Slots (not names) distinguish shadowed or newly introduced loans.
         let mut next_use = BTreeMap::new();
+        // Local to this checked statement list. No facts cross a branch,
+        // loop, call, loan operation or nested lexical scope.
+        let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
         for (i, stmt) in body.iter().enumerate() {
-            checked.push(self.stmt(stmt)?);
+            let fact = self.positive_parameter_after(checked.last(), stmt);
+            let previous = std::mem::replace(&mut self.return_divisor, fact);
+            let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
+            let result = self.stmt(stmt);
+            self.return_divisor = previous;
+            let typed = result?;
+            if let Some(ix) = self.ix.as_mut() {
+                let unique = |class: &str, pos: Pos| {
+                    let mut matches = (new_start..ix.checked_new_sites.len()).filter(|j|
+                        ix.checked_new_sites.get(*j).is_some_and(|s| s.class == class && s.pos == pos));
+                    let first = matches.next()?;
+                    if matches.next().is_none() { Some(first) } else { None }
+                };
+                // Only scalar literal initialization and literal field stores
+                // preserve the origin map. Checked explicit moves transfer a known
+                // origin; all other operations invalidate it.
+                let literal = |v: &TE| matches!((&v.e, v.ty),
+                    (TExpr::I64(_), Type::Int) | (TExpr::Bool(_), Type::Bool));
+                let mut preserve = false;
+                let mut add = None;
+                let mut retain = None;
+                match (stmt, &typed) {
+                    (Stmt::Bind { init, .. }, TStmt::Set(slot, v)) => {
+                        if let (ExprKind::New(class, _), Type::Class(c), TExpr::Call(call, _)) =
+                            (&init.kind, v.ty, &v.e)
+                        {
+                            if self.g.classes.get(c as usize).is_some_and(|c| c.new_idx == *call) {
+                                add = unique(class, init.pos).map(|site| (*slot, (site, v.ty)));
+                            }
+                        } else if let (ExprKind::Ownership(OwnershipOp::Take, false, inner),
+                            Type::Class(_), TExpr::Local(old)) = (&init.kind, v.ty, &v.e)
+                        {
+                            // Only a checked explicit move of an owned local:
+                            // the checker has already invalidated its source.
+                            if matches!(inner.kind, ExprKind::Var(_)) && self.moved.contains(old)
+                                && !self.borrowed_slots.contains(old) && old != slot
+                            {
+                                if let Some(&(site, ty)) = owner_sites.get(old) {
+                                    if ty == v.ty { add = Some((*slot, (site, ty))); }
+                                }
+                            }
+                        } else if literal(v) { preserve = true; }
+                    }
+                    (Stmt::FieldAssign { target, value, .. }, TStmt::FieldSet { obj, offset, ty, value: v }) => {
+                        if let (ExprKind::Var(_), TExpr::Local(slot)) = (&target.kind, &obj.e) {
+                            if let (ExprKind::New(class, args), Type::Class(c), TExpr::Call(call, _)) =
+                                (&value.kind, v.ty, &v.e)
+                            {
+                                if args.is_empty() && *ty == v.ty &&
+                                    self.g.classes.get(c as usize).is_some_and(|c| c.new_idx == *call)
+                                {
+                                    if let Some(&(holder, holder_ty)) = owner_sites.get(slot) {
+                                        if holder_ty == obj.ty {
+                                            retain = unique(class, value.pos).map(|r| (holder,r,*offset));
+                                        }
+                                    }
+                                }
+                            } else if literal(v) && *ty == v.ty { preserve = true; }
+                        }
+                    }
+                    (Stmt::Return(Some(src), _), TStmt::Return(Some(v))) => {
+                        if let (Type::Class(_), TExpr::Local(slot)) = (v.ty, &v.e) {
+                            let named = matches!(&src.kind, ExprKind::Var(_)) ||
+                                matches!(&src.kind, ExprKind::Ownership(OwnershipOp::Take, false, inner)
+                                    if matches!(inner.kind, ExprKind::Var(_)));
+                            if named && self.moved.contains(slot) && !self.borrowed_slots.contains(slot) {
+                                if let Some(&(site, ty)) = owner_sites.get(slot) {
+                                    if ty == v.ty {
+                                        if let Some(record) = ix.checked_new_sites.get_mut(site) {
+                                            record.direct_return = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !preserve { owner_sites.clear(); }
+                if let Some((slot, site)) = add { owner_sites.insert(slot, site); }
+                if let Some(edge) = retain {
+                    if ix.checked_new_retains.len()<4096 { ix.checked_new_retains.push(edge); }
+                    else { ix.checked_new_overflow = true; }
+                }
+            }
+            checked.push(typed);
             // Never retire an outer-scope loan inside a child scope.
             // Count all syntactic possible uses, not only the straight line.
             // On budget exhaustion, the visitor treats the loan as live.
@@ -3438,6 +3865,9 @@ impl<'a> FnCx<'a> {
                 (Some(e), t) => {
                     let v = self.consume_expected(e, t)?;
                     if v.ty != t {
+                        if matches!(&e.kind, ExprKind::Bool(_) | ExprKind::Int(Some(_)) | ExprKind::Float(_) | ExprKind::Str(_)) {
+                            self.project_return_mismatch = Some(e.pos);
+                        }
                         return Err(type_err(
                             e.pos,
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
@@ -3491,10 +3921,12 @@ impl<'a> FnCx<'a> {
                 self.moved = after;
                 TStmt::If(out, other)
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, pos } => {
+                self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
                 let c = self.repeated_cond(cond, "while")?;
+                self.check_cooperative_loop_loan(*pos)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
                 let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
                 let body = self.looped(body)?;
@@ -3506,7 +3938,8 @@ impl<'a> FnCx<'a> {
                     update: Vec::new(),
                 }
             }
-            Stmt::Loop { body, .. } => {
+            Stmt::Loop { body, pos } => {
+                self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() {
                     t.loop_begin(depth);
@@ -3521,7 +3954,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             Stmt::For {
-                init, cond, update, body, ..
+                init, cond, update, body, pos
             } => {
                 self.scopes.push(Vec::new());
                 let r = (|| {
@@ -3529,6 +3962,7 @@ impl<'a> FnCx<'a> {
                     if let Some(i) = init {
                         out.push(self.stmt(i)?);
                     }
+                    self.check_cooperative_loop_loan(*pos)?;
                     // The initializer executes once. By contrast the
                     // condition and update are re-evaluated every iteration,
                     // including after continue; they must not transfer
@@ -3540,6 +3974,7 @@ impl<'a> FnCx<'a> {
                         Some(c) => Some(self.repeated_cond(c, "for")?),
                         None => None,
                     };
+                    self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
                     let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
                     let b = self.looped(body)?;
@@ -3555,6 +3990,7 @@ impl<'a> FnCx<'a> {
                     };
                     self.loop_floors.pop();
                     let u = update_result?;
+                    self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                     out.push(TStmt::Loop {
                         cond: c,
@@ -4010,11 +4446,24 @@ impl<'a> FnCx<'a> {
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
-        let mut out = Vec::new();
-        // Guards run in the If condition, before their arm body. Stage each
-        // guarded binding beforehand, but read tagged payloads ONLY after
-        // confirming the corresponding variant discriminant.
-        let mut match_setup = vec![TStmt::Set(tmp, subj)];
+        // A value-returning exhaustive match is a definite function exit.
+        // Non-returning statement matches must retain normal continuation.
+        let mut all_exiting = true;
+        // A previous arm's successful body must suppress every later arm.
+        // Keep dispatch linear in the number of cases; do not hoist payload
+        // reads for later candidates ahead of first-match selection.
+        let selected = self.temp(Type::Bool, pos)?;
+        let not_selected = || TE {
+            e: TExpr::Not(Box::new(TE {
+                e: TExpr::Local(selected),
+                ty: Type::Bool,
+            })),
+            ty: Type::Bool,
+        };
+        let mut out = vec![
+            TStmt::Set(tmp, subj),
+            TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
+        ];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -4037,9 +4486,13 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    if bind.is_some() != needed.is_some() {
+                    // A tagged variant can be tested without extracting its
+                    // payload: Ok() / Err() / Some() and their (_) spellings.
+                    // Only *binding* a non-existent payload is an arity error.
+                    // No implicit 'value' or 'error' local is manufactured.
+                    if needed.is_none() && bind.is_some() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
-                            format!("pattern '{name}' has incorrect payload arity")));
+                            format!("pattern '{name}' has no payload to bind")));
                     }
                     (Some(tag), bind.as_deref(), needed)
                 }
@@ -4056,7 +4509,7 @@ impl<'a> FnCx<'a> {
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
-                let mut body = Vec::new();
+                let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
                     let ty = payload_ty.expect("the pattern binds a value");
                     let slot = self.declare(name, ty, false, arm.pos)?;
@@ -4065,47 +4518,48 @@ impl<'a> FnCx<'a> {
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
-                    let assignment = TStmt::Set(slot, value);
-                    if arm.guard.is_some() {
-                        if let Some(tag_test) = test.as_ref() {
-                            // Reading Some/Ok/Err payload before checking its
-                            // tag would be unsound (and can read uninitialized
-                            // storage for the opposite variant).
-                            match_setup.push(TStmt::If(
-                                vec![(tag_test.clone(), vec![assignment])], None,
-                            ));
-                        } else {
-                            // A whole-value binding is always safe to copy.
-                            match_setup.push(assignment);
-                        }
-                    } else {
-                        body.push(assignment);
-                    }
+                    // Binding takes place only when this candidate is reached
+                    // and its variant was confirmed by the outer If. Guarded
+                    // values must be available *before* the guard is called.
+                    candidate_body.push(TStmt::Set(slot, value));
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
+                let checked_body = self.stmts(&arm.body)?;
+                let exits = returns(&checked_body);
+                all_exiting &= exits;
+                if !exits {
                     after.extend(self.moved.iter().copied());
                 }
                 self.moved = at_arm;
-                let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
-                let cond = match (test, guard) {
-                    (None, None) => truth,
-                    (Some(t), None) => t,
-                    (None, Some(g)) => g,
-                    (Some(t), Some(g)) => TE {
+                let mut chosen_body = vec![TStmt::Set(selected, TE {
+                    e: TExpr::Bool(true),
+                    ty: Type::Bool,
+                })];
+                chosen_body.extend(checked_body);
+                if let Some(g) = guard {
+                    // A failed guard leaves 'selected' false so the next arm
+                    // is tried. A successful guard selects before entering a
+                    // possibly non-returning body.
+                    candidate_body.push(TStmt::If(vec![(g, chosen_body)], None));
+                } else {
+                    candidate_body.extend(chosen_body);
+                }
+                let cond = match test {
+                    None => not_selected(),
+                    Some(tag_test) => TE {
                         e: TExpr::Ternary(
-                            Box::new(t), Box::new(g),
+                            Box::new(not_selected()),
+                            Box::new(tag_test),
                             Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool }),
                         ),
                         ty: Type::Bool,
                     },
                 };
-                Ok((cond, body))
+                Ok((cond, candidate_body))
             })();
             self.pop_scope();
             let (cond, body) = r?;
@@ -4118,15 +4572,27 @@ impl<'a> FnCx<'a> {
                     None => covered = true,
                 }
             }
-            out.push((cond, body));
+            out.push(TStmt::If(vec![(cond, body)], None));
         }
         if !covered {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
-        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
-        Ok(TStmt::Block(match_setup))
+        // The static exhaustiveness proof guarantees selection.  When
+        // every chosen arm definitely exits, reaching the end is impossible,
+        // and the unconditional trap also preserves the function-level
+        // definite-return proof.  Otherwise, successful statement arms must
+        // continue after the match; trap only if no arm was selected.
+        if all_exiting {
+            out.push(TStmt::Unreachable);
+        } else {
+            out.push(TStmt::If(
+                vec![(not_selected(), vec![TStmt::Unreachable])],
+                None,
+            ));
+        }
+        Ok(TStmt::Block(out))
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
@@ -5061,7 +5527,8 @@ impl<'a> FnCx<'a> {
                             _ => None,
                         };
                         let safe = match literal(&b) {
-                            Some(0) | None => false,
+                            Some(0) => false,
+                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
                             Some(-1) => literal(&a).is_some_and(|n| n != i64::MIN),
                             Some(_) => true,
                         };
@@ -5472,7 +5939,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
                 let (op, got) = self.suspend_op(value)?;
@@ -5486,11 +5953,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(value.pos, format!(
                         "cannot assign {} to '{name}' of type {}", self.tn(got), self.tn(ty))));
                 }
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Expr(e) if is_suspension(e) => {
                 let (op, _) = self.suspend_op(e)?;
-                Ok(Some(TStmt::Suspend { op, dest: None }))
+                Ok(Some(op.into_stmt(None)))
             }
             Stmt::Return(Some(e), pos) if is_suspension(e) => {
                 let (op, got) = self.suspend_op(e)?;
@@ -5499,11 +5966,11 @@ impl<'a> FnCx<'a> {
                         "return of {} from a callable returning {}", self.tn(got), self.tn(self.ret))));
                 }
                 if got == Type::Void {
-                    return Ok(Some(TStmt::Block(vec![TStmt::Suspend { op, dest: None }, TStmt::Return(None)])));
+                    return Ok(Some(TStmt::Block(vec![op.into_stmt(None), TStmt::Return(None)])));
                 }
                 let tmp = self.temp(got, *pos)?;
                 Ok(Some(TStmt::Block(vec![
-                    TStmt::Suspend { op, dest: Some(tmp) },
+                    op.into_stmt(Some(tmp)),
                     TStmt::Return(Some(TE { e: TExpr::Local(tmp), ty: got })),
                 ])))
             }
@@ -5511,12 +5978,27 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn suspend_op(&mut self, e: &Expr) -> R<(TSuspend, Type)> {
+    // Budgeted ordinary loops may now yield without a source await.
+    // Conservative lexical admission: a loan from an enclosing scope (or
+    // the for initializer/update) cannot survive that implicit turn boundary.
+    fn check_cooperative_loop_loan(&self, pos: Pos) -> R<()> {
+        if self.suspending && !self.loans.is_empty() {
+            return Err(Diagnostic::new(pos, "E_LOAN_SUSPEND",
+                "live lexical loan crosses a potential cooperative loop suspension without pinned-frame and cleanup proof"));
+        }
+        Ok(())
+    }
+
+    fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
         }
-        match &e.kind {
+        // Operand checking may consume a future or evaluate a scalar, but
+        // cannot establish a pinned-frame/cancellation proof for an active
+        // lexical loan. Preserve the entry state as well as the checked state.
+        let live_at_entry = !self.loans.is_empty();
+        let checked: R<(CheckedSuspension, Type)> = match &e.kind {
             ExprKind::Await(op) => match &op.kind {
                 ExprKind::Call(name, args) if name == "sleeper"
                     && !self.g.sigs.contains_key(&(name.clone(), args.len())) => {
@@ -5533,21 +6015,27 @@ impl<'a> FnCx<'a> {
                             v
                         }
                     };
-                    Ok((TSuspend::Sleep(ms), Type::Void))
+                    Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
                 }
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;
-                    Ok((TSuspend::Call { function: idx, args: targs }, ret))
+                    Ok((CheckedSuspension::Pending(TSuspend::Call { function: idx, args: targs }), ret))
                 }
                 _ => {
                     self.consuming_future = matches!(op.kind, ExprKind::Var(_));
                     let v = self.value(op);
                     self.consuming_future = false;
                     let v = v?;
+                    // The normative suspension-alias contract admits await
+                    // of an immediately-ready int. Evaluate once in place;
+                    // retain all static effect/cleanup/critical checks above.
+                    if v.ty == Type::Int {
+                        return Ok((CheckedSuspension::Ready(v), Type::Int));
+                    }
                     if v.ty != Type::FutureInt {
                         return Err(type_err(op.pos, format!(
-                            "await needs a Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
+                            "await needs an int, Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
                     }
                     // Affine receipt (core_future_ownership): consumed exactly once.
                     if let TExpr::Local(slot) = v.e {
@@ -5557,7 +6045,7 @@ impl<'a> FnCx<'a> {
                         }
                         self.moved.insert(slot);
                     }
-                    Ok((TSuspend::Await(v), Type::Int))
+                    Ok((CheckedSuspension::Pending(TSuspend::Await(v)), Type::Int))
                 }
             },
             ExprKind::SpawnTask { func, args, detached } => {
@@ -5565,10 +6053,26 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| Diagnostic::new(e.pos, "E_UNBOUND", "unknown task body"))?;
                 let targs = self.args(func, args, &params)?;
                 let ty = if *detached { Type::Void } else { Type::FutureInt };
-                Ok((TSuspend::Spawn { function: idx, args: targs, detached: *detached }, ty))
+                Ok((CheckedSuspension::Pending(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
             _ => unreachable!("caller checked the suspension form"),
+        };
+        let checked = checked?;
+        if matches!(&checked.0, CheckedSuspension::Pending(_)) {
+            // The L3 event-stream profile has no suspension/resume/cancel
+            // edges. Never export a partial ownership graph for this effect.
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("pending suspension requires continuation ownership proof");
+            }
+            if let Some(census) = self.loan_census.as_mut() {
+                census.valid = false;
+            }
+            if live_at_entry || !self.loans.is_empty() {
+                return Err(Diagnostic::new(e.pos, "E_LOAN_SUSPEND",
+                    "live lexical loan crosses a pending suspension without pinned-frame and cleanup proof"));
+            }
         }
+        Ok(checked)
     }
 
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
@@ -6203,7 +6707,7 @@ impl<'a> FnCx<'a> {
                 return Ok(accumulated);
             }
         }
-        if matches!(name, "stdio.print" | "stdio.println" | "stdio.stdout.write" | "process.stdout.write") {
+        if matches!(name, "stdio.print" | "stdio.println" | "stdio.log" | "stdio.stdout.write" | "process.stdout.write") {
             // The parser desugars `stdio.out << value` and the explicit
             // `writech stdio.out, value` through this checked builtin.
             // Never let a lexical binding named `stdio` be silently bypassed
@@ -6214,6 +6718,42 @@ impl<'a> FnCx<'a> {
             if self.lookup(capability).is_some() || self.cleanup_io_shadow[usize::from(capability == "process")] || (name.ends_with(".write") && (self.g.names.contains_key(capability) || self.g.class(capability).is_some() || self.g.actor(capability).is_some() || self.g.enum_(capability).is_some())) {
                 return Err(Diagnostic::new(pos, "E_IO_SHADOW",
                     "the builtin stdio capability is shadowed by a local binding; use an unshadowed handle"));
+            }
+            // New literal-record profile; preserve the existing single-value
+            // print/println path (including dynamic values and legacy ABI).
+            if name == "stdio.log" || (!name.ends_with(".write") && args.len() != 1) {
+                use crate::static_stdio_display::{format_record, Literal, Mode, MAX_ARGUMENTS};
+                let mode = match name {
+                    "stdio.print" => Mode::Print,
+                    "stdio.println" => Mode::Println,
+                    _ => Mode::Log,
+                };
+                if args.len() > MAX_ARGUMENTS {
+                    return Err(Diagnostic::new(pos, "E_ARITY", "stdio accepts at most 32 positional values"));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let value = match &arg.kind {
+                        ExprKind::Str(s) => Literal::Text(s),
+                        ExprKind::Bool(b) => Literal::Bool(*b),
+                        ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(*n as i64),
+                        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+                            ExprKind::Int(None) => Literal::Int(i64::MIN),
+                            ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(-(*n as i64)),
+                            _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL", "literal signed i64 required")),
+                        },
+                        _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL",
+                            "new static stdio record profile requires string, bool or signed i64 literals")),
+                    };
+                    values.push(value);
+                }
+                let text = format_record(mode, &values, MAX_STRING_DATA)
+                    .map_err(|_| Diagnostic::new(pos, "E_SOURCE_LIMIT", "static stdio record exceeds byte budget"))?;
+                let (offset, len) = self.string(&text, pos)?;
+                self.imports.push(Import::PrintStr);
+                // Complete LF/separators in one immutable data segment. The
+                // empty print profile retains capability inventory but emits no sink call.
+                return Ok(TE { e: TExpr::PrintStr { offset, len, newline: false }, ty: Type::Void });
             }
             let newline = name == "stdio.println";
             if args.len() != 1 {
@@ -6653,6 +7193,25 @@ impl FnCx<'_> {
         }
         let r = self.expr_checked(e);
         if let Ok(te) = &r {
+            // Record only successful class constructor resolution, not an
+            // allocation guessed from a name or from a lowered byte size.
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&e.kind, te.ty, &te.e)
+            {
+                if let Some(info) = self.g.classes.get(ci as usize) {
+                    if info.new_idx == *target {
+                        if let Some(ix) = self.ix.as_mut() {
+                            if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
+                                ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
+                                    class: class.clone(), pos: e.pos, direct_return: false,
+                                });
+                            } else {
+                                ix.checked_new_overflow = true;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(callee) = self.ix_callee(e, te) {
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
@@ -6710,7 +7269,29 @@ impl FnCx<'_> {
                 ix.push_guard("match", *pos, 0, reads, Vec::new())
             })
         } else { None };
+        // Limit the evidence join to sites observed while checking THIS
+        // statement. A source position alone is not an allocation identity.
+        let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
         let r = self.stmt_checked(s);
+        if let (Stmt::Return(Some(src), _), Ok(TStmt::Return(Some(v)))) = (s, &r) {
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&src.kind, v.ty, &v.e)
+            {
+                if self.g.classes.get(ci as usize).is_some_and(|c| c.new_idx == *target) {
+                    if let Some(ix) = self.ix.as_mut() {
+                        if let Some(sites) = ix.checked_new_sites.get_mut(new_start..) {
+                            // Only a unique observed constructor in this statement
+                            // can be joined to the checked direct return.
+                            let mut matching = sites.iter_mut().filter(|site|
+                                site.class == *class && site.pos == src.pos);
+                            if let Some(site) = matching.next() {
+                                if matching.next().is_none() { site.direct_return = true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if match_guard.is_some() {
             if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); }
         }
