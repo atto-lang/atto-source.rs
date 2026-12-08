@@ -1,6 +1,6 @@
 //! Narrow, checked Channel<int> guest source lowering.
 use super::*;
-impl<'a> FnCx<'a> {
+impl FnCx<'_> {
     pub(super) fn channel_open(&mut self,args:&[Expr],pos:Pos)->R<TE>{
         if self.owner!=Owner::TopLevel {
             return Err(Diagnostic::new(pos,"E_UNSUPPORTED","Channel<int> guest ABI is Worker-local"));

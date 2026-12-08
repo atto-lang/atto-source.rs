@@ -112,8 +112,8 @@ fn syntax(pos: Pos, message: &str) -> Diagnostic {
 fn end_at(tokens: &[Token], start: usize, context: Context) -> Option<usize> {
     let mut parens = 0u16;
     let mut brackets = 0u16;
-    for i in start..tokens.len() {
-        match &tokens[i].tok {
+    for (i, token) in tokens.iter().enumerate().skip(start) {
+        match &token.tok {
             Tok::LParen => parens = parens.checked_add(1)?,
             Tok::RParen => parens = parens.checked_sub(1)?,
             Tok::LBracket => brackets = brackets.checked_add(1)?,
@@ -176,9 +176,7 @@ fn read_binder(tokens: &[Token], start: usize, end: usize, pos: Pos) -> Result<S
     // `val Type name` are supported, including nested generic types.
     // This is syntax-only; the real type checker must still unify the exact
     // checked read outcome with the declared type (never silently unwrap).
-    let name_index = if start + 2 == end {
-        start + 1
-    } else if valid_read_annotation(tokens, start + 2, end) {
+    let name_index = if start + 2 == end || valid_read_annotation(tokens, start + 2, end) {
         start + 1
     } else {
         let mut cursor = start + 1;
