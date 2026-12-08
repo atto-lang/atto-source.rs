@@ -421,3 +421,59 @@ fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
     assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
     assert_eq!(planner.parsed_units(), attempts+1);
 }
+
+#[test]
+fn target_scoped_edit_and_revert_cache_hits_execute_guests() {
+    use atto_compiler::library::{with_target_os, TargetOs};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn execute(bytes: &[u8], expected: &str) {
+        let script = r#"const fs=require('node:fs'),assert=require('node:assert/strict');
+const bytes=fs.readFileSync(0);
+assert.ok(WebAssembly.validate(bytes));
+const module=new WebAssembly.Module(bytes);
+assert.deepEqual(WebAssembly.Module.imports(module),[]);
+const instance=new WebAssembly.Instance(module,{});
+assert.equal(instance.exports.main(),BigInt(process.argv[1]));"#;
+        let mut child = Command::new("node")
+            .args(["-e", script, expected])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("Node is required for real Wasm guest execution");
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    let mut cache = IncrementalCompiler::with_capacity(8).unwrap();
+    let mut keys = BTreeSet::new();
+    // Cold build and immediate warm hit for each of four distinct keys.
+    // Revisit the original source after an edit without discarding the cache.
+    for (source, expected, is_revisit) in [
+        (MATH, "42", false),
+        (MATH_TRIPLE, "63", false),
+        (MATH, "42", true),
+    ] {
+        let units = graph3(source);
+        for target in [TargetOs::Posix, TargetOs::Windows] {
+            with_target_os(target, || {
+                let key = build_key("src/main.atto", &units).unwrap();
+                assert_eq!(keys.insert(key), !is_revisit);
+                let direct = compile_linked("src/main.atto", &units).unwrap();
+                let before = cache.stats();
+                let first = cache.compile("src/main.atto", &units).unwrap();
+                let second = cache.compile("src/main.atto", &units).unwrap();
+                assert_eq!(first, direct);
+                assert_eq!(second, direct);
+                let after = cache.stats();
+                assert_eq!(after.misses - before.misses, if is_revisit { 0 } else { 1 });
+                assert_eq!(after.hits - before.hits, if is_revisit { 2 } else { 1 });
+                execute(&first, expected);
+                execute(&second, expected);
+            });
+        }
+    }
+    assert_eq!(keys.len(), 4);
+    assert_eq!((cache.stats().hits, cache.stats().misses, cache.stats().evictions), (8, 4, 0));
+    assert_eq!(cache.graph_validations(), 4);
+}
