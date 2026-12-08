@@ -66,29 +66,31 @@ const UNITS: &[Unit] = &[
 const MAX_UNITS: usize = 32;
 
 static TARGET_OS: AtomicU8 = AtomicU8::new(if cfg!(windows) { 2 } else { 1 });
-thread_local! {
-    static SCOPED_TARGET_OS: std::cell::Cell<Option<TargetOs>> = const { std::cell::Cell::new(None) };
-}
-
-/// Pin the target for a synchronous compilation, without mutating the
-/// process default. Restores the prior scope even during unwinding.
-pub(crate) fn with_target_os<T>(os: TargetOs, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<TargetOs>);
-    impl Drop for Restore {
-        fn drop(&mut self) { SCOPED_TARGET_OS.with(|slot| slot.set(self.0)); }
-    }
-    let _restore = Restore(SCOPED_TARGET_OS.with(|slot| slot.replace(Some(os))));
-    run()
-}
 
 /// Select the OS family for platform-variant units such as `std/path`.
 pub fn set_target_os(os: TargetOs) {
     TARGET_OS.store(if os == TargetOs::Windows { 2 } else { 1 }, Ordering::Relaxed);
 }
 
+thread_local! {
+    static SCOPED_TARGET_OS: std::cell::Cell<Option<TargetOs>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn target_os() -> TargetOs {
     SCOPED_TARGET_OS.with(|slot| slot.get()).unwrap_or_else(||
         if TARGET_OS.load(Ordering::Relaxed) == 2 { TargetOs::Windows } else { TargetOs::Posix })
+}
+
+/// Pin a build's target on the current synchronous compiler thread, without
+/// changing the global default for concurrent builds. Restore on unwind.
+pub(crate) fn with_target_os<T>(os: TargetOs, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<TargetOs>);
+    impl Drop for Restore {
+        fn drop(&mut self) { SCOPED_TARGET_OS.with(|slot| slot.set(self.0)); }
+    }
+    let old = SCOPED_TARGET_OS.with(|slot| slot.replace(Some(os)));
+    let _restore = Restore(old);
+    f()
 }
 
 fn err(pos: Pos, code: &'static str, msg: impl Into<String>) -> Diagnostic {
@@ -231,6 +233,13 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             selector = Some(format!("{}.{}", ident(source.first()).unwrap(), ident(source.get(2)).unwrap()));
         }
         if selector.is_some() {
+            // The bounded const linker owns quoted file selectors. Do not
+            // reinterpret a typed constant import as a builtin namespace
+            // binding or erase the import before its path validation.
+            if ident(body.get(1)) == Some("const") {
+                return Err(err(pos, "E_IMPORT_PATH",
+                    "constant file import needs a project-relative ./ or ../ .atto path"));
+            }
             let mut left = &body[1..at - 1];
             legacy_module = ident(left.first()) == Some("module");
             if legacy_module || ident(left.first()) == Some("namespace") { left = &left[1..]; }
@@ -727,6 +736,14 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
         return Ok(source.to_string());
     }
     crate::import_v2::preflight_with_local(source, allow_local)?;
+    // Preserve only the closed scoped-resource guest profile for the v2
+    // checker. Its exact named exports are checked there, not resolved as
+    // ordinary compiler library units or external filesystem packages.
+    // All other explicit package selectors retain their existing rejection.
+    if !allow_local && alias_pos.is_none()
+        && crate::is_scoped_span_guest(&lexer::lex(source)?)? {
+        return Ok(source.to_string());
+    }
     let imports = library_imports(source)?;
     if imports.is_empty() {
         if let Some(pos) = alias_pos {

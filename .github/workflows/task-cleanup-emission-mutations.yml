@@ -1,0 +1,30 @@
+name: Actual compiled cleanup emission mutations
+on:
+  pull_request:
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/task_cleanup_interleavings.rs', 'verification/task_cleanup_emission_mutations.py', '.github/workflows/task-cleanup-emission-mutations.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute real compiled guest and active compiler mutations
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          python3 verification/task_cleanup_emission_mutations.py | tee "$RUNNER_TEMP/mutants"
+          grep -Fx 'RUST_CLEANUP_EMITTER_MUTATION_PASS mutants=4' "$RUNNER_TEMP/mutants"
+          git diff --exit-code HEAD --

@@ -1,0 +1,27 @@
+name: Task settlement CAS candidate (host-only)
+on:
+  pull_request:
+    paths: ['verification/task-settlement-cas/**','.github/workflows/task-settlement-cas.yml']
+  push:
+    branches: [main]
+    paths: ['verification/task-settlement-cas/**','.github/workflows/task-settlement-cas.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute std and Loom versions of same candidate
+        working-directory: verification/task-settlement-cas
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --edition=2021 --test src/lib.rs -o "$RUNNER_TEMP/task-gate"
+          "$RUNNER_TEMP/task-gate"
+          cargo test --features loom
+          sha256sum Cargo.lock

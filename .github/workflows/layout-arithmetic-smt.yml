@@ -1,0 +1,34 @@
+name: Layout arithmetic SMT refinement
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/layout-*-refinement.smt2'
+      - '.github/workflows/layout-arithmetic-smt.yml'
+      - 'src/collection_layout_plan.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind exact source revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+      - name: Run SMT proof and satisfiability controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/layout-interval-refinement.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/layout-bitvector-refinement.smt2)" = "$(printf 'unsat\nsat\nunsat\nsat')"
+          echo LAYOUT_SMT_6_UNSAT_4_SAT_PASS

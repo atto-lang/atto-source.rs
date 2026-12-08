@@ -1,5 +1,6 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
 pub mod cfg;
+mod checked_i32_admission;
 pub mod codegen;
 pub mod effects;
 pub mod flow;
@@ -12,12 +13,53 @@ pub mod safety;
 pub mod static_facts;
 pub mod tiering;
 
+/// Compile a closed, uniformly unsigned scalar module to a native object.
+/// The entry symbol is atto_guest_main (u64), not process main. Arithmetic
+/// traps are target-native; no typed guest Error or effect certificate.
+pub fn compile_checked_u64(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_unsigned(source)?;
+    codegen::emit_unsigned_object(&module)
+}
+
+/// Compile a bounded, closed straight-line i32 module to a native object.
+/// Entry symbol atto_guest_main has i32(i32) ABI. No implicit i64 widening,
+/// control flow, heap or typed guest Error/effect-certificate claim.
+pub fn compile_checked_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_i32(source)?;
+    codegen::emit_i32_object(&module)
+}
+
+/// General runtime-checked guarded i32 pilot, not the conservative static
+/// admission profile. One public unary main; checked traps on executed paths.
+pub fn compile_guarded_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    codegen::emit_guarded_i32_object(&module)
+}
+
+/// Conservative full-domain admission for the guarded single-function i32 subset.
+/// Reject potentially overflowing paths before object emission; retain checked
+/// arithmetic in the emitter as a defense-in-depth measure.
+pub fn compile_static_checked_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    checked_i32_admission::admit(&module)?;
+    codegen::emit_guarded_i32_object(&module)
+}
+
 /// Compile the current scalar grammar with opt-in signed i64 overflow traps.
 /// No safety/effect certificate is emitted: those IR schemas cannot yet
 /// express the new conditional integer-overflow failure edges.
 pub fn compile_checked_i64(source: &str) -> Result<Vec<u8>, String> {
+    compile_checked_i64_with_ref_layout(source, ref_layout::ManagedRefLayout::default())
+}
+
+/// Checked signed-i64 compilation with an explicit managed-reference layout.
+/// The same validated MIR and overflow-trapping emitter are used in both modes.
+pub fn compile_checked_i64_with_ref_layout(
+    source: &str,
+    managed_refs: ref_layout::ManagedRefLayout,
+) -> Result<Vec<u8>, String> {
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
-    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
     // Reuse the bounded traversal guard only; its v1 facts do not model
     // checked overflow edges and must not be published as a certificate.
     let _ = effects::export_effect_ir_checked(&module)?;

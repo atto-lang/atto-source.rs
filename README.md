@@ -1,5 +1,56 @@
 > **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
+# atto-source.rs: AttoLang Rust compiler
+
+## WebAssembly architecture and repository relationships
+
+AttoLang uses **one shared Rust compiler for WebAssembly and multiple execution hosts**, not a separate compiler for each JavaScript engine.
+
+| Repository | Responsibility |
+| --- | --- |
+| [atto-source.rs](https://github.com/atto-lang/atto-source.rs) | Rust-authored AttoLang compiler: parses and checks `.atto` source and emits WebAssembly among its supported targets. The compiler itself can run natively or as Wasm (including in a browser). |
+| [atto-source.wasm](https://github.com/atto-lang/atto-source.wasm) | JavaScript-hosted Wasm runtime: loads and executes compiled guests, provides worker/actor infrastructure and bridges to host-native APIs. Browser and Node.js integration exists in bounded profiles; Bun and Deno are intended host profiles, not claims of complete support. |
+| [atto-source.wasmtime](https://github.com/atto-lang/atto-source.wasmtime) | Native Rust/Wasmtime execution host: runs compatible WebAssembly without a JavaScript engine, with an offline AOT precompiler and a separate compiler-free runner. Currently experimental, not production-enabled. |
+
+```text
+AttoLang (.atto)
+    |
+    v
+atto-source.rs (shared compiler)
+    |
+    v
+WebAssembly (.wasm) + host ABI / binding requirements
+    |
+    +--> atto-source.wasm
+    |      Browser / Node.js / Bun / Deno host adapters
+    |
+    +--> atto-source.wasmtime
+           Native Wasmtime / strict AOT
+```
+
+The same portable Wasm artifact can run on compatible hosts when their Wasm features, ABI, imports and capabilities match. Host-specific imports may require a different target profile or binding metadata, not a fork of the compiler. Compiler deployment (native or Wasm) is distinct from guest deployment. Existing LLVM-to-Wasm integration is another producer of compatible artifacts, not a second source compiler in the runtime repository.
+
+### Host-native imports and portability (design target)
+
+The following proposed AttoLang package imports describe the intended interoperability interface; they are **not a claim of implemented syntax, package availability or full API coverage**.
+
+```atto
+import bun from pkg 'bun';
+import nodejs from pkg 'nodejs';
+import deno from pkg 'deno';
+import browser from pkg 'browser';
+```
+
+These packages should expose typed bindings to the **actual** host APIs (e.g. `Bun.serve`, `node:fs/promises`, `Deno.readFile`, browser DOM and Web APIs), not reimplement those environments in AttoLang. Package names are AttoLang namespaces, not necessarily literal JavaScript module specifiers. Bindings may use AttoLang snake_case names while forwarding to original host functions. Bun/Deno Node.js compatibility must be checked per API/version rather than assumed.
+
+- **Compiler:** generic foreign-import resolution, type/ownership/effect checking, host-profile and capability validation, and lowering to Wasm imports/binding metadata. Unsupported or unauthorized imports must fail closed.
+- **JavaScript host:** host-specific typed package declarations and adapters in atto-source.wasm (proposed `library/pkg/{browser,nodejs,bun,deno}` and `src/hosts/{browser,nodejs,bun,deno}`), native API dispatch, JS/Wasm value conversion, promises/suspension, exceptions, callbacks and foreign handle lifetimes. No separate browser/Node.js/Bun/Deno compiler repos are needed.
+- **Native host:** atto-source.wasmtime implements compatible native/WASI host capabilities where supported; it does not supply JavaScript globals or JS package imports by default.
+- **Portable code:** prefer portable AttoLang standard-library APIs where available. Explicit host-specific imports should be checked against the chosen host; reject incompatible combinations rather than silently emulate them.
+- **Shared contracts:** coordinate the normative foreign-import, ownership and capability semantics with [atto-spec](https://github.com/atto-lang/atto-spec), target profiles with [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles), and exact guest tests with [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Coordinate reusable host declarations with the direct JavaScript code-generation backend [atto-source.js](https://github.com/atto-lang/atto-source.js).
+
+Foreign imports must preserve actor isolation, ownership/lifetime constraints, permission checks, error semantics and AOT restrictions. Host-unit tests, compiler acceptance and executed guest tests are distinct evidence; roadmap statements do not establish parity or release readiness.
+
 ## Bounded relative-file constant import guest candidate (not CI-verified)
 
 This branch implements a first **scalar-literal-only** executable import path:
@@ -77,8 +128,6 @@ Current CI is not verified until a job with nonzero executed steps succeeds.
 See spec #77, Rust #312/#315/#320 and conformance #71.
 
 
-# atto-source.rs: AttoLang browser compiler
-
 ## Explicit deep-copy operator (bounded generated-class AOT milestone)
 
 The production Rust/Wasm frontend recognizes contiguous `copy!!` as a
@@ -136,14 +185,14 @@ or actor messages in this compiler.
 
 Candidate normative contract: atto-lang/atto-spec PR #39. Canonical
 type-graph admission and the nonproduction GraphCopyContext model:
-ores-truffle-oreslang/atto-borrow-checker.rs PR #32.
+ores-truffle-oreslang/atto-borrow-checker.rs PR #32 (historical Oreslang provenance; current project: [atto-lang/atto-borrow-checker.rs](https://github.com/atto-lang/atto-borrow-checker.rs)).
 Shared conformance candidates: atto-lang/atto-platform-conformance PR #64.
 
-A Rust compiler from `.atto` source to WebAssembly. It is built for `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
+A Rust compiler from `.atto` source to WebAssembly. Its browser compiler build targets `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
 
 ## Canonical AttoLang naming and specification
 
-This is the canonical [atto-source.rs](https://github.com/atto-lang/atto-source.rs) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.rs.git` for Git remotes. Historical naming is not part of current usage documentation.
+This is the canonical [atto-source.rs](https://github.com/atto-lang/atto-source.rs) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.rs.git` for Git remotes. AttoLang (formerly Oreslang / ores-lang) is the current name; use `attoc` for this compiler and `atto` for the developer CLI. Historical names are provenance or explicit compatibility identifiers only.
 
 - **Normative contract:** [atto-spec](https://github.com/atto-lang/atto-spec), including the versioned ownership, borrowing, equality, lifetime, effects and module-constant contracts. New implementation work must use these specs, not old backend examples.
 - **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin the exact source/tree and toolchain; distinguish passed, failed, unsupported and not-executed outcomes.
@@ -583,11 +632,52 @@ The fixture corpus is in `tests/fixtures/`:
 - With `ATTOC` set, it requires byte-identical native output.
 - With `ATTO_JAVA` set, it requires the Java reference to agree on exit status, stdout and acceptance for each fixture.
 
+
+## Source-free actual guest execution receipt (experimental)
+
+The repository's own CI already builds the real Rust compiler for WebAssembly,
+compiles the positive and panic fixtures using that Wasm compiler, and
+**executes their generated Wasm guests**. To make the evidence inspectable
+without exporting source, the CI additionally:
+
+- resolves its own numeric GitHub Actions **job ID** through the authenticated,
+  fixed-repository GitHub API and generates a fresh attempt-specific nonce;
+- requires every fixture to have passed before producing a receipt with the
+  exact source HEAD/tree, run and attempt, job ID, SHA-256 of compiler Wasm,
+  each source fixture and each emitted guest binary, plus observed output hashes;
+- executes a concrete Wasm guest which prints `42` and returns `42`;
+- starts a **separate Node process** that loads the exact compiler Wasm again,
+  recompiles and re-executes that guest, and compares all witness digests/results;
+- uploads only three files in a private GitHub Actions artifact named
+  `atto-guest-evidence-<head>`: `guest-receipt.json`,
+  `fixture-set.json` (case names and digests, no source), and
+  `guest-stdout.bin` (the literal `42\n` witness).
+  
+The v1 guest receipt is shaped for the canonical Rust verifier in
+`atto-compilers-parity-testing`: `run_id`, `run_attempt`,
+`job_id`, `source_sha`, `tree_sha`, `case_sha256`,
+`backend=wasm`, `feature=browser.compiler.guest.v1` and guest
+execution counts.
+
+**Evidence distinction:** this is a *source-owned executed guest test* with
+a source-free **self-reported claim**. The second process proves that the test
+runner really can execute the witness with the compiler bytes it built, but
+does not independently attest the identity or integrity of the runner.
+The artifact must be downloaded and hashed by an independent, authenticated
+read-only verifier, with signed provenance and durable replay enforcement.
+Therefore **NOT_CERTIFIED** is mandatory until those additional gates pass.
+It is **not** five-backend parity; Java, LLVM, Forge, and .NET remain unproven by
+this browser compiler CI alone.
+
+CI fails closed if run/job identity resolution, witness execution, exact
+checkout, or artifact upload fails. It does not mirror any private source
+outside this repository.
+
 ## Repository ownership and contribution routing
 
 **Belongs in this repository:** The Rust-authored compiler frontend/backend, its documented .atto subset, source-to-Wasm generation, native Rust tests, and wasm32-unknown-unknown compiler artifact for the playground.
 
-**Belongs elsewhere:** The JavaScript transpiler (atto-source.js), the host-independent Wasm backend/runtime contract (atto-source.wasm), or the website/deployment (atto-playground / atto-lang.github.io).
+**Belongs elsewhere:** JavaScript-hosted Wasm execution and native JavaScript API bindings (atto-source.wasm); native Wasmtime execution and strict AOT hosting (atto-source.wasmtime); direct JavaScript lowering (atto-source.js); website/deployment (atto-playground / atto-lang.github.io).
 
 **Safety and verification boundary:** A compiler compiled to browser Wasm is not proof that its emitted guests use Wasmtime in a browser. Browser guests use WebAssembly APIs/Workers; native Wasmtime claims require separate native execution receipts.
 
@@ -621,6 +711,64 @@ treat guest conformance as **NOT_EXECUTED** until a real run succeeds.
 See [language spec](https://github.com/atto-lang/atto-spec/pull/32) and
 [remaining implementation tracker](https://github.com/atto-lang/atto-source.rs/issues/180).
 
+
+## Restricted source-compiled List<int> pattern guest candidate (draft PR #415)
+
+This deliberately restricted Rust/Wasm backend profile compiles one immutable, locally declared fixed-size List<int> literal into an owned **guest heap allocation** with a checked length header and i64 cells. A single return match<int> on that local List supports leading/trailing bare rests, exact integer literals, underscores, immutable typed integer captures, a simple scalar capture guard, and an int addition result with required wildcard fallback. The checker enumerates no more than 32 statically bounded candidate starts; generated Wasm performs the actual comparisons and element loads. First matching witness is leftmost-shortest. A failed guard does not retry a later witness.
+
+This is a **separate List<int> guest ABI** from draft immutable Array<int> work in Rust #111/#178. They must be reconciled before promoting general collections. No dynamic List, arbitrary iterator, mutation, actor transfer, borrow-view lifetime, pattern.of<T> compiler intrinsic, counted repetition, multiple internal rest wildcards, custom extractor, runtime interpreter, or library integration is implied. The standalone typed template parser remains **host reference only**; imported std.pattern templates still fail closed. This profile permits only a single source-local main with literal data and no user-defined List declarations/imports.
+
+**Normal source checkout**: pin the 40-character original PR head before
+running the proof. This mode requires the actual Git commit SHA to match:
+
+```sh
+ATTO_EXPECT_HEAD=<40-character-PR-head-SHA> bash scripts/verify-list-pattern-guest.sh
+```
+
+**Token-free private whole-tree carrier**: GitHub creates a *different commit
+SHA* when source blobs are recreated in another repository. Record the original
+source commit and its tree SHA **from the trusted source repository**, before
+mirroring. Compare the carrier's entire Git tree (including paths, modes and
+blobs) against that independently recorded original tree, not against a SHA
+read back from the carrier itself:
+
+```sh
+ATTO_VERIFY_MODE=mirror \
+ATTO_EXPECT_HEAD=<40-character-original-source-commit-SHA> \
+ATTO_EXPECT_TREE=<40-character-original-source-Git-tree-SHA> \
+  bash scripts/verify-list-pattern-guest.sh
+```
+
+Missing/malformed source provenance, a mismatched complete tree, an untracked
+or ignored in-tree build input, an unverified gitlink/submodule, or a dirty
+checkout fails **before** any compiler run. Run on a fresh checkout: even an
+ignored prior `target/` directory is rejected by this proof mode. Mirror mode prints both the pinned
+source commit and the distinct carrier commit; it never presents carrier commit
+identity as a source commit proof. `ATTO_EXPECT_TREE` may also be set in
+normal mode for defense-in-depth. Verify that the externally supplied tree SHA
+really belongs to the declared original source commit; the isolated carrier
+cannot independently authenticate a private upstream repository. **Do not copy
+the upstream GitHub Actions workflow unchanged and let it check its own carrier
+`github.sha`**: that source-mode workflow intentionally rejects runs outside
+`atto-lang/atto-source.rs`. Create a separate restricted carrier workflow that
+checks out the exact mirrored tree and invokes the script in mirror mode with
+the previously trusted original source HEAD/tree SHA values. No tokens or
+cross-repository checkout are needed.
+
+`node --test tests/verify-list-pattern-proof.test.mjs` executes only negative
+provenance guards in disposable repositories and deliberately makes Cargo
+unavailable. It cannot establish compiler or guest success. The real proof
+requires the clean exact commit or tree, executes all four Rust test binaries,
+strict Clippy, the release `attoc` build, and compiled guest Wasm including
+overflow/negative tests. If toolchain or test execution fails, there is no
+PASS. See [List ABI reconciliation #434](https://github.com/atto-lang/atto-source.rs/issues/434)
+before combining this matcher with the incompatible `List.of` factory/typed
+empty storage in #425/#429.
+
+Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Prior exact-head guest proof passed at f49283ac; current-main integration requires fresh qualification.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
+
+
+
 ## Experimental trusted-host incremental compiler (Linux x86-64)
 
 The Rust library feature `experimental-incremental-cache` exposes an explicit
@@ -653,3 +801,5 @@ effect bounds and inferred escaping throw/raise). These fingerprints are
 reporting only; they do not certify full public ABI, fatal panic effects,
 ownership or nominal contracts. A changed unit is always checked; on an
 artifact miss the whole linked program is still checked and emitted.
+
+This opt-in forward-port requires fresh exact-head qualification; earlier branch results do not certify current main.
