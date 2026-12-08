@@ -6,6 +6,32 @@
 use crate::owner_arena::{ArenaError, ArenaHandle, OwnerArena, MAX_ARENA_BYTES};
 use std::collections::{HashMap, HashSet};
 use std::thread::{self, ThreadId};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Process-wide identities prevent a copied token from aliasing an unrelated registry.
+static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+static NEXT_LEASE: AtomicU64 = AtomicU64::new(1);
+fn issue_id(counter: &AtomicU64, error: LeaseError) -> Result<u64, LeaseError> {
+    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| error)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct I64PairSchemaV1 {
+    pub nominal: String,
+    pub fields: [String; 2],
+    pub mutable: [bool; 2],
+    pub exported: bool,
+}
+impl I64PairSchemaV1 {
+    fn valid(&self) -> bool {
+        let valid_name = |s: &str| !s.is_empty() && s.len() < 64 && !s.contains('\0');
+        valid_name(&self.nominal) && self.fields.iter().all(|s| valid_name(s)) &&
+            self.fields[0] != self.fields[1]
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DomainId(u64);
@@ -46,6 +72,7 @@ struct Owner {
     capacity: u64,
     length: u64,
     fields: usize,
+    pair_schema: Option<I64PairSchemaV1>,
     generation: u64,
     readers: usize,
     writer: bool,
@@ -62,6 +89,7 @@ pub enum LeaseError {
     ActiveScopes,
     ActiveLeases,
     InvalidShape,
+    ImmutableField,
     Capacity,
     OwnerNotFound,
     ForeignOwner,
@@ -89,10 +117,6 @@ pub struct OwnerLeaseRuntimeV1 {
     domains: HashMap<DomainId, Domain>,
     owners: HashMap<OwnerId, Owner>,
     leases: HashMap<LeaseToken, LeaseRecord>,
-    next_domain: u64,
-    next_owner: u64,
-    next_scope: u64,
-    next_lease: u64,
 }
 
 impl Default for OwnerLeaseRuntimeV1 {
@@ -104,16 +128,11 @@ impl OwnerLeaseRuntimeV1 {
             domains: HashMap::new(),
             owners: HashMap::new(),
             leases: HashMap::new(),
-            next_domain: 1,
-            next_owner: 1,
-            next_scope: 1,
-            next_lease: 1,
         }
     }
 
     pub fn activate_domain(&mut self) -> Result<DomainId, LeaseError> {
-        let id = self.next_domain;
-        self.next_domain = id.checked_add(1).ok_or(LeaseError::DomainIdExhausted)?;
+        let id = issue_id(&NEXT_DOMAIN, LeaseError::DomainIdExhausted)?;
         let domain = Domain { phase: DomainPhase::Active, active_scopes: 0, poisoned: false };
         if self.domains.insert(DomainId(id), domain).is_some() {
             return Err(LeaseError::DomainIdExhausted);
@@ -130,8 +149,7 @@ impl OwnerLeaseRuntimeV1 {
         }
         if record.poisoned { return Err(LeaseError::Poisoned); }
         let next_active = record.active_scopes.checked_add(1).ok_or(LeaseError::Capacity)?;
-        let scope = self.next_scope;
-        self.next_scope = scope.checked_add(1).ok_or(LeaseError::ScopeTokenExhausted)?;
+        let scope = issue_id(&NEXT_SCOPE, LeaseError::ScopeTokenExhausted)?;
         record.active_scopes = next_active;
         Ok(ExecutionScope {
             runtime: self,
@@ -236,14 +254,48 @@ impl ExecutionScope<'_> {
         if bytes == 0 || bytes > MAX_ARENA_BYTES { return Err(LeaseError::Capacity); }
         let mut arena = OwnerArena::new(bytes)?;
         let backing = arena.allocate(bytes, 8)?;
-        let id = self.runtime.next_owner;
-        self.runtime.next_owner = id.checked_add(1).ok_or(LeaseError::OwnerIdExhausted)?;
+        let id = issue_id(&NEXT_OWNER, LeaseError::OwnerIdExhausted)?;
         let owner_id = OwnerId(id);
         self.runtime.owners.insert(owner_id, Owner {
-            domain: self.domain, arena, backing, capacity, length: 0, fields,
+            domain: self.domain, arena, backing, capacity, length: 0, fields, pair_schema: None,
             generation: 1, readers: 0, writer: false, closed: false,
         });
         Ok(owner_id)
+    }
+
+    pub fn register_i64_pair(&mut self, capacity: u64, schema: I64PairSchemaV1)
+        -> Result<OwnerId, LeaseError> {
+        if !schema.valid() { return Err(LeaseError::InvalidShape); }
+        let id = self.register_owner(capacity, 2)?;
+        self.runtime.owners.get_mut(&id).expect("registered owner").pair_schema = Some(schema);
+        Ok(id)
+    }
+
+    pub fn validate_empty_i64_pair(&self, id: OwnerId, generation: u64,
+        schema: &I64PairSchemaV1, capacity: u64) -> Result<(), LeaseError> {
+        self.check_active()?;
+        let owner = self.runtime.owners.get(&id).ok_or(LeaseError::OwnerNotFound)?;
+        if owner.domain != self.domain { return Err(LeaseError::ForeignOwner); }
+        if owner.closed { return Err(LeaseError::ClosedOwner); }
+        if owner.generation != generation { return Err(LeaseError::StaleGeneration); }
+        if owner.pair_schema.as_ref() != Some(schema) || owner.capacity != capacity ||
+            owner.length != 0 || owner.readers != 0 || owner.writer {
+            return Err(LeaseError::InvalidShape);
+        }
+        Ok(())
+    }
+
+    pub fn append_i64_pair(&mut self, id: OwnerId, generation: u64, expected_row: u64,
+        values: [i64; 2]) -> Result<(u64, u64), LeaseError> {
+        self.check_active()?;
+        let owner = self.runtime.owners.get(&id).ok_or(LeaseError::OwnerNotFound)?;
+        if owner.domain != self.domain { return Err(LeaseError::ForeignOwner); }
+        if owner.closed { return Err(LeaseError::ClosedOwner); }
+        if owner.generation != generation { return Err(LeaseError::StaleGeneration); }
+        if owner.pair_schema.is_none() || owner.length != expected_row {
+            return Err(LeaseError::InvalidShape);
+        }
+        self.append_row(id, generation, &values)
     }
 
     /// Push all initial fields through the owner, comparing the generation
@@ -263,13 +315,13 @@ impl ExecutionScope<'_> {
         let row = owner.length;
         let start = usize::try_from(row.checked_mul(owner.fields as u64).and_then(|n| n.checked_mul(8))
             .ok_or(LeaseError::Capacity)?).map_err(|_| LeaseError::Capacity)?;
+        // Preflight the entire row before writing any payload bytes.
+        let size = values.len().checked_mul(8).ok_or(LeaseError::Capacity)?;
+        let end = start.checked_add(size).ok_or(LeaseError::Capacity)?;
         let bytes = owner.arena.write(owner.backing)?;
-        for (field, value) in values.iter().enumerate() {
-            let offset = start.checked_add(field.checked_mul(8).ok_or(LeaseError::Capacity)?)
-                .ok_or(LeaseError::Capacity)?;
-            let end = offset.checked_add(8).ok_or(LeaseError::Capacity)?;
-            bytes.get_mut(offset..end).ok_or(LeaseError::Bounds)?
-                .copy_from_slice(&value.to_le_bytes());
+        let destination = bytes.get_mut(start..end).ok_or(LeaseError::Bounds)?;
+        for (cell, value) in destination.chunks_exact_mut(8).zip(values) {
+            cell.copy_from_slice(&value.to_le_bytes());
         }
         owner.length = row + 1;
         owner.generation = next_generation;
@@ -326,14 +378,16 @@ impl ExecutionScope<'_> {
         if owner.closed { return Err(LeaseError::ClosedOwner); }
         if generation != owner.generation { return Err(LeaseError::StaleGeneration); }
         if row >= owner.length || field >= owner.fields { return Err(LeaseError::Bounds); }
+        if kind == LeaseKind::Write && owner.pair_schema.as_ref().is_some_and(|schema| !schema.mutable[field]) {
+            return Err(LeaseError::ImmutableField);
+        }
         match kind {
             LeaseKind::Read if owner.writer => return Err(LeaseError::LeaseConflict),
             LeaseKind::Write if owner.writer || owner.readers != 0 =>
                 return Err(LeaseError::LeaseConflict),
             _ => {}
         }
-        let id = self.runtime.next_lease;
-        self.runtime.next_lease = id.checked_add(1).ok_or(LeaseError::LeaseTokenExhausted)?;
+        let id = issue_id(&NEXT_LEASE, LeaseError::LeaseTokenExhausted)?;
         let token = LeaseToken(id);
         match kind {
             LeaseKind::Read => owner.readers = owner.readers.checked_add(1).ok_or(LeaseError::Capacity)?,
@@ -442,6 +496,64 @@ impl Drop for ExecutionScope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_runtime_ids_and_tokens_never_alias() {
+        let mut a = OwnerLeaseRuntimeV1::new();
+        let mut b = OwnerLeaseRuntimeV1::new();
+        let da = a.activate_domain().unwrap();
+        let db = b.activate_domain().unwrap();
+        assert_ne!(da, db);
+        assert!(matches!(b.enter_scope(da), Err(LeaseError::InvalidDomain)));
+        let mut sa = a.enter_scope(da).unwrap();
+        let mut sb = b.enter_scope(db).unwrap();
+        let oa = sa.register_owner(1, 1).unwrap();
+        let ob = sb.register_owner(1, 1).unwrap();
+        assert_ne!(oa, ob);
+        let (_, ga) = sa.append_row(oa, 1, &[11]).unwrap();
+        let (_, gb) = sb.append_row(ob, 1, &[99]).unwrap();
+        let ta = sa.acquire_guest_read(oa, 0, 0, ga).unwrap();
+        let tb = sb.acquire_guest_read(ob, 0, 0, gb).unwrap();
+        assert_ne!(ta, tb);
+        assert_eq!(sb.acquire_guest_read(oa, 0, 0, ga), Err(LeaseError::OwnerNotFound));
+        assert_eq!(sb.read_i64(ta), Err(LeaseError::UnknownLease));
+        assert_eq!(sb.release(ta), Err(LeaseError::UnknownLease));
+        assert_eq!(sb.read_i64(tb), Ok(99));
+        sa.release(ta).unwrap(); sb.release(tb).unwrap();
+        sa.finish().unwrap(); sb.finish().unwrap();
+    }
+
+    #[test]
+    fn exact_pair_schema_and_atomic_immutable_initialization() {
+        let mut r = OwnerLeaseRuntimeV1::new();
+        let d = r.activate_domain().unwrap();
+        let mut s = r.enter_scope(d).unwrap();
+        let schema = I64PairSchemaV1 { nominal: "Pair".into(), fields: ["left".into(), "right".into()],
+            mutable: [true, false], exported: false };
+        let id = s.register_i64_pair(2, schema.clone()).unwrap();
+        assert_eq!(s.validate_empty_i64_pair(id, 1, &schema, 2), Ok(()));
+        let mut other = schema.clone(); other.nominal = "Other".into();
+        assert_eq!(s.validate_empty_i64_pair(id, 1, &other, 2), Err(LeaseError::InvalidShape));
+        other = schema.clone(); other.fields.swap(0, 1);
+        assert_eq!(s.validate_empty_i64_pair(id, 1, &other, 2), Err(LeaseError::InvalidShape));
+        other = schema.clone(); other.mutable[1] = true;
+        assert_eq!(s.validate_empty_i64_pair(id, 1, &other, 2), Err(LeaseError::InvalidShape));
+        assert_eq!(s.validate_empty_i64_pair(id, 1, &schema, 3), Err(LeaseError::InvalidShape));
+        assert_eq!(s.append_i64_pair(id, 1, 1, [11, 12]), Err(LeaseError::InvalidShape));
+        assert_eq!(s.generation(id), Ok(1));
+        assert_eq!(s.append_i64_pair(id, 1, 0, [11, 12]), Ok((0, 2)));
+        assert_eq!(s.append_i64_pair(id, 1, 1, [99, 99]), Err(LeaseError::StaleGeneration));
+        assert_eq!(s.acquire_guest_write(id, 0, 1, 2), Err(LeaseError::ImmutableField));
+        let t = s.acquire_guest_read(id, 0, 1, 2).unwrap();
+        assert_eq!(s.read_i64(t), Ok(12));
+        assert_eq!(s.append_i64_pair(id, 2, 1, [99, 99]), Err(LeaseError::LeaseConflict));
+        s.release(t).unwrap();
+        let w = s.acquire_guest_write(id, 0, 0, 2).unwrap();
+        s.write_i64(w, 42).unwrap(); s.release(w).unwrap();
+        let t = s.acquire_guest_read(id, 0, 0, 2).unwrap();
+        assert_eq!(s.read_i64(t), Ok(42)); s.release(t).unwrap();
+        s.finish().unwrap();
+    }
 
     #[test]
     fn owner_push_set_read_and_same_owner_host_readback() {
