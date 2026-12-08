@@ -5,6 +5,8 @@
 //! not yet a guest-Wasm ABI or production scheduler integration.
 use crate::owner_arena::{ArenaError, ArenaHandle, OwnerArena, MAX_ARENA_BYTES};
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
+use std::rc::Rc;
 use std::thread::{self, ThreadId};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -164,6 +166,7 @@ impl OwnerLeaseRuntimeV1 {
             thread: thread::current().id(),
             live_leases: HashSet::new(),
             active: true,
+            _thread_bound: PhantomData,
         })
     }
 
@@ -232,6 +235,8 @@ pub struct ExecutionScope<'a> {
     thread: ThreadId,
     live_leases: HashSet<LeaseToken>,
     active: bool,
+    // Prevent safe transfer or sharing of a scope across OS threads, including Drop.
+    _thread_bound: PhantomData<Rc<()>>,
 }
 
 impl ExecutionScope<'_> {
@@ -393,10 +398,14 @@ impl ExecutionScope<'_> {
                 return Err(LeaseError::LeaseConflict),
             _ => {}
         }
+        // Check the reader count before consuming a process-wide identity.
+        let next_readers = if kind == LeaseKind::Read {
+            owner.readers.checked_add(1).ok_or(LeaseError::Capacity)?
+        } else { owner.readers };
         let id = issue_id(&NEXT_LEASE, LeaseError::LeaseTokenExhausted)?;
         let token = LeaseToken(id);
         match kind {
-            LeaseKind::Read => owner.readers = owner.readers.checked_add(1).ok_or(LeaseError::Capacity)?,
+            LeaseKind::Read => owner.readers = next_readers,
             LeaseKind::Write => owner.writer = true,
         }
         self.runtime.leases.insert(token, LeaseRecord {
@@ -425,7 +434,8 @@ impl ExecutionScope<'_> {
         let owner = self.runtime.owners.get(&lease.owner).ok_or(LeaseError::OwnerNotFound)?;
         let cell = cell_offset(owner, lease.row, lease.field)?;
         let bytes = owner.arena.read(owner.backing)?;
-        let raw: [u8; 8] = bytes.get(cell..cell + 8).ok_or(LeaseError::Bounds)?
+        let end = cell.checked_add(8).ok_or(LeaseError::Bounds)?;
+        let raw: [u8; 8] = bytes.get(cell..end).ok_or(LeaseError::Bounds)?
             .try_into().map_err(|_| LeaseError::Bounds)?;
         Ok(i64::from_le_bytes(raw))
     }
@@ -502,6 +512,82 @@ impl Drop for ExecutionScope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_release_never_consumes_replacement_or_unrelated_lease() {
+        let mut r = OwnerLeaseRuntimeV1::new();
+        let d = r.activate_domain().unwrap();
+        let mut s = r.enter_scope(d).unwrap();
+        let o = s.register_owner(1, 2).unwrap();
+        let (row, g) = s.append_row(o, 1, &[11, 22]).unwrap();
+        let mut retired = Vec::new();
+        for _ in 0..64 {
+            let a = s.acquire_guest_read(o, row, 0, g).unwrap();
+            let b = s.acquire_guest_read(o, row, 1, g).unwrap();
+            assert_ne!(a, b);
+            s.release(a).unwrap();
+            retired.push(a);
+            let replacement = s.acquire_guest_read(o, row, 0, g).unwrap();
+            for &old in &retired {
+                assert_ne!(old, replacement);
+                assert_eq!(s.release(old), Err(LeaseError::UnknownLease));
+                assert_eq!(s.read_i64(old), Err(LeaseError::UnknownLease));
+                assert_eq!(s.write_i64(old, 99), Err(LeaseError::UnknownLease));
+                assert_eq!(s.read_i64(replacement), Ok(11));
+                assert_eq!(s.read_i64(b), Ok(22));
+                assert_eq!(s.acquire_guest_write(o, row, 0, g), Err(LeaseError::LeaseConflict));
+            }
+            s.release(replacement).unwrap();
+            s.release(b).unwrap();
+            let w = s.acquire_guest_write(o, row, 0, g).unwrap();
+            s.write_i64(w, 11).unwrap();
+            s.release(w).unwrap();
+        }
+        s.finish().unwrap();
+        assert_eq!(r.active_lease_count(d), 0);
+        let mut later = r.enter_scope(d).unwrap();
+        let fresh = later.acquire_guest_read(o, row, 0, g).unwrap();
+        for old in retired {
+            assert_eq!(later.release(old), Err(LeaseError::UnknownLease));
+            assert_eq!(later.read_i64(fresh), Ok(11));
+        }
+        later.release(fresh).unwrap();
+        later.finish().unwrap();
+        r.begin_retirement(d).unwrap();
+        r.finish_retirement(d).unwrap();
+    }
+
+    #[test]
+    fn concurrent_identity_exhaustion_does_not_wrap_or_duplicate() {
+        // Independent counter: never reset or exhaust production global issuers.
+        let counter = AtomicU64::new(u64::MAX - 64);
+        let issued = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for _ in 0..8 {
+                let counter = &counter;
+                workers.push(scope.spawn(move || {
+                    let mut ids = Vec::new();
+                    for _ in 0..16 {
+                        match issue_id(counter, LeaseError::LeaseTokenExhausted) {
+                            Ok(id) => ids.push(id),
+                            Err(e) => assert_eq!(e, LeaseError::LeaseTokenExhausted),
+                        }
+                    }
+                    ids
+                }));
+            }
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(issued.len(), 64);
+        assert_eq!(issued.iter().copied().collect::<HashSet<_>>().len(), 64);
+        assert!(issued.iter().all(|&id| id >= u64::MAX - 64 && id < u64::MAX));
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        for _ in 0..16 {
+            assert_eq!(issue_id(&counter, LeaseError::LeaseTokenExhausted),
+                Err(LeaseError::LeaseTokenExhausted));
+        }
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    }
 
     #[test]
     fn foreign_runtime_ids_and_tokens_never_alias() {
