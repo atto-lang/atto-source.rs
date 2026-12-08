@@ -11,6 +11,10 @@ fn keyword_conditionals_and_existing_ternaries_execute() {
         "pub fnc main(): int { return if true then if false then 7 else 42 fi else 0 fi; }",
         "pub fnc main(): int { return true ? if false then 7 else 42 fi : 0; }",
         "pub fnc main(): int { return true ? 42 : 7; }",
+        "pub fnc main(): int { if false do return 0; else\n if true do return 42; else return 1; fi\n fi }",
+        "pub fnc main(): int { if false then return 0; else\n if true then return 42; else return 1; fi\n fi }",
+        "pub fnc main(): int { if false do return 0; else if true do return 42; else return 1; fi }",
+        "pub fnc main(): int { do if false then return 0; else\n if false do return 1; else return 42; fi\n fi }",
         "pub fnc main(): int { return false ? { return 7; } : { return 42; }; }",
         "pub fnc main(): int { val int x = true ? { return 40; } : { return 7; }; return x + 2; }",
         "pub fnc main(): int { do if true then return 42; else return 7; fi }",
@@ -41,6 +45,7 @@ fn keyword_conditionals_and_existing_ternaries_execute() {
 fn keyword_conditionals_reject_invalid_inputs() {
     for source in [
         "pub fnc main(): int { return if true then 42 fi; }",
+        "pub fnc main(): int { if false do return 0; else\n if true do return 42; else return 1; fi }",
         "pub fnc main(): int { return if 1 then 42 else 7 fi; }",
         "pub fnc main(): int { return if true then 42 else false fi; }",
         "pub fnc main(): int { return if true then 42 else unknown_name fi; }",
