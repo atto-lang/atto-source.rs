@@ -282,7 +282,7 @@ fn exact_hits_skip_import_graph_validation_but_edits_and_invalid_inputs_do_not()
 
     let mut duplicate = graph3(MATH);
     duplicate[2].path = duplicate[1].path;
-    let want = build_key("src/main.atto", &duplicate).unwrap_err();
+    let want = compile_linked("src/main.atto", &duplicate).unwrap_err();
     assert_eq!(c.compile("src/main.atto", &duplicate).unwrap_err(), want);
     assert_eq!(c.graph_validations(), 3);
     assert_eq!(c.compile("src/main.atto", &u).unwrap(), clean);
@@ -462,4 +462,37 @@ fn cold_warm_edit_invalid_rollback_differential_history() {
         }
     }
     println!("COLD_WARM_EDIT_ROLLBACK comparisons=256 histories=64");
+}
+
+#[test]
+fn invalid_inventory_uses_cold_linker_diagnostic_precedence() {
+    let mut cache = IncrementalCompiler::default();
+    let good = graph3(MATH);
+    let baseline = cache.compile("src/main.atto", &good).unwrap();
+    let mut duplicate_and_bad_header = graph3(MATH);
+    duplicate_and_bad_header[0].source = "import module";
+    duplicate_and_bad_header[2].path = duplicate_and_bad_header[1].path;
+    let mut bad_package = graph3(MATH);
+    bad_package[0].package = "";
+    let mut bad_path = graph3(MATH);
+    bad_path[0].path = "../main.atto";
+    let mut bad_header = graph3(MATH);
+    bad_header[0].source = "import module";
+    let scenarios = [
+        ("src/main.atto", &[][..]),
+        ("src/main.atto", &duplicate_and_bad_header[..]),
+        ("src/main.atto", &bad_package[..]),
+        ("src/main.atto", &bad_path[..]),
+        ("../main.atto", &good[..]),
+        ("src/absent.atto", &bad_header[..]),
+        ("src/main.atto", &bad_header[..]),
+    ];
+    for (entry, inventory) in scenarios {
+        let direct = compile_linked(entry, inventory);
+        assert!(direct.is_err());
+        for _ in 0..2 {
+            assert_eq!(cache.compile(entry, inventory), direct);
+        }
+        assert_eq!(cache.compile("src/main.atto", &good).unwrap(), baseline);
+    }
 }
