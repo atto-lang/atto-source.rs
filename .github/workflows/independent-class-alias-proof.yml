@@ -5,6 +5,7 @@ on:
       - 'formal/IndependentClassAliasCensus.smt2'
       - 'formal/IndependentAliasAuthorityKind.smt2'
       - 'formal/IndependentSourceLoanWitness.smt2'
+      - 'formal/OwnerSiteWitness.smt2'
       - 'src/lib.rs'
       - 'src/check.rs'
       - '.github/workflows/independent-class-alias-proof.yml'
@@ -42,3 +43,7 @@ jobs:
           z3 formal/IndependentSourceLoanWitness.smt2 > witness-actual.txt
           printf '%s\n' unsat unsat unsat sat sat > witness-expected.txt
           diff -u witness-expected.txt witness-actual.txt
+          test "$(git hash-object formal/OwnerSiteWitness.smt2)" = 7b09908fc8160e97cdd3c7df0a5e8b2950f9cb08
+          z3 formal/OwnerSiteWitness.smt2 > owner-site-actual.txt
+          printf '%s\n' unsat unsat sat sat > owner-site-expected.txt
+          diff -u owner-site-expected.txt owner-site-actual.txt
