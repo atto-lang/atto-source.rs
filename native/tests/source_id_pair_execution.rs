@@ -176,7 +176,10 @@ fn atomic_bundle_links_executes_and_does_not_replace() {
         Some(42)
     );
     assert!(!compile_bundle(&scratch).status.success());
-    assert_eq!((fs::read(&object).unwrap(), fs::read(&map).unwrap()), before);
+    assert_eq!(
+        (fs::read(&object).unwrap(), fs::read(&map).unwrap()),
+        before
+    );
     no_bundle_staging(&scratch);
 }
 
@@ -205,7 +208,6 @@ fn competing_bundle_publishers_have_exactly_one_winner() {
     verify_bundle(&scratch);
     no_bundle_staging(&scratch);
 }
-
 
 #[test]
 fn legacy_compiler_alias_matches_canonical_cli_admission() {

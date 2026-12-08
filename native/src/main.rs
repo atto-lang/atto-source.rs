@@ -78,7 +78,6 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
-
 #[cfg(target_os = "linux")]
 fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(), String> {
     use std::ffi::CString;
@@ -232,8 +231,7 @@ fn main() -> ExitCode {
         if let Some((input, registry, source_unit, object, map)) = source_id_args {
             if profile_seen || freestanding || checked_i64 {
                 return Err(
-                    "source-ID object mode currently supports default scalar profile only"
-                        .into(),
+                    "source-ID object mode currently supports default scalar profile only".into(),
                 );
             }
             // Only real regular source/registry files can enter this mode;
@@ -277,12 +275,10 @@ fn main() -> ExitCode {
             // In this scalar candidate, logical units are relative to the
             // compiler's package-root working directory, not user-provided
             // arbitrary labels or aliases for a different file.
-            if input_id != package_root.join(source_unit)
-                || !registry_id.starts_with(&package_root)
+            if input_id != package_root.join(source_unit) || !registry_id.starts_with(&package_root)
             {
                 return Err(
-                    "source-ID path does not match physical package-root source or registry"
-                        .into(),
+                    "source-ID path does not match physical package-root source or registry".into(),
                 );
             }
             if input_id == registry_id {
@@ -304,13 +300,9 @@ fn main() -> ExitCode {
             }
             let source = bounded_read(input)?;
             let registry_json = bounded_read(registry)?;
-            let (bytes, source_map) = oreslang_source_rs::compile_with_source_ids(
-                &source,
-                source_unit,
-                &registry_json,
-            )?;
-            let map_bytes =
-                serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
+            let (bytes, source_map) =
+                oreslang_source_rs::compile_with_source_ids(&source, source_unit, &registry_json)?;
+            let map_bytes = serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
             let Some(map) = map else {
                 return publish_source_id_bundle(object, &bytes, &map_bytes);
             };
