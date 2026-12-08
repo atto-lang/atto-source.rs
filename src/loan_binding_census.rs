@@ -59,6 +59,24 @@ pub(crate) struct SourceWitness{
  issues:Vec<(usize,bool)>,
  statements:usize,
 }
+// Recursively census the entire supported expression tree, not merely its
+// root. Every unmodelled expression, including nested ownership, fails
+// closed. This intentionally does not certify lambdas or called bodies.
+fn source_expr(e:&crate::ast::Expr,depth:usize,fuel:&mut usize)->R<()>{
+ use crate::ast::ExprKind as K;
+ *fuel=fuel.checked_sub(1).ok_or_else(||deny("source expression budget"))?;
+ if depth>=128{return Err(deny("source expression depth"))}
+ match &e.kind{
+  K::Int(_)|K::Bool(_)|K::Var(_)=>{},
+  K::Unary(_,v)|K::Member(v,_)=>source_expr(v,depth+1,fuel)?,
+  K::Binary(_,l,r)=>{source_expr(l,depth+1,fuel)?;source_expr(r,depth+1,fuel)?;},
+  K::Call(_,args)|K::New(_,args)=>{
+   for arg in args{source_expr(arg,depth+1,fuel)?;}
+  },
+  _=>return Err(deny("unmodelled source expression")),
+ }
+ Ok(())
+}
 pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
  use crate::ast::{ExprKind,OwnershipOp,Stmt};
  let program=crate::parser::Parser::new(crate::lexer::lex(source)?).parse_program()?;
@@ -68,15 +86,28 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
   return Err(deny("source main profile"));
  }
  let mut issues=Vec::new();
+ let mut fuel=100_000;
  for (i,stmt) in f.body.iter().enumerate(){
   match stmt{
    Stmt::Bind{init,..}=>{
-    if let ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=&init.kind{
+    if let ExprKind::Ownership(OwnershipOp::Borrow,mutable,inner)=&init.kind{
      if issues.len()>=1024{return Err(deny("source loan budget"))}
+     // Only a directly named local or its single named field is in scope.
+     match &inner.kind{
+      ExprKind::Var(_)=>{},
+      ExprKind::Member(base,_) if matches!(&base.kind,ExprKind::Var(_))=>{},
+      _=>return Err(deny("unmodelled source borrow target")),
+     }
+     source_expr(inner,0,&mut fuel)?;
      issues.push((i,*mutable));
-    }
+    }else{source_expr(init,0,&mut fuel)?;}
    },
-   Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)=>{},
+   Stmt::Assign{value,..}=>source_expr(value,0,&mut fuel)?,
+   Stmt::FieldAssign{target,value,..}=>{
+    source_expr(target,0,&mut fuel)?;
+    source_expr(value,0,&mut fuel)?;
+   },
+   Stmt::Expr(e)|Stmt::Return(Some(e),_)=>source_expr(e,0,&mut fuel)?,
    _=>return Err(deny("unmodelled source statement"))
   }
  }
@@ -381,5 +412,28 @@ mod mutation_tests{
   r.source_issues.clear();
   assert!(reconcile(&p,Record{function:r.function,bindings:vec![],source_issues:vec![],valid:r.valid}).is_ok());
   assert_eq!(reconcile_with_source(&p,r,&witness).unwrap_err().code,"E_LOAN_CENSUS");
+ }
+
+ #[test]
+ fn source_witness_rejects_nested_ownership_and_unmodelled_capture(){
+  for source in [
+   "pub fnc main(): int { let n = 21; val v = (borrow! n) + 1; return v; }",
+   "pub fnc main(): int { let n = 21; return borrow! n; }",
+   "fnc twice(int x): int { return x+x; } pub fnc main(): int { let n=21; return twice(borrow! n); }",
+   "pub fnc main(): int { let n = 21; return copy! n; }",
+  ]{
+   let error=match source_witness(source){Ok(_)=>panic!("unexpected witness"),Err(e)=>e};
+   assert_eq!(error.code,"E_LOAN_CENSUS","{source}");
+   assert!(crate::compile_with_loan_binding_census(source).is_err());
+  }
+ }
+ #[test]
+ fn source_witness_preserves_supported_scalar_and_projected_borrows(){
+  let source="define class C as pub let int x = 21; end pub fnc main(): int { val c = new C(); val v = borrow! c.x; return v+v; }";
+  let w=source_witness(source).unwrap();
+  assert_eq!(w.issues,vec![(1,false)]);
+  assert_eq!(w.statements,3);
+  let w=source_witness("pub fnc main(): int { let n=21; val v=borrow! n; return v+v; }").unwrap();
+  assert_eq!(w.issues,vec![(1,false)]);
  }
 }
