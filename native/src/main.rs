@@ -118,7 +118,10 @@ fn main() -> ExitCode {
         if let [_, flag, input, registry, source_unit, object, map] = args.as_slice() {
             if flag == "--compile-with-source-ids" {
                 if profile_seen || freestanding || checked_i64 {
-                    return Err("source-ID object mode currently supports default scalar profile only".into());
+                    return Err(
+                        "source-ID object mode currently supports default scalar profile only"
+                            .into(),
+                    );
                 }
                 // Only real regular source/registry files can enter this mode;
                 // neither FIFOs nor symlink leaf substitutions may park the compiler.
@@ -129,7 +132,8 @@ fn main() -> ExitCode {
                     }
                     let mut opts = fs::OpenOptions::new();
                     opts.read(true);
-                    #[cfg(unix)] {
+                    #[cfg(unix)]
+                    {
                         use std::os::unix::fs::OpenOptionsExt;
                         opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
                     }
@@ -138,7 +142,8 @@ fn main() -> ExitCode {
                     if !opened.is_file() {
                         return Err("source-ID input changed to a nonregular file".into());
                     }
-                    #[cfg(unix)] {
+                    #[cfg(unix)]
+                    {
                         use std::os::unix::fs::MetadataExt;
                         if opened.dev() != before.dev() || opened.ino() != before.ino() {
                             return Err("source-ID input changed before opening".into());
@@ -146,7 +151,8 @@ fn main() -> ExitCode {
                     }
                     let mut data = String::new();
                     file.take(MAX_SOURCE_BYTES as u64 + 1)
-                        .read_to_string(&mut data).map_err(|e| e.to_string())?;
+                        .read_to_string(&mut data)
+                        .map_err(|e| e.to_string())?;
                     if data.len() > MAX_SOURCE_BYTES {
                         return Err("source/registry exceeds 1 MiB admission budget".into());
                     }
@@ -158,30 +164,50 @@ fn main() -> ExitCode {
                 // In this scalar candidate, logical units are relative to the
                 // compiler's package-root working directory, not user-provided
                 // arbitrary labels or aliases for a different file.
-                if input_id != package_root.join(source_unit) ||
-                   !registry_id.starts_with(&package_root) {
-                    return Err("source-ID path does not match physical package-root source or registry".into());
+                if input_id != package_root.join(source_unit)
+                    || !registry_id.starts_with(&package_root)
+                {
+                    return Err(
+                        "source-ID path does not match physical package-root source or registry"
+                            .into(),
+                    );
                 }
                 let object_id = canonical_destination(object)?;
                 let map_id = canonical_destination(map)?;
-                if input_id == registry_id || input_id == object_id || input_id == map_id
-                    || registry_id == object_id || registry_id == map_id
-                    || object_id == map_id {
-                    return Err("source, registry, object and source map must be distinct files".into());
+                if input_id == registry_id
+                    || input_id == object_id
+                    || input_id == map_id
+                    || registry_id == object_id
+                    || registry_id == map_id
+                    || object_id == map_id
+                {
+                    return Err(
+                        "source, registry, object and source map must be distinct files".into(),
+                    );
                 }
                 let source = bounded_read(input)?;
                 let registry_json = bounded_read(registry)?;
                 let (bytes, source_map) = oreslang_source_rs::compile_with_source_ids(
-                    &source, source_unit, &registry_json)?;
-                let map_bytes = serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
+                    &source,
+                    source_unit,
+                    &registry_json,
+                )?;
+                let map_bytes =
+                    serde_json::to_vec_pretty(&source_map).map_err(|e| e.to_string())?;
                 // Never replace an existing output (including hardlinks or
                 // symlinks to a source). create_new makes the leaf check and
                 // open one operation, unlike fs::write after canonicalize.
                 // The two output files are deliberately not transactional.
-                let mut object_file = fs::OpenOptions::new().write(true).create_new(true)
-                    .open(object).map_err(|e| format!("source-ID object output: {e}"))?;
-                let mut map_file = fs::OpenOptions::new().write(true).create_new(true)
-                    .open(map).map_err(|e| format!("source-ID map output: {e}"))?;
+                let mut object_file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(object)
+                    .map_err(|e| format!("source-ID object output: {e}"))?;
+                let mut map_file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(map)
+                    .map_err(|e| format!("source-ID map output: {e}"))?;
                 object_file.write_all(&bytes).map_err(|e| e.to_string())?;
                 map_file.write_all(&map_bytes).map_err(|e| e.to_string())?;
                 return Ok(());

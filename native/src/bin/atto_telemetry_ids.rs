@@ -9,8 +9,7 @@
 //! accepted as an unverifiable user-supplied alias.
 use oreslang_source_rs::{check_source_ids, locate_source_routine, sync_source_ids};
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -29,7 +28,8 @@ fn same_snapshot_metadata(first: &fs::Metadata, second: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        first.dev() == second.dev() && first.ino() == second.ino()
+        first.dev() == second.dev()
+            && first.ino() == second.ino()
             && first.mtime() == second.mtime()
             && first.mtime_nsec() == second.mtime_nsec()
             && first.ctime() == second.ctime()
@@ -65,15 +65,15 @@ fn read_regular_bounded(path: &Path) -> Result<String, String> {
         return Err("telemetry ID input exceeds 1 MiB budget".into());
     }
     let mut text = String::new();
-    (&mut file).take(MAX_BYTES + 1)
+    (&mut file)
+        .take(MAX_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
     if text.len() as u64 > MAX_BYTES {
         return Err("telemetry ID input exceeds 1 MiB budget".into());
     }
     let consumed = file.metadata().map_err(|e| e.to_string())?;
-    if !same_snapshot_metadata(&opened, &consumed) ||
-        consumed.len() != text.len() as u64 {
+    if !same_snapshot_metadata(&opened, &consumed) || consumed.len() != text.len() as u64 {
         return Err("telemetry ID source or registry mutated while reading".into());
     }
     Ok(text)
@@ -86,11 +86,14 @@ fn rooted_source(source: &Path, registry: &Path) -> Result<(PathBuf, String), St
     if !canonical_source.starts_with(&root) || !canonical_registry.starts_with(&root) {
         return Err("source and registry must be inside current package root".into());
     }
-    if source.is_absolute() || registry.is_absolute()
+    if source.is_absolute()
+        || registry.is_absolute()
         || root.join(source) != canonical_source
         || root.join(registry) != canonical_registry
     {
-        return Err("input paths must be canonical package-relative paths without symlink aliases".into());
+        return Err(
+            "input paths must be canonical package-relative paths without symlink aliases".into(),
+        );
     }
     if canonical_source == canonical_registry {
         return Err("source and registry must be distinct files".into());
@@ -107,11 +110,15 @@ fn rooted_source(source: &Path, registry: &Path) -> Result<(PathBuf, String), St
         }
     }
     // Reject alternative path spellings/aliases including symlink parents.
-    let logical = canonical_source.strip_prefix(&root).map_err(|e| e.to_string())?;
+    let logical = canonical_source
+        .strip_prefix(&root)
+        .map_err(|e| e.to_string())?;
     if logical.as_os_str().is_empty() {
         return Err("expected source below package root".into());
     }
-    let name = logical.to_str().ok_or("non-UTF-8 source units are unsupported")?;
+    let name = logical
+        .to_str()
+        .ok_or("non-UTF-8 source units are unsupported")?;
     let unit = name.replace(std::path::MAIN_SEPARATOR, "/");
     if !(unit.ends_with(".atto") || unit.ends_with(".ores")) {
         return Err("expected .atto source or explicitly supported legacy .ores".into());
@@ -128,7 +135,8 @@ fn new_os_routine_id() -> Result<String, String> {
         let mut bytes = [0u8; 16];
         let mut source = fs::File::open("/dev/urandom")
             .map_err(|_| "OS CSPRNG unavailable: refusing to synthesize an ID")?;
-        source.read_exact(&mut bytes)
+        source
+            .read_exact(&mut bytes)
             .map_err(|_| "OS CSPRNG exhausted: refusing to synthesize an ID")?;
         if bytes.iter().all(|value| *value == 0) {
             return Err("OS CSPRNG returned an invalid all-zero ID".into());
@@ -148,25 +156,35 @@ fn new_os_routine_id() -> Result<String, String> {
 
 /// Write the reviewed proposal to an unused regular filename. The checked-in
 /// registry is intentionally never modified in-place or through a hardlink.
-fn write_proposal(path: &Path, source: &Path, registry: &Path,
-                  json: &serde_json::Value) -> Result<(), String> {
-    if path.is_absolute() || path.components().any(|part|
-        !matches!(part, std::path::Component::Normal(_))) {
+fn write_proposal(
+    path: &Path,
+    source: &Path,
+    registry: &Path,
+    json: &serde_json::Value,
+) -> Result<(), String> {
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
         return Err("proposal destination must be a canonical package-relative path".into());
     }
     let root = fs::canonicalize(".").map_err(|e| e.to_string())?;
     // Path::parent("proposal.json") returns Some("") rather than None.
     // Canonicalizing "" fails on Unix, incorrectly rejecting a root-level
     // proposal even when it is a safe package-relative new filename.
-    let parent = path.parent().filter(|value| !value.as_os_str().is_empty())
+    let parent = path
+        .parent()
+        .filter(|value| !value.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let real_parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
     if !real_parent.starts_with(&root) || root.join(parent) != real_parent {
         return Err("proposal parent aliases or escapes the package root".into());
     }
     let resolved = real_parent.join(path.file_name().ok_or("proposal filename required")?);
-    if resolved == fs::canonicalize(source).map_err(|e| e.to_string())? ||
-       resolved == fs::canonicalize(registry).map_err(|e| e.to_string())? {
+    if resolved == fs::canonicalize(source).map_err(|e| e.to_string())?
+        || resolved == fs::canonicalize(registry).map_err(|e| e.to_string())?
+    {
         return Err("proposal must not alias source or checked-in registry".into());
     }
     let bytes = serde_json::to_vec_pretty(json).map_err(|e| e.to_string())?;
@@ -176,8 +194,11 @@ fn write_proposal(path: &Path, source: &Path, registry: &Path,
     if bytes.len() >= MAX_BYTES as usize {
         return Err("synchronized registry plus newline exceeds 1 MiB".into());
     }
-    let mut output = fs::OpenOptions::new().write(true).create_new(true)
-        .open(path).map_err(|e| format!("proposal must be a new path: {e}"))?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("proposal must be a new path: {e}"))?;
     output.write_all(&bytes).map_err(|e| e.to_string())?;
     output.write_all(b"\n").map_err(|e| e.to_string())?;
     output.sync_all().map_err(|e| e.to_string())?;
@@ -186,21 +207,47 @@ fn write_proposal(path: &Path, source: &Path, registry: &Path,
 
 fn run(args: &[String]) -> Result<String, String> {
     let (operation, source_path, registry_path, query, moved_from) = match args {
-        [command, source, registry] if command == "check" =>
-            (command.as_str(), source.as_str(), registry.as_str(), None, None),
-        [command, source, registry, id] if command == "locate" =>
-            (command.as_str(), source.as_str(), registry.as_str(), Some(id.as_str()), None),
-        [command, source, registry, destination] if command == "sync" =>
-            (command.as_str(), source.as_str(), registry.as_str(), Some(destination.as_str()), None),
-        [command, source, registry, destination, moved] if command == "sync"
-                && moved.starts_with("--moved-from=") =>
-            (command.as_str(), source.as_str(), registry.as_str(),
-             Some(destination.as_str()), Some(&moved["--moved-from=".len()..])),
-        _ => return Err(
-            "usage: atto_telemetry_ids check <source.atto> <registry.json> | \
+        [command, source, registry] if command == "check" => (
+            command.as_str(),
+            source.as_str(),
+            registry.as_str(),
+            None,
+            None,
+        ),
+        [command, source, registry, id] if command == "locate" => (
+            command.as_str(),
+            source.as_str(),
+            registry.as_str(),
+            Some(id.as_str()),
+            None,
+        ),
+        [command, source, registry, destination] if command == "sync" => (
+            command.as_str(),
+            source.as_str(),
+            registry.as_str(),
+            Some(destination.as_str()),
+            None,
+        ),
+        [command, source, registry, destination, moved]
+            if command == "sync" && moved.starts_with("--moved-from=") =>
+        {
+            (
+                command.as_str(),
+                source.as_str(),
+                registry.as_str(),
+                Some(destination.as_str()),
+                Some(&moved["--moved-from=".len()..]),
+            )
+        }
+        _ => {
+            return Err(
+                "usage: atto_telemetry_ids check <source.atto> <registry.json> | \
              locate <source.atto> <registry.json> <rid_...> | \
              sync <source.atto> <registry.json> <new-registry.json> \
-             [--moved-from=old/source.atto]".into()),
+             [--moved-from=old/source.atto]"
+                    .into(),
+            )
+        }
     };
     let source_path = Path::new(source_path);
     let registry_path = Path::new(registry_path);
@@ -211,9 +258,14 @@ fn run(args: &[String]) -> Result<String, String> {
         ("check", None) => check_source_ids(&source, &unit, &registry)?,
         ("locate", Some(id)) => locate_source_routine(&source, &unit, &registry, id)?,
         ("sync", Some(destination)) => {
-            let manifest = sync_source_ids(
-                &source, &unit, &registry, moved_from, new_os_routine_id)?;
-            write_proposal(Path::new(destination), source_path, registry_path, &manifest)?;
+            let manifest =
+                sync_source_ids(&source, &unit, &registry, moved_from, new_os_routine_id)?;
+            write_proposal(
+                Path::new(destination),
+                source_path,
+                registry_path,
+                &manifest,
+            )?;
             return Ok(format!("proposed_registry_created: {destination}"));
         }
         _ => return Err("unknown telemetry ID operation".into()),
@@ -224,8 +276,14 @@ fn run(args: &[String]) -> Result<String, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match run(&args) {
-        Ok(report) => { println!("{report}"); ExitCode::SUCCESS }
-        Err(message) => { eprintln!("atto_telemetry_ids: {message}"); ExitCode::from(1) }
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("atto_telemetry_ids: {message}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -282,19 +340,36 @@ mod tests {
         let source = "examples/source-ids-main.atto".to_string();
         let registry = "examples/source-ids-main.registry.json".to_string();
         let checked: serde_json::Value = serde_json::from_str(
-            &run(&["check".to_owned(), source.clone(), registry.clone()]).unwrap()
-        ).unwrap();
+            &run(&["check".to_owned(), source.clone(), registry.clone()]).unwrap(),
+        )
+        .unwrap();
         assert_eq!(checked["instrumentation_status"], "not_implemented");
-        assert_eq!(checked["functions"][0]["routine_id"],
-                   "rid_a458b8330ea5475ba8a0cae2c64b48bc");
+        assert_eq!(
+            checked["functions"][0]["routine_id"],
+            "rid_a458b8330ea5475ba8a0cae2c64b48bc"
+        );
         let located: serde_json::Value = serde_json::from_str(
-            &run(&["locate".to_owned(), source.clone(), registry.clone(),
-                   "rid_a458b8330ea5475ba8a0cae2c64b48bc".into()]).unwrap()
-        ).unwrap();
+            &run(&[
+                "locate".to_owned(),
+                source.clone(),
+                registry.clone(),
+                "rid_a458b8330ea5475ba8a0cae2c64b48bc".into(),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(located["symbol"], "main():int");
-        assert_eq!(located["status"], "verified_source_only_not_deployed_binary");
-        assert!(run(&["locate".to_owned(), source, registry,
-                     "sid_a458b8330ea5475ba8a0cae2c64b48bc".into()]).is_err());
+        assert_eq!(
+            located["status"],
+            "verified_source_only_not_deployed_binary"
+        );
+        assert!(run(&[
+            "locate".to_owned(),
+            source,
+            registry,
+            "sid_a458b8330ea5475ba8a0cae2c64b48bc".into()
+        ])
+        .is_err());
     }
 
     #[test]
@@ -318,11 +393,24 @@ mod tests {
         let path = Path::new(&destination);
         assert!(!path.exists());
         let fixture = serde_json::json!({"schema": "fixture"});
-        write_proposal(path, Path::new("Cargo.toml"), Path::new("Cargo.lock"), &fixture)
-            .expect("a root-level exclusive proposal must be supported");
-        assert_eq!(fs::read_to_string(path).unwrap(), "{\n  \"schema\": \"fixture\"\n}\n");
-        assert!(write_proposal(path, Path::new("Cargo.toml"),
-            Path::new("Cargo.lock"), &fixture).is_err());
+        write_proposal(
+            path,
+            Path::new("Cargo.toml"),
+            Path::new("Cargo.lock"),
+            &fixture,
+        )
+        .expect("a root-level exclusive proposal must be supported");
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "{\n  \"schema\": \"fixture\"\n}\n"
+        );
+        assert!(write_proposal(
+            path,
+            Path::new("Cargo.toml"),
+            Path::new("Cargo.lock"),
+            &fixture
+        )
+        .is_err());
         fs::remove_file(path).unwrap();
     }
 
@@ -336,11 +424,22 @@ mod tests {
         let value = serde_json::json!({
             "k": "x".repeat(MAX_BYTES as usize - baseline.len())
         });
-        assert_eq!(serde_json::to_vec_pretty(&value).unwrap().len(), MAX_BYTES as usize);
-        let error = write_proposal(path, Path::new("Cargo.toml"),
-            Path::new("Cargo.lock"), &value).unwrap_err();
+        assert_eq!(
+            serde_json::to_vec_pretty(&value).unwrap().len(),
+            MAX_BYTES as usize
+        );
+        let error = write_proposal(
+            path,
+            Path::new("Cargo.toml"),
+            Path::new("Cargo.lock"),
+            &value,
+        )
+        .unwrap_err();
         assert!(error.contains("plus newline"));
-        assert!(!path.exists(), "oversize proposals must never create a file");
+        assert!(
+            !path.exists(),
+            "oversize proposals must never create a file"
+        );
     }
 
     #[test]

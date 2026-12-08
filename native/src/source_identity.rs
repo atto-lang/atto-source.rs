@@ -18,7 +18,9 @@ fn logical_unit(unit: &str) -> Result<(), String> {
         || unit.starts_with('/')
         || unit.contains('\\')
         || unit.contains(':')
-        || unit.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        || unit
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
         || !(unit.ends_with(".atto") || unit.ends_with(".ores"))
     {
         return Err("source identity requires a package-relative .atto/.ores logical unit without aliases or traversal".into());
@@ -31,7 +33,10 @@ fn valid_id(value: &str, prefix: &str) -> bool {
         return false;
     };
     hex.len() == 32
-        && hex.as_bytes().iter().all(|&c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && hex
+            .as_bytes()
+            .iter()
+            .all(|&c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         && hex.bytes().any(|c| c != b'0')
 }
 
@@ -66,26 +71,31 @@ struct SiteEntry {
 /// Explicit old_unit permits exact whole-file moves, but not partial renames.
 /// Caller injects OS-CSPRNG fresh IDs; returns a proposed manifest, not a write.
 pub fn sync_routines<F>(
-    module: &mir::Module, source_unit: &str, previous_json: &str,
-    old_unit: Option<&str>, mut fresh_routine_id: F,
+    module: &mir::Module,
+    source_unit: &str,
+    previous_json: &str,
+    old_unit: Option<&str>,
+    mut fresh_routine_id: F,
 ) -> Result<Value, String>
-where F: FnMut() -> Result<String, String>
+where
+    F: FnMut() -> Result<String, String>,
 {
     logical_unit(source_unit)?;
     if let Some(old) = old_unit {
         logical_unit(old)?;
-        if old == source_unit { return Err("source move must change the logical path".into()); }
+        if old == source_unit {
+            return Err("source move must change the logical path".into());
+        }
     }
     if previous_json.len() > 1024 * 1024 {
         return Err("source-ID registry exceeds 1 MiB".into());
     }
-    let mut registry: Registry = serde_json::from_str(previous_json)
-        .map_err(|e| format!("invalid registry JSON: {e}"))?;
+    let mut registry: Registry =
+        serde_json::from_str(previous_json).map_err(|e| format!("invalid registry JSON: {e}"))?;
     if registry.schema != REGISTRY_SCHEMA {
         return Err("unsupported source-ID registry schema".into());
     }
-    if registry.routines.len() > MAX_ROUTINES ||
-        registry.sites.len() > MAX_SITES {
+    if registry.routines.len() > MAX_ROUTINES || registry.sites.len() > MAX_SITES {
         return Err("source-ID registry budget exceeded".into());
     }
 
@@ -97,7 +107,8 @@ where F: FnMut() -> Result<String, String>
         if routine.symbol.is_empty()
             || !valid_id(&routine.id, "rid_")
             || !ids.insert(routine.id.clone())
-            || !keys.insert((routine.source.clone(), routine.symbol.clone())) {
+            || !keys.insert((routine.source.clone(), routine.symbol.clone()))
+        {
             return Err("duplicate, malformed or ambiguous source routine registry entry".into());
         }
         owner.insert(routine.id.clone(), routine.source.clone());
@@ -105,9 +116,10 @@ where F: FnMut() -> Result<String, String>
     let mut site_ids = HashSet::new();
     for site in &registry.sites {
         logical_unit(&site.source)?;
-        if !valid_id(&site.id, "sid_") ||
-           !site_ids.insert(site.id.as_str()) ||
-           owner.get(&site.routine_id) != Some(&site.source) {
+        if !valid_id(&site.id, "sid_")
+            || !site_ids.insert(site.id.as_str())
+            || owner.get(&site.routine_id) != Some(&site.source)
+        {
             return Err("duplicate or forged static source site entry".into());
         }
         if site.source == source_unit || old_unit == Some(site.source.as_str()) {
@@ -116,46 +128,69 @@ where F: FnMut() -> Result<String, String>
     }
     let mut expected = HashSet::new();
     for fnc in &module.functions {
-        let signature = format!("{}({}):int", fnc.symbol,
-            vec!["int"; fnc.params.len()].join(","));
+        let signature = format!(
+            "{}({}):int",
+            fnc.symbol,
+            vec!["int"; fnc.params.len()].join(",")
+        );
         if !expected.insert(signature) {
             return Err("duplicate compiled Rust scalar callable signature".into());
         }
     }
-    if expected.is_empty() { return Err("empty source unit cannot receive routine IDs".into()); }
+    if expected.is_empty() {
+        return Err("empty source unit cannot receive routine IDs".into());
+    }
     if expected.len() > MAX_ROUTINES {
         return Err("compiled routine budget exceeded".into());
     }
     if let Some(old) = old_unit {
-        let from_old: HashSet<String> = registry.routines.iter()
+        let from_old: HashSet<String> = registry
+            .routines
+            .iter()
             .filter(|e| e.source == old)
-            .map(|e| e.symbol.clone()).collect();
+            .map(|e| e.symbol.clone())
+            .collect();
         if from_old != expected {
-            return Err("explicit move requires exact callable inventory, not partial moves or renames".into());
+            return Err(
+                "explicit move requires exact callable inventory, not partial moves or renames"
+                    .into(),
+            );
         }
         if registry.routines.iter().any(|e| e.source == source_unit) {
             return Err("source move target already has source-ID entries".into());
         }
         for entry in &mut registry.routines {
-            if entry.source == old { entry.source = source_unit.to_string(); }
+            if entry.source == old {
+                entry.source = source_unit.to_string();
+            }
         }
     }
-    let mut existing: HashSet<String> = registry.routines.iter()
+    let mut existing: HashSet<String> = registry
+        .routines
+        .iter()
         .filter(|e| e.source == source_unit)
-        .map(|e| e.symbol.clone()).collect();
+        .map(|e| e.symbol.clone())
+        .collect();
     if !existing.is_subset(&expected) {
         return Err("stale checked-in routine ID; refuse silent renaming or removal".into());
     }
     for fnc in &module.functions {
-        let signature = format!("{}({}):int", fnc.symbol,
-            vec!["int"; fnc.params.len()].join(","));
+        let signature = format!(
+            "{}({}):int",
+            fnc.symbol,
+            vec!["int"; fnc.params.len()].join(",")
+        );
         if existing.insert(signature.clone()) {
             let id = fresh_routine_id()?;
             if !valid_id(&id, "rid_") || !ids.insert(id.clone()) {
-                return Err("fresh routine ID allocator returned invalid, zero or duplicate ID".into());
+                return Err(
+                    "fresh routine ID allocator returned invalid, zero or duplicate ID".into(),
+                );
             }
             registry.routines.push(RoutineEntry {
-                id, source: source_unit.to_string(), symbol: signature,
+                id,
+                source: source_unit.to_string(),
+                symbol: signature,
             });
             if registry.routines.len() > MAX_ROUTINES {
                 return Err("registry exceeds routine budget after synchronization".into());
@@ -206,7 +241,9 @@ pub fn verify_routines(
         let id = entry.id.as_str();
         let source = entry.source.as_str();
         let symbol = entry.symbol.as_str();
-        if symbol.is_empty() { return Err("empty source routine symbol".into()); }
+        if symbol.is_empty() {
+            return Err("empty source routine symbol".into());
+        }
         logical_unit(source)?;
         if !valid_id(id, "rid_") {
             return Err(format!("invalid 128-bit lowercase routine ID '{id}'"));
@@ -215,7 +252,9 @@ pub fn verify_routines(
             return Err(format!("duplicate routine ID '{id}'"));
         }
         if !seen_symbols.insert((source, symbol)) {
-            return Err(format!("duplicate source routine identity '{source}:{symbol}'"));
+            return Err(format!(
+                "duplicate source routine identity '{source}:{symbol}'"
+            ));
         }
         routine_sources.insert(id, source);
         if source == source_unit {
@@ -229,26 +268,37 @@ pub fn verify_routines(
         let routine_id = site.routine_id.as_str();
         logical_unit(source)?;
         if !valid_id(id, "sid_") || !site_ids.insert(id) {
-            return Err(format!("invalid or duplicated 128-bit source site ID '{id}'"));
+            return Err(format!(
+                "invalid or duplicated 128-bit source site ID '{id}'"
+            ));
         }
         let Some(routine_source) = routine_sources.get(routine_id) else {
             return Err(format!("site references unknown routine ID '{routine_id}'"));
         };
         if source != *routine_source {
-            return Err(format!("source site '{id}' points to a routine in another source unit"));
+            return Err(format!(
+                "source site '{id}' points to a routine in another source unit"
+            ));
         }
-        if source == source_unit {
-            return Err("Rust scalar backend cannot verify log/span sites yet: fail closed".into());
-        }
+    }
+    // Validate the entire site inventory before refusing unlowered local sites.
+    // A local site must not mask a duplicate or forged later registry entry.
+    if root.sites.iter().any(|site| site.source == source_unit) {
+        return Err("Rust scalar backend cannot verify log/span sites yet: fail closed".into());
     }
     if module.functions.is_empty() || module.functions.len() > MAX_ROUTINES {
         return Err("checked callable inventory outside routine budget".into());
     }
     let mut functions = Vec::with_capacity(module.functions.len());
     for function in &module.functions {
-        let signature = format!("{}({}):int", function.symbol, vec!["int"; function.params.len()].join(","));
-        let id = by_symbol.remove(signature.as_str())
-            .ok_or_else(|| format!("missing checked-in routine ID for '{source_unit}:{signature}'"))?;
+        let signature = format!(
+            "{}({}):int",
+            function.symbol,
+            vec!["int"; function.params.len()].join(",")
+        );
+        let id = by_symbol.remove(signature.as_str()).ok_or_else(|| {
+            format!("missing checked-in routine ID for '{source_unit}:{signature}'")
+        })?;
         functions.push(json!({
             "symbol": signature,
             "routine_id": id,
@@ -257,7 +307,9 @@ pub fn verify_routines(
         }));
     }
     if let Some(stale) = by_symbol.keys().next() {
-        return Err(format!("stale registry entry for uncompiled routine '{source_unit}:{stale}'"));
+        return Err(format!(
+            "stale registry entry for uncompiled routine '{source_unit}:{stale}'"
+        ));
     }
     Ok(json!({
         "schema": MAP_SCHEMA,
@@ -291,8 +343,14 @@ mod tests {
     #[test]
     fn preserves_checked_in_ids_for_compiled_scalar_mir() {
         let m = verify_routines(&checked_module(), "src/app.atto", REGISTRY).unwrap();
-        assert_eq!(m["functions"][0]["routine_id"], "rid_11111111111111111111111111111111");
-        assert_eq!(m["functions"][1]["routine_id"], "rid_22222222222222222222222222222222");
+        assert_eq!(
+            m["functions"][0]["routine_id"],
+            "rid_11111111111111111111111111111111"
+        );
+        assert_eq!(
+            m["functions"][1]["routine_id"],
+            "rid_22222222222222222222222222222222"
+        );
         assert_eq!(m["instrumentation_status"], "not_implemented");
     }
     #[test]
@@ -305,17 +363,31 @@ mod tests {
     }
     #[test]
     fn rejects_duplicate_and_stale_routines() {
-        let duplicate = REGISTRY.replace("rid_22222222222222222222222222222222", "rid_11111111111111111111111111111111");
-        assert!(verify_routines(&checked_module(), "src/app.atto", &duplicate).unwrap_err().contains("duplicate routine"));
+        let duplicate = REGISTRY.replace(
+            "rid_22222222222222222222222222222222",
+            "rid_11111111111111111111111111111111",
+        );
+        assert!(
+            verify_routines(&checked_module(), "src/app.atto", &duplicate)
+                .unwrap_err()
+                .contains("duplicate routine")
+        );
         let stale = REGISTRY.replace("add(int,int):int", "stale():int");
-        assert!(verify_routines(&checked_module(), "src/app.atto", &stale).unwrap_err().contains("missing checked-in"));
+        assert!(verify_routines(&checked_module(), "src/app.atto", &stale)
+            .unwrap_err()
+            .contains("missing checked-in"));
     }
     #[test]
     fn rejects_fake_sites_and_nonportable_ids() {
         let fake = REGISTRY.replace(r#""sites":[]"#, r#""sites":[{"id":"sid_33333333333333333333333333333333","routine_id":"rid_11111111111111111111111111111111","source":"src/app.atto"}]"#);
-        assert!(verify_routines(&checked_module(), "src/app.atto", &fake).unwrap_err().contains("fail closed"));
+        assert!(verify_routines(&checked_module(), "src/app.atto", &fake)
+            .unwrap_err()
+            .contains("fail closed"));
         assert!(verify_routines(&checked_module(), "../src/app.atto", REGISTRY).is_err());
-        let bad = REGISTRY.replace("rid_11111111111111111111111111111111", "rid_NOT_A_128_BIT_ID");
+        let bad = REGISTRY.replace(
+            "rid_11111111111111111111111111111111",
+            "rid_NOT_A_128_BIT_ID",
+        );
         assert!(verify_routines(&checked_module(), "src/app.atto", &bad).is_err());
     }
     #[test]
@@ -353,7 +425,8 @@ mod tests {
                "source":"foreign/other.atto"}]"#,
         );
         assert!(verify_routines(&checked_module(), "src/app.atto", &foreign)
-            .unwrap_err().contains("another source unit"));
+            .unwrap_err()
+            .contains("another source unit"));
         let dup = REGISTRY.replace(
             r#""sites":[]"#,
             r#""sites":[{"id":"sid_33333333333333333333333333333333",
@@ -364,21 +437,22 @@ mod tests {
                "source":"src/app.atto"}]"#,
         );
         assert!(verify_routines(&checked_module(), "src/app.atto", &dup)
-            .unwrap_err().contains("duplicated"));
+            .unwrap_err()
+            .contains("duplicated"));
     }
 
     #[test]
     fn sync_preserves_checked_ids_across_formatting_and_orders() {
-        let first = sync_routines(
-            &checked_module(), "src/app.atto", REGISTRY, None,
-            || panic!("a previously checked callable must never reallocate its ID"),
-        ).unwrap();
+        let first = sync_routines(&checked_module(), "src/app.atto", REGISTRY, None, || {
+            panic!("a previously checked callable must never reallocate its ID")
+        })
+        .unwrap();
         let spaced = SOURCE.replace("fnc add(", "\n// formatting changed\nfnc add(");
         let checked = mir::lower(frontend::parse(&spaced).unwrap()).unwrap();
-        let again = sync_routines(
-            &checked, "src/app.atto", &first.to_string(), None,
-            || panic!("source formatting is not a new identity"),
-        ).unwrap();
+        let again = sync_routines(&checked, "src/app.atto", &first.to_string(), None, || {
+            panic!("source formatting is not a new identity")
+        })
+        .unwrap();
         assert_eq!(first, again);
     }
 
@@ -386,25 +460,25 @@ mod tests {
     fn sync_creates_new_routines_only_from_explicit_generator() {
         let empty = r#"{"schema":"atto.telemetry.source-ids.v1","routines":[],"sites":[]}"#;
         let mut generated = 0;
-        let updated = sync_routines(
-            &checked_module(), "src/app.atto", empty, None, || {
-                generated += 1;
-                Ok(if generated == 1 {
-                    "rid_33333333333333333333333333333333".to_string()
-                } else {
-                    "rid_44444444444444444444444444444444".to_string()
-                })
-            },
-        ).unwrap();
+        let updated = sync_routines(&checked_module(), "src/app.atto", empty, None, || {
+            generated += 1;
+            Ok(if generated == 1 {
+                "rid_33333333333333333333333333333333".to_string()
+            } else {
+                "rid_44444444444444444444444444444444".to_string()
+            })
+        })
+        .unwrap();
         assert_eq!(generated, 2);
         assert_eq!(updated["routines"].as_array().unwrap().len(), 2);
-        assert!(verify_routines(&checked_module(), "src/app.atto",
-            &updated.to_string()).is_ok());
-        let denied = sync_routines(&checked_module(), "src/app.atto", empty, None,
-            || Ok("rid_00000000000000000000000000000000".to_string()));
+        assert!(verify_routines(&checked_module(), "src/app.atto", &updated.to_string()).is_ok());
+        let denied = sync_routines(&checked_module(), "src/app.atto", empty, None, || {
+            Ok("rid_00000000000000000000000000000000".to_string())
+        });
         assert!(denied.is_err());
-        let duplicate = sync_routines(&checked_module(), "src/app.atto", empty, None,
-            || Ok("rid_33333333333333333333333333333333".to_string()));
+        let duplicate = sync_routines(&checked_module(), "src/app.atto", empty, None, || {
+            Ok("rid_33333333333333333333333333333333".to_string())
+        });
         assert!(duplicate.unwrap_err().contains("duplicate"));
     }
 
@@ -412,17 +486,33 @@ mod tests {
     fn explicit_move_requires_exact_inventory_and_retains_id() {
         let old = REGISTRY.replace("src/app.atto", "lib/old.atto");
         let relocated = sync_routines(
-            &checked_module(), "lib/new.atto", &old, Some("lib/old.atto"),
+            &checked_module(),
+            "lib/new.atto",
+            &old,
+            Some("lib/old.atto"),
             || panic!("a verified move should not allocate a new identity"),
-        ).unwrap();
-        assert!(relocated["routines"].as_array().unwrap().iter()
+        )
+        .unwrap();
+        assert!(relocated["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
             .all(|entry| entry["source"] == "lib/new.atto"));
-        assert!(verify_routines(&checked_module(), "lib/new.atto",
-            &relocated.to_string()).is_ok());
-        assert!(sync_routines(&checked_module(), "lib/new.atto", &old,
-            Some("lib/other.atto"), || Ok(String::new())).is_err());
-        assert!(sync_routines(&checked_module(), "lib/new.atto", &old,
-            None, || Ok("rid_11111111111111111111111111111111".into())).is_err());
+        assert!(verify_routines(&checked_module(), "lib/new.atto", &relocated.to_string()).is_ok());
+        assert!(sync_routines(
+            &checked_module(),
+            "lib/new.atto",
+            &old,
+            Some("lib/other.atto"),
+            || Ok(String::new())
+        )
+        .is_err());
+        assert!(
+            sync_routines(&checked_module(), "lib/new.atto", &old, None, || Ok(
+                "rid_11111111111111111111111111111111".into()
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -433,11 +523,21 @@ mod tests {
                "routine_id":"rid_11111111111111111111111111111111",
                "source":"src/app.atto"}]"#,
         );
-        assert!(sync_routines(&checked_module(), "src/app.atto",
-            &unknown_site, None, || panic!("site must fail closed")).is_err());
+        assert!(sync_routines(
+            &checked_module(),
+            "src/app.atto",
+            &unknown_site,
+            None,
+            || panic!("site must fail closed")
+        )
+        .is_err());
         let stale = REGISTRY.replace("add(int,int):int", "old_add(int,int):int");
-        assert!(sync_routines(&checked_module(), "src/app.atto",
-            &stale, None, || panic!("stale registry must fail")).is_err());
+        assert!(
+            sync_routines(&checked_module(), "src/app.atto", &stale, None, || panic!(
+                "stale registry must fail"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
