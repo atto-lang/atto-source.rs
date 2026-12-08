@@ -36,6 +36,26 @@ try{
  eq(compile(bound,grants,'bound',0),bytes);
  for(const [i,bad] of [bound.replace('id: string','id: int'),bound.replace('rev: int','rev: string'),bound.replace('const rev: int = 0;','const id: string = "duplicate"; const rev: int = 0;'),bound.replace('sqlite.put(id,','sqlite.put(unknown,'),bound.replace('rev, "hello"','id, "hello"'),bound.replace('const id: string = "op";','const sqlite: string = "op";'),bound.replace('const rev: int = 0;','const rev: int = 9223372036854775807;'),bound.replace('const rev: int = 0;','const rev: int = 0; set rev = 1;')].entries())
   compile(bad,grants,'bad-binding'+i,1);
+ // Observe exact ABI operands independently of the SQLite implementation.
+ function observe(w,id,key,payload,digest,n){
+  const memory=new WebAssembly.Memory({initial:1,maximum:2});
+  let calls=0;
+  const module=new WebAssembly.Module(w);
+  const instance=new WebAssembly.Instance(module,{host:{memory,put:(ip,il,dp,kp,kl,expected,bp,bl,out)=>{
+   calls++;
+   const raw=new Uint8Array(memory.buffer);
+   eq(ip,0);eq(il,Buffer.byteLength(id));eq(dp,ip+il);
+   eq(kp,dp+32);eq(kl,Buffer.byteLength(key));eq(bp,kp+kl);
+   eq(bl,Buffer.byteLength(payload));eq(out,bp+bl);
+   eq(expected,n);eq(Buffer.from(raw.slice(ip,ip+il)).toString('utf8'),id);
+   eq(Buffer.from(raw.slice(dp,dp+32)).toString('hex'),digest);
+   eq(Buffer.from(raw.slice(kp,kp+kl)).toString('utf8'),key);
+   eq(Buffer.from(raw.slice(bp,bp+bl)).toString('utf8'),payload);
+   eq(out+24<=raw.length,true);
+   return 77;
+  }}});
+  eq(instance.exports.main(),77);eq(calls,1);
+ }
  // Exercise emitted UTF-8 offsets and signed LEB128 revision encodings by
  // executing actual generated modules, not reading their instruction bytes.
  const digest='ab'.repeat(32);
@@ -45,10 +65,16 @@ try{
   const variable='import std.sqlite; int main() { const op: string = "'+id+'"; const rev: int = '+n+'; return sqlite.put(op, "'+digest+'", "'+key+'", rev, "'+payload+'"); }';
   const w=compile(literal,grants,'literal-'+i,0);
   eq(compile(variable,grants,'variable-'+i,0),w);
+  observe(w,id,key,payload,digest,n);
   const file=join(tmp,'variant-'+i+'.db'),instance=admitSqliteGuest(w,cap,cap,{...config,path:file});
   eq(instance.instance.exports.main(),n===0n?0:2);instance.revoke();
   const q=new DatabaseSync(file);try{eq(q.prepare('SELECT count(*) n FROM receipts').get().n,n===0n?1:0);if(n===0n){const v=q.prepare('SELECT id,d,k,b FROM receipts').get();eq(v.id,id);eq(v.k,key);eq(Buffer.from(v.d).toString('hex'),digest);eq(new TextDecoder().decode(v.b),payload);}}finally{q.close();}
  }
+ // Maximum admitted text fields prove the fixed page and disjoint ranges.
+ const maxId='é'.repeat(2048),maxKey='k'.repeat(4096),maxPayload='μ'.repeat(2048);
+ const maximum='import std.sqlite; int main() { return sqlite.put("'+maxId+'", "'+digest+'", "'+maxKey+'", 0, "'+maxPayload+'"); }';
+ observe(compile(maximum,grants,'max-fields',0),maxId,maxKey,maxPayload,digest,0n);
+ compile(maximum.replace(maxKey,maxKey+'k'),grants,'oversized-key',1);
  const changed=compile(input.replace('"hello"','"world"'),grants,'collision',0);
  const next=admitSqliteGuest(changed,cap,cap,{...config,owner:{...config.owner,incarnation:2n,issuer:4n}});
  eq(next.instance.exports.main(),3);next.revoke();

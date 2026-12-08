@@ -3,3 +3,5 @@ Experimental literal-only source compiler profile. Explicit compiler grants SQLI
 The bounded profile additionally admits up to sixteen immutable declarations of the form `const id: string = "op";` and `const rev: int = 0;`. Initializers must be literals; no mutation, shadowing, reserved names, forward references or implicit conversions. Resolved arguments emit byte-identically to direct literals. Host tests check UTF-8 payload/digest/key publication, signed LEB128 revision boundaries, and compile-denied bindings. Still not dynamic locals or general compiler lowering.
 
 Compiled mutation sensitivity tests check that the actual restricted parser rejects missing capability, duplicate bindings, empty required text and the signed revision ceiling. Negative controls must compile with warnings denied and fail a designated assertion; the unmodified control must pass.
+
+An independent WASM import observer compares all emitted operands, exact signed i64 revisions, UTF-8 data, nonoverlapping offsets, return propagation and maximum admitted text field lengths. This isolates compiler ABI correctness from the database conflict oracle.
