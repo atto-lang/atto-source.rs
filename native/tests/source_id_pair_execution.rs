@@ -146,7 +146,16 @@ fn verify_bundle(scratch: &Scratch) {
         "rid_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
     assert_eq!(map["instrumentation_status"], "not_implemented");
-    assert_eq!(fs::read_dir(bundle).unwrap().count(), 2);
+    let binding = fs::read(bundle.join("binding.v1")).unwrap();
+    let map_bytes = fs::read(bundle.join("source-map.json")).unwrap();
+    let pin = oreslang_source_rs::bundle_binding::digest(&binding);
+    assert!(oreslang_source_rs::bundle_binding::verify(
+        &binding, &bytes, &map_bytes, &pin
+    ));
+    assert!(!oreslang_source_rs::bundle_binding::verify(
+        &binding, &map_bytes, &bytes, &pin
+    ));
+    assert_eq!(fs::read_dir(bundle).unwrap().count(), 3);
 }
 
 #[test]
@@ -162,6 +171,7 @@ fn atomic_bundle_links_executes_and_does_not_replace() {
     let object = scratch.0.join("bundle/object.o");
     let map = scratch.0.join("bundle/source-map.json");
     let before = (fs::read(&object).unwrap(), fs::read(&map).unwrap());
+    let binding_before = fs::read(scratch.0.join("bundle/binding.v1")).unwrap();
     let link = Command::new("cc")
         .current_dir(&scratch.0)
         .args(["bundle/object.o", "-o", "guest"])
@@ -179,6 +189,10 @@ fn atomic_bundle_links_executes_and_does_not_replace() {
     assert_eq!(
         (fs::read(&object).unwrap(), fs::read(&map).unwrap()),
         before
+    );
+    assert_eq!(
+        fs::read(scratch.0.join("bundle/binding.v1")).unwrap(),
+        binding_before
     );
     no_bundle_staging(&scratch);
 }
