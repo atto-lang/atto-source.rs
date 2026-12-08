@@ -72,6 +72,12 @@ static void test_atomicity_dedupe(const char *path) {
             c.command_bytes,c.command_length,&r),ATTO_EVENT_ABSENT,"missing receipt");
     expect(atto_event_journal_resolve(j,c.actor_id,c.state_slot,c.operation_id,
             "different",9,&r),ATTO_EVENT_OPERATION_CONFLICT,"mismatch receipt");
+    atto_event_blob swapped[]={{second,sizeof(second)-1},{first,sizeof(first)-1}};
+    c.events=swapped;
+    expect(atto_event_journal_append(j,&c,&r),ATTO_EVENT_OPERATION_CONFLICT,"changed event order");
+    c.events=events;c.outbox_count=0;
+    expect(atto_event_journal_append(j,&c,&r),ATTO_EVENT_OPERATION_CONFLICT,"omitted outbox");
+    c.outbox_count=1;
     c.command_bytes="different";c.command_length=9;
     expect(atto_event_journal_append(j,&c,&r),ATTO_EVENT_OPERATION_CONFLICT,"mismatched operation ID");
     c.command_bytes="deposit-20-withdraw-5";c.command_length=strlen(c.command_bytes);
@@ -114,6 +120,7 @@ static void test_rollback_and_corruption(const char *path) {
     raw_sql(path,"UPDATE atto_event_stream_events SET payload = 'tampered' "
                  "WHERE actor_id = 'tenant/rollback' AND version=1;");
     expect(atto_event_journal_read(j,c.actor_id,c.state_slot,0,10,&rows,&len,&head),ATTO_EVENT_CORRUPT,"payload hash tamper");
+    expect(atto_event_journal_resolve(j,c.actor_id,c.state_slot,c.operation_id,c.command_bytes,c.command_length,&receipt),ATTO_EVENT_CORRUPT,"corrupt event cannot resolve receipt");
     raw_sql(path,"DELETE FROM atto_event_stream_events WHERE actor_id = 'tenant/rollback' AND version=1;");
     expect(atto_event_journal_read(j,c.actor_id,c.state_slot,0,10,&rows,&len,&head),ATTO_EVENT_CORRUPT,"missing sequence");
     atto_event_journal_close(j);
