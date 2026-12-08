@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/mailbox-writer-guard-v1.rs'
+      - 'experiments/lexical-child-debt-v1.rs'
       - 'experiments/mailbox-writer-guard-compile-fail-v1.sh'
       - '.github/workflows/mailbox-writer-guard-v1.yml'
   workflow_dispatch:
@@ -31,3 +32,8 @@ jobs:
             timeout 30 "$RUNNER_TEMP/guard-$opt" --nocapture
           done
           bash experiments/mailbox-writer-guard-compile-fail-v1.sh
+          test "$(git hash-object experiments/lexical-child-debt-v1.rs)" = df4ddec99b806ffa330ff9770682eb9b3e96da13
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" experiments/lexical-child-debt-v1.rs -o "$RUNNER_TEMP/lexical-$opt"
+            timeout 30 "$RUNNER_TEMP/lexical-$opt" --nocapture
+          done
