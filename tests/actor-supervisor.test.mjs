@@ -585,3 +585,39 @@ test('128 seeded watch versus structured-close interleavings never reparent term
     assert.equal(supervisor.take_control(),null);
   }
 });
+
+test('setup faults settle the reserved CONTROL slot exactly once', async()=>{
+  for (const key of ['onmessage','onerror','onmessageerror']) {
+    const supervisor=new SupervisorControl({capacity:1});
+    const worker=new FakeWorker();
+    Object.defineProperty(worker,key,{set(){throw new Error('injected setter failure')}});
+    const actor=new ActorSession(worker,0,new Uint8Array(),{supervisor,actor_handle:1});
+    await assert.rejects(actor.get_done(),/E_ACTOR_INIT_SETUP/);
+    await assert.rejects(actor.drain_and_close(),/E_ACTOR_INIT_SETUP/);
+    assert.equal(actor.state,'failed');
+    assert.equal(worker.terminated,1);
+    assert.equal(worker.sent.length,0);
+    const notice=supervisor.take_control();
+    assert.equal(notice.code,'E_ACTOR_INIT_SETUP');
+    assert.equal(notice.actor_handle,1);
+    assert.equal(supervisor.get_terminal(1),notice);
+    actor.cancel();
+    assert.equal(supervisor.take_control(),null);
+  }
+});
+
+test('invalid worker adapter does not consume the CONTROL reservation',()=>{
+  for(const worker of [{},{postMessage(){}},{terminate(){}}]){
+    const supervisor=new SupervisorControl({capacity:1});
+    assert.throws(()=>new ActorSession(worker,0,new Uint8Array(),{supervisor,actor_handle:1}),/E_ACTOR_SESSION_ARGS/);
+    assert.ok(supervisor.register_actor(1,0));
+  }
+});
+
+test('null worker event fails closed and journals rather than throwing',async()=>{
+  const {worker,actor,supervisor}=make(0,{hold_ready:true});
+  worker.onmessage(null);
+  await assert.rejects(actor.get_done(),/E_ACTOR_PROTOCOL/);
+  assert.equal(supervisor.take_control().code,'E_ACTOR_PROTOCOL');
+  assert.equal(worker.terminated,1);
+});

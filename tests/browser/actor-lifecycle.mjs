@@ -13,7 +13,8 @@ function actor_error(code) {
 
 export class ActorSession {
   constructor(worker, actor_id, wasm, { timeout_ms = 2000, supervisor = null, actor_handle = null } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
+    if (!worker || typeof worker.postMessage !== 'function' ||
+        typeof worker.terminate !== 'function' || !Number.isSafeInteger(actor_id) || actor_id < 0 ||
         !Number.isInteger(timeout_ms) || timeout_ms < 1) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
@@ -54,10 +55,18 @@ export class ActorSession {
     this.ready.catch(() => {});
     this.done.catch(() => {});
 
-    worker.onmessage = ({ data }) => this.on_message(data);
-    worker.onerror = () => this.fail('E_ACTOR_WORKER');
-    worker.onmessageerror = () => this.fail('E_ACTOR_MESSAGE_CLONE');
-    this.ready_timer = setTimeout(() => this.fail('E_ACTOR_READY_TIMEOUT'), timeout_ms);
+    // Once registered, setup failures must settle the session and journal its
+    // terminal event; throwing here would strand the reserved CONTROL slot.
+    try {
+      worker.onmessage = event => this.on_message(event?.data);
+      worker.onerror = () => this.fail('E_ACTOR_WORKER');
+      worker.onmessageerror = () => this.fail('E_ACTOR_MESSAGE_CLONE');
+      this.ready_timer = setTimeout(() => this.fail('E_ACTOR_READY_TIMEOUT'), timeout_ms);
+    } catch {
+      this.fail('E_ACTOR_INIT_SETUP');
+      return;
+    }
+    if (this.is_terminal()) return;
     try {
       worker.postMessage({ kind: 'init', actorId: actor_id, wasm });
     } catch {
@@ -92,6 +101,11 @@ export class ActorSession {
   }
 
   terminate() {
+    // Cleanup attempts are independent: one hostile/faulting setter must
+    // not prevent the other handlers from being detached or termination.
+    for (const key of ['onmessage', 'onerror', 'onmessageerror']) {
+      try { this.worker[key] = null; } catch { /* adapter setup/teardown fault */ }
+    }
     try { this.worker.terminate(); } catch { /* worker may already be closed */ }
   }
 
