@@ -39,7 +39,8 @@ struct Flow {
 /// For each PC returns local slots live after that instruction. Set bits
 /// must be retained after a yield. Unreachable PCs have no live state.
 pub(super) fn analyze(f: &Func, steps: &[TGenStep], locals: u32) -> R<Vec<u16>> {
-    if steps.is_empty() || locals > GENERATOR_MAX_LIVE_I64_LOCALS as u32 {
+    if steps.is_empty() || steps.len() > crate::generator_cfg::MAX_GENERATOR_INSTRUCTIONS
+        || locals > GENERATOR_MAX_LIVE_I64_LOCALS as u32 {
         return Err(error(f, "invalid generator continuation size"));
     }
     let n = steps.len();
@@ -135,7 +136,7 @@ pub(super) fn analyze(f: &Func, steps: &[TGenStep], locals: u32) -> R<Vec<u16>> 
 /// For one slot, a use seeds the live-in set, and a definition blocks
 /// propagation through its instruction unless that instruction reads it.
 /// The reverse graph contains only reachable instructions. Each slot visits
-/// each node at most once; no source evaluation or allocation is performed.
+/// each node at most once; no source evaluation or guest allocation is performed.
 fn verify_live_out(flow: &[Flow], reachable: &[bool], locals: u32, claimed: &[u16]) -> bool {
     let n = flow.len();
     if n == 0 || n > crate::generator_cfg::MAX_GENERATOR_INSTRUCTIONS
