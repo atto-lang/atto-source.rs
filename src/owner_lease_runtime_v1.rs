@@ -195,10 +195,15 @@ impl OwnerLeaseRuntimeV1 {
         }) {
             return Err(LeaseError::ActiveLeases);
         }
-        for owner in self.owners.values_mut().filter(|owner| owner.domain == domain) {
+        // All checks precede reclamation. Retire (zero) the bytes, then drop
+        // their allocation and registration; retaining closed arenas would
+        // otherwise accumulate the full backing capacity on every retirement.
+        self.owners.retain(|_, owner| {
+            if owner.domain != domain { return true; }
             owner.arena.retire();
             owner.closed = true;
-        }
+            false
+        });
         self.domains.get_mut(&domain).expect("checked domain").phase = DomainPhase::Retired;
         Ok(())
     }
@@ -512,6 +517,70 @@ impl Drop for ExecutionScope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retirement_preflights_every_owner_and_reclaims_only_target_domain() {
+        let mut r = OwnerLeaseRuntimeV1::new();
+        let d = r.activate_domain().unwrap();
+        let foreign = r.activate_domain().unwrap();
+        let (a, b, ga, gb);
+        {
+            let mut s = r.enter_scope(d).unwrap();
+            a = s.register_owner(2, 1).unwrap();
+            b = s.register_owner(2, 1).unwrap();
+            (_, ga) = s.append_row(a, 1, &[17]).unwrap();
+            (_, gb) = s.append_row(b, 1, &[29]).unwrap();
+            s.finish().unwrap();
+        }
+        let (c, gc);
+        {
+            let mut s = r.enter_scope(foreign).unwrap();
+            c = s.register_owner(2, 1).unwrap();
+            (_, gc) = s.append_row(c, 1, &[43]).unwrap();
+            s.finish().unwrap();
+        }
+        r.begin_retirement(d).unwrap();
+        // White-box pin-count injection: the synchronous public Rust adapter
+        // cannot retain an independent direct pin beyond its scope yet.
+        // Exercise the defensive preflight separately from public behavior.
+        r.owners.get_mut(&b).unwrap().readers = 1;
+        assert_eq!(r.finish_retirement(d), Err(LeaseError::ActiveLeases));
+        for (id, generation, value) in [(a, ga, 17i64), (b, gb, 29), (c, gc, 43)] {
+            let owner = r.owners.get(&id).unwrap();
+            assert!(!owner.closed && !owner.arena.is_retired());
+            assert_eq!(owner.generation, generation);
+            assert_eq!(owner.length, 1);
+            assert_eq!(&owner.arena.read(owner.backing).unwrap()[..8], &value.to_le_bytes());
+        }
+        assert!(!r.domain_is_retired(d));
+        r.owners.get_mut(&b).unwrap().readers = 0;
+        r.finish_retirement(d).unwrap();
+        assert!(r.domain_is_retired(d));
+        assert!(!r.owners.contains_key(&a) && !r.owners.contains_key(&b));
+        assert_eq!(r.owners.len(), 1);
+        assert_eq!(r.finish_retirement(d), Err(LeaseError::DomainRetired));
+        let mut s = r.enter_scope(foreign).unwrap();
+        let token = s.acquire_guest_read(c, 0, 0, gc).unwrap();
+        assert_eq!(s.read_i64(token), Ok(43));
+        s.release(token).unwrap();
+        s.finish().unwrap();
+    }
+
+    #[test]
+    fn repeated_domain_retirement_does_not_retain_owner_allocations() {
+        let mut r = OwnerLeaseRuntimeV1::new();
+        for _ in 0..128 {
+            let d = r.activate_domain().unwrap();
+            let mut s = r.enter_scope(d).unwrap();
+            let o = s.register_owner(32, 2).unwrap();
+            s.append_row(o, 1, &[1, 2]).unwrap();
+            s.finish().unwrap();
+            r.begin_retirement(d).unwrap();
+            r.finish_retirement(d).unwrap();
+            assert!(r.owners.is_empty() && r.leases.is_empty());
+            assert!(r.domain_is_retired(d));
+        }
+    }
 
     #[test]
     fn stale_release_never_consumes_replacement_or_unrelated_lease() {
