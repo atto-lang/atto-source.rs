@@ -11,9 +11,15 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 libc = "0.2"
 
+# Canonical native compiler; browser attoc is a separate Cargo package.
+[[bin]]
+name = "attoc"
+path = "src/main.rs"
+
+# Deprecated compatibility entrypoint. No separate compiler implementation.
 [[bin]]
 name = "oresc"
-path = "src/main.rs"
+path = "src/bin/oresc.rs"
 
 [[bin]]
 name = "atto_telemetry_ids"

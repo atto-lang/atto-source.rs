@@ -348,7 +348,7 @@ fn main() -> ExitCode {
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
             [_, input, output] if !input.starts_with("--") =>
                 ("object", input.as_str(), Some(output.as_str()), None, None),
-            _ => return Err("usage: oresc --compile-with-source-id-bundle <source.atto> <registry.json> <logical/source.atto> <new-bundle-directory> | oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
+            _ => return Err("usage: attoc --compile-with-source-id-bundle <source.atto> <registry.json> <logical/source.atto> <new-bundle-directory> | attoc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | attoc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.atto> [abstract-budget] | --flow <max-uninterrupted-units> <source.atto> | --check <source.atto> | --effects <source.atto> | --static-facts <source.atto> | --cfg-ir <source.atto> [abstract-budget] | --compile-with-effects <source.atto> <out.o> <out.json> | <source.atto> <out.o>".into()),
         };
         // Current analysis exporters model only linear scalar computations.
         // Refuse to issue falsely complete facts for checked overflow traps.
@@ -447,7 +447,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("oresc: {error}");
+            eprintln!("attoc: {error}");
             ExitCode::from(1)
         }
     }

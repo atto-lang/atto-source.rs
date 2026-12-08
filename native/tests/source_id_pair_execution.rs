@@ -36,7 +36,7 @@ impl Scratch {
     }
 
     fn compile(&self) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_oresc"))
+        Command::new(env!("CARGO_BIN_EXE_attoc"))
             .current_dir(&self.0)
             .args([
                 "--compile-with-source-ids",
@@ -115,7 +115,7 @@ fn stale_registry_rejects_before_either_output_is_created() {
 }
 
 fn compile_bundle(scratch: &Scratch) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_oresc"))
+    Command::new(env!("CARGO_BIN_EXE_attoc"))
         .current_dir(&scratch.0)
         .args([
             "--compile-with-source-id-bundle",
@@ -204,4 +204,24 @@ fn competing_bundle_publishers_have_exactly_one_winner() {
     assert_eq!(outcomes.into_iter().filter(|success| *success).count(), 1);
     verify_bundle(&scratch);
     no_bundle_staging(&scratch);
+}
+
+
+#[test]
+fn legacy_compiler_alias_matches_canonical_cli_admission() {
+    let scratch = Scratch::new();
+    let canonical = Command::new(env!("CARGO_BIN_EXE_attoc"))
+        .current_dir(&scratch.0)
+        .args(["--check", "main.atto"])
+        .output()
+        .unwrap();
+    let legacy = Command::new(env!("CARGO_BIN_EXE_oresc"))
+        .current_dir(&scratch.0)
+        .args(["--check", "main.atto"])
+        .output()
+        .unwrap();
+    assert!(canonical.status.success());
+    assert_eq!(canonical.status.code(), legacy.status.code());
+    assert_eq!(canonical.stdout, legacy.stdout);
+    assert_eq!(canonical.stderr, legacy.stderr);
 }
