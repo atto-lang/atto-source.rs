@@ -640,6 +640,32 @@ mod tests {
             assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(0,0,0));
         }
     }
+    #[test] fn split_reservation_refunds_slab_error_matrix(){
+        for _ in 0..64 {
+            let root=PayloadBudgetRoot::new(131072,&[131072]).unwrap();
+            let group=root.scope(0).unwrap();
+            let mut cfg=Config::new(65536,8192);cfg.commit_granule=4096;cfg.handle_capacity=4;
+            let h=TemporalHeap::new_with_hierarchical_budget(cfg,4,4,131072,None,group.clone()).unwrap();
+            let a=h.allocate(1).unwrap();
+            let check=||{
+                assert_eq!(root.used().unwrap(),1);
+                assert_eq!(group.used().unwrap(),1);
+                assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,1);
+                assert_eq!(h.counts().unwrap(),(true,1,0));
+            };
+            check();
+            assert!(matches!(h.allocate(0),Err(Error::Slab(SlabError::InvalidSize))));check();
+            assert!(matches!(h.allocate(65536),Err(Error::Slab(SlabError::OutOfMemory))));check();
+            assert!(matches!(h.allocate(4096),Err(Error::Slab(SlabError::BudgetExceeded))));check();
+            let mut empty=Some([]);assert!(matches!(h.promote_bytes(&mut empty),Err(Error::Slab(SlabError::InvalidSize))));
+            assert_eq!(empty,Some([]));check();
+            let mut large=Some([9u8;4096]);assert!(matches!(h.promote_bytes(&mut large),Err(Error::Slab(SlabError::BudgetExceeded))));
+            assert_eq!(large,Some([9;4096]));check();
+            h.destroy(&a).unwrap();assert_eq!(root.used().unwrap(),0);
+            let b=h.allocate(1).unwrap();assert_eq!(root.used().unwrap(),1);
+            h.destroy(&b).unwrap();h.stop().unwrap();assert_eq!(root.used().unwrap(),0);
+        }
+    }
     #[test] fn split_reservation_charges_pending_and_failed_allocation(){
         let root=PayloadBudgetRoot::new(8,&[8,8]).unwrap();
         let g0=root.scope(0).unwrap();let g1=root.scope(1).unwrap();
