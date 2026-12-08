@@ -95,27 +95,38 @@ fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(),
     let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
     let name = requested.file_name().ok_or("bundle requires a filename")?;
     let destination = parent.join(name);
-    let destination_c = CString::new(destination.as_os_str().as_bytes())
-        .map_err(|e| e.to_string())?;
+    let destination_c =
+        CString::new(destination.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let parent_file = fs::File::open(&parent).map_err(|e| e.to_string())?;
 
-    struct Stage(std::path::PathBuf);
+    struct Stage {
+        path: std::path::PathBuf,
+        armed: bool,
+    }
     impl Drop for Stage {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            if self.armed {
+                let _ = fs::remove_dir_all(&self.path);
+            }
         }
     }
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let stage = (0..64)
+    let mut stage = (0..64)
         .find_map(|_| {
             let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!(".atto-source-id-{}-{nonce}.tmp", std::process::id()));
+            let dir = parent.join(format!(
+                ".atto-source-id-{}-{nonce}.tmp",
+                std::process::id()
+            ));
             if dir == destination {
                 return None;
             }
             match fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => Some(Ok(Stage(dir))),
+                Ok(()) => Some(Ok(Stage {
+                    path: dir,
+                    armed: true,
+                })),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
                 Err(e) => Some(Err(e.to_string())),
             }
@@ -126,15 +137,15 @@ fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(),
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(stage.0.join(filename))
+            .open(stage.path.join(filename))
             .map_err(|e| e.to_string())?;
         file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
     }
-    fs::File::open(&stage.0)
+    fs::File::open(&stage.path)
         .and_then(|dir| dir.sync_all())
         .map_err(|e| e.to_string())?;
-    let stage_c = CString::new(stage.0.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let stage_c = CString::new(stage.path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     // SAFETY: both C strings are valid, NUL-terminated paths and live for
     // the duration of the call. RENAME_NOREPLACE is required; no fallback
     // to a replacing rename is permitted.
@@ -148,15 +159,18 @@ fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(),
         )
     };
     if status != 0 {
-        return Err(format!("source-ID bundle publication: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "source-ID bundle publication: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     // Rename is the visibility commit point. Disarm cleanup: the old
     // staging name is no longer ours. A later sync failure is indeterminate
     // durability, not proof that publication did not happen.
-    std::mem::forget(stage);
-    parent_file.sync_all().map_err(|e| {
-        format!("source-ID bundle published, parent durability uncertain: {e}")
-    })?;
+    stage.armed = false;
+    parent_file
+        .sync_all()
+        .map_err(|e| format!("source-ID bundle published, parent durability uncertain: {e}"))?;
     Ok(())
 }
 
