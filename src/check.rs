@@ -1098,6 +1098,75 @@ mod compiler_copy_descriptor_tests {
         }
         Some(roots)
     }
+    // Test-only replay of actual checked constructor IR, not a runtime
+    // identity proof. Zero-argument, scalar/direct-new field profile only.
+    // Allocate once per *call occurrence*, not once per nominal type.
+    fn replay_constructor(p:&TProgram, target:u32, class:Type, next:&mut u32,
+                          depth:usize, edges:&mut BTreeMap<(u32,u32),u32>) -> Option<u32> {
+        if depth>4 || *next>=64 || !matches!(class,Type::Class(_)) {return None;}
+        let f=p.funcs.get(target as usize)?;
+        if !f.params.is_empty() || f.ret!=class || f.locals.as_slice()!=[class] ||
+            f.body.len()<2 || f.body.len()>66 {return None;}
+        let local=|v:&TE| v.ty==class && matches!(&v.e,TExpr::Local(0));
+        let bytes=((f.body.len()-2) as u32).checked_mul(FIELD_BYTES)?.max(FIELD_BYTES);
+        if !matches!(&f.body[0],TStmt::Set(0,v) if v.ty==class && matches!(&v.e,TExpr::Alloc(n) if *n==bytes)) ||
+            !matches!(f.body.last(),Some(TStmt::Return(Some(v))) if local(v)) {return None;}
+        *next=next.checked_add(1)?;
+        let root=*next;
+        for (i,s) in f.body[1..f.body.len()-1].iter().enumerate() {
+            let TStmt::FieldSet{obj,offset,ty,value}=s else{return None;};
+            if !local(obj) || *offset!=i as u32*FIELD_BYTES || *ty!=value.ty {return None;}
+            match (&value.e,*ty) {
+                (TExpr::I64(_),Type::Int)=>{},
+                (TExpr::Call(child,args),Type::Class(_)) if args.is_empty()=>{
+                    let id=replay_constructor(p,*child,*ty,next,depth+1,edges)?;
+                    if edges.insert((root,*offset),id).is_some(){return None;}
+                }
+                _=>return None,
+            }
+        }
+        Some(root)
+    }
+    #[test]
+    fn checked_constructor_occurrences_have_distinct_descendant_identities() {
+        let source="define class Leaf as pub val int n = 21; end define class Pair as pub val Leaf left = new Leaf(); pub val Leaf right = new Leaf(); end pub fnc main(): int { let a = new Pair(); let b = new Pair(); return a.left.n + b.right.n; }";
+        let mut captured=None;
+        let bytes=crate::compile_inner_mode(source,None,false,false,Some(&mut captured)).unwrap();
+        assert_eq!(&bytes[..8],b"\\0asm\\x01\\0\\0\\0");
+        let p=captured.expect("ordinary checked IR");
+        let main=&p.funcs[p.main as usize];
+        let calls:Vec<_>=main.body.iter().filter_map(|s|match s {
+            TStmt::Set(_,TE{e:TExpr::Call(target,args),ty:ty@Type::Class(_)}) if args.is_empty()=>Some((*target,*ty)),
+            _=>None,
+        }).collect();
+        assert_eq!(calls.len(),2);
+        assert_eq!(calls[0],calls[1]);
+        let mut next=0;
+        let mut edges=BTreeMap::new();
+        let a=replay_constructor(&p,calls[0].0,calls[0].1,&mut next,0,&mut edges).unwrap();
+        let b=replay_constructor(&p,calls[1].0,calls[1].1,&mut next,0,&mut edges).unwrap();
+        assert_ne!(a,b);
+        assert_eq!(next,6);
+        assert_eq!(edges.len(),4);
+        let ids:BTreeSet<_>=edges.values().copied().collect();
+        assert_eq!(ids.len(),4);
+        assert_eq!(edges.keys().copied().collect::<BTreeSet<_>>(),[(a,0),(a,FIELD_BYTES),(b,0),(b,FIELD_BYTES)].into_iter().collect());
+        // Mutate the real typed constructor: duplicate physical field offset,
+        // unknown child target, or incorrect child nominal type must fail closed.
+        for variant in 0..3 {
+            let mut invalid=p.clone();
+            let body=&mut invalid.funcs[calls[0].0 as usize].body;
+            if let TStmt::FieldSet{offset,value,..}=&mut body[2] {
+                match variant {
+                    0=>*offset=0,
+                    1=>if let TExpr::Call(target,_) =&mut value.e {*target=u32::MAX;},
+                    _=>value.ty=Type::Class(u32::MAX),
+                }
+            } else {panic!("expected constructor field");}
+            assert!(replay_constructor(&invalid,calls[0].0,calls[0].1,&mut 0,0,&mut BTreeMap::new()).is_none());
+        }
+    }
+
     #[test]
     fn checked_binding_events_distinguish_object_creation_move_and_copy() {
         let source="define class Boxed as pub let int n = 20; end pub fnc main(): int { let a = new Boxed(); let b = a; let c = copy! b; let d = copy!! c; return d.n; }";
