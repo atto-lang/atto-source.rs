@@ -27,5 +27,7 @@ jobs:
           rustup default 1.85.1
       - name: Execute independent sliding-window host reference
         run: node tests/vrtl-restart/sliding_model.mjs
+      - name: Execute independent backoff host reference
+        run: node tests/vrtl-restart/backoff_model.mjs
       - name: Compile and execute real actor guest
         run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_restart_actor -- --nocapture
