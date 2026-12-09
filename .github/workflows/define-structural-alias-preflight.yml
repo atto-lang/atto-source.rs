@@ -91,7 +91,7 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = 61e7183bcb213b81db18474c21613e7e33e1051f
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = 3e4a6639aad221c8bb2407d7944180d88ab121fc
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = a484923e2cfd8f7b1a3483bcd3df3b85b94e2296
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
           python3 tests/ssa_leaf_abi_reference_v1.py
@@ -120,7 +120,7 @@ jobs:
           cargo test --locked --offline --lib ssa_leaf_differential_interpreter_census -- --nocapture | tee /tmp/ssa-interpreter.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-interpreter.log
           cargo test --locked --offline --lib ssa_leaf_differential_native_actual_output -- --ignored --nocapture | tee /tmp/ssa-native-output.log
-          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=6 calls=13632 ARM64 assembled=852 ABI_checked=13632' /tmp/ssa-native-output.log
+          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400 ARM64 assembled=900 ABI_checked=14400' /tmp/ssa-native-output.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-native-output.log
           echo 'SSA_LEAF_FUNCTION_PASS candidate leaf assembly only'
           echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
