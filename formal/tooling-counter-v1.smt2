@@ -1,0 +1,23 @@
+; QF_BV local saturating counter law, unsigned 32-bit.
+; Proves the abstract increment step, not compiler lowering.
+(set-logic QF_BV)
+(declare-fun n () (_ BitVec 32))
+(define-fun max () (_ BitVec 32) #xffffffff)
+(define-fun next () (_ BitVec 32) (ite (= n max) n (bvadd n #x00000001)))
+(push)
+(assert (bvult next n))
+(check-sat)
+(pop)
+(push)
+(assert (and (distinct n max) (distinct (bvsub next n) #x00000001)))
+(check-sat)
+(pop)
+(push)
+(assert (and (= n max) (distinct next max)))
+(check-sat)
+(pop)
+; Negative control: ordinary modular increment wraps.
+(push)
+(assert (bvult (bvadd n #x00000001) n))
+(check-sat)
+(pop)

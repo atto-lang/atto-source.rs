@@ -1,0 +1,42 @@
+name: Tooling projection and combined guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/tooling_combined_guest.rs'
+      - 'formal/tooling-projection-v1.mjs'
+      - 'formal/tooling-counter-v1.smt2'
+      - '.github/workflows/tooling-combined-guest.yml'
+permissions:
+  contents: read
+jobs:
+  tooling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Execute finite model and solver controls
+        run: |
+          set -euo pipefail
+          node formal/tooling-projection-v1.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/tooling-expected"
+          timeout 30s z3 -smt2 formal/tooling-counter-v1.smt2 > "$RUNNER_TEMP/tooling-actual"
+          diff -u "$RUNNER_TEMP/tooling-expected" "$RUNNER_TEMP/tooling-actual"
+      - name: Execute four-mode compiler guest regression
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --test tooling_combined_guest
