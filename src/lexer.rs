@@ -578,7 +578,7 @@ pub mod source_snapshot {
                 }
             }
             // The lexer records exactly one final EOF start.
-            if next.next().is_none() || next.next().is_some() ||
+            if next.next().copied() != Some(source.chars().count()) || next.next().is_some() ||
                 starts.len()+1 != tokens.len() {
                 return Err(Diagnostic::new(Pos::default(), "E_SOURCE_COORDINATE",
                     "inconsistent lexer source origin inventory"));
