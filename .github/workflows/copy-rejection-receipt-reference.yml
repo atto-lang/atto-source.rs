@@ -1,0 +1,26 @@
+name: Copy rejection receipt reference
+on:
+  pull_request:
+    paths: ['verification/copy_rejection_receipt_reference.mjs', '.github/workflows/copy-rejection-receipt-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head diagnostic receipt reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object verification/copy_rejection_receipt_reference.mjs
+          node verification/copy_rejection_receipt_reference.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
