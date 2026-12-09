@@ -154,6 +154,7 @@ struct Layout {
     str_base: u32,
     /// global index of actor-state global 0
     state_base: u32,
+    coverage_rank: Option<(u32, Vec<u32>)>,
     /// Per-instance free-list for 32-byte generator continuation frames.
     gen_free_global: Option<u32>,
     /// Function index within source funcs+runtime helpers: first appended
@@ -169,6 +170,12 @@ struct Layout {
     task_first_func: u32,
 }
 impl Layout {
+    fn global_index(&self, g: u32) -> u32 {
+        let mapped = self.coverage_rank.as_ref().and_then(|(base, ranks)| {
+            g.checked_sub(*base).and_then(|i| ranks.get(i as usize)).map(|rank| *base + *rank)
+        }).unwrap_or(g);
+        self.state_base + mapped
+    }
     fn import(&self, i: Import) -> u32 {
         self.imports.iter().position(|x| *x == i).expect("import registered by checker") as u32
     }
@@ -585,7 +592,7 @@ impl Emit<'_> {
             TStmt::GlobalSet(g, v) => {
                 self.expr(v);
                 self.op(0x24);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TStmt::Expr(v) => {
                 self.expr(v);
@@ -1072,7 +1079,7 @@ impl Emit<'_> {
             }
             TExpr::GlobalGet(g) => {
                 self.op(0x23);
-                uleb(&mut self.code, (self.l.state_base + g) as u64);
+                uleb(&mut self.code, self.l.global_index(*g) as u64);
             }
             TExpr::CollectionAlloc(n) | TExpr::Alloc(n) => {
                 self.i32c(*n as i32);
@@ -1643,6 +1650,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         refinement_check: quantity_division.then_some(base_helpers + 1),
         str_base,
         state_base: 1 + u32::from(p.heap),
+        coverage_rank: crate::coverage_export::emission_plan(p.globals.len()),
         gen_free_global: (!p.generators.is_empty()).then_some(
             1 + u32::from(p.heap) + p.globals.len() as u32
         ),
@@ -1924,6 +1932,24 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         bodies.push(code);
     }
 
+    // Append getter functions after all original functions and runtime helpers.
+    // The canonical counter cells already exist in p.globals; no new cells.
+    let cov = layout.coverage_rank.as_ref().map(|(base, ranks)| (*base, ranks.len() as u32));
+    let site_getters = crate::coverage_export::site_getters();
+    let site_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    if site_getters {
+        if let Some((base, n)) = cov {
+            let sig = types.idx(Sig(vec![], vec![I64]));
+            for i in 0..n {
+                func_types.push(sig);
+                let mut code = vec![0, 0x23]; // no locals; global.get
+                uleb(&mut code, (layout.state_base + base + i) as u64);
+                code.push(0x0b);
+                bodies.push(code);
+            }
+        }
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -2014,7 +2040,20 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + cov.map_or(0, |(_, n)| n as u64));
+    if let Some((base, n)) = cov {
+        for i in 0..n {
+            if site_getters {
+                name(&mut exp, &format!("__atto_cov_site_{i}"));
+                exp.push(0x00);
+                uleb(&mut exp, (site_getter_base + i) as u64);
+            } else {
+                name(&mut exp, &format!("__atto_cov_{i}"));
+                exp.push(0x03);
+                uleb(&mut exp, 1 + u64::from(p.heap) + (base + i) as u64);
+            }
+        }
+    }
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2109,6 +2148,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
+    if site_getters {
+        if let Some((_, n)) = cov {
+            all.extend((0..n).map(|i| format!("atto.coverage.site.{i}")));
+        }
+    }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {
@@ -2120,6 +2164,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     uleb(&mut names, sub.len() as u64);
     names.extend(sub);
     section(&mut out, 0, names);
+
+    if site_getters {
+        if let Some((_, n)) = cov {
+            let mut metadata = Vec::new();
+            name(&mut metadata, "atto.coverage.sites.v1");
+            uleb(&mut metadata, n as u64);
+            section(&mut out, 0, metadata);
+        }
+    }
 
     if has_actors {
         // custom "atto.actors": vec(name) indexed by actor type
@@ -2234,3 +2287,68 @@ mod cleanup_activation_tests {
 
 // Explicit isolated continuation ABI; ordinary emission remains unchanged.
 pub(crate) mod owned_unwind_v1;
+
+
+#[cfg(test)]
+mod tooling_counter_boundary_tests {
+    use super::{coverage_hit, name, section, sleb, uleb};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // Exercise the actual emitted hit instruction sequence at the unsigned
+    // i32 boundary. Synthetic initial state is test-only: no production
+    // setter or mutable export is introduced.
+    #[test]
+    fn emitted_hit_saturates_and_instances_are_isolated() {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut module, 1, vec![2, 0x60, 0, 0, 0x60, 0, 1, 0x7f]);
+        section(&mut module, 3, vec![2, 0, 1]);
+        let mut globals = vec![1, 0x7f, 1, 0x41];
+        sleb(&mut globals, -3);
+        globals.push(0x0b);
+        section(&mut module, 6, globals);
+        let mut exports = vec![2];
+        name(&mut exports, "hit");
+        exports.extend([0, 0]);
+        name(&mut exports, "get");
+        exports.extend([0, 1]);
+        section(&mut module, 7, exports);
+        let mut hit = vec![0];
+        coverage_hit(&mut hit, 0);
+        hit.push(0x0b);
+        let getter = [0, 0x23, 0, 0x0b];
+        let mut bodies = vec![2];
+        uleb(&mut bodies, hit.len() as u64);
+        bodies.extend(hit);
+        uleb(&mut bodies, getter.len() as u64);
+        bodies.extend(getter);
+        section(&mut module, 10, bodies);
+        let script = r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const m = new WebAssembly.Module(fs.readFileSync(0));
+assert.deepEqual(WebAssembly.Module.exports(m), [
+  {name:'hit',kind:'function'}, {name:'get',kind:'function'}
+]);
+const a = new WebAssembly.Instance(m).exports;
+const b = new WebAssembly.Instance(m).exports;
+const read = e => e.get() >>> 0;
+assert.equal(read(a), 0xfffffffd);
+assert.equal(read(b), 0xfffffffd);
+for (const expected of [0xfffffffe,0xffffffff,0xffffffff,0xffffffff]) {
+  a.hit();
+  assert.equal(read(a), expected);
+  assert.equal(read(b), 0xfffffffd);
+}
+b.hit();
+assert.equal(read(b), 0xfffffffe);
+assert.equal(read(a), 0xffffffff);
+"#;
+        let mut child = Command::new("node").arg("-e").arg(script)
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(Stdio::piped()).spawn().expect("Node required");
+        child.stdin.take().unwrap().write_all(&module).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+}

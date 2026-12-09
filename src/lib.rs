@@ -51,6 +51,7 @@ pub mod channel_width;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod coverage_export;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
@@ -381,6 +382,15 @@ pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(&source, None, false, true, None)
 }
 
+/// Full coverage candidate: exact closed source only; no linked or expanded inputs.
+/// The CLI owns the recorder lifecycle and validates the emitted map before publication.
+pub fn compile_full_coverage(source: &str, logical_path: &std::path::Path) -> Result<Vec<u8>, Diagnostic> {
+    if !coverage_export::enabled() || library::expand(source)? != source {
+        return Err(coverage_unsupported());
+    }
+    compile_inner_mode(source, Some(logical_path), false, false, None)
+}
+
 fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
         "function coverage is limited to the checked synchronous scalar Wasm profile")
@@ -602,7 +612,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    if coverage && (contextual_specialization::present(&tokens)
+    if (coverage || coverage_export::enabled()) && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
@@ -752,6 +762,9 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
+    if coverage_export::enabled() && (contextual_specialization::present(&tokens) || allocation_guarantees::present(&tokens)) {
+        return Err(coverage_unsupported());
+    }
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -818,7 +831,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
                             if javascript {
                                 return js_scalar::emit(&typed).map(String::into_bytes);
                             }
-                            if coverage { return Err(coverage_unsupported()); }
+                            if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
                             let bytes = wasm::emit(&typed);
                             if bytes.len() > wasm::MAX_OUTPUT {
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
@@ -849,7 +862,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     };
     // Closed scalar sequence source profile; no aggregate identity or escape.
     if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         if capture.is_some() {
             return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
@@ -865,7 +878,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -877,7 +890,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     }
     // Bounded List matching uses checked typed heap IR, not an alternate emitter.
     if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if coverage || coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1021,7 +1034,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
-        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
+        if coverage || coverage_export::enabled() || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1122,6 +1135,16 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
+    }
+    // Initial full-site qualification is deliberately scalar-only. The full
+    // candidate's counters are the only permitted globals; richer profiles
+    // require a separate runtime/actor/cleanup qualification.
+    if coverage_export::enabled() && (coverage || javascript || typed.heap || typed.strings
+        || !typed.data.is_empty() || typed.globals.len() != coverage_export::count() as usize
+        || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty()
+        || typed.task_main || typed.guest_eh || typed.raise_tag || typed.catch_depth
+        || !typed.imports.is_empty() || coverage_export::emission_plan(typed.globals.len()).is_none()) {
+        return Err(coverage_unsupported());
     }
     let mut bytes = if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(

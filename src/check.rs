@@ -618,6 +618,9 @@ struct FnCx<'a> {
     loan_census: Option<crate::loan_binding_census::Record>,
     /// Opt-in AttoIndex fact export (`index_export`); `None` normally.
     ix: Option<crate::index_export::FnIx>,
+    cov_fn: Option<(u32, String)>,
+    cov_next_statement: usize,
+    cov_next_event: usize,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -1397,6 +1400,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let total = next as usize;
 
+    // Coverage counters (coverage_export) follow the actor-state globals.
+    crate::coverage_export::set_base(globals.len() as u32);
     let g = Globals {
         sigs,
         overloads,
@@ -1835,6 +1840,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
     let catch_depth = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Recover { .. })));
+    let mut globals = globals;
+    globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
         main,
@@ -2833,11 +2840,23 @@ fn body_check_with_return_origin(
     if crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
         cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],source_issues:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
     }
+    if crate::coverage_export::enabled() {
+        let qname = match owner {
+            Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
+            _ => label.to_string(),
+        };
+        let arity = if mail.is_some() { 1 } else {
+            named.iter().filter(|(n, _, _)| !n.starts_with('\0') && !n.starts_with('$') && *n != "self").count()
+        };
+        cx.cov_fn = Some((index, format!("{qname}/{arity}")));
+    }
+    let entry_hit = cx.cov_hit("function", "", pos);
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
     if let (Some(p), Err(d)) = (cx.project_return_mismatch, &checked) {
         if d.code == "E_TYPE" && d.pos == p { *return_origin = Some(p); }
     }
+    let checked = checked.map(|mut t| { if let Some(h) = entry_hit { t.insert(0, h); } t });
     let unwind = cx.unwind;
     let checked = checked.and_then(|mut tbody| {
         if let Some((ret, saved, msg, kind, pending)) = unwind {
@@ -2879,6 +2898,9 @@ fn body_check_with_return_origin(
         }, checked.as_ref().err());
     }
     let tbody = checked?;
+    if let Some((index, body)) = cx.cov_fn.as_ref() {
+        crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
+    }
     if let Some(mut r)=cx.loan_census.take(){
         let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
         r.source_issues=expected;
@@ -2984,6 +3006,8 @@ fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
             pure_stmts(body, pure_indices) && pure_stmts(update, pure_indices),
         TStmt::Block(body) => pure_stmts(body, pure_indices),
         TStmt::Break | TStmt::Continue | TStmt::Unreachable => true,
+        // Compiler-owned coverage counters are not observable program state.
+        TStmt::GlobalSet(g, _) if crate::coverage_export::is_counter(*g) => true,
         TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::StateFieldWrite { .. } |
         TStmt::StateCriticalWrite(_) | TStmt::StateRegister(_) |
         TStmt::GlobalSet(_, _) |
@@ -3120,6 +3144,9 @@ impl<'a> FnCx<'a> {
             trace: None,
             loan_census: None,
             ix: None,
+            cov_fn: None,
+            cov_next_statement: 0,
+            cov_next_event: 0,
             suspending: false,
             consuming_future: false,
             project_return_mismatch: None,
@@ -3429,6 +3456,14 @@ impl<'a> FnCx<'a> {
         // loop, call, loan operation or nested lexical scope.
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
         for (i, stmt) in body.iter().enumerate() {
+            // Preserve the semantic predecessor and ownership census.
+            let coverage_hit = if self.cov_fn.is_some() {
+                crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0).and_then(|p| {
+                    let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
+                    let ordinal = Some(self.cov_next_statement);
+                    self.cov_hit_at(kind, "", p, ordinal)
+                })
+            } else { None };
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
@@ -3514,6 +3549,7 @@ impl<'a> FnCx<'a> {
                     else { ix.checked_new_overflow = true; }
                 }
             }
+            if let Some(hit) = coverage_hit { checked.push(hit); }
             checked.push(typed);
             // Never retire an outer-scope loan inside a child scope.
             // Count all syntactic possible uses, not only the straight line.
@@ -3550,6 +3586,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        // Same visitation boundary as ix_stmt, including for init/update.
+        if self.cov_fn.is_some() && crate::index_export::stmt_pos(s).is_some_and(|p| p.line != 0) {
+            self.cov_next_statement += 1;
+        }
         if self.ix.is_none() { return self.stmt_checked(s); }
         self.ix_stmt(s)
     }
@@ -3727,13 +3767,15 @@ impl<'a> FnCx<'a> {
                             self.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot, TE { e: TExpr::Local(msg), ty: Type::Str })];
                             handler.extend(checked?);
+                            if let Some(c) = self.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
                             Some(handler)
                         },
                         None => None,
                     };
                     let finally = match finally {
                         Some(cleanup) => {
-                            let cleanup = self.scoped(cleanup)?;
+                            let mut cleanup = self.scoped(cleanup)?;
+                            if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
                             if exits_anywhere(&cleanup) {
                                 return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
                                     "a finally block must not return, throw or raise: it would replace the pending outcome"));
@@ -3752,7 +3794,8 @@ impl<'a> FnCx<'a> {
                 self.unwind_frame(*pos, "defer")?;
                 let (sets, bound) = self.cleanup_factory_args(params, args, *pos, "defer")?;
                 let flag = self.temp(Type::Bool, *pos)?;
-                let body = self.isolated(bound, None, None, body)?;
+                let mut body = self.isolated(bound, None, None, body)?;
+                if let Some(c) = self.cov_hit("cleanup", "defer", *pos) { body.insert(0, c); }
                 TStmt::Defer { flag, args: sets, body, pos: *pos }
             }
             Stmt::Recover { params, err, cursor, body, args, pos } => {
@@ -3892,7 +3935,8 @@ impl<'a> FnCx<'a> {
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
                     let at_cond = self.moved.clone();
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
-                    let body = self.scoped(b)?;
+                    let mut body = self.scoped(b)?;
+                    if let Some(h) = self.cov_hit("branch", &format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -3905,7 +3949,8 @@ impl<'a> FnCx<'a> {
                 let other = match otherwise {
                     Some(b) => {
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
-                        let body = self.scoped(b)?;
+                        let mut body = self.scoped(b)?;
+                        if let Some(h) = self.cov_hit("branch", "else", *if_pos) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
@@ -3914,7 +3959,8 @@ impl<'a> FnCx<'a> {
                     }
                     None => {
                         after.extend(self.moved.iter().copied());
-                        None
+                        // Coverage: the implicit empty else is its own outcome.
+                        self.cov_hit("branch", "else-implicit", *if_pos).map(|h| vec![h])
                     }
                 };
                 if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
@@ -7349,5 +7395,26 @@ impl FnCx<'_> {
 
     fn ix_unguard(&mut self, g: Option<u32>) {
         if g.is_some() { if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); } }
+    }
+}
+
+impl FnCx<'_> {
+    /// Saturating coverage counter increment for a new (or re-checked) site;
+    /// `None` unless `--coverage` is active for this body.
+    fn cov_hit(&mut self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
+        self.cov_hit_at(kind, detail, pos, None)
+    }
+
+    fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>) -> Option<TStmt> {
+        let (index, f) = self.cov_fn.as_ref()?;
+        let event = self.cov_next_event;
+        self.cov_next_event += 1;
+        let g = crate::coverage_export::site(*index, f, event, statement, kind, detail, pos)?;
+        let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
+        let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
+        let one = TE { e: TExpr::I64(1), ty: Type::Int };
+        let below = TE { e: TExpr::Bin(BinOp::Lt, Box::new(get()), Box::new(max)), ty: Type::Bool };
+        let inc = TE { e: TExpr::Bin(BinOp::Add, Box::new(get()), Box::new(one)), ty: Type::Int };
+        Some(TStmt::GlobalSet(g, TE { e: TExpr::Ternary(Box::new(below), Box::new(inc), Box::new(get())), ty: Type::Int }))
     }
 }
