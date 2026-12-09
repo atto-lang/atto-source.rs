@@ -229,6 +229,7 @@ pub(crate) fn lower_map(p: &mut Program) {
     let mut queried = false;
     let mut mutable_owners = BTreeSet::new();
     let mut writes = Vec::new();
+    let mut updates = Vec::new();
     for (index, s) in prefix.iter().enumerate() {
         // Admit only statement-position replacement of an existing literal key.
         // No insertion of a new key, deletion, returned old value or aliasing.
@@ -257,6 +258,19 @@ pub(crate) fn lower_map(p: &mut Program) {
                 continue;
             }
         }
+        // Explicit update_existing returns a bool, never inserts a missing key.
+        // Both arguments are checked scalar expressions, evaluated once in order.
+        if let ExprKind::MethodCall(base,method,args)=&init.kind {
+            if method=="update_existing" {
+                let ExprKind::Var(owner)=&base.kind else{return;};
+                if !mutable_owners.contains(owner)||args.len()!=2||*kind==BindKind::Const
+                    ||ty.is_some_and(|t|t!=Type::Bool)||updates.len()>=32
+                    ||!scalar(&args[0],&locals,None,&mut false)||!scalar(&args[1],&locals,None,&mut false){return;}
+                updates.push((index,owner.clone(),name.clone(),*kind,args[0].clone(),args[1].clone(),*pos));
+                locals.insert(name.clone());queried=true;
+                continue;
+            }
+        }
         // Keep explicit ownership operators in the AST. The production
         // checker must authenticate and emit the mode-specific AOT copier.
         // No ordinary alias, mutating method, rebind or escaping Map is admitted.
@@ -275,10 +289,11 @@ pub(crate) fn lower_map(p: &mut Program) {
     let Some((index, args, pos)) = factory else { return; };
     if !map_scalar(result, &locals, &owners, &mut queried) || !queried { return; }
     let n = args.len()/2;
+    let keys:Vec<Expr>=args.chunks_exact(2).map(|pair|pair[0].clone()).collect();
     let Stmt::Bind { init, .. } = &mut f.body[index] else { return; };
     init.kind = ExprKind::New(MAP_CLASS.into(), args);
     let mut class=map_storage(n,pos);
-    if !writes.is_empty() {
+    if !writes.is_empty() || !updates.is_empty() {
         // Only compiler-synthesized scalar value slots become writable.
         // Keys remain final/private; all user expressions have been checked
         // for the closed source grammar before exposing the synthetic fields.
@@ -294,6 +309,22 @@ pub(crate) fn lower_map(p: &mut Program) {
                 target:var(&owner,write_pos), field:format!("v{cell}"), value, pos:write_pos,
             };
         }
+    }
+    // Reverse splice keeps source statement indices stable. The synthetic
+    // names cannot be lexed as source identifiers; no user alias can name them.
+    for (index,owner,result,kind,k,v,at) in updates.into_iter().rev() {
+        let kn=format!("$map_key_{index}");let vn=format!("$map_value_{index}");
+        let query=ExprKind::MethodCall(Box::new(var(&owner,at)),"contains_key".into(),vec![var(&kn,at)]);
+        let arms=keys.iter().enumerate().map(|(i,key)|(
+            binary(BinOp::Eq,var(&kn,at),key.clone(),at),
+            vec![Stmt::FieldAssign{target:var(&owner,at),field:format!("v{}",2*i+1),value:var(&vn,at),pos:at}]
+        )).collect();
+        f.body.splice(index..=index,[
+            Stmt::Bind{kind:BindKind::Val,name:kn,ty:Some(Type::Int),init:k,pos:at},
+            Stmt::Bind{kind:BindKind::Val,name:vn,ty:Some(Type::Int),init:v,pos:at},
+            Stmt::If{arms,otherwise:None,pos:at},
+            Stmt::Bind{kind,name:result,ty:Some(Type::Bool),init:expr(query,at),pos:at},
+        ]);
     }
     p.classes.push(class);
 }
@@ -361,6 +392,37 @@ mod map_copy_guest_tests {
         ] {
             let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
             assert!(compile(&src).is_err(),"unexpected mutation admission: {src}");
+        }
+    }
+    #[test]
+    fn map_copy_guest_runtime_update_existing_differential() {
+        // Independent pair-list oracle: update hit/miss, untouched original,
+        // repeated update and all values encoded into a single observable result.
+        for op in ["copy!","copy!!"] {
+            for k in [-7,0,7] {
+                for v in [-3,0,19] {
+                    let original=[(-7,11),(7,23)];let mut copied=original;
+                    let found=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v;true}else{false};
+                    let second=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v+1;true}else{false};
+                    let expected=1000*(found as i64)+100*(second as i64)+copied[0].1*3+copied[1].1*5+original[0].1*7+original[1].1*11;
+                    let source=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(-7,11),Entry.of(7,23)); let c={op} m; val k={k}; val v={v}; val a=c.update_existing(k,v); val b=c.update_existing(k,v+1); return (a ? 1000 : 0)+(b ? 100 : 0)+c.get_or(-7,0)*3+c.get_or(7,0)*5+m.get_or(-7,0)*7+m.get_or(7,0)*11; }}");
+                    execute(&source,expected);
+                }
+            }
+        }
+    }
+    #[test]
+    fn map_copy_guest_update_existing_denies_invalid_authority_and_types() {
+        for body in [
+            "val c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);",
+            "let c=copy! m; val ok=c.update_existing(true,9); return c.get_or(1,0);",
+            "let c=copy! m; val ok=c.update_existing(1,false); return c.get_or(1,0);",
+            "let c=copy! m; val ok=c.update_existing(1); return c.get_or(1,0);",
+            "let c=copy! m; c.update_existing(1,9); return c.get_or(1,0);",
+            "let c=copy! m; const ok=c.update_existing(1,9); return c.get_or(1,0);",
+        ] {
+            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            assert!(compile(&src).is_err(),"unexpected admission: {src}");
         }
     }
     #[test]
