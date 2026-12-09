@@ -45,6 +45,8 @@ jobs:
           printf 'unsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/tooling-verdicts"
           timeout 30s z3 -smt2 formal/tooling-counter-v1.smt2 > "$RUNNER_TEMP/tooling-actual"
           diff -u "$RUNNER_TEMP/tooling-verdicts" "$RUNNER_TEMP/tooling-actual"
+          timeout 30s z3 -smt2 formal/coverage-reservation.smt2 > "$RUNNER_TEMP/reservation-actual"
+          diff -u "$RUNNER_TEMP/tooling-verdicts" "$RUNNER_TEMP/reservation-actual"
       - name: Compile exact Rust candidate and execute real guest tests
         run: |
           set -euo pipefail
