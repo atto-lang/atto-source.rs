@@ -114,7 +114,7 @@ fn ssa_leaf_differential_native_actual_output(){
     for (i,(b,k)) in cases.iter().enumerate(){
         let expected=interpret(b) as u64;
         for reuse in [false,true]{
-        let mode=usize::from(reuse);
+        let mode=if reuse{1}else{0};
         let symbol=format!("atto_leaf_{i}_{mode}");
         for (target,out) in [(CandidateTarget::X86_64SysV,&mut x86),(CandidateTarget::Aarch64,&mut arm)]{
             let f=if reuse{candidate_leaf_function_reusing_spills(b,*k,target)}else{candidate_leaf_function(b,*k,target)}.unwrap();
