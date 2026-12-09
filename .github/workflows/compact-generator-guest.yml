@@ -10,6 +10,7 @@ on:
       - 'tests/generator-execution.mjs'
       - 'tests/generator_arena_noalloc.rs'
       - 'tests/generator_stable_arena_model.mjs'
+      - 'tests/generator_stable_slot_state_model.mjs'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -62,6 +63,9 @@ jobs:
           done
           node tests/generator_stable_arena_model.mjs | tee /tmp/stable-arena-model.txt
           grep -Fx '{"scope":"finite class arithmetic; no Rust implementation refinement","splitCases":85724,"closeCases":1079568,"splitMerge":6675,"closeMerge":254964,"retained":17480,"mutantSplit":6675,"mutantClose":254243}' /tmp/stable-arena-model.txt
+          test "$(git hash-object tests/generator_stable_slot_state_model.mjs)" = '9f8312c0bde364121bc7f425d3b9d8066a818752'
+          node tests/generator_stable_slot_state_model.mjs | tee /tmp/stable-slot-state.txt
+          grep -Fx '{"scope":"bounded serial abstract slot/index model; no Rust refinement","bounds":{"slots":3,"bytes":248,"generations":4,"requests":[56,64,128]},"states":4136,"edges":388784,"denied":361560,"stale":98760,"foreign":123450,"trim":1233,"split":176,"coalesce":2496,"exhausted":10113,"defects":{"stale":"receipt authorization","omit-index":"free backing/index","early-accounting":"accounting","foreign":"receipt authorization","no-scrub":"free backing/index","trim-index":"index correspondence"}}' /tmp/stable-slot-state.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
