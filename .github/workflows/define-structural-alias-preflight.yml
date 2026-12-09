@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_phi_constants_reference.py'
       - 'tests/ssa_constant_materialization.py'
       - 'tests/ssa_copy_elimination.py'
       - 'tests/ssa_mixed_allocation.py'
@@ -50,6 +51,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_phi_constants_reference.py)" = 3d3f3a22f6ef0d4c481293d49ed7355b266ae9ab
+          python3 tests/ssa_phi_constants_reference.py | tee /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O0", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O2", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "Wasm", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"bool_agree": 50, "int_agree": 36}' /tmp/phi-constants.log
           test "$(git hash-object --no-filters tests/ssa_constant_materialization.py)" = 0b619e8529717f3b00b868fe2bf626937da0ea3d
           test "$(python3 tests/ssa_constant_materialization.py)" = '{"copy_calls": 360, "definition_calls": 180, "instructions_after": 398, "instructions_before": 540, "mutants": 144}'
           test "$(git hash-object --no-filters tests/ssa_copy_elimination.py)" = 27017e71c013497198aa8525024ebcdfd6078dba
