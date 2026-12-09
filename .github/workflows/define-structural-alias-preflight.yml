@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_backedge_native_reference.py'
       - 'src/type_declarations.rs'
       - 'src/type_declarations/ssa_liveness.rs'
       - 'src/type_declarations/ssa_allocation.rs'
@@ -40,6 +41,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(uname -m)" = x86_64
+          test "$(git hash-object --no-filters tests/ssa_backedge_native_reference.py)" = 42b43530c4abca7ea88bd7fc213338ab890d537d
+          test "$(python3 tests/ssa_backedge_native_reference.py)" = '{"maps": 625, "scratch_allowed": 625, "no_scratch_accepted": 432, "no_scratch_rejected": 193, "layouts": 6, "functions": 6342, "native_calls": 25368, "scheduled_ops": 15360, "mutant_calls": 3360, "detected": 3360}'
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters src/type_declarations.rs)" = 6841a27ccdd8baf821c5046a9800d6a054180321
