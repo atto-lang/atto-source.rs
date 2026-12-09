@@ -193,3 +193,43 @@ fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build(
         assert!(!root.join("indexed.wasm").exists());
     }
 }
+
+#[test]
+fn canonical_set_index_lineage_and_wasm_equivalence() {
+    let temp=Temp::new();
+    let root=&temp.0;
+    let cases=[
+        ("fnc main(): int { let int x = 10; set x = x + x; return x; }", 1, 3, 2, 2),
+        ("fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }", 2, 3, 3, 3),
+    ];
+    for (source,bindings,reads,writes,flows) in cases {
+        std::fs::write(root.join("mutable.atto"),source).unwrap();
+        let plain=run(root,&["mutable.atto","-o","plain.wasm"]);
+        assert!(plain.status.success(), "{}",String::from_utf8_lossy(&plain.stderr));
+        let indexed=run(root,&["mutable.atto","--index","mutable.jsonl","--index-unit","src/mutable.atto","-o","indexed.wasm"]);
+        assert!(indexed.status.success(), "{}",String::from_utf8_lossy(&indexed.stderr));
+        assert_eq!(std::fs::read(root.join("plain.wasm")).unwrap(),std::fs::read(root.join("indexed.wasm")).unwrap());
+        let facts=std::fs::read_to_string(root.join("mutable.jsonl")).unwrap();
+        let body:Vec<_>=facts.lines().filter(|l|l.contains(r#""fn":"main/0""#)).collect();
+        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"binding""#)).count(),bindings,"{facts}");
+        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"ref""#)&&r.contains(r#""access":"read""#)).count(),reads,"{facts}");
+        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"ref""#)&&r.contains(r#""access":"write""#)).count(),writes,"{facts}");
+        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"flow""#)).count(),flows,"{facts}");
+        assert!(facts.contains(r#""id":"main/0#x@0""#)&&facts.contains(r#""mutable":true"#),"{facts}");
+        let check=run(root,&["--check","mutable.atto","--index","check.jsonl","--index-unit","src/mutable.atto"]);
+        assert!(check.status.success(),"{}",String::from_utf8_lossy(&check.stderr));
+        assert_eq!(facts,std::fs::read_to_string(root.join("check.jsonl")).unwrap());
+    }
+    for source in [
+        "fnc main(): int { val int x = 1; set x = 2; return x; }",
+        "fnc main(): int { set x = 1; return x; }",
+        "fnc main(): int { let int x = x; return x; }",
+    ] {
+        std::fs::write(root.join("mutable.atto"),source).unwrap();
+        let result=run(root,&["--check","mutable.atto","--index","check.jsonl","--index-unit","src/mutable.atto"]);
+        assert_eq!(result.status.code(),Some(1),"{}",String::from_utf8_lossy(&result.stderr));
+        let facts=std::fs::read_to_string(root.join("check.jsonl")).unwrap();
+        assert_eq!(facts.lines().count(),1,"{facts}");
+        assert!(facts.contains(r#""outcome":"rejected""#),"{facts}");
+    }
+}
