@@ -189,6 +189,19 @@ pub mod span_buffer {
                 None => self.drop_saturated = true,
             }
         }
+        /// AOT specialization seam: a false const policy or disabled runtime
+        /// mask skips site metadata evaluation as well as the clock. The
+        /// compiler may inline and eliminate the false branch; no binary
+        /// stripping or guest codegen claim follows from this API alone.
+        #[inline]
+        pub fn begin_static<const EMIT: bool>(
+            &mut self, site: impl FnOnce() -> (u32, i64, i64),
+            clock: impl FnOnce() -> u64,
+        ) -> Begin {
+            if !EMIT || !self.enabled { return Begin::Disabled; }
+            let (probe, key, every_n) = site();
+            self.begin(probe, key, every_n, clock)
+        }
         /// No clock evaluation on disabled, unsampled, invalid or full paths.
         /// At most L inspected slots; bounded, not claimed constant-time.
         pub fn begin(&mut self, probe: u32, key: i64, every_n: i64,
@@ -272,6 +285,19 @@ pub mod span_buffer {
             assert_eq!(out[0].unwrap().elapsed_ns, Some(10));
             assert_eq!(out[0].unwrap().outcome, Outcome::Cancelled);
             assert_eq!(b.drops(), (1, false));
+        }
+
+        #[test]
+        fn const_off_and_runtime_off_skip_metadata_and_clock() {
+            let mut b = SpanBuffer::<1, 1>::new(1, true).unwrap();
+            assert_eq!(b.begin_static::<false>(|| panic!("site evaluated"), no_clock),
+                       Begin::Disabled);
+            b.set_enabled(false);
+            assert_eq!(b.begin_static::<true>(|| panic!("site evaluated"), no_clock),
+                       Begin::Disabled);
+            b.set_enabled(true);
+            let t = token(b.begin_static::<true>(|| (23, 0, 1), || 5));
+            assert_eq!(b.finish(t, Outcome::Returned, || 6), Finish::Recorded);
         }
 
         #[test]
