@@ -33,5 +33,11 @@ jobs:
         run: node tests/vrtl-restart/strategy_model.mjs
       - name: Execute boundary profile discrimination model
         run: node tests/vrtl-restart/sliding_boundary_model.mjs
+      - name: Execute independent activation model
+        run: node tests/vrtl-restart/activation_model.mjs
+      - name: Compile and execute Rust host activation ledger
+        run: |
+          rustc --edition=2021 --test tests/vrtl-restart/activation.rs -o /tmp/atto-activation
+          /tmp/atto-activation --nocapture
       - name: Compile and execute real actor guest
         run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_restart_actor -- --nocapture
