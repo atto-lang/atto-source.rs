@@ -39,6 +39,9 @@ impl MailboxHeap {
             || self.allocation.is_some()!=(total!=0) {
             return self.quarantine()
         }
+        if let Some(handle)=self.allocation.as_ref(){
+            if self.heap.validate_live_extent(handle,total).is_err(){return self.quarantine()}
+        }
         Ok(())
     }
     pub fn charges(&self)->[usize;2]{self.ledger.charges()}
@@ -50,7 +53,11 @@ impl MailboxHeap {
         if self.allocation.is_some(){self.quarantined=true;return Err(Error::Quarantined)}
         let h=match self.heap.allocate(bytes){
             Ok(h)=>h,
-            Err(e)=>{if e==HeapError::Poisoned{self.quarantined=true;}return Err(e.into())}
+            Err(e)=>{
+                if e==HeapError::Poisoned{return self.quarantine()}
+                self.ready()?;
+                return Err(e.into())
+            }
         };
         self.allocation=Some(h);
         // No intervening ledger mutation is possible. A contradictory commit
@@ -182,6 +189,40 @@ mod tests{
         h.release(a,&fresh).unwrap();
         assert_eq!(h.charges(),[0,0]);assert_eq!(h.backing_payload().unwrap(),0);
         assert!(!h.quarantined());
+    }
+
+    #[test]
+    fn equal_word_foreign_handle_quarantines_before_send(){
+        let a=ActorEpoch{id:1,incarnation:1};let b=ActorEpoch{id:2,incarnation:1};
+        let config=||{let mut c=Config::new(65536,65536);c.commit_granule=4096;c};
+        let mut h=MailboxHeap::new(config(),[a,b],[32,32]).unwrap();
+        let mut foreign=MailboxHeap::new(config(),[a,b],[32,32]).unwrap();
+        let r=h.allocate(a,16).unwrap();
+        let other=foreign.allocate(a,16).unwrap();
+        let wrong=foreign.allocation.as_ref().unwrap().clone();
+        assert_eq!(wrong.word(),h.allocation.as_ref().unwrap().word());
+        h.allocation=Some(wrong); // test-only contradiction
+        assert!(matches!(h.send(a,&r),Err(Error::Quarantined)));
+        assert!(h.quarantined());
+        assert_eq!(h.charges(),[16,0]);assert_eq!(h.backing_payload().unwrap(),16);
+        assert!(matches!(h.release(a,&r),Err(Error::Quarantined)));
+        foreign.release(a,&other).unwrap();
+        assert_eq!(foreign.charges(),[0,0]);
+    }
+    #[test]
+    fn stale_same_heap_handle_quarantines_before_send(){
+        let a=ActorEpoch{id:1,incarnation:1};let b=ActorEpoch{id:2,incarnation:1};
+        let mut cfg=Config::new(65536,65536);cfg.commit_granule=4096;
+        let mut h=MailboxHeap::new(cfg,[a,b],[32,32]).unwrap();
+        let first=h.allocate(a,16).unwrap();
+        let stale=h.allocation.as_ref().unwrap().clone();
+        h.release(a,&first).unwrap();
+        let fresh=h.allocate(a,16).unwrap();
+        assert_ne!(stale.word(),h.allocation.as_ref().unwrap().word());
+        h.allocation=Some(stale);
+        assert!(matches!(h.send(a,&fresh),Err(Error::Quarantined)));
+        assert!(h.quarantined());
+        assert_eq!(h.charges(),[16,0]);assert_eq!(h.backing_payload().unwrap(),16);
     }
 
 }
