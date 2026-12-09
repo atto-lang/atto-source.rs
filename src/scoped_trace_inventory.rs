@@ -25,6 +25,38 @@ pub struct ScopedTraceSite {
 pub struct ScopedTraceCompilation {
     pub artifact: Vec<u8>,
     pub sites: Vec<ScopedTraceSite>,
+    /// Producer-issued scalar generic provenance, only where recorded by
+    /// the actual lowerer and joined to exactly one checked function.
+    /// Absence means no recorded provenance, not proof of an original site.
+    pub generic_instances: Vec<CheckedGenericInstance>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedGenericInstance {
+    pub function_index: u32,
+    pub origin: crate::scalar_generic::ScalarInstanceOrigin,
+}
+
+pub(crate) fn bind_generic_origins(
+    program: &TProgram,
+    origins: Vec<crate::scalar_generic::ScalarInstanceOrigin>,
+) -> Result<Vec<CheckedGenericInstance>, InventoryError> {
+    let mut used = BTreeSet::new();
+    let mut result = Vec::with_capacity(origins.len());
+    for origin in origins {
+        let mut matches = program.funcs.iter().enumerate()
+            .filter(|(_, f)| f.name == origin.generated_name);
+        let (index, _) = matches.next().ok_or(InventoryError::InvalidScope)?;
+        if matches.next().is_some() || !used.insert(index) {
+            return Err(InventoryError::InvalidScope);
+        }
+        result.push(CheckedGenericInstance {
+            function_index: u32::try_from(index).map_err(|_| InventoryError::Limit)?,
+            origin,
+        });
+    }
+    result.sort_by_key(|r| r.function_index);
+    Ok(result)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

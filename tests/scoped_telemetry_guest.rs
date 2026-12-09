@@ -496,3 +496,39 @@ pub fnc main(): int {
     }"#;
     assert!(compile_scoped_telemetry_inventory(invalid).is_err());
 }
+
+
+#[test]
+fn inventory_records_actual_scalar_specialization_lineage() {
+    use atto_compiler::compile_scoped_telemetry_inventory;
+    let source = r#"
+fnc identity<T>(T input): T {
+  using telemetry.span("same") as scope { return input; }
+  return input;
+}
+pub fnc main(): int {
+  val x = identity<int>(42);
+  val y = identity<bool>(true);
+  if y { return x; }
+  return 0;
+}
+"#;
+    let result = compile_scoped_telemetry_inventory(source).unwrap();
+    assert_eq!(result, compile_scoped_telemetry_inventory(source).unwrap());
+    assert_eq!(result.artifact, atto_compiler::compile_scoped_telemetry_gated(source).unwrap());
+    assert_eq!(result.generic_instances.len(), 2);
+    let mut types = Vec::new();
+    for entry in &result.generic_instances {
+        assert_eq!(entry.origin.template_name, "identity");
+        assert_eq!(entry.origin.template_ordinal, 0);
+        assert_eq!(entry.origin.type_arguments.len(), 1);
+        types.push(entry.origin.type_arguments[0].as_str());
+        let sites: Vec<_> = result.sites.iter()
+            .filter(|s| s.function_index == entry.function_index).collect();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].site_ordinal, 0);
+        assert_eq!(sites[0].parent_ordinal, None);
+    }
+    types.sort_unstable();
+    assert_eq!(types, vec!["bool", "int"]);
+}

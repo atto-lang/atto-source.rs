@@ -11,6 +11,7 @@ on:
       - 'tests/perf_linked_guest.rs'
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
+      - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
       - 'runtime/scoped-telemetry.mjs'
@@ -33,6 +34,7 @@ on:
       - 'tests/perf_linked_guest.rs'
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
+      - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
       - 'runtime/scoped-telemetry.mjs'
@@ -107,6 +109,8 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Check producer-issued generic specialization lineage
+        run: cargo test --locked --lib recorded_instances_are_distinct_ordered_and_producer_issued
       - name: Check typed scalar leaf telemetry rewrite controls
         run: cargo test --locked --lib stripped_scalar_leaf_tests
       - name: Execute actual compiler-generated scoped span guests

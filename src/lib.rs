@@ -390,7 +390,7 @@ pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
 pub fn compile_scoped_telemetry_gated(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     let mut checked = None;
-    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Gated)?;
+    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Gated, None)?;
     if checked.is_none() { return Err(telemetry_gate_unsupported()); }
     Ok(bytes)
 }
@@ -403,13 +403,17 @@ pub fn compile_scoped_telemetry_inventory(source: &str)
 {
     let source = library::expand(source)?;
     let mut checked = None;
+    let mut origins = Vec::new();
     let artifact = compile_inner_profile(&source, None, false, false,
-        Some(&mut checked), wasm::ScopedTelemetryProfile::Gated)?;
+        Some(&mut checked), wasm::ScopedTelemetryProfile::Gated, Some(&mut origins))?;
     let checked = checked.ok_or_else(telemetry_gate_unsupported)?;
     let sites = scoped_trace_inventory::inventory(&checked).map_err(|_| Diagnostic::new(
         Pos { line: 1, col: 1 }, "E_TELEMETRY_INVENTORY",
         "checked scoped telemetry inventory is inconsistent or exceeds its bound"))?;
-    Ok(scoped_trace_inventory::ScopedTraceCompilation { artifact, sites })
+    let generic_instances = scoped_trace_inventory::bind_generic_origins(&checked, origins)
+        .map_err(|_| Diagnostic::new(Pos { line: 1, col: 1 },
+            "E_TELEMETRY_INVENTORY", "generic origin does not bind uniquely to checked function"))?;
+    Ok(scoped_trace_inventory::ScopedTraceCompilation { artifact, sites, generic_instances })
 }
 
 /// Opt-in synchronous AOT profile without optional trace host imports.
@@ -418,7 +422,7 @@ pub fn compile_scoped_telemetry_inventory(source: &str)
 pub fn compile_scoped_telemetry_stripped(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     let mut checked = None;
-    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Stripped)?;
+    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Stripped, None)?;
     if checked.is_none() { return Err(telemetry_strip_unsupported()); }
     Ok(bytes)
 }
@@ -645,10 +649,10 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_profile(source, logical_path, javascript, coverage, capture, wasm::ScopedTelemetryProfile::Standard)
+    compile_inner_profile(source, logical_path, javascript, coverage, capture, wasm::ScopedTelemetryProfile::Standard, None)
 }
 
-fn compile_inner_profile(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, telemetry_profile: wasm::ScopedTelemetryProfile)
+fn compile_inner_profile(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, telemetry_profile: wasm::ScopedTelemetryProfile, origins: Option<&mut Vec<scalar_generic::ScalarInstanceOrigin>>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -695,7 +699,7 @@ fn compile_inner_profile(source: &str, logical_path: Option<&std::path::Path>, j
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, None, telemetry_profile)
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, None, telemetry_profile, origins)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -808,10 +812,10 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, return_origin, wasm::ScopedTelemetryProfile::Standard)
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, return_origin, wasm::ScopedTelemetryProfile::Standard, None)
 }
 
-fn compile_prelexed_profile(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, telemetry_profile: wasm::ScopedTelemetryProfile)
+fn compile_prelexed_profile(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, telemetry_profile: wasm::ScopedTelemetryProfile, origins: Option<&mut Vec<scalar_generic::ScalarInstanceOrigin>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
     if contextual_specialization::present(&tokens) {
@@ -1047,7 +1051,7 @@ fn compile_prelexed_profile(tokens: Vec<lexer::Token>, logical_path: Option<&std
     value_class_admission::preflight(&source_tokens)?;
     // Generic instantiation must precede visibility/export discovery: generated
     // functions are private checked specializations, never ambient exports.
-    let source_tokens = scalar_generic::lower(source_tokens)?;
+    let source_tokens = scalar_generic::lower_recording(source_tokens, origins)?;
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
