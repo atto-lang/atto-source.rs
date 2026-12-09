@@ -1173,7 +1173,14 @@ impl GuestStableArenaReference {
             || count + self.vacant.len() != self.slots.len() { return false; }
         // No allocation in audit; quadratic vacancy census is diagnostic-only.
         self.slots.iter().enumerate().all(|(id, s)| {
-            self.vacant.iter().filter(|&&v| v == id).count() == (if s.is_none() { 1 } else { 0 })
+            let unique_generation = match s {
+                Some(e) if e.requested.is_some() => self.slots.iter().enumerate()
+                    .all(|(other, x)| other == id || !x.as_ref().is_some_and(|q|
+                        q.requested.is_some() && q.generation == e.generation)),
+                _ => true,
+            };
+            unique_generation
+                && self.vacant.iter().filter(|&&v| v == id).count() == (if s.is_none() { 1 } else { 0 })
                 && (s.is_some() || self.free.nodes[id].is_none())
         })
     }
@@ -1211,6 +1218,58 @@ mod guest_stable_arena_tests {
         a.close(z).unwrap();
         while a.trim_one() != 0 { assert!(a.audit()); }
         assert_eq!(a.usage(), (0,0,0,0));
+        assert!(a.audit());
+    }
+
+    #[test]
+    fn split_remainder_merges_and_trim_reuses_slot_without_authority() {
+        let mut a = GuestStableArenaReference::new(248, 3).unwrap();
+        let large = a.allocate(16).unwrap();
+        let small = a.allocate(0).unwrap();
+        a.close(large).unwrap();
+        a.close(small).unwrap();
+        assert!(a.audit());
+        // 56-byte free neighbor is too small for 64-byte request;
+        // split 184 into 64+120, then merge 120+56 into 176.
+        let r = a.allocate(1).unwrap();
+        assert_eq!(a.usage(), (64,64,176,240));
+        assert!(a.audit());
+        let rest = a.allocate(15).unwrap();
+        assert_eq!(a.usage(), (240,240,0,240));
+        assert_eq!(a.allocate(0), None);
+        assert_eq!(a.close(large), None);
+        assert_eq!(a.close(small), None);
+        a.write_slot(rest, 14, u64::MAX).unwrap();
+        a.close(rest).unwrap();
+        assert_eq!(a.trim_one(), 176);
+        let reused = a.allocate(15).unwrap();
+        assert_eq!(reused.slot, rest.slot);
+        assert_ne!(reused.generation, rest.generation);
+        assert_eq!(a.read_slot(reused, 14), Some(0));
+        assert_eq!(a.read_slot(rest, 14), None);
+        assert_eq!(a.write_slot(rest, 14, 5), None);
+        assert_eq!(a.close(rest), None);
+        assert!(a.audit());
+        a.close(reused).unwrap();
+        a.close(r).unwrap();
+        while a.trim_one() != 0 {}
+        assert_eq!(a.usage(), (0,0,0,0));
+        assert!(a.audit());
+    }
+    #[test]
+    fn independent_audit_detects_duplicate_live_generation_and_index_corruption() {
+        let mut a = GuestStableArenaReference::new(248, 3).unwrap();
+        let x = a.allocate(0).unwrap();
+        let y = a.allocate(1).unwrap();
+        assert!(a.audit());
+        a.slots[y.slot].as_mut().unwrap().generation = x.generation;
+        assert!(!a.audit());
+        a.slots[y.slot].as_mut().unwrap().generation = y.generation;
+        assert!(a.audit());
+        a.close(x).unwrap();
+        a.free.remove(x.slot).unwrap();
+        assert!(!a.audit());
+        a.free.insert(x.slot,0).unwrap();
         assert!(a.audit());
     }
     #[test]
