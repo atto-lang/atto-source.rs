@@ -9,6 +9,10 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
+// Unspellable internal tag for explicit construction. Only the attached-value
+// lowerer may consume this call key; ordinary calls retain their original name.
+pub(crate) const STRUCT_MAKE_PREFIX: &str = "\0struct_make:";
+
 pub const MAX_DEPTH: u32 = 128;
 /// Guard the much heavier recursive lambda-type / lambda-body frames on
 /// small Rust test-worker stacks before generic parser depth is exhausted.
@@ -6736,6 +6740,13 @@ impl Parser {
                     ExprKind::SelfRef
                 }
                 "handle_state" if self.state_method => self.parse_state_critical_read()?,
+                "make" if self.struct_value_bindings.is_some()
+                    && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::LParen => {
+                    self.advance();
+                    let (owner, _) = self.ident("a nominal struct name after 'make'")?;
+                    let args = self.parse_args()?;
+                    ExprKind::Call(format!("{STRUCT_MAKE_PREFIX}{owner}"), args)
+                }
                 "new" => {
                     self.advance();
                     let (class, _) = self.ident("a class name after 'new'")?;
