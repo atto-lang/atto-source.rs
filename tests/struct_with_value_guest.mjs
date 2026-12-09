@@ -249,14 +249,14 @@ const signatures = pairTypes.flatMap((a,i)=>pairTypes.map((b,j)=>({a,b,marker:11
 for (const reversed of [false,true]) {
     const ordered = reversed ? [...signatures].reverse() : signatures;
     const owner = 'define struct Pick { int marker; } with { ' +
-        ordered.map(({a,b,marker})=>`constructor(${a} x, ${b} y) { self.marker = ${marker}; }`).join(' ') +
+        ordered.map(({a,b,marker})=>`constructor(${a} x, ${b} y, int p, int q, int r, int s) { self.marker = ${{11:'p',12:'q',21:'r',22:'s'}[marker]}; }`).join(' ') +
         ' mtd value(): int { return self.marker; } }';
     for (const {a,b,marker} of signatures) {
         for (const explicit of [false,true]) {
             const id = 'exact-pair-'+(reversed?'reverse':'forward')+'-'+a+'-'+b+'-'+(explicit?'make':'bare');
             const source = owner + '\npub fnc main(): int { let p = ' +
-                (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+'); stdio.println(p.value()); return 0; }';
-            positives.push([id,source,String(marker)+'\n']);
+                (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+',11,12,21,22); return p.value(); }';
+            positives.push([id,source,'',BigInt(marker)]);
         }
     }
 }
@@ -281,7 +281,7 @@ async function build(name, source) {
     return { result: spawnSync(attoc, [...(js ? ['--emit=js'] : []), input, '-o', output], { encoding:'utf8', timeout:30_000 }), output };
 }
 try {
-    for (const [name, source, expected] of positives) {
+    for (const [name, source, expected, expectedExit = 0n] of positives) {
         const { result, output } = await build(name, source);
         assert.ifError(result.error);
         assert.equal(result.signal, null, name + ': compiler terminated');
@@ -311,7 +311,7 @@ try {
             assert.ok(imports.every(i => i.module === 'atto' && ['print_i64','print_bool','print_newline'].includes(i.name)), name);
             guest = new WebAssembly.Instance(module, {atto:host});
         }
-        assert.equal(guest.exports.main(), 0n, name);
+        assert.equal(guest.exports.main(), expectedExit, name);
         assert.equal(guest.exports.panic_code.value, 0, name);
         assert.equal(stdout, expected, name);
         const again = await build(name + '-again', source);
