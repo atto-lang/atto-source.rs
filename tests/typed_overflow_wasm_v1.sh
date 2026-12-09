@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+compiler=$(realpath "$1")
+fixture=$(realpath "$2")
+test "$(git -C "$fixture" rev-parse HEAD)" = 397adb1457bcc24df855b91bc0f7965f1d8057c5
+test "$(git -C "$fixture" rev-parse HEAD^{tree})" = f6a981729388c414b149d42589d8da20be0ef5fb
+test "$(git hash-object "$fixture/v1/nested.atto")" = 361d75d77ddd303a9e950ab0e18170e7a0c0b2c9
+test "$(git hash-object "$fixture/v2/check_wasm.mjs")" = bf35d54310f5a05f0e175fb7ebc5197c2c6d66a2
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+"$compiler" --typed-overflow-recovery-v1 "$fixture/v1/nested.atto" -o nested.wasm
+"$compiler" --typed-overflow-recovery-v1 "$fixture/v1/nested.atto" -o repeat.wasm
+cmp nested.wasm repeat.wasm
+node "$fixture/v2/check_wasm.mjs" nested.wasm | tee result
+grep -Fx 'NESTED_WASM_PASS calls=85683 inner_ok=38811,8034,3243,105 inner_caught=27720,5460,2310,0' result
+cat > check.mjs <<'EOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+assert.deepEqual(WebAssembly.Module.imports(m),[]);
+const {exports:e}=new WebAssembly.Instance(m);
+const p=e.__heap_base.value, mem=new DataView(e.memory.buffer);
+assert.equal(mem.byteLength,65536);
+assert.throws(()=>e.memory.grow(1),RangeError);
+for(const prior of [-(1n<<63n),73n,(1n<<63n)-1n]){
+    mem.setBigInt64(p,prior,true);
+    const rc=e.oreslang_scalar_entry(0n,0n,0n,0n,p);
+    assert.equal(rc,process.argv[3]==='ok'?0:2);
+    assert.equal(mem.getBigInt64(p,true),rc===0?BigInt(process.argv[4]):prior);
+}
+EOF
+count=0
+while IFS=$'\t' read -r label category expected; do
+    if [ "$label" = case ]; then continue; fi
+    "$compiler" --typed-overflow-recovery-v1 "$fixture/v2/$label.atto" -o "$label.wasm"
+    node check.mjs "$label.wasm" "$category" "$expected"
+    echo "RUST_CLOSED_NESTED_PASS $label $category calls=3"
+    count=$((count+1))
+done < "$fixture/v2/expected.tsv"
+test "$count" -eq 10
+handler='}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{} }'
+printf 'pub fnc main(int a,int b,int c,int d,int e):int{try{return a;%s\n' "$handler" > bad-arity.atto
+printf 'pub fnc main():int{try{return true;%s\n' "$handler" > bad-type.atto
+printf 'pub fnc main():int{try{return main();%s\n' "$handler" > bad-recursive.atto
+printf 'pub fnc main():int{try{return 9223372036854775808;%s\n' "$handler" > bad-range.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if x is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type Error{return 73;}else{return 99;}fi}finally{}}' > bad-category.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{return 0;}}' > bad-cleanup.atto
+printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
+printf 'pub fnc main():int{try{return 1;%s trailing\n' "$handler" > bad-trailing.atto
+for source in bad-*.atto; do
+    status=0
+    "$compiler" --typed-overflow-recovery-v1 "$source" -o denied.wasm > out 2> err || status=$?
+    test "$status" -eq 1
+    test ! -e denied.wasm
+    grep -F E_TYPED_OVERFLOW_V1 err
+    echo "RUST_RECOVERY_NEGATIVE_PASS $source"
+done
+echo 'RUST_NESTED_RECOVERY_PASS dynamic=85683 closed=30 invalid=9'
