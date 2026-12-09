@@ -396,13 +396,16 @@ fn condition_text(source: &str, pos: Pos) -> String {
     t.chars().take(200).collect()
 }
 
-/// Compiler-issued region identity, scoped to a checked body and its site
-/// enumeration. Qualification additionally requires the exact build/map and
-/// static manifest. An edit can renumber sites; never migrate hits by ordinal.
+/// Build-scoped checked function identity. Shared with the full-coverage
+/// forward-port; resolved indices distinguish same-name/arity overloads.
+/// Do not use these indices to migrate identity across builds.
 pub(crate) fn checked_function_key(base: &str, index: u32, overloaded: bool) -> String {
     if overloaded { format!("{base}~{index}") } else { base.to_string() }
 }
 
+/// Compiler-issued region identity, scoped to a checked body and its site
+/// enumeration. Qualification additionally requires the exact build/map and
+/// static manifest. An edit can renumber sites; never migrate hits by ordinal.
 pub fn site_key(function_key: &str, ordinal: usize) -> String {
     format!("{function_key}/site/{ordinal}")
 }

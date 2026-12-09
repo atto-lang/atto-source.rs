@@ -2287,3 +2287,68 @@ mod cleanup_activation_tests {
 
 // Explicit isolated continuation ABI; ordinary emission remains unchanged.
 pub(crate) mod owned_unwind_v1;
+
+
+#[cfg(test)]
+mod tooling_counter_boundary_tests {
+    use super::{coverage_hit, name, section, sleb, uleb};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // Exercise the actual emitted hit instruction sequence at the unsigned
+    // i32 boundary. Synthetic initial state is test-only: no production
+    // setter or mutable export is introduced.
+    #[test]
+    fn emitted_hit_saturates_and_instances_are_isolated() {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut module, 1, vec![2, 0x60, 0, 0, 0x60, 0, 1, 0x7f]);
+        section(&mut module, 3, vec![2, 0, 1]);
+        let mut globals = vec![1, 0x7f, 1, 0x41];
+        sleb(&mut globals, -3);
+        globals.push(0x0b);
+        section(&mut module, 6, globals);
+        let mut exports = vec![2];
+        name(&mut exports, "hit");
+        exports.extend([0, 0]);
+        name(&mut exports, "get");
+        exports.extend([0, 1]);
+        section(&mut module, 7, exports);
+        let mut hit = vec![0];
+        coverage_hit(&mut hit, 0);
+        hit.push(0x0b);
+        let getter = [0, 0x23, 0, 0x0b];
+        let mut bodies = vec![2];
+        uleb(&mut bodies, hit.len() as u64);
+        bodies.extend(hit);
+        uleb(&mut bodies, getter.len() as u64);
+        bodies.extend(getter);
+        section(&mut module, 10, bodies);
+        let script = r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const m = new WebAssembly.Module(fs.readFileSync(0));
+assert.deepEqual(WebAssembly.Module.exports(m), [
+  {name:'hit',kind:'function'}, {name:'get',kind:'function'}
+]);
+const a = new WebAssembly.Instance(m).exports;
+const b = new WebAssembly.Instance(m).exports;
+const read = e => e.get() >>> 0;
+assert.equal(read(a), 0xfffffffd);
+assert.equal(read(b), 0xfffffffd);
+for (const expected of [0xfffffffe,0xffffffff,0xffffffff,0xffffffff]) {
+  a.hit();
+  assert.equal(read(a), expected);
+  assert.equal(read(b), 0xfffffffd);
+}
+b.hit();
+assert.equal(read(b), 0xfffffffe);
+assert.equal(read(a), 0xffffffff);
+"#;
+        let mut child = Command::new("node").arg("-e").arg(script)
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(Stdio::piped()).spawn().expect("Node required");
+        child.stdin.take().unwrap().write_all(&module).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+}
