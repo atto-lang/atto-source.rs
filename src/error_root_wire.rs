@@ -116,6 +116,40 @@ fn label(k:Kind)->&'static str{
 /// presence of an event somewhere in the graph. No inferred disposition.
 fn validate_transfer(nodes:&[error_path_census::Node],event:Option<usize>)->R<()>{
     if nodes.is_empty()||nodes.len()>256{return Err(denied("root graph budget"));}
+    // The single-slot model cannot represent recurrence, hidden issue nodes,
+    // malformed terminals or noncanonical edges. Check these independently
+    // of the projection builder before trusting any history annotation.
+    let mut indegree=vec![0usize;nodes.len()];
+    let mut edges=0usize;
+    let mut actual_event=None;
+    for (id,n) in nodes.iter().enumerate(){
+        if matches!(n.kind,Kind::Throw|Kind::Raise){
+            if actual_event.replace(id).is_some(){return Err(denied("multiple issue nodes"));}
+        }
+        let step=matches!(n.kind,Kind::Step|Kind::Throw|Kind::Raise);
+        if step==n.targets.is_empty(){return Err(denied("invalid path terminal or step"));}
+        if n.targets.windows(2).any(|w|w[0]>=w[1]){
+            return Err(denied("noncanonical path edges"));
+        }
+        edges=edges.checked_add(n.targets.len()).ok_or_else(||denied("edge count overflow"))?;
+        if edges>1024{return Err(denied("root graph edge budget"));}
+        for &target in &n.targets{
+            let d=indegree.get_mut(target).ok_or_else(||denied("invalid path endpoint"))?;
+            *d+=1;
+        }
+    }
+    if event!=actual_event{return Err(denied("issue node identity mismatch"));}
+    let mut ready=std::collections::VecDeque::new();
+    for (id,&d) in indegree.iter().enumerate(){if d==0{ready.push_back(id);}}
+    let mut visited=0;
+    while let Some(id)=ready.pop_front(){
+        visited+=1;
+        for &t in &nodes[id].targets{
+            indegree[t]-=1;
+            if indegree[t]==0{ready.push_back(t);}
+        }
+    }
+    if visited!=nodes.len(){return Err(denied("recurring path unsupported"));}
     let mut seen=vec![[false;2];nodes.len()];
     let mut queue=std::collections::VecDeque::from([(0usize,false)]);
     seen[0][0]=true;
@@ -157,4 +191,18 @@ mod tests{
         ]{assert!(source_root(source).is_err(),"{source}");}
         assert_eq!(source_root("fnc main(): int { return 42; }").unwrap(),None);
     }
+    #[test]
+    fn independently_rejects_invalid_graph_before_history(){
+        for (graph,event) in [
+            (vec![n(Kind::Step,&[1]),n(Kind::Throw,&[1])],Some(1)),
+            (vec![n(Kind::Step,&[1,2]),n(Kind::Return,&[2]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Step,&[1,1]),n(Kind::Return,&[])],None),
+            (vec![n(Kind::Step,&[2,1]),n(Kind::Return,&[]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Step,&[1]),n(Kind::Step,&[])],None),
+            (vec![n(Kind::Step,&[2]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Throw,&[1]),n(Kind::Raise,&[2]),n(Kind::Return,&[])],Some(0)),
+            (vec![n(Kind::Step,&[1]),n(Kind::Propagate,&[])],Some(0)),
+        ]{assert!(validate_transfer(&graph,event).is_err(),"{graph:?}");}
+    }
+
 }
