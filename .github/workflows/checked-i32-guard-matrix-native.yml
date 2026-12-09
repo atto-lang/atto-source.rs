@@ -29,6 +29,13 @@ jobs:
           z3 -version
           timeout 60s z3 native/tests/fixtures/checked-i32-predicate-witness-composition.smt2 > "$RUNNER_TEMP/predicate-witness.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-witness.log"
+      - name: Replay common fixed-width arithmetic transfer proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object native/tests/fixtures/checked-i32-arithmetic-transfer.smt2)" = 13941bc7e62c09186f2efe9a906d00be3a4fa49a
+          timeout 60s z3 native/tests/fixtures/checked-i32-arithmetic-transfer.smt2 > "$RUNNER_TEMP/arithmetic-transfer.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/arithmetic-transfer.log"
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
