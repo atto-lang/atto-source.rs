@@ -737,3 +737,63 @@ impl ClosedShapes {
         Ok(slots)
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateScalarOp {
+    Init { slot: usize, kind: CandidateScalarKind },
+    Load { slot: usize, kind: CandidateScalarKind },
+    Seal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateScalarInstruction {
+    Init { slot: usize, storage: CandidateScalarSlot },
+    Load { slot: usize, storage: CandidateScalarSlot },
+    Seal,
+}
+
+/// A checked straight-line construction/read plan. No actual values,
+/// addresses, ownership grants, effects, control flow or guest instructions.
+/// The slot table is derived from the admitted shape, never caller-supplied.
+impl ClosedShapes {
+    pub fn candidate_scalar_program(&self, root: usize, byte_cap: u64,
+        leaf_cap: usize, work_cap: usize, ops: &[CandidateScalarOp])
+        -> R<Vec<CandidateScalarInstruction>> {
+        let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+            "candidate scalar construction plan rejected");
+        if ops.len() > 65_536 { return Err(bad("E_SOURCE_LIMIT")); }
+        let slots = self.candidate_scalar_slots(root, byte_cap, leaf_cap, work_cap)?;
+        let mut initialized = vec![false; slots.len()];
+        let mut remaining = slots.len();
+        let mut sealed = false;
+        let mut instructions = Vec::with_capacity(ops.len());
+        for &op in ops {
+            let instruction = match op {
+                CandidateScalarOp::Init { slot, kind } => {
+                    let storage = *slots.get(slot).ok_or_else(|| bad("E_NO_FIELD"))?;
+                    if storage.kind != kind { return Err(bad("E_TYPE")); }
+                    if sealed || initialized[slot] { return Err(bad("E_DUPLICATE")); }
+                    initialized[slot] = true;
+                    remaining -= 1;
+                    CandidateScalarInstruction::Init { slot, storage }
+                }
+                CandidateScalarOp::Load { slot, kind } => {
+                    let storage = *slots.get(slot).ok_or_else(|| bad("E_NO_FIELD"))?;
+                    if storage.kind != kind { return Err(bad("E_TYPE")); }
+                    if !initialized[slot] { return Err(bad("E_UNINITIALIZED")); }
+                    CandidateScalarInstruction::Load { slot, storage }
+                }
+                CandidateScalarOp::Seal => {
+                    if sealed { return Err(bad("E_DUPLICATE")); }
+                    if remaining != 0 { return Err(bad("E_UNINITIALIZED")); }
+                    sealed = true;
+                    CandidateScalarInstruction::Seal
+                }
+            };
+            // Preserve supplied initializer/evaluation order, not physical order.
+            instructions.push(instruction);
+        }
+        if !sealed { return Err(bad("E_UNINITIALIZED")); }
+        Ok(instructions)
+    }
+}

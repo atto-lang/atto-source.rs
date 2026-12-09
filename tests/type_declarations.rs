@@ -466,3 +466,60 @@ fn candidate_slots_agree_with_independent_nested_projection_walk() {
     }}}
     assert_eq!(cases,27);
 }
+
+#[test]
+fn scalar_construction_checks_types_initialization_and_source_order() {
+    use atto_compiler::type_declarations::{
+        resolve_closed_source,CandidateScalarKind::*,CandidateScalarOp::*,CandidateScalarInstruction
+    };
+    let r=resolve_closed_source("define record R { bool a; int z; } define tuple Empty ();").unwrap();
+    let root=r.symbols["R"];
+    let check=|ops:&[atto_compiler::type_declarations::CandidateScalarOp]|r.candidate_scalar_program(root,16,2,3,ops);
+    let ops=[Init{slot:1,kind:Int},Load{slot:1,kind:Int},Init{slot:0,kind:Bool},Seal,Load{slot:0,kind:Bool}];
+    let out=check(&ops).unwrap();
+    assert!(matches!(out[0],CandidateScalarInstruction::Init{slot:1,storage} if storage.offset==8));
+    assert!(matches!(out[2],CandidateScalarInstruction::Init{slot:0,storage} if storage.offset==0));
+    assert_eq!(out.len(),ops.len());
+    assert_eq!(check(&[Load{slot:0,kind:Bool}]).unwrap_err().code,"E_UNINITIALIZED");
+    assert_eq!(check(&[Init{slot:0,kind:Int}]).unwrap_err().code,"E_TYPE");
+    assert_eq!(check(&[Init{slot:2,kind:Int}]).unwrap_err().code,"E_NO_FIELD");
+    assert_eq!(check(&[Init{slot:0,kind:Bool},Init{slot:0,kind:Bool}]).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(check(&[Init{slot:0,kind:Bool},Seal]).unwrap_err().code,"E_UNINITIALIZED");
+    assert_eq!(check(&ops[..3]).unwrap_err().code,"E_UNINITIALIZED");
+    assert_eq!(check(&[ops[0],ops[2],Seal,Seal]).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(check(&[ops[0],ops[2],Seal,ops[0]]).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(r.candidate_scalar_program(r.symbols["Empty"],0,0,0,&[Seal]).unwrap().len(),1);
+    assert_eq!(check(&vec![Seal;65_537]).unwrap_err().code,"E_SOURCE_LIMIT");
+}
+
+#[test]
+fn scalar_construction_exhaustive_prefix_order_oracle() {
+    use atto_compiler::type_declarations::{resolve_closed_source,CandidateScalarKind::*,CandidateScalarOp::*};
+    let r=resolve_closed_source("define tuple P (bool,int);").unwrap();
+    let root=r.symbols["P"];
+    let events=[Init{slot:0,kind:Bool},Init{slot:1,kind:Int},Load{slot:0,kind:Bool},
+        Load{slot:1,kind:Int},Seal,Init{slot:0,kind:Int},Load{slot:1,kind:Bool}];
+    let mut cases=0usize;
+    let mut accepted=0usize;
+    for len in 0..=5usize {
+        for code in 0..7usize.pow(len as u32) {
+            let mut n=code;
+            let mut trace=Vec::new();
+            for _ in 0..len {trace.push(n%7);n/=7;}
+            // Independent order predicate: unique initializers and seal,
+            // initializers precede seal, every load follows its initializer.
+            let positions=|event|trace.iter().enumerate().filter_map(|(i,&e)|(e==event).then_some(i)).collect::<Vec<_>>();
+            let a=positions(0);let b=positions(1);let seal=positions(4);
+            let want=a.len()==1&&b.len()==1&&seal.len()==1&&a[0]<seal[0]&&b[0]<seal[0]
+                &&positions(2).iter().all(|&i|i>a[0])&&positions(3).iter().all(|&i|i>b[0])
+                &&positions(5).is_empty()&&positions(6).is_empty();
+            let ops=trace.iter().map(|&i|events[i]).collect::<Vec<_>>();
+            assert_eq!(r.candidate_scalar_program(root,16,2,3,&ops).is_ok(),want,"trace {trace:?}");
+            cases+=1;
+            accepted+=usize::from(want);
+        }
+    }
+    assert_eq!(cases,19_608);
+    assert!(accepted>0);
+    println!("RUST_INIT_ORDER_ORACLE cases={cases} accepted={accepted}");
+}
