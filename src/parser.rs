@@ -431,6 +431,22 @@ enum TraceMacroArguments {
 }
 
 impl ParsedTraceMacro {
+    /// Experimental standalone SIMD constant artifact. This is not the
+    /// ordinary program compiler and does not add Uuid to its type system.
+    /// Emit only after successful same-snapshot identity registration.
+    pub fn emit_uuid_literal(
+        &self,
+        snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
+        package: &str,
+        path: &str,
+        routine: Option<&str>,
+        declaration: Option<&str>,
+        registry: &mut crate::trace_source_identity::TraceIdentityRegistry,
+    ) -> R<crate::trace_uuid_literal::TraceUuidArtifact> {
+        let admitted = self.register(snapshot,package,path,routine,declaration,registry)?;
+        Ok(crate::trace_uuid_literal::TraceUuidArtifact::from_admission(admitted))
+    }
+
     /// Bind the parser-owned invocation to the SAME lexer snapshot and to
     /// metadata supplied by the trusted caller. The caller still must
     /// authenticate the package, logical path, routine and declaration key.
@@ -7075,6 +7091,22 @@ mod trace_macro_fragment_tests {
         let id = uuid_v8(&origin.explicit_label_preimage("stable","failed").unwrap());
         assert_eq!(invocation.register(&e,"pkg","main.atto",None,Some("decl-c"),&mut registry),
             Ok(Admission::Inserted(id)));
+    }
+
+    #[test]
+    fn admitted_fragment_emits_exact_simd_literal() {
+        let c = snapshot("expand! trace.gen_trace_id()");
+        let parsed = Parser::parse_trace_macro_fragment(&c).unwrap();
+        let mut registry = TraceIdentityRegistry::new(1,4096).unwrap();
+        let artifact = parsed.emit_uuid_literal(&c,"pkg","main.atto",Some("main()"),None,&mut registry).unwrap();
+        let replay = parsed.emit_uuid_literal(&c,"pkg","main.atto",Some("main()"),None,&mut registry).unwrap();
+        assert_eq!(artifact,replay);
+        assert_eq!(artifact.wasm().len(),59);
+        assert_eq!(&artifact.wasm()[42..58],artifact.literal().bytes());
+        let before = registry.clone();
+        let other = snapshot("expand! trace.gen_trace_id()");
+        assert!(parsed.emit_uuid_literal(&other,"pkg","main.atto",Some("main()"),None,&mut registry).is_err());
+        assert_eq!(registry,before);
     }
 
     #[test]
