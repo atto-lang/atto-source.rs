@@ -167,6 +167,8 @@ pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
+/// Explicit opt-in scalar status-returning Wasm profile; no ordinary checker relaxation.
+pub mod portable_status_v1;
 
 pub use diag::{Diagnostic, Pos};
 
