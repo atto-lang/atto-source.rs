@@ -1,7 +1,7 @@
 name: Actual buffered stdio owner-lane adapter
 on:
   pull_request:
-    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
+    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +28,8 @@ jobs:
           node verification/stdio_abandonment_model.mjs
           node verification/stdio_generation_authority_model.mjs
           node verification/stdio_carrier_handoff_model.mjs
+          node verification/stdio_bounded_locality_model.mjs | tee "$RUNNER_TEMP/locality.json"
+          grep -Fx '{"scope":"SERIALIZED_LOCALITY_SELECTION_REFERENCE","cases":1560,"traceDispatches":12816,"checks":14376}' "$RUNNER_TEMP/locality.json"
           cargo test --locked --lib stdio_scheduler::tests -- --nocapture
           cargo clippy --locked --lib --tests -- -D warnings
           test -z "$(git status --porcelain --untracked-files=all)"
