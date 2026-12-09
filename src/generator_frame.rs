@@ -364,3 +364,92 @@ mod guest_backing_census_tests {
         assert_eq!(guest_class_choice(&counts,17,u64::MAX,u64::MAX),None);
     }
 }
+
+
+/// Diagnostic extent inventory for a *dedicated* contiguous generator arena.
+/// Not valid for the current mixed-object Wasm bump heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestExtentState { Live, Reusable, Retired }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestExtent {
+    pub start: u32,
+    pub capacity_class: u8,
+    pub state: GuestExtentState,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestTailPlan {
+    pub keep_extents: usize,
+    pub new_tail: u32,
+    pub candidate_bytes: u32,
+}
+
+/// Computes a maximal non-live suffix from a complete contiguous inventory.
+/// No memory is freed, no generation is reset, and no charge is refunded.
+/// Runtime must authenticate the inventory, establish physical drain, unlink
+/// reclaimed free-list nodes and preserve a non-reused issuance namespace
+/// before committing a trim. Mixed arenas and incomplete extents are rejected.
+pub fn guest_tail_plan(start: u32, tail: u32, limit: u32, extents: &[GuestExtent])
+    -> Option<GuestTailPlan>
+{
+    if start < FRAME_ALIGNMENT || start % FRAME_ALIGNMENT != 0
+        || tail < start || tail > limit || limit > MAX_GUEST_ARENA_BYTES
+        || extents.len() > (MAX_GUEST_ARENA_BYTES / GUEST_HEADER_BYTES) as usize {
+        return None;
+    }
+    let mut cursor = start;
+    let mut keep = 0usize;
+    let mut new_tail = start;
+    for (i, extent) in extents.iter().enumerate() {
+        if extent.start != cursor { return None; }
+        cursor = cursor.checked_add(GuestClassPlan::frame_bytes(extent.capacity_class)?)?;
+        if cursor > tail { return None; }
+        if extent.state == GuestExtentState::Live {
+            keep = i + 1;
+            new_tail = cursor;
+        }
+    }
+    if cursor != tail { return None; }
+    Some(GuestTailPlan { keep_extents: keep, new_tail,
+        candidate_bytes: tail.checked_sub(new_tail)? })
+}
+
+#[cfg(test)]
+mod guest_tail_plan_tests {
+    use super::*;
+
+    #[test]
+    fn tail_plan_exhaustive_four_extent_states() {
+        let states = [GuestExtentState::Live, GuestExtentState::Reusable, GuestExtentState::Retired];
+        let mut cases = 0;
+        for sizes in 0u32..16 {
+            for mut phases in 0u32..81 {
+                let mut cursor = 8u32;
+                let mut extents = Vec::new();
+                for i in 0..4 {
+                    let class = ((sizes >> i) & 1) as u8;
+                    extents.push(GuestExtent { start: cursor, capacity_class: class,
+                        state: states[(phases % 3) as usize] });
+                    phases /= 3;
+                    cursor += GuestClassPlan::frame_bytes(class).unwrap();
+                }
+                let suffix: u32 = extents.iter().rev()
+                    .take_while(|e| e.state != GuestExtentState::Live)
+                    .map(|e| GuestClassPlan::frame_bytes(e.capacity_class).unwrap()).sum();
+                let plan = guest_tail_plan(8,cursor,MAX_GUEST_ARENA_BYTES,&extents).unwrap();
+                assert_eq!(plan.candidate_bytes,suffix);
+                assert_eq!(plan.new_tail,cursor-suffix);
+                assert_eq!(plan.keep_extents,extents.iter().rposition(|e|e.state==GuestExtentState::Live)
+                    .map_or(0,|i|i+1));
+                let mut gap = extents.clone();
+                gap[1].start += 8;
+                assert!(guest_tail_plan(8,cursor,MAX_GUEST_ARENA_BYTES,&gap).is_none());
+                assert!(guest_tail_plan(8,cursor+8,MAX_GUEST_ARENA_BYTES,&extents).is_none());
+                cases += 1;
+            }
+        }
+        assert_eq!(cases,1296);
+        assert_eq!(guest_tail_plan(8,8,8,&[]),Some(GuestTailPlan{
+            keep_extents:0,new_tail:8,candidate_bytes:0}));
+        assert!(guest_tail_plan(0,0,8,&[]).is_none());
+    }
+}
