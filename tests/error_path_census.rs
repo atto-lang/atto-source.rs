@@ -109,3 +109,28 @@ fn nested_active_catch_can_rethrow_older_lexical_snapshot(){
     assert_eq!(h.events[2].route,LexicalRoute::CatchCandidate(h.catches[0].ordinal));
     assert!(!census.proof_available());
 }
+
+
+#[test]
+fn scoped_error_local_is_distinct_from_caught_snapshot(){
+    use atto_compiler::error_path_census::{LexicalRoute,OperandOrigin};
+    let source=r#"pub fnc main(): int {
+        val Error first = Error("same");
+        try { throw first; }
+        catch (Error caught) { throw caught; }
+    }"#;
+    let (guest,census)=compile_with_error_path_census(source).unwrap();
+    assert_eq!(guest,compile(source).unwrap());
+    let h=&census.lexical_handlers;
+    assert_eq!(h.catches.len(),1);
+    assert_eq!(h.events.len(),2);
+    match h.events[0].operand {
+        OperandOrigin::LocalBuiltinError{handle_slot} =>
+            assert_ne!(handle_slot,h.catches[0].snapshot_slot),
+        other => panic!("unexpected operand: {other:?}"),
+    }
+    assert_eq!(h.events[0].route,LexicalRoute::CatchCandidate(h.catches[0].ordinal));
+    assert_eq!(h.events[1].operand,OperandOrigin::CaughtBuiltinError{handle_slot:h.catches[0].snapshot_slot});
+    assert_eq!(h.events[1].route,LexicalRoute::OutsideLocalCatch);
+    assert!(!census.proof_available());
+}
