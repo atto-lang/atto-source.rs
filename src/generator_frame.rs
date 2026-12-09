@@ -453,3 +453,165 @@ mod guest_tail_plan_tests {
         assert!(guest_tail_plan(0,0,8,&[]).is_none());
     }
 }
+
+
+/// Host reference for a dedicated, preallocated continuation arena.
+/// This is not the guest allocator. No external pointers or loans escape.
+/// Receipts are scoped to the originating arena by the caller; their numeric
+/// fields do not authenticate cross-arena identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestArenaReceipt {
+    offset: u32,
+    generation: u32,
+}
+#[derive(Clone, Copy, Debug)]
+struct ArenaExtent {
+    offset: u32,
+    capacity: u8,
+    requested: Option<u8>,
+    generation: u32,
+}
+pub struct GuestArenaReference {
+    bytes: Vec<u8>,
+    extents: Vec<ArenaExtent>,
+    extent_cap: usize,
+    tail: u32,
+    last_generation: u32,
+}
+impl GuestArenaReference {
+    pub fn new(bytes: u32, extent_cap: usize) -> Option<Self> {
+        if !(8..=MAX_GUEST_ARENA_BYTES).contains(&bytes)
+            || bytes % FRAME_ALIGNMENT != 0
+            || extent_cap > (MAX_GUEST_ARENA_BYTES / GUEST_HEADER_BYTES) as usize {
+            return None;
+        }
+        let mut storage = Vec::new();
+        storage.try_reserve_exact(bytes as usize).ok()?;
+        storage.resize(bytes as usize, 0);
+        let mut extents = Vec::new();
+        extents.try_reserve_exact(extent_cap).ok()?;
+        Some(Self { bytes: storage, extents, extent_cap, tail: 8, last_generation: 0 })
+    }
+    /// Exact physical start plus current generation and live-state check.
+    fn live_index(&self, r: GuestArenaReceipt) -> Option<usize> {
+        let i = self.extents.binary_search_by_key(&r.offset, |e| e.offset).ok()?;
+        let e = self.extents[i];
+        if r.generation == 0 || e.generation != r.generation || e.requested.is_none() {
+            return None;
+        }
+        Some(i)
+    }
+    pub fn allocate(&mut self, requested: u8) -> Option<GuestArenaReceipt> {
+        let size = GuestClassPlan::frame_bytes(requested)?;
+        let generation = self.last_generation.checked_add(1)?;
+        // Deterministic best-fit, then earliest physical extent.
+        let reuse = self.extents.iter().enumerate()
+            .filter(|(_, e)| e.requested.is_none() && e.capacity >= requested)
+            .min_by_key(|(_, e)| (e.capacity, e.offset)).map(|(i, _)| i);
+        let i = if let Some(i) = reuse { i } else {
+            let end = self.tail.checked_add(size)?;
+            if end as usize > self.bytes.len() || self.extents.len() == self.extent_cap {
+                return None;
+            }
+            let i = self.extents.len();
+            self.extents.push(ArenaExtent { offset: self.tail, capacity: requested,
+                requested: None, generation: 0 });
+            self.tail = end;
+            i
+        };
+        let e = &mut self.extents[i];
+        let end = e.offset + GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
+        self.bytes[e.offset as usize..end as usize].fill(0);
+        e.generation = generation;
+        e.requested = Some(requested);
+        self.last_generation = generation;
+        Some(GuestArenaReceipt { offset: e.offset, generation })
+    }
+    /// Scalar payload only; never expose header or unused capacity.
+    pub fn write_slot(&mut self, r: GuestArenaReceipt, slot: u8, value: u64) -> Option<()> {
+        let e = self.extents[self.live_index(r)?];
+        if slot >= e.requested? { return None; }
+        let offset = (e.offset + GUEST_HEADER_BYTES + 8 * u32::from(slot)) as usize;
+        self.bytes[offset..offset+8].copy_from_slice(&value.to_le_bytes());
+        Some(())
+    }
+    pub fn read_slot(&self, r: GuestArenaReceipt, slot: u8) -> Option<u64> {
+        let e = self.extents[self.live_index(r)?];
+        if slot >= e.requested? { return None; }
+        let offset = (e.offset + GUEST_HEADER_BYTES + 8 * u32::from(slot)) as usize;
+        Some(u64::from_le_bytes(self.bytes[offset..offset+8].try_into().ok()?))
+    }
+    pub fn close(&mut self, r: GuestArenaReceipt) -> Option<()> {
+        let i = self.live_index(r)?;
+        let e = &mut self.extents[i];
+        let end = e.offset + GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
+        self.bytes[e.offset as usize..end as usize].fill(0);
+        e.requested = None;
+        Some(())
+    }
+    /// Synchronous scrub and exclusive ownership establish drain in this
+    /// reference. Trim returns arena capacity to the tail, NOT OS memory.
+    pub fn trim(&mut self) -> u32 {
+        let old = self.tail;
+        while let Some(e) = self.extents.last() {
+            if e.requested.is_some() { break; }
+            self.tail = e.offset;
+            self.extents.pop();
+        }
+        old - self.tail
+    }
+    /// Requested bytes, live physical capacity, reusable capacity and
+    /// committed extent bytes; excludes the 8-byte reserved prefix.
+    pub fn usage(&self) -> (u32, u32, u32, u32) {
+        let (mut requested, mut live, mut free) = (0, 0, 0);
+        for e in &self.extents {
+            let capacity = GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
+            if let Some(c) = e.requested {
+                requested += GuestClassPlan::frame_bytes(c).expect("validated request");
+                live += capacity;
+            } else { free += capacity; }
+        }
+        (requested, live, free, self.tail - 8)
+    }
+}
+
+#[cfg(test)]
+mod guest_arena_reference_tests {
+    use super::*;
+    #[test]
+    fn exact_start_best_fit_trim_and_generation_fence() {
+        let mut arena = GuestArenaReference::new(8 + 64 + 72, 2).unwrap();
+        let a = arena.allocate(1).unwrap();
+        let b = arena.allocate(2).unwrap();
+        assert_eq!(arena.usage(), (136,136,0,136));
+        assert!(arena.allocate(0).is_none());
+        arena.write_slot(b,1,99).unwrap();
+        assert_eq!(arena.read_slot(b,1),Some(99));
+        assert_eq!(arena.read_slot(GuestArenaReceipt{offset:b.offset+8,generation:b.generation},0),None);
+        arena.close(b).unwrap();
+        let small = arena.allocate(0).unwrap();
+        assert_eq!(small.offset,b.offset);
+        assert!(small.generation>b.generation);
+        assert_eq!(arena.usage(),(120,136,0,136));
+        assert_eq!(arena.read_slot(b,1),None);
+        assert_eq!(arena.write_slot(small,0,1),None);
+        arena.close(small).unwrap();
+        assert_eq!(arena.trim(),72);
+        assert_eq!(arena.usage(),(64,64,0,64));
+        for _ in 0..64 {
+            let c=arena.allocate(2).unwrap();
+            assert_eq!(c.offset,b.offset);
+            assert_eq!(arena.read_slot(c,1),Some(0));
+            assert_eq!(arena.read_slot(b,1),None);
+            arena.write_slot(c,1,42).unwrap();
+            arena.close(c).unwrap();
+            assert_eq!(arena.trim(),72);
+        }
+        arena.close(a).unwrap();
+        assert_eq!(arena.trim(),64);
+        assert_eq!(arena.usage(),(0,0,0,0));
+        arena.last_generation=u32::MAX;
+        assert!(arena.allocate(0).is_none());
+        assert_eq!(arena.usage(),(0,0,0,0));
+    }
+}
