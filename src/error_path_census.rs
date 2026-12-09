@@ -1,7 +1,7 @@
 //! Bounded, diagnostic-only projection of the actual checked guest IR.
 //! No lexical declaration ordinal, nominal type identity, feasibility,
 //! obligation discharge or source-to-lowering proof is asserted.
-use crate::{check::{TExpr,TProgram,TStmt},sha256::hex_digest,Diagnostic,Pos};
+use crate::{ast::Type,check::{TE,TExpr,TProgram,TStmt},sha256::hex_digest,Diagnostic,Pos};
 use std::collections::VecDeque;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -120,6 +120,8 @@ fn project(body:&[TStmt])->R<Vec<Node>>{
 pub struct CatchSite {
     pub ordinal: usize,
     pub saved_slot: u32,
+    /// Checked lexical snapshot slot, not a runtime identity.
+    pub snapshot_slot: u32,
     pub outer_catch: Option<usize>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -147,39 +149,73 @@ pub struct LexicalHandlers {
 /// Inventory only: no claim of reachability, nominal matching, dynamic
 /// activation, payload evaluation, or compiler-to-runtime correspondence.
 /// Unsupported regions are skipped, not interpreted as safe normal flow.
-fn lexical_handlers(body: &[TStmt]) -> R<LexicalHandlers> {
+fn local_type(params: &[Type], locals: &[Type], slot: u32) -> Option<Type> {
+    (slot as usize).checked_sub(params.len()).and_then(|index| locals.get(index)).copied()
+}
+
+fn operand_origin(error: &TE, params: &[Type], locals: &[Type], active: &[u32]) -> R<OperandOrigin> {
+    if error.ty != Type::Error { return Err(denied("non-nominal checked error operand")); }
+    let local = |slot| local_type(params, locals, slot);
+    match &error.e {
+        TExpr::ErrorNew { message, message_tmp, handle_tmp }
+            if message.ty == Type::Str && local(*message_tmp) == Some(Type::Str)
+                && local(handle_tmp.index()) == Some(Type::Error)
+                && *message_tmp != handle_tmp.index() => Ok(OperandOrigin::FreshBuiltinError),
+        TExpr::ErrorHandle(slot) if local(slot.index()) == Some(Type::Error)
+            && active.contains(&slot.index()) =>
+                Ok(OperandOrigin::CaughtBuiltinError { handle_slot: slot.index() }),
+        _ => Err(denied("unsupported checked error operand or lexical slot")),
+    }
+}
+
+fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<LexicalHandlers> {
+    let pending = match body.first() {
+        Some(TStmt::UnwindFrame { msg, .. }) if local_type(params, locals, *msg) == Some(Type::Error) => Some(*msg),
+        Some(TStmt::UnwindFrame { .. }) => return Err(denied("invalid pending error slot")),
+        _ => None,
+    };
     fn walk(body: &[TStmt], outer: Option<usize>, depth: usize,
-        ordinal: &mut usize, out: &mut LexicalHandlers) -> R<()> {
+        ordinal: &mut usize, out: &mut LexicalHandlers, params: &[Type], locals: &[Type],
+        pending: Option<u32>, active: &mut Vec<u32>) -> R<()> {
         if depth >= 32 { return Err(denied("handler nesting budget")); }
         for stmt in body {
             if *ordinal >= 4096 { return Err(denied("handler work budget")); }
             let id = *ordinal;
             *ordinal += 1;
             match stmt {
-                TStmt::Block(inner) => walk(inner, outer, depth+1, ordinal, out)?,
+                TStmt::Block(inner) => walk(inner, outer, depth+1, ordinal, out, params, locals, pending, active)?,
                 TStmt::If(arms, otherwise) => {
                     // Visit syntactic arms, regardless of feasibility.
                     for (_, arm) in arms {
                         if *ordinal >= 4096 { return Err(denied("handler arm budget")); }
                         *ordinal += 1;
-                        walk(arm, outer, depth+1, ordinal, out)?;
+                        walk(arm, outer, depth+1, ordinal, out, params, locals, pending, active)?;
                     }
                     if let Some(arm) = otherwise {
-                        walk(arm, outer, depth+1, ordinal, out)?;
+                        walk(arm, outer, depth+1, ordinal, out, params, locals, pending, active)?;
                     }
                 }
                 TStmt::Try { saved, body, catch: Some(handler), finally: None, .. } => {
-                    out.catches.push(CatchSite { ordinal: id, saved_slot: *saved, outer_catch: outer });
-                    walk(body, Some(id), depth+1, ordinal, out)?;
-                    // The current handler is not a candidate for its own errors.
-                    walk(handler, outer, depth+1, ordinal, out)?;
+                    if local_type(params, locals, *saved) != Some(Type::Bool) {
+                        return Err(denied("invalid catch depth slot"));
+                    }
+                    let snapshot_slot = match handler.first() {
+                        Some(TStmt::Set(dst, TE { e: TExpr::ErrorHandle(src), ty: Type::Error }))
+                            if Some(src.index()) == pending && *dst != src.index()
+                            && local_type(params, locals, *dst) == Some(Type::Error)
+                            && !active.contains(dst) => *dst,
+                        _ => return Err(denied("missing checked catch snapshot")),
+                    };
+                    out.catches.push(CatchSite { ordinal: id, saved_slot: *saved, snapshot_slot, outer_catch: outer });
+                    walk(body, Some(id), depth+1, ordinal, out, params, locals, pending, active)?;
+                    // The current handler is not a candidate for its own errors,
+                    // but its checked snapshot is available for lexical rethrow.
+                    active.push(snapshot_slot);
+                    walk(handler, outer, depth+1, ordinal, out, params, locals, pending, active)?;
+                    active.pop();
                 }
                 TStmt::Throw(error) | TStmt::Raise(error) => {
-                    let operand = match &error.as_expr().e {
-                        TExpr::ErrorNew { .. } => OperandOrigin::FreshBuiltinError,
-                        TExpr::ErrorHandle(slot) => OperandOrigin::CaughtBuiltinError { handle_slot: slot.index() },
-                        _ => return Err(denied("unsupported checked error operand")),
-                    };
+                    let operand = operand_origin(error.as_expr(), params, locals, active)?;
                     let ordinary = matches!(stmt, TStmt::Throw(_));
                     let route = if ordinary {
                         outer.map(LexicalRoute::CatchCandidate).unwrap_or(LexicalRoute::OutsideLocalCatch)
@@ -196,7 +232,7 @@ fn lexical_handlers(body: &[TStmt]) -> R<LexicalHandlers> {
     }
     let mut out = LexicalHandlers { catches: vec![], events: vec![], opaque_regions: 0 };
     let mut ordinal = 0;
-    walk(body, None, 0, &mut ordinal, &mut out)?;
+    walk(body, None, 0, &mut ordinal, &mut out, params, locals, pending, &mut vec![])?;
     Ok(out)
 }
 pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8])->R<Census>{
@@ -206,7 +242,7 @@ pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8])->R<Census>{
     let f=p.funcs.get(p.main as usize).ok_or_else(||denied("missing checked main"))?;
     Ok(Census{source_sha256:hex_digest(source.as_bytes()),guest_sha256:hex_digest(guest),
         function_index:p.main,function_name:f.name.clone(),nodes:project(&f.body)?,
-        lexical_handlers:lexical_handlers(&f.body)?})
+        lexical_handlers:lexical_handlers(&f.body,&f.params,&f.locals)?})
 }
 
 #[cfg(test)]
@@ -228,11 +264,25 @@ mod tests {
     fn opaque_cleanup_and_budgets_remain_fail_closed(){
         let opaque=TStmt::Try{saved:0,body:vec![TStmt::Return(None)],
             catch:Some(vec![]),finally:Some(vec![]),pos:Pos::default()};
-        let result=lexical_handlers(&[opaque.clone()]).unwrap();
+        let result=lexical_handlers(&[opaque.clone()], &[], &[]).unwrap();
         assert!(result.catches.is_empty()&&result.events.is_empty());
         assert_eq!(result.opaque_regions,1);
         assert_eq!(project(&[opaque]).unwrap()[0].kind,Kind::Gap);
-        assert!(lexical_handlers(&vec![TStmt::Return(None);4097]).is_err());
+        assert!(lexical_handlers(&vec![TStmt::Return(None);4097], &[], &[]).is_err());
         assert!(project(&vec![TStmt::Return(None);257]).is_err());
+    }
+
+    #[test]
+    fn operand_frame_types_are_not_interchangeable(){
+        use crate::check::CheckedErrorOperand;
+        let op=CheckedErrorOperand::literal_message(0,0,0,1);
+        assert_eq!(operand_origin(op.as_expr(), &[], &[Type::Str,Type::Error], &[]).unwrap(),
+            OperandOrigin::FreshBuiltinError);
+        for locals in [vec![Type::Int,Type::Error],vec![Type::Str,Type::Int],vec![Type::Str],vec![]] {
+            assert!(operand_origin(op.as_expr(), &[], &locals, &[]).is_err());
+        }
+        assert!(operand_origin(op.as_expr(), &[Type::Str], &[Type::Error], &[]).is_err());
+        let alias=CheckedErrorOperand::literal_message(0,0,0,0);
+        assert!(operand_origin(alias.as_expr(), &[], &[Type::Str,Type::Error], &[]).is_err());
     }
 }
