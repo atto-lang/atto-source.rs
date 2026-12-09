@@ -116,6 +116,42 @@ fn label(k:Kind)->&'static str{
 /// presence of an event somewhere in the graph. No inferred disposition.
 fn validate_transfer(nodes:&[error_path_census::Node],event:Option<usize>)->R<()>{
     if nodes.is_empty()||nodes.len()>256{return Err(denied("root graph budget"));}
+    // Independently validate the actual wire graph before following any edge.
+    // This narrow producer accepts only a reachable DAG and at most one
+    // recoverable event. An unreachable malformed row is not harmless.
+    let mut edges=0usize;
+    let mut indegree=vec![0usize;nodes.len()];
+    let mut found=None;
+    for (id,node) in nodes.iter().enumerate(){
+        let transition=matches!(node.kind,Kind::Step|Kind::Throw|Kind::Raise);
+        if transition!=!node.targets.is_empty(){return Err(denied("invalid transition shape"));}
+        if matches!(node.kind,Kind::Throw|Kind::Raise){
+            if found.replace(id).is_some(){return Err(denied("multiple source events"));}
+        }
+        edges=edges.checked_add(node.targets.len()).ok_or_else(||denied("edge overflow"))?;
+        if edges>1024{return Err(denied("root edge budget"));}
+        let mut prior=None;
+        for &target in &node.targets{
+            if target>=nodes.len()||prior.is_some_and(|p|p>=target){
+                return Err(denied("noncanonical path endpoint"));
+            }
+            prior=Some(target);
+            indegree[target]+=1;
+        }
+    }
+    if found!=event{return Err(denied("event identity mismatch"));}
+    // Kahn elimination independently checks the builder's DAG guarantee.
+    let mut ready=std::collections::VecDeque::new();
+    for (i,&degree) in indegree.iter().enumerate(){if degree==0{ready.push_back(i);}}
+    let mut removed=0;
+    while let Some(i)=ready.pop_front(){
+        removed+=1;
+        for &t in &nodes[i].targets{
+            indegree[t]-=1;
+            if indegree[t]==0{ready.push_back(t);}
+        }
+    }
+    if removed!=nodes.len(){return Err(denied("cyclic root path"));}
     let mut seen=vec![[false;2];nodes.len()];
     let mut queue=std::collections::VecDeque::from([(0usize,false)]);
     seen[0][0]=true;
@@ -146,6 +182,27 @@ mod tests{
         assert!(validate_transfer(&valid,None).is_err());
         let unreachable=[n(Kind::Return,&[]),n(Kind::Gap,&[])];
         assert!(validate_transfer(&unreachable,None).is_err());
+    }
+    #[test]
+    fn wire_boundary_rejects_inconsistent_graphs_and_event_identity(){
+        let valid=[n(Kind::Step,&[1,2]),n(Kind::Gap,&[]),n(Kind::Raise,&[3]),n(Kind::Propagate,&[])];
+        assert!(validate_transfer(&valid,Some(2)).is_ok());
+        assert!(validate_transfer(&valid,Some(1)).is_err());
+        assert!(validate_transfer(&valid,Some(4)).is_err());
+        assert!(validate_transfer(&valid,None).is_err());
+        for (g,event) in [
+            (vec![n(Kind::Return,&[0])],None),
+            (vec![n(Kind::Step,&[])],None),
+            (vec![n(Kind::Step,&[1,1]),n(Kind::Return,&[])],None),
+            (vec![n(Kind::Step,&[2,1]),n(Kind::Return,&[]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Step,&[1]),n(Kind::Step,&[0,2]),n(Kind::Return,&[])],None),
+            (vec![n(Kind::Return,&[]),n(Kind::Step,&[1])],None),
+            (vec![n(Kind::Throw,&[1]),n(Kind::Raise,&[2]),n(Kind::Propagate,&[])],Some(0)),
+            (vec![n(Kind::Step,&[1]),n(Kind::Return,&[]),n(Kind::Gap,&[])],None),
+        ]{assert!(validate_transfer(&g,event).is_err(),"{g:?}");}
+        let mut wide=vec![n(Kind::Step,&(1..256).collect::<Vec<_>>());5];
+        wide.resize(256,n(Kind::Return,&[]));
+        assert!(validate_transfer(&wide,None).is_err());
     }
     #[test]
     fn source_root_rejects_ambiguous_declarations(){
