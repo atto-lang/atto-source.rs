@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_copy_propagation_reference.py'
       - 'tests/ssa_dead_defs_reference.py'
       - 'tests/ssa_cfg_pruning_reference.py'
       - 'tests/ssa_phi_constants_reference.py'
@@ -53,6 +54,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_copy_propagation_reference.py)" = b051eda69a8954bfc5f1fd485898550ed88d1e9e
+          python3 tests/ssa_copy_propagation_reference.py | tee /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O0", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O2", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "Wasm", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"configurations": 32, "definitions_after": 16, "definitions_before": 352, "phis_after": 16, "phis_before": 96}' /tmp/copy-propagation.log
           test "$(git hash-object --no-filters tests/ssa_dead_defs_reference.py)" = 2181145e29840a61a7836de95b681242288c1bbb
           python3 tests/ssa_dead_defs_reference.py | tee /tmp/dead-defs.log
           grep -Fx '{"baseline": 1536, "mode": "LLVM-O0", "optimized": 1536}' /tmp/dead-defs.log
