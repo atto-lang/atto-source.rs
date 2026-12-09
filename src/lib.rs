@@ -53,6 +53,8 @@ pub mod borrow_export;
 pub mod index_export;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+/// Partial diagnostic graph of checked IR, never a proof receipt.
+pub mod error_path_census;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
@@ -263,6 +265,24 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     Ok((bytes, receipt))
 }
 
+
+/// Compile normally and project the actual checked main IR. Specialized
+/// paths without a capture are unsupported; no admission or lowering changes.
+/// This is not an AttoIndex lexical path wire: the IR ordinal must not be
+/// mistaken for a checked source declaration identity.
+pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
+}
 
 /// Opt-in diagnostic only. Uses the same checked guest capture and SSA
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
