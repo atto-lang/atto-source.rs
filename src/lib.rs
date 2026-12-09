@@ -19,6 +19,8 @@ pub mod actor_slab_heap;
 pub mod actor_slab_temporal_heap;
 /// Restricted compiler-host identity-aware temporal CFG analysis.
 pub mod temporal_identity_plan_v2;
+/// Conservative compiler-host exclusive lexical candidate planner; no codegen authority.
+pub mod exclusive_lexical_plan_v1;
 /// Restricted compiler-host temporal CFG analysis, not guest lowering.
 pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
