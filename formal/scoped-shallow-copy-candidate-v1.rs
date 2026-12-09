@@ -24,7 +24,7 @@ struct Candidate {
     before: Snapshot,
     after: Snapshot,
 }
-fn valid_path(p: &Path) -> bool {
+fn valid_path(p: &[u32]) -> bool {
     !p.is_empty() && p.len() <= MAX_DEPTH && p.iter().all(|&x| x != 0)
 }
 fn plan(before: &Snapshot, source: u32, dest: u32,
@@ -142,7 +142,10 @@ mod tests {
                 if loan!=0 { s.active_loans.insert(loan); }
                 let before=s.clone();
                 let result=plan(&s,1,2,&paths(),false);
-                if loan==a || loan==b {
+                if loan != 0 && loan != a && loan != b && loan != other {
+                    assert_eq!(result.unwrap_err(),Denial::Layout);
+                    assert_eq!(s,before);
+                } else if loan==a || loan==b {
                     assert_eq!(result.unwrap_err(),Denial::LiveLoan);
                     assert_eq!(s,before);
                 } else {
