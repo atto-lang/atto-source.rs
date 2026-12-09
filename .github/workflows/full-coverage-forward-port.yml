@@ -1,0 +1,48 @@
+name: Full coverage forward-port exact head
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'formal/coverage*'
+      - 'formal/test_coverage_index_identity.mjs'
+      - 'formal/fixtures/index-nested.atto'
+      - 'tests/coverage_function_guest.rs'
+      - '.github/workflows/full-coverage-forward-port.yml'
+permissions:
+  contents: read
+jobs:
+  scalar-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind source head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Execute independent reference models and negative controls
+        run: |
+          set -euo pipefail
+          node formal/coverage_ordinals.mjs
+          node formal/coverage-readonly-ordinals.mjs
+          node formal/coverage_index_identity_model.mjs
+          node formal/coverage_index_join_model.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/coverage-verdicts"
+          timeout 60s z3 -smt2 formal/coverage_rank.smt2 > "$RUNNER_TEMP/coverage-actual"
+          diff -u "$RUNNER_TEMP/coverage-verdicts" "$RUNNER_TEMP/coverage-actual"
+      - name: Compile exact Rust candidate and execute real guest tests
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --bin attoc
+          cargo +1.85.1 test --locked --test coverage_function_guest
+          node formal/test_coverage_index_identity.mjs target/debug/attoc
