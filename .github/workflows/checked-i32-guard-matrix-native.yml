@@ -45,6 +45,9 @@ jobs:
           test "$(git hash-object native/tests/fixtures/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
           timeout 60s z3 native/tests/fixtures/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
           printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-rewrite-interval-validator.smt2)" = 29f977f7384ec66ea0742ba3084852f436ef644d
+          timeout 60s z3 native/tests/fixtures/checked-i32-rewrite-interval-validator.smt2 > "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
