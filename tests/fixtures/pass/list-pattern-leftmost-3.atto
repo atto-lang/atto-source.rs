@@ -1,3 +1,5 @@
+// expect-exit: 3
+// java: target-only
 // Leftmost-shortest witness captures 1 and 2 (NOT 2 and 3).
 pub fnc main(): int {
   val items: List<int> = List.of(1, 2, 3);
