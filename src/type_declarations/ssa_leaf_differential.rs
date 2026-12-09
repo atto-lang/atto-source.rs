@@ -85,12 +85,21 @@ fn corpus()->Vec<(Vec<CandidateSsaBlock>,CandidateScalarKind)>{
             block(vec![],vec![d(7,E::Int(-17))],Return(7)),
         ],Int));
     }}}
+    // Reachable predecessor whose direct join edge is removed.
+    for selector in [false,true]{for inner in [false,true]{
+        cases.push((vec![
+            block(vec![],vec![d(1,E::Bool(selector))],Branch{condition:1,yes:1,no:2}),
+            block(vec![],vec![d(2,E::Bool(inner)),d(3,E::Int(99))],Branch{condition:2,yes:3,no:2}),
+            block(vec![],vec![d(4,E::Int(17))],Goto(3)),
+            block(vec![phi(5,Int,vec![(1,3),(2,4)])],vec![],Return(5)),
+        ],Int));
+    }}
     cases
 }
 #[test]
 fn ssa_leaf_differential_interpreter_census(){
     let c=corpus();
-    assert_eq!(c.len(),150);
+    assert_eq!(c.len(),154);
     let observed=c.iter().map(|(b,_)|interpret(b)).collect::<Vec<_>>();
     assert_eq!(observed[0],0);
     assert_eq!(observed[1],1);
@@ -111,6 +120,10 @@ fn ssa_leaf_differential_interpreter_census(){
             assert_eq!(constants.frame_size,direct.frame_size);
             let phi_constants=candidate_leaf_function_mixed_phi_constants(&b,k,target).unwrap();
             assert_eq!(phi_constants.frame_size,constants.frame_size);
+            let compact=candidate_prune_scalar_cfg(&b,k).unwrap();
+            assert_eq!(interpret(&compact),interpret(&b));
+            let pruned=candidate_leaf_function_mixed_pruned(&b,k,target).unwrap();
+            assert!(pruned.frame_size<=1040&&pruned.frame_size%16==0);
         }
     }
 }
@@ -133,10 +146,10 @@ fn ssa_leaf_differential_native_actual_output(){
     let cases=corpus();
     for (i,(b,k)) in cases.iter().enumerate(){
         let expected=interpret(b) as u64;
-        for mode in 0..6{
+        for mode in 0..7{
         let symbol=format!("atto_leaf_{i}_{mode}");
         for (target,out) in [(CandidateTarget::X86_64SysV,&mut x86),(CandidateTarget::Aarch64,&mut arm)]{
-            let f=match mode{0=>candidate_leaf_function(b,*k,target),1=>candidate_leaf_function_reusing_spills(b,*k,target),2=>candidate_leaf_function_mixed(b,*k,target),3=>candidate_leaf_function_mixed_direct(b,*k,target),4=>candidate_leaf_function_mixed_constants(b,*k,target),_=>candidate_leaf_function_mixed_phi_constants(b,*k,target)}.unwrap();
+            let f=match mode{0=>candidate_leaf_function(b,*k,target),1=>candidate_leaf_function_reusing_spills(b,*k,target),2=>candidate_leaf_function_mixed(b,*k,target),3=>candidate_leaf_function_mixed_direct(b,*k,target),4=>candidate_leaf_function_mixed_constants(b,*k,target),5=>candidate_leaf_function_mixed_phi_constants(b,*k,target),_=>candidate_leaf_function_mixed_pruned(b,*k,target)}.unwrap();
             // Rename only fixed emitter identifiers, to combine one object.
             let text=f.assembly.replace("atto_candidate_leaf",&symbol)
                 .replace(".Lblock",&format!(".Lcase{i}_{mode}_block"))
@@ -149,7 +162,7 @@ fn ssa_leaf_differential_native_actual_output(){
     }
     harness.push_str("int main(void){\n");
     harness.push_str(&calls);
-    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400\");return 0;}\n");
+    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=154 modes=7 calls=17248\");return 0;}\n");
     fs::write(dir.0.join("x86.s"),x86).unwrap();
     fs::write(dir.0.join("arm.s"),arm).unwrap();
     fs::write(dir.0.join("harness.c"),harness).unwrap();
@@ -157,7 +170,7 @@ fn ssa_leaf_differential_native_actual_output(){
     run(Command::new("clang").current_dir(&dir.0).args(["-std=c11","-O2","-Wall","-Wextra","-Werror","harness.c","x86.s","abi.s","-o","leaf"]));
     let output=Command::new("timeout").current_dir(&dir.0).args(["30s","./leaf"]).output().unwrap();
     assert!(output.status.success(),"native: {}",String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=154 modes=7 calls=17248");
     run(Command::new("clang").current_dir(&dir.0).args(["--target=aarch64-linux-gnu","-c","arm.s","-o","arm.o"]));
-    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400 ARM64 assembled=900 ABI_checked=14400");
+    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=154 modes=7 calls=17248 ARM64 assembled=1078 ABI_checked=17248");
 }
