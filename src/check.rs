@@ -896,34 +896,54 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 /// AOT descriptor checker, vendored byte-identically from the independently
 /// tested atto-borrow-checker.rs copy_graph_v1 module. No user annotations or
 /// method names can mint a witness, and this does not admit actor sends.
-fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: crate::copy_graph_v1::CopyMode) -> R<()> {
-    use crate::copy_graph_v1::{
-        admit_copy, CopyRequest, Field as CopyField,
-        FieldKind as CopyFieldKind, TypeDescriptor,
-    };
-
+fn compiler_copy_descriptors(classes: &[ClassInfo], pos: Pos) -> R<Vec<crate::copy_graph_v1::TypeDescriptor>> {
+    use crate::copy_graph_v1::{Field as CopyField, FieldKind as CopyFieldKind,
+        TypeDescriptor, MAX_COPY_TYPES, MAX_COPY_FIELDS};
+    if classes.len() > MAX_COPY_TYPES {
+        return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "class descriptor budget exceeded"));
+    }
+    let mut total_fields = 0usize;
     let mut layouts = Vec::with_capacity(classes.len());
     for (id, class) in classes.iter().enumerate() {
-        let fields = class.fields.iter().enumerate().map(|(i, f)| CopyField {
-            id: (i as u32) + 1,
-            kind: match f.ty {
+        total_fields = total_fields.checked_add(class.fields.len()).ok_or_else(||
+            Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"))?;
+        if total_fields > MAX_COPY_FIELDS {
+            return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"));
+        }
+        let mut fields = Vec::with_capacity(class.fields.len());
+        for (i, f) in class.fields.iter().enumerate() {
+            let kind = match f.ty {
                 Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) =>
                     CopyFieldKind::Scalar,
-                Type::Class(child) if !f.referent_mutable && classes[child as usize].immutable_copy_leaf =>
-                    CopyFieldKind::ImmutableShared,
-                Type::Class(child) => CopyFieldKind::OwnedMutable(child + 1),
+                Type::Class(child) => {
+                    let target = classes.get(child as usize).ok_or_else(||
+                        Diagnostic::new(pos, "E_COPY_AOT_WITNESS", "invalid typed class field target"))?;
+                    if !f.referent_mutable && target.immutable_copy_leaf {
+                        CopyFieldKind::ImmutableShared
+                    } else {
+                        CopyFieldKind::OwnedMutable(child + 1)
+                    }
+                }
                 _ => CopyFieldKind::Unresolved,
-            },
-        }).collect();
+            };
+            fields.push(CopyField { id: i as u32 + 1, kind });
+        }
         layouts.push(TypeDescriptor {
             id: id as u32 + 1,
-            parent: None, // the browser compiler does not admit inheritance
+            parent: None,
             fields,
             deep_copy_witness: class.deep_copy_idx.is_some() && !class.state_container,
             shallow_copy_witness: class.shallow_copy_idx.is_some() && !class.state_container,
-            sendable: false, // actor Sendable is a separate, unimplemented proof
+            sendable: false,
         });
     }
+    Ok(layouts)
+}
+
+// The production path still uses canonical admission without a scoped bypass.
+fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: crate::copy_graph_v1::CopyMode) -> R<()> {
+    use crate::copy_graph_v1::{admit_copy, CopyRequest};
+    let layouts = compiler_copy_descriptors(classes, pos)?;
     let requested = ci.checked_add(1).ok_or_else(|| Diagnostic::new(
         pos, "E_COPY_AOT_WITNESS", "invalid concrete class identifier"))?;
     let plan = admit_copy(&layouts, CopyRequest {
@@ -941,6 +961,46 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
             "nested mutable class graph requires a memoized AOT copy runtime"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod compiler_copy_descriptor_tests {
+    use super::*;
+    use crate::copy_graph_v1::{CopyMode, FieldKind};
+    fn class(name: &str, fields: Vec<FieldInfo>, immutable: bool) -> ClassInfo {
+        ClassInfo { name: name.into(), state_container: false, immutable_copy_leaf: immutable,
+            fields, methods: vec![], new_idx: 0, deep_copy_idx: Some(1),
+            shallow_copy_idx: Some(2), ctor_idx: None, ctor_params: vec![] }
+    }
+    fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
+        FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
+            mode: FieldMode::Final, binding: FieldBinding::Val,
+            deferred_final: false, referent_mutable, slot: 0 }
+    }
+    #[test]
+    fn actual_typed_producer_preserves_nominal_ids_and_fail_closed_modes() {
+        let mut classes = vec![class("Root",vec![field(Type::Class(1),false)],false),
+                               class("Leaf",vec![field(Type::Int,false)],true)];
+        let pos=Pos::default();
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(d[0].id,1);
+        assert_eq!(d[1].id,2);
+        assert_eq!(d[0].fields[0].id,1);
+        assert_eq!(d[0].fields[0].kind,FieldKind::ImmutableShared);
+        assert!(!d[0].sendable);
+        assert!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).is_ok());
+        classes[0].fields[0].referent_mutable=true;
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap()[0].fields[0].kind,FieldKind::OwnedMutable(2));
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).unwrap_err().code,"E_COPY_SHALLOW_ALIAS");
+        classes[0].state_container=true;
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert!(!d[0].shallow_copy_witness && !d[0].deep_copy_witness);
+    }
+    #[test]
+    fn typed_producer_rejects_missing_class_instead_of_indexing_out_of_bounds() {
+        let classes=vec![class("Root",vec![field(Type::Class(u32::MAX),false)],false)];
+        assert_eq!(compiler_copy_descriptors(&classes,Pos::default()).unwrap_err().code,"E_COPY_AOT_WITNESS");
+    }
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
