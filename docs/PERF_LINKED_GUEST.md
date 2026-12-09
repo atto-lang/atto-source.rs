@@ -36,3 +36,17 @@ tests compare the admitted main's executable instructions (excluding
 local declarations) to its uninstrumented equivalent and separately
 require ordinary finally I/O to survive. Actual compiler execution is
 required before qualification; no general full-stripping claim.
+
+### Closed scalar local and module compaction
+
+After diagnostic-only cleanup elision, a two-pass slot walker retains all
+parameters and every read or write (including write-only assignments).
+It validates declared slot types and compacts the surviving locals in
+original order. Unknown IR or malformed slot metadata rejects the entire
+candidate rewrite. No general dead-store or trap-elimination optimization
+is attempted. For a module containing only closed scalar leaves and no
+non-telemetry imports or memory features, the stripped opt-in ABI also
+drops unused data and the obsolete exception tag. Other modules retain
+their data and exception metadata. Function names use the emitted import
+index space. Whole-artifact equality and interleaved-local regression tests
+are authored; they require actual compiler execution before qualification.

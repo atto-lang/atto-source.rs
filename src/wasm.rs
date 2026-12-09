@@ -1767,6 +1767,110 @@ fn stripped_scalar_leaf(f: &crate::check::TFunc) -> Option<Vec<TStmt>> {
     (removed != 0).then_some(body)
 }
 
+// Closed-domain slot walker. Visit both reads and writes, preserving even
+// write-only locals and their RHS effects/traps. Parameters never move.
+// Unknown IR fails closed, including new nodes with implicit scratch slots.
+fn leaf_slots_expr(e: &mut TE, visit: &mut impl FnMut(&mut u32, Type) -> Option<()>) -> Option<()> {
+    if !matches!(e.ty, Type::Int | Type::Bool | Type::Float) { return None; }
+    match &mut e.e {
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) => {},
+        TExpr::Local(slot) => visit(slot, e.ty)?,
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) =>
+            leaf_slots_expr(a, visit)?,
+        TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
+            leaf_slots_expr(a, visit)?;
+            leaf_slots_expr(b, visit)?;
+        }
+        TExpr::Ternary(c, a, b) => {
+            leaf_slots_expr(c, visit)?;
+            leaf_slots_expr(a, visit)?;
+            leaf_slots_expr(b, visit)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn leaf_slots(stmts: &mut [TStmt], visit: &mut impl FnMut(&mut u32, Type) -> Option<()>) -> Option<()> {
+    for stmt in stmts {
+        match stmt {
+            TStmt::Set(slot, value) => {
+                leaf_slots_expr(value, visit)?;
+                visit(slot, value.ty)?;
+            }
+            TStmt::Expr(value) => leaf_slots_expr(value, visit)?,
+            TStmt::Return(value) => {
+                if let Some(value) = value { leaf_slots_expr(value, visit)?; }
+            }
+            TStmt::Block(body) => leaf_slots(body, visit)?,
+            TStmt::If(arms, otherwise) => {
+                for (cond, body) in arms {
+                    leaf_slots_expr(cond, visit)?;
+                    leaf_slots(body, visit)?;
+                }
+                if let Some(body) = otherwise { leaf_slots(body, visit)?; }
+            }
+            TStmt::Loop { cond, body, update } => {
+                if let Some(cond) = cond { leaf_slots_expr(cond, visit)?; }
+                leaf_slots(body, visit)?;
+                leaf_slots(update, visit)?;
+            }
+            TStmt::Break | TStmt::Continue | TStmt::Unreachable => {},
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+// Two-pass, monotone compaction on an owned candidate, not the checked
+// source IR. Every retained reference must have a declared matching type.
+fn compact_leaf_slots(f: &crate::check::TFunc, mut body: Vec<TStmt>)
+    -> Option<(Vec<TStmt>, Vec<Type>)>
+{
+    let types: Vec<Type> = f.params.iter().chain(&f.locals).copied().collect();
+    let mut used = vec![false; types.len()];
+    used[..f.params.len()].fill(true);
+    leaf_slots(&mut body, &mut |slot, ty| {
+        let i = usize::try_from(*slot).ok()?;
+        if types.get(i) != Some(&ty) { return None; }
+        *used.get_mut(i)? = true;
+        Some(())
+    })?;
+    let mut map = vec![None; types.len()];
+    let mut locals = Vec::new();
+    for (i, &ty) in types.iter().enumerate() {
+        if !used[i] { continue; }
+        if i < f.params.len() {
+            map[i] = Some(u32::try_from(i).ok()?);
+        } else {
+            map[i] = Some(u32::try_from(f.params.len().checked_add(locals.len())?).ok()?);
+            locals.push(ty);
+        }
+    }
+    leaf_slots(&mut body, &mut |slot, _| {
+        *slot = map.get(usize::try_from(*slot).ok()?).copied().flatten()?;
+        Some(())
+    })?;
+    Some((body, locals))
+}
+
+// Full module data/EH removal is deliberately narrower than per-function
+// compaction. All functions (even uncalled ones) must be closed scalar
+// leaves, and the module must have no other imports or memory features.
+// The opt-in stripped ABI then exports no trace-only memory.
+fn module_has_only_scalar_leaves(p: &TProgram) -> bool {
+    !p.heap && !p.strings && !p.raise_tag && !p.catch_depth
+        && p.globals.is_empty() && p.actors.is_empty() && p.generators.is_empty()
+        && p.tasks.is_empty() && !p.task_main
+        && p.imports.iter().all(|i| matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd))
+        && p.funcs.iter().all(|f| {
+            matches!(f.ret, Type::Int | Type::Bool | Type::Float | Type::Void)
+                && f.params.iter().chain(&f.locals).all(|t|
+                    matches!(t, Type::Int | Type::Bool | Type::Float))
+                && leaf_slots(&mut f.body.clone(), &mut |_, _| Some(())).is_some()
+        })
+}
+
 fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) -> Result<Vec<u8>, &'static str> {
     if p.heap || !p.globals.is_empty() || !p.actors.is_empty()
         || !p.generators.is_empty() || !p.tasks.is_empty() || p.task_main
@@ -1783,9 +1887,15 @@ fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) 
         // intact. Non-admitted functions still get trace-ABI stripping only.
         let mut lowered = p.clone();
         for f in &mut lowered.funcs {
-            if let Some(body) = stripped_scalar_leaf(f) {
+            if let Some((body, locals)) = stripped_scalar_leaf(f)
+                .and_then(|body| compact_leaf_slots(f, body)) {
                 f.body = body;
+                f.locals = locals;
             }
+        }
+        if module_has_only_scalar_leaves(&lowered) {
+            lowered.data.clear();
+            lowered.guest_eh = false;
         }
         return Ok(emit_profile(&lowered, false, false, None, false, profile));
     }
@@ -2274,7 +2384,8 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
             "atto.str_cmp",
         ]);
     }
-    let mut all: Vec<String> = p
+    // Name indices must use the emitted imports, never the pre-strip list.
+    let mut all: Vec<String> = layout
         .imports
         .iter()
         .map(|i| format!("atto.{}", i.name()))
@@ -2431,6 +2542,29 @@ mod stripped_scalar_leaf_tests {
             e: TExpr::I64(42), ty: Type::Int,
         }))]));
         assert!(matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })));
+    }
+
+    #[test]
+    fn slot_compaction_preserves_parameters_types_and_write_only_slots() {
+        let mut f = function(vec![]);
+        f.params = vec![Type::Int, Type::Bool];
+        f.locals = vec![Type::Int, Type::Float, Type::Bool, Type::Int, Type::Int];
+        let body = vec![
+            TStmt::Set(6, scalar(7)),
+            TStmt::Set(5, scalar(42)),
+            TStmt::Return(Some(TE { e: TExpr::Local(5), ty: Type::Int })),
+        ];
+        let (rewritten, locals) = compact_leaf_slots(&f, body).unwrap();
+        assert_eq!(locals, vec![Type::Int, Type::Int]);
+        assert!(matches!(rewritten.as_slice(), [
+            TStmt::Set(3, _), TStmt::Set(2, _),
+            TStmt::Return(Some(TE { e: TExpr::Local(2), .. })),
+        ]));
+        for (slot, ty) in [(99, Type::Int), (1, Type::Int), (3, Type::Int)] {
+            assert!(compact_leaf_slots(&f, vec![TStmt::Expr(TE {
+                e: TExpr::Local(slot), ty,
+            })]).is_none());
+        }
     }
 
     #[test]

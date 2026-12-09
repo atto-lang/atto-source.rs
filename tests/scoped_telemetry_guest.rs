@@ -40,7 +40,7 @@ const instance = new WebAssembly.Instance(module, {{ atto: {{
     if (gate) gate.value = 0;
   }},
 }} }});
-telemetry.bindMemory(instance.exports.memory);
+if (instance.exports.memory) telemetry.bindMemory(instance.exports.memory);
 const run = () => telemetry.invoke(instance.exports.main);
 {oracle}
 "#);
@@ -425,5 +425,47 @@ const plain = new WebAssembly.Instance(module, {atto: {
 assert.equal(plain.exports.main(), 42n);
 assert.deepEqual(printed, [7n]);
 assert.ok(WebAssembly.Module.imports(module).every(i => !i.name.startsWith('trace_span_')));
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
+
+
+#[test]
+fn scalar_only_stripping_removes_locals_data_eh_and_stale_import_names() {
+    let wrapped = r#"pub fnc main(): int {
+      using telemetry.span("unused diagnostic literal") as outer {
+        using telemetry.span("another diagnostic literal") as inner { return 42; }
+      }
+      return 0;
+    }"#;
+    let plain = "pub fnc main(): int { { { return 42; } } return 0; }";
+    let stripped = atto_compiler::compile_scoped_telemetry_stripped(wrapped).unwrap();
+    let ordinary = compile(plain).unwrap();
+    assert_eq!(stripped, ordinary, "whole artifact equality in closed scalar fixture");
+    execute_profile(wrapped, r#"
+assert.equal(WebAssembly.Module.imports(module).length, 0);
+assert.equal(instance.exports.memory, undefined);
+assert.equal(new WebAssembly.Instance(module, {}).exports.main(), 42n);
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
+
+#[test]
+fn scalar_local_compaction_preserves_interleaved_application_bindings() {
+    let wrapped = r#"pub fnc main(): int {
+      val int x = 40;
+      using telemetry.span("unused") as scope {
+        val int y = x + 2;
+        return y;
+      }
+      return 0;
+    }"#;
+    let plain = r#"pub fnc main(): int {
+      val int x = 40;
+      { val int y = x + 2; return y; }
+      return 0;
+    }"#;
+    assert_eq!(atto_compiler::compile_scoped_telemetry_stripped(wrapped).unwrap(),
+               compile(plain).unwrap());
+    execute_profile(wrapped, r#"
+assert.equal(new WebAssembly.Instance(module, {}).exports.main(), 42n);
 "#, atto_compiler::compile_scoped_telemetry_stripped);
 }
