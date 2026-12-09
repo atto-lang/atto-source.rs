@@ -118,7 +118,7 @@ fn main() {
         let actual = verify(&g);
         assert_eq!(actual,expected,"{id}");
         cases += 1;
-        positive += usize::from(actual);
+        positive += actual as usize;
         if trace { writeln!(out,"{}\t{}",id,u8::from(actual)).expect("write trace"); }
     };
     for (ch,emit,handle,name) in [(C::Throw,E::Throw,E::HandleThrow,"THROW"),(C::Raise,E::Raise,E::HandleRaise,"RAISE")] {
