@@ -343,10 +343,12 @@ mod tests {
         assert!(q.wake(a) && q.wake(b) && q.invariant());
         assert!(lock(&q.pending[0]).remove(64));
         assert!(!q.invariant()); // candidate zero still valid
-        assert!(lock(&q.pending[0]).insert(64) && q.invariant());
+        assert!(lock(&q.pending[0]).insert(64));
+        assert!(q.invariant());
         assert!(lock(&q.pending[0]).insert(127));
         assert!(!q.invariant()); // unused bitmap capacity
-        assert!(lock(&q.pending[0]).remove(127) && q.invariant());
+        assert!(lock(&q.pending[0]).remove(127));
+        assert!(q.invariant());
         assert!(q.cancel(blocker) && q.invariant());
     }
 
