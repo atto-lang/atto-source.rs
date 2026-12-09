@@ -1,0 +1,37 @@
+name: Wrapped i64 product reverse quotient reference (HOST_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'formal/WrappedProductQuotient.smt2'
+      - '.github/workflows/wrapped-product-quotient.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reference model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/WrappedProductQuotient.smt2)" = 4e2eda3c881b866772a6009a55eac46ac625905a
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30 z3 -smt2 formal/WrappedProductQuotient.smt2 > "$RUNNER_TEMP/quotient.log" 2> "$RUNNER_TEMP/quotient.stderr"
+          test ! -s "$RUNNER_TEMP/quotient.stderr"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/quotient.log"
+          cat "$RUNNER_TEMP/quotient.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'HOST_REFERENCE_ONLY: 4 UNSAT, 2 SAT controls; compiler NOT_EXECUTED'
