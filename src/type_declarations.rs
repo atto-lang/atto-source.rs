@@ -1379,7 +1379,7 @@ mod ssa_liveness;
 pub use ssa_liveness::{candidate_ssa_liveness, CandidateSsaLiveness};
 
 mod ssa_allocation;
-pub use ssa_allocation::{CandidateCell, CandidateInterference, CandidateAllocation, candidate_ssa_interference, candidate_allocate_ssa, verify_candidate_allocation};
+pub use ssa_allocation::{CandidateCell, CandidateInterference, CandidateAllocation, candidate_ssa_interference, candidate_allocate_ssa, candidate_allocate_ssa_reusing_spills, verify_candidate_allocation};
 
 mod ssa_assigned_copy;
 pub use ssa_assigned_copy::{CandidateAssignedCopy, CandidateAssignedEdge, candidate_schedule_assigned_edges, verify_candidate_assigned_edges};
@@ -1397,7 +1397,7 @@ mod ssa_target_assembly;
 pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};
 
 mod ssa_leaf_function;
-pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function};
+pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function, candidate_leaf_function_reusing_spills};
 
 #[cfg(test)]
 mod ssa_leaf_differential;
