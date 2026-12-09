@@ -1,0 +1,33 @@
+name: Actual buffered stdio owner-lane adapter
+on:
+  pull_request:
+    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head Rust adapter and strict lint
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          cargo --version
+          git hash-object src/stdio_scheduler.rs src/buffered_stdio.rs
+          node verification/stdio_owner_lane_model.mjs
+          node verification/stdio_abandonment_model.mjs
+          node verification/stdio_generation_authority_model.mjs
+          node verification/stdio_carrier_handoff_model.mjs
+          cargo test --locked --lib stdio_scheduler::tests -- --nocapture
+          cargo clippy --locked --lib --tests -- -D warnings
+          test -z "$(git status --porcelain --untracked-files=all)"
