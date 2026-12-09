@@ -103,5 +103,7 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Check typed scalar leaf telemetry rewrite controls
+        run: cargo test --locked --lib stripped_scalar_leaf_tests
       - name: Execute actual compiler-generated scoped span guests
         run: cargo test --locked --test scoped_telemetry_guest -- --nocapture
