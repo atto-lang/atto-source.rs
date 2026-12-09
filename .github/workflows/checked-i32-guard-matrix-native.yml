@@ -65,6 +65,10 @@ jobs:
           timeout 60s z3 native/tests/fixtures/checked-i32-scale-split-trap.smt2 > "$RUNNER_TEMP/scale-trap.log" 2> "$RUNNER_TEMP/scale-trap.err"
           test ! -s "$RUNNER_TEMP/scale-trap.err"
           printf '%s\n' unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/scale-trap.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-scale-add-composition.smt2)" = ed6d75ec8dca94dd691f7323904c68f466e5c4e8
+          timeout 120s z3 native/tests/fixtures/checked-i32-scale-add-composition.smt2 > "$RUNNER_TEMP/scale-add.log" 2> "$RUNNER_TEMP/scale-add.err"
+          test ! -s "$RUNNER_TEMP/scale-add.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-add.log"
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
