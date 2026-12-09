@@ -1396,3 +1396,6 @@ pub mod virtual_timer_host;
 
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
+
+/// Structural nominal matching only; no compiler proof or discharge authority.
+pub mod nominal_snapshot_reference;
