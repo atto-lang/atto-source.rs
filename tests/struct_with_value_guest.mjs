@@ -240,6 +240,36 @@ const expansionSource = largeMutator + '\npub fnc main():int { let mut p = Point
 negatives.push(['mut-expansion-budget', expansionSource, /E_SOURCE_LIMIT: attached struct expansion node budget exceeded/]);
 positives.push(['mut-expansion-below-budget', largeMutator +
     '\npub fnc main():int { let mut p = Point(0, 0); p.bump(); p.bump(); stdio.println(p.sum()); return 0; }', '256\n']);
+// Equal-arity primitive overloads: each signature must retain its own
+// marker irrespective of declaration order and the contextual make alias.
+// All generated fixtures are actual source -> compiler -> guest targets.
+const pairTypes = ['int','bool'];
+const pairArgs = {int:'7', bool:'true'};
+const signatures = pairTypes.flatMap((a,i)=>pairTypes.map((b,j)=>({a,b,marker:11+10*i+j})));
+for (const reversed of [false,true]) {
+    const ordered = reversed ? [...signatures].reverse() : signatures;
+    const owner = 'define struct Pick { int marker; } with { ' +
+        ordered.map(({a,b,marker})=>`constructor(${a} x, ${b} y) { self.marker = ${marker}; }`).join(' ') +
+        ' mtd value(): int { return self.marker; } }';
+    for (const {a,b,marker} of signatures) {
+        for (const explicit of [false,true]) {
+            const id = 'exact-pair-'+(reversed?'reverse':'forward')+'-'+a+'-'+b+'-'+(explicit?'make':'bare');
+            const source = owner + '\\npub fnc main(): int { let p = ' +
+                (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+'); stdio.println(p.value()); return 0; }';
+            positives.push([id,source,String(marker)+'\\n']);
+        }
+    }
+}
+const oneSignature = 'define struct Exact { int marker; } with { constructor(int x, bool b) { self.marker = x; } mtd value(): int { return self.marker; } }';
+for (const [a,b] of [['int','int'],['bool','int'],['bool','bool']]) {
+    for (const explicit of [false,true]) {
+        const source = oneSignature+'\\npub fnc main(): int { let p = '+(explicit?'make ':'')+'Exact('+pairArgs[a]+','+pairArgs[b]+'); return p.value(); }';
+        negatives.push(['exact-pair-reject-'+a+'-'+b+'-'+(explicit?'make':'bare'),source,/E_TYPE/]);
+    }
+}
+// The spelling must not turn into an ordinary function or class fallback.
+negatives.push(['explicit-make-nested-call-not-admitted', decl+'\\n'+main.replace('Point(10, 20)','Point(make Point(1, 2), 20)')]);
+negatives.push(['explicit-make-unknown-owner-even-with-local', decl+'\\n'+main.replace('let p = Point(10, 20);','let Missing = 1; let p = make Missing(10, 20);'),/E_TYPE/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
