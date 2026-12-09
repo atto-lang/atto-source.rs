@@ -481,6 +481,8 @@ pub struct GuestArenaReference {
     extent_cap: usize,
     tail: u32,
     last_generation: u32,
+    requested_bytes: u32,
+    live_bytes: u32,
 }
 impl GuestArenaReference {
     pub fn new(bytes: u32, extent_cap: usize) -> Option<Self> {
@@ -496,7 +498,8 @@ impl GuestArenaReference {
         extents.try_reserve_exact(extent_cap).ok()?;
         let arena = NEXT_GUEST_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1)).ok()?;
-        Some(Self { arena, bytes: storage, extents, extent_cap, tail: 8, last_generation: 0 })
+        Some(Self { arena, bytes: storage, extents, extent_cap, tail: 8, last_generation: 0,
+            requested_bytes: 0, live_bytes: 0 })
     }
     /// Exact physical start plus current generation and live-state check.
     fn live_index(&self, r: GuestArenaReceipt) -> Option<usize> {
@@ -543,6 +546,8 @@ impl GuestArenaReference {
         e.generation = generation;
         e.requested = Some(requested);
         self.last_generation = generation;
+        self.requested_bytes += size;
+        self.live_bytes += end - e.offset;
         Some(GuestArenaReceipt { arena: self.arena, offset: e.offset, generation })
     }
     /// Scalar payload only; never expose header or unused capacity.
@@ -564,31 +569,36 @@ impl GuestArenaReference {
         let e = &mut self.extents[i];
         let end = e.offset + GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
         self.bytes[e.offset as usize..end as usize].fill(0);
+        self.requested_bytes -= GuestClassPlan::frame_bytes(e.requested.expect("live")).expect("valid request");
+        self.live_bytes -= end - e.offset;
         e.requested = None;
         Some(())
     }
-    /// Coalesce adjacent scrubbed free extents only if their combined size
-    /// is representable in the current class ABI. Bounded pass (Vec removal shifts metadata);
-    /// live extents never move and the issuance watermark is untouched.
+    /// Coalesce adjacent scrubbed free extents in a single stable compaction
+    /// pass. Each source extent is read once and each retained extent written
+    /// at most twice per input pair; no repeated Vec::remove shifts.
+    /// Live payloads and the issuance watermark are unchanged.
     pub fn coalesce(&mut self) -> usize {
-        let mut i = 0;
-        let mut merged = 0;
-        while i + 1 < self.extents.len() {
-            let a = self.extents[i];
-            let b = self.extents[i + 1];
-            let a_bytes = GuestClassPlan::frame_bytes(a.capacity).expect("validated capacity");
-            let b_bytes = GuestClassPlan::frame_bytes(b.capacity).expect("validated capacity");
-            let combined = a_bytes + b_bytes;
-            if a.requested.is_none() && b.requested.is_none()
-                && a.offset + a_bytes == b.offset
-                && combined <= GuestClassPlan::frame_bytes(16).expect("max class") {
-                self.extents[i].capacity = ((combined - GUEST_HEADER_BYTES) / 8) as u8;
-                self.extents[i].generation = 0;
-                self.extents.remove(i + 1);
-                merged += 1;
-            } else { i += 1; }
+        let len = self.extents.len();
+        let mut write = 0usize;
+        for read in 0..len {
+            let next = self.extents[read];
+            if write != 0 {
+                let prev = &mut self.extents[write - 1];
+                let a = GuestClassPlan::frame_bytes(prev.capacity).expect("valid capacity");
+                let b = GuestClassPlan::frame_bytes(next.capacity).expect("valid capacity");
+                if prev.requested.is_none() && next.requested.is_none()
+                    && prev.offset + a == next.offset && a + b <= 184 {
+                    prev.capacity = ((a + b - GUEST_HEADER_BYTES) / 8) as u8;
+                    prev.generation = 0;
+                    continue;
+                }
+            }
+            self.extents[write] = next;
+            write += 1;
         }
-        merged
+        self.extents.truncate(write);
+        len - write
     }
     /// Synchronous scrub and exclusive ownership establish drain in this
     /// reference. Trim returns arena capacity to the tail, NOT OS memory.
@@ -604,15 +614,35 @@ impl GuestArenaReference {
     /// Requested bytes, live physical capacity, reusable capacity and
     /// committed extent bytes; excludes the 8-byte reserved prefix.
     pub fn usage(&self) -> (u32, u32, u32, u32) {
-        let (mut requested, mut live, mut free) = (0, 0, 0);
-        for e in &self.extents {
-            let capacity = GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
-            if let Some(c) = e.requested {
-                requested += GuestClassPlan::frame_bytes(c).expect("validated request");
-                live += capacity;
-            } else { free += capacity; }
+        let committed = self.tail - 8;
+        (self.requested_bytes, self.live_bytes, committed - self.live_bytes, committed)
+    }
+
+    /// Independent inventory audit for diagnostics and qualification, not a
+    /// hot-path operation. Checks the partition, zeroized free backing and
+    /// cached totals. Bound by the configured arena and extent capacity.
+    pub fn audit_usage(&self) -> bool {
+        let (mut cursor, mut requested, mut live) = (8u32, 0u32, 0u32);
+        if self.extents.len() > self.extent_cap || self.tail as usize > self.bytes.len() {
+            return false;
         }
-        (requested, live, free, self.tail - 8)
+        for e in &self.extents {
+            let Some(capacity) = GuestClassPlan::frame_bytes(e.capacity) else { return false; };
+            let Some(end) = cursor.checked_add(capacity) else { return false; };
+            if e.offset != cursor || end > self.tail || e.generation > self.last_generation {
+                return false;
+            }
+            if let Some(c) = e.requested {
+                let Some(n) = GuestClassPlan::frame_bytes(c) else { return false; };
+                if n > capacity || e.generation == 0 { return false; }
+                requested += n;
+                live += capacity;
+            } else if self.bytes[cursor as usize..end as usize].iter().any(|&b| b != 0) {
+                return false;
+            }
+            cursor = end;
+        }
+        cursor == self.tail && requested == self.requested_bytes && live == self.live_bytes
     }
 }
 
@@ -689,6 +719,48 @@ mod guest_arena_reference_tests {
         a.close(guard).unwrap();
         assert_eq!(a.trim(),176);
         assert_eq!(a.usage(), (0,0,0,0));
+    }
+
+    #[test]
+    fn cached_usage_and_linear_compaction_match_inventory() {
+        let mut a = GuestArenaReference::new(8 + 16 * 184, 32).unwrap();
+        let mut slots = [None;16];
+        let mut seed = 123456789u32;
+        for _ in 0..16384 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let i = ((seed >> 16) & 15) as usize;
+            match (seed >> 24) & 7 {
+                0..=3 => {
+                    if slots[i].is_none() {
+                        slots[i] = a.allocate(((seed >> 8) % 17) as u8);
+                    }
+                }
+                4..=5 => {
+                    if let Some(r) = slots[i].take() { a.close(r).unwrap(); }
+                }
+                6 => { a.coalesce(); }
+                _ => { a.trim(); }
+            }
+            assert!(a.audit_usage());
+        }
+        for r in slots.into_iter().flatten() { a.close(r).unwrap(); }
+        a.trim();
+        assert_eq!(a.usage(), (0,0,0,0));
+        assert!(a.audit_usage());
+        a.live_bytes = 1;
+        assert!(!a.audit_usage());
+    }
+
+    #[test]
+    fn concurrent_arena_issuance_is_unique() {
+        let workers: Vec<_> = (0..8).map(|_| std::thread::spawn(|| {
+            (0..128).map(|_| GuestArenaReference::new(64,1).unwrap().arena)
+                .collect::<Vec<_>>()
+        })).collect();
+        let mut ids: Vec<_> = workers.into_iter().flat_map(|w| w.join().unwrap()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids.len(),1024);
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
 }
