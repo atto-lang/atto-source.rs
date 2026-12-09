@@ -141,7 +141,17 @@ const positives = [
     ['define-all-right-arrow', direct(decl).replace('int • sum()', 'sum() -> int').replace('int <- product()', 'product() -> int') + '\n' + main, '30\n200\nfalse\n'],
     ['mutable-copy-isolation', mutating + '\n' + mutationMain, '40\n30\n34\n'],
     ['mutable-snapshot-arguments', mutating + '\n' + snapshotMain, '6000\n230\nfalse\n'],
-    ['mutable-val-authority', mutating + '\n' + mutationMain.replace('let mut p =', 'val p ='), '40\n30\n34\n'],
+    ['mutable-val-explicit-authority', mutating + '\n' + mutationMain.replace('let mut p =', 'val mut p ='), '40\n30\n34\n'],
+    ['readonly-val-observe', mutating + '\n' + main.replace('let p =', 'val p ='), '30\n200\nfalse\n'],
+    ['mutable-val-typed', mutating + '\n' + mutationMain.replace('let mut p =', 'val mut Point p ='), '40\n30\n34\n'],
+    ['mutable-val-copy-isolation', mutating + '\n' + mutationMain.replace('let mut r =', 'val mut r ='), '40\n30\n34\n'],
+    ['replacement-readonly-let', decl + '\n' + main.replace('stdio.println(p.sum());', 'p = Point(40,2); stdio.println(p.sum());'), '42\n80\nfalse\n'],
+    ['replacement-mutable-let', mutating + '\n' + mutationMain.replace('p.shift(5);', 'p = Point(15,25); p.shift(1);'), '42\n30\n34\n'],
+    ['replacement-copy-isolation', mutating + '\n' + mutationMain.replace('p.shift(5);', 'p = copy! r; p.shift(5);'), '40\n30\n34\n'],
+    ['replacement-implicit-copy', mutating + '\n' + mutationMain.replace('p.shift(5);', 'p = r; p.shift(5);'), '40\n30\n34\n'],
+    ['replacement-self-copy', mutating + '\n' + mutationMain.replace('p.shift(5);', 'p = copy! p; p.shift(5);'), '40\n30\n34\n'],
+    ['replacement-old-value-arguments', decl + '\n' + main.replace('stdio.println(p.sum());', 'p = Point(p.sum(), p.product()); stdio.println(p.sum());'), '230\n6000\nfalse\n'],
+    ['replacement-branching-constructor', branching + '\n' + main.replace('stdio.println(p.sum());', 'p = Point(-10,2); stdio.println(p.sum());'), '22\n120\nfalse\n'],
 
     ['constructor-branch-true', branching + '\n' + main, '40\n300\nfalse\n'],
     ['constructor-branch-false', branching + '\n' + main.replace('10, 20', '-10, 20'), '40\n300\nfalse\n'],
@@ -192,7 +202,17 @@ const negatives = [
     ['define-duplicate-arrow', direct(decl).replace('int <- product()', 'sum() -> int') + '\n' + main],
     ['define-duplicate-result-annotation', direct(decl).replace('is_origin() -> bool', 'is_origin() -> bool: bool') + '\n' + main],
     ['define-nested-layout-unimplemented', direct(decl).replace('int x;', 'Point x;') + '\n' + main],
-    ['mut-readonly-owner', mutating + '\n' + mutationMain.replace('let mut p =', 'let p =')],
+    ['mut-readonly-owner', mutating + '\n' + mutationMain.replace('let mut p =', 'let p ='), /E_BORROW_MUT_REQUIRED/],
+    ['mut-readonly-val', mutating + '\n' + mutationMain.replace('let mut p =', 'val p ='), /E_BORROW_MUT_REQUIRED/],
+    ['mut-readonly-val-copy', mutating + '\n' + mutationMain.replace('let mut r =', 'val r ='), /E_BORROW_MUT_REQUIRED/],
+    ['mut-const-qualification', mutating + '\n' + mutationMain.replace('let mut p =', 'const mut p ='), /E_CONST/],
+    ['mut-fixed-replacement', mutating + '\n' + mutationMain.replace('let mut p =', 'val mut p =').replace('p.shift(5);', 'p = Point(15,25);'), /E_IMMUTABLE/],
+    ['readonly-fixed-replacement', decl + '\n' + main.replace('let p =', 'val p =').replace('stdio.println(p.sum());', 'p = Point(20,10); stdio.println(p.sum());'), /E_IMMUTABLE/],
+    ['replacement-readonly-remains-readonly', mutating + '\n' + mutationMain.replace('let mut p =', 'let p =').replace('p.shift(5);', 'p = Point(15,25); p.shift(5);'), /E_BORROW_MUT_REQUIRED/],
+    ['replacement-other-nominal-constructor', twoOwners + '\n' + twoOwnerMain.replace('stdio.println(p.sum());', 'p = Offset(1,2); stdio.println(p.sum());'), /E_TYPE/],
+    ['replacement-other-nominal-copy', twoOwners + '\n' + twoOwnerMain.replace('stdio.println(p.sum());', 'p = copy! q; stdio.println(p.sum());'), /E_TYPE/],
+    ['replacement-wrong-arity', decl + '\n' + main.replace('stdio.println(p.sum());', 'p = Point(1); stdio.println(p.sum());'), /E_ARITY/],
+    ['mut-fixed-scalar-not-supported', mutating + '\n' + mutationMain.replace('let q = p;', 'val mut scalar = 1; let q = p;')],
     ['mut-readonly-copy', mutating + '\n' + mutationMain.replace('p.shift(5);', 'q.shift(5);')],
     ['mut-wrong-argument', mutating + '\n' + mutationMain.replace('p.shift(5)', 'p.shift(true)')],
     ['mut-escape-borrow', mutating + '\n' + mutationMain.replace('let q = p;', 'let q = borrow! mut p;')],
@@ -270,6 +290,12 @@ for (const [a,b] of [['int','int'],['bool','int'],['bool','bool']]) {
 // The spelling must not turn into an ordinary function or class fallback.
 negatives.push(['explicit-make-nested-call-not-admitted', decl+'\n'+main.replace('Point(10, 20)','Point(make Point(1, 2), 20)')]);
 negatives.push(['explicit-make-unknown-owner-even-with-local', decl+'\n'+main.replace('let p = Point(10, 20);','let Missing = 1; let p = make Missing(10, 20);'),/E_TYPE/]);
+// Composition with #925: explicit construction and replacement share the same nominal and binding checks.
+positives.push(['explicit-make-replacement', decl+'\npub fnc main():int { let p = Point(10,20); p = make Point(p.sum(), 12); return p.sum(); }','',42n]);
+positives.push(['explicit-make-fixed-writable', mutating+'\npub fnc main():int { val mut p = make Point(10,20); p.shift(6); return p.sum(); }','',42n]);
+negatives.push(['explicit-make-fixed-replacement', decl+'\npub fnc main():int { val p = make Point(10,20); p = make Point(20,22); return p.sum(); }',/E_IMMUTABLE/]);
+negatives.push(['explicit-make-replacement-other-owner', twoOwners+'\npub fnc main():int { let p = make Point(10,20); p = make Offset(20,22); return p.sum(); }',/E_TYPE/]);
+negatives.push(['explicit-make-fixed-readonly', mutating+'\npub fnc main():int { val p = make Point(10,20); p.shift(6); return p.sum(); }',/E_BORROW_MUT_REQUIRED/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
