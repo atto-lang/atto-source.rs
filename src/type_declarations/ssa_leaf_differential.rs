@@ -89,6 +89,8 @@ fn ssa_leaf_differential_interpreter_census(){
         for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
             let result=candidate_leaf_function(&b,k,target).unwrap();
             assert!(result.frame_size<=1040&&result.frame_size%16==0);
+            let reused=candidate_leaf_function_reusing_spills(&b,k,target).unwrap();
+            assert!(reused.frame_size<=1040&&reused.frame_size%16==0);
         }
     }
 }
@@ -111,21 +113,24 @@ fn ssa_leaf_differential_native_actual_output(){
     let cases=corpus();
     for (i,(b,k)) in cases.iter().enumerate(){
         let expected=interpret(b) as u64;
-        let symbol=format!("atto_leaf_{i}");
+        for reuse in [false,true]{
+        let mode=usize::from(reuse);
+        let symbol=format!("atto_leaf_{i}_{mode}");
         for (target,out) in [(CandidateTarget::X86_64SysV,&mut x86),(CandidateTarget::Aarch64,&mut arm)]{
-            let f=candidate_leaf_function(b,*k,target).unwrap();
+            let f=if reuse{candidate_leaf_function_reusing_spills(b,*k,target)}else{candidate_leaf_function(b,*k,target)}.unwrap();
             // Rename only fixed emitter identifiers, to combine one object.
             let text=f.assembly.replace("atto_candidate_leaf",&symbol)
-                .replace(".Lblock",&format!(".Lcase{i}_block"))
-                .replace(".Ledge",&format!(".Lcase{i}_edge"));
+                .replace(".Lblock",&format!(".Lcase{i}_{mode}_block"))
+                .replace(".Ledge",&format!(".Lcase{i}_{mode}_edge"));
             out.push_str(&text);
         }
         harness.push_str(&format!("extern uint64_t {symbol}(void);\n"));
         calls.push_str(&format!("for (unsigned j=0;j<16;j++) {{ uint64_t observed=0; if (atto_checked_call_v2({symbol}, &observed)!=1 || observed!=UINT64_C(0x{expected:016x})) {{ fprintf(stderr,\"case {i} mismatch\\n\"); return 1; }} }}\n"));
+        }
     }
     harness.push_str("int main(void){\n");
     harness.push_str(&calls);
-    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272\");return 0;}\n");
+    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=2 calls=4544\");return 0;}\n");
     fs::write(dir.0.join("x86.s"),x86).unwrap();
     fs::write(dir.0.join("arm.s"),arm).unwrap();
     fs::write(dir.0.join("harness.c"),harness).unwrap();
@@ -133,7 +138,7 @@ fn ssa_leaf_differential_native_actual_output(){
     run(Command::new("clang").current_dir(&dir.0).args(["-std=c11","-O2","-Wall","-Wextra","-Werror","harness.c","x86.s","abi.s","-o","leaf"]));
     let output=Command::new("timeout").current_dir(&dir.0).args(["30s","./leaf"]).output().unwrap();
     assert!(output.status.success(),"native: {}",String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=2 calls=4544");
     run(Command::new("clang").current_dir(&dir.0).args(["--target=aarch64-linux-gnu","-c","arm.s","-o","arm.o"]));
-    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272 ARM64 assembled=142 ABI_checked=2272");
+    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=2 calls=4544 ARM64 assembled=284 ABI_checked=4544");
 }
