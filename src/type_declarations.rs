@@ -1383,3 +1383,6 @@ pub use ssa_allocation::{CandidateCell, CandidateInterference, CandidateAllocati
 
 mod ssa_assigned_copy;
 pub use ssa_assigned_copy::{CandidateAssignedCopy, CandidateAssignedEdge, candidate_schedule_assigned_edges, verify_candidate_assigned_edges};
+
+mod ssa_stack_frame;
+pub use ssa_stack_frame::{CandidateSpillSlot, CandidateStackFrame, candidate_stack_frame, verify_candidate_stack_frame};
