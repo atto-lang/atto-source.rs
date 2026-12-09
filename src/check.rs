@@ -575,6 +575,26 @@ struct Local {
 #[derive(Clone, Copy)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
+// Test-only observation of the actual checker state at a copy expression.
+// These are lexical slot facts, not a complete alias/descendant inventory.
+// No production decision may consume this diagnostic record.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+struct CopyLocalObservation {
+    slot: u32,
+    concrete_class: u32,
+    fresh_root_marker: bool,
+    moved: bool,
+    borrowed_binder: bool,
+    shared_loans: usize,
+    exclusive_loans: usize,
+}
+#[cfg(test)]
+std::thread_local! {
+    static COPY_LOCAL_OBSERVATIONS: std::cell::RefCell<Option<Vec<CopyLocalObservation>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -1028,6 +1048,32 @@ mod compiler_copy_descriptor_tests {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
             deferred_final: false, referent_mutable, slot: 0 }
+    }
+    fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
+        COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
+        let result = crate::compile(source);
+        let records = COPY_LOCAL_OBSERVATIONS.with(|r| r.replace(None).unwrap());
+        assert!(result.is_ok(), "{:?}", result.err());
+        records
+    }
+    #[test]
+    fn actual_local_copy_observations_preserve_slot_and_freshness_distinctions() {
+        let prefix="define class Boxed as pub let int n = 20; end ";
+        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = copy! a; let c = copy!! b; return c.n; }}");
+        let records=observe_copy(&source);
+        assert_eq!(records.len(),2);
+        assert_ne!(records[0].slot,records[1].slot);
+        for r in records {
+            assert!(r.fresh_root_marker && !r.moved && !r.borrowed_binder);
+            assert_eq!(r.concrete_class,0);
+            assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
+        }
+        // Moving an owner into a new lexical binding does not manufacture
+        // the direct-new/fresh-copier marker for the destination.
+        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = a; let c = copy! b; return c.n; }}");
+        let records=observe_copy(&source);
+        assert_eq!(records.len(),1);
+        assert!(!records[0].fresh_root_marker && !records[0].moved);
     }
     #[test]
     fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {
@@ -5287,6 +5333,22 @@ impl<'a> FnCx<'a> {
                         }
                         if let ExprKind::Var(name) = &inner.kind {
                             if let Some(owner_slot) = self.lookup(name).map(|l| l.slot) {
+                                #[cfg(test)]
+                                if matches!(&value.e, TExpr::Local(slot) if *slot == owner_slot) {
+                                    COPY_LOCAL_OBSERVATIONS.with(|records| {
+                                        if let Some(records) = records.borrow_mut().as_mut() {
+                                            assert!(records.len() < 16, "copy observation budget");
+                                            records.push(CopyLocalObservation {
+                                                slot: owner_slot, concrete_class: ci,
+                                                fresh_root_marker: self.fresh_class_roots.contains(&owner_slot),
+                                                moved: self.moved.contains(&owner_slot),
+                                                borrowed_binder: self.borrowed_slots.contains(&owner_slot),
+                                                shared_loans: self.loans.values().filter(|l| l.owner == owner_slot && !l.mutable).count(),
+                                                exclusive_loans: self.loans.values().filter(|l| l.owner == owner_slot && l.mutable).count(),
+                                            });
+                                        }
+                                    });
+                                }
                                 if !shallow {
                                     if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
                                 }
