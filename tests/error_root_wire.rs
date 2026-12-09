@@ -21,3 +21,22 @@ fn malformed_source_or_unit_never_gets_wire(){
     }
     assert!(compile_with_error_root_wire("fnc main(): int { return true; }","src/main.atto").is_err());
 }
+
+#[test]
+fn direct_checked_failures_preserve_channel_and_never_assert_discharge(){
+    for (spelling,channel) in [("throw","THROW"),("raise","RAISE")]{
+        let source=format!("fnc main(): int {{ {spelling} Error(\"failure\"); }}");
+        let (guest,b)=compile_with_error_root_wire(&source,"src/main.atto").unwrap();
+        assert_eq!(guest,compile(&source).unwrap());
+        assert!(b.sites.contains(&format!("\t{channel}\n")));
+        assert!(b.paths.contains(&format!("\t{channel}\t")));
+        assert!(b.paths.contains("\tPROPAGATE\n"));
+        assert!(b.paths.contains("\tGAP\n"));
+        assert!(b.obligations.contains("\tISSUE\t0\n"));
+        assert!(b.obligations.contains("\tTRANSFER\t0\n"));
+        assert!(!b.obligations.contains("\tCLAIM"));
+        assert!(!b.obligations.contains("\tDISCHARGE"));
+        assert!(!b.obligations.contains("\tTRAP"));
+    }
+    assert!(compile_with_error_root_wire("fnc main(): int { throw Error(42); }","src/main.atto").is_err());
+}
