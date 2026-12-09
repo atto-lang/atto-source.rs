@@ -278,7 +278,7 @@ mod tests {
                 4=>{d[2].fields[0].kind=FieldKind::Unresolved;},
                 5=>{d[2].parent=Some(1);},
                 6=>{d[2].shallow_copy_witness=false;},
-                _=>{d[2].fields.push(d[2].fields[0].clone());},
+                _=>{let duplicate = d[2].fields[0].clone(); d[2].fields.push(duplicate);},
             }
             assert_eq!(descriptor_paths(&d,1),Err(Denial::Layout));
         }
