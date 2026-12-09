@@ -24,6 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/mailbox_receipt_heap_v1.rs)" = 2f502a3f4ec119ee875b7ca286c6ff7e5d8b911e
           rustc --version
           rustc --edition=2021 --test -D warnings src/mailbox_receipt_ledger_v1.rs -o /tmp/receipt-ledger
           /tmp/receipt-ledger --test-threads=1 | tee /tmp/receipt-ledger.txt
@@ -38,4 +39,7 @@ jobs:
           cargo test --locked --lib mailbox_receipt_heap_v1::tests | tee /tmp/receipt-heap.txt
           grep -F 'physical_receipt_binding_transfer_and_reclaim ... ok' /tmp/receipt-heap.txt
           grep -F 'physical_receipt_binding_failed_admission_stutters ... ok' /tmp/receipt-heap.txt
-          grep -F '2 passed; 0 failed' /tmp/receipt-heap.txt
+          grep -F 'missing_handle_quarantines_before_transfer ... ok' /tmp/receipt-heap.txt
+          grep -F 'outstanding_loan_quarantines_before_release ... ok' /tmp/receipt-heap.txt
+          grep -F 'bounds_capacity_cancel_and_stale_receipts_stutter ... ok' /tmp/receipt-heap.txt
+          grep -F '5 passed; 0 failed' /tmp/receipt-heap.txt
