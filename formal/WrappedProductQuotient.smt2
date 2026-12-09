@@ -1,0 +1,55 @@
+; Reference bridge for Rust Wasm multiply's reverse-quotient check.
+; p is the exact mathematical product, r the signed wrapped result, k the wrap count.
+; If signed quotient r/a equals b, d = r - a*b is the division remainder.
+; The solver assumes that remainder contract, not correctness of emitted division.
+(set-logic QF_LIA)
+(declare-const p Int)
+(declare-const r Int)
+(declare-const k Int)
+(declare-const m Int)
+(declare-const d Int)
+(define-fun MIN () Int (- 9223372036854775808))
+(define-fun MAX () Int 9223372036854775807)
+(define-fun MOD () Int 18446744073709551616)
+(define-fun fits ((v Int)) Bool (and (<= MIN v) (<= v MAX)))
+(assert (fits r))
+(assert (= r (+ p (* MOD k))))
+(assert (and (> m 0) (<= m 9223372036854775808)))
+(define-fun quotient-agrees () Bool (and (= r (+ p d)) (< (- m) d) (< d m)))
+; A matching quotient cannot admit a wrapped exact product.
+(push)
+(assert quotient-agrees)
+(assert (distinct k 0))
+(check-sat)
+(pop)
+; An in-range exact product cannot differ from its signed residue.
+(push)
+(assert (fits p))
+(assert (distinct r p))
+(check-sat)
+(pop)
+; A nonzero wrap cannot fit in the signed range.
+(push)
+(assert (distinct k 0))
+(assert (fits p))
+(check-sat)
+(pop)
+; A matching quotient implies the exact product is representable.
+(push)
+(assert quotient-agrees)
+(assert (not (fits p)))
+(check-sat)
+(pop)
+; Mutation: allowing a full modulus as a remainder admits wrapped products.
+(push)
+(assert (= r (+ p d)))
+(assert (<= (- MOD) d))
+(assert (<= d MOD))
+(assert (distinct k 0))
+(check-sat)
+(pop)
+; Mutation: validating only the range of the wrapped result admits overflow.
+(push)
+(assert (not (fits p)))
+(check-sat)
+(pop)
