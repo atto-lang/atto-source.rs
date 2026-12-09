@@ -38,7 +38,7 @@ jobs:
       - name: Replay bounded models and 64-bit identity proof
         run: |
           set -euo pipefail
-          for f in formal/scoped-shallow-copy-{transition,inventory-domain,root-occupancy}-v1.mjs; do
+          for f in formal/scoped-shallow-copy-{transition,inventory-domain,root-occupancy,edge-congruence}-v1.mjs; do
             git hash-object "$f"
             timeout 30 node "$f"
           done
