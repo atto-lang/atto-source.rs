@@ -1,0 +1,210 @@
+//! Owner-lane adapter for the actual BufferedStdio substrate.
+//! No guest ABI, physical frame allocator, cross-thread worker notification,
+//! or authority to authenticate an execution. Trusted caller serializes all
+//! methods, supplies live owners and retires only after physical frame access ends.
+use crate::buffered_stdio::{Accounting, Admission, BufferedStdio, Error, Owner, SinkTicket, Ticket};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome { Admitted, Cancelled, Rejected(Error) }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resume { pub owner: Owner, pub ticket: Ticket, pub outcome: Outcome }
+#[derive(Clone, Copy)]
+struct Wait {
+    owner: Owner,
+    ticket: Ticket,
+    retired: bool,
+    outcome: Option<Outcome>,
+    queued: bool,
+}
+/// One continuation per live execution generation on this output descriptor.
+/// Slot and ready-credit capacity is fixed at construction. BufferedStdio
+/// still owns allocation-backed payloads and internal receipts.
+pub struct StdioScheduler {
+    channel: BufferedStdio,
+    slots: Vec<Option<Wait>>,
+    ready: VecDeque<usize>,
+}
+impl StdioScheduler {
+    pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
+        let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
+        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters) })
+    }
+    pub fn accounting(&self) -> Accounting { self.channel.accounting() }
+    pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
+    pub fn ready_count(&self) -> usize { self.ready.len() }
+    /// Immediate admission has no continuation reservation. On pressure, an
+    /// unused slot is identified before calling owned admission. No other
+    /// method can run between these operations on the exclusive owner lane.
+    pub fn write(&mut self, owner: Owner, text: &str) -> Result<Admission, Error> {
+        if self.slots.iter().flatten().any(|w| w.owner == owner) { return Err(Error::Quota); }
+        if self.channel.try_admit_immediate(owner, text)? { return Ok(Admission::Accepted); }
+        let idx = self.slots.iter().position(Option::is_none).ok_or(Error::Quota)?;
+        let admission = self.channel.admit(owner, text)?;
+        if let Admission::Pending(ticket) = admission {
+            self.slots[idx] = Some(Wait { owner, ticket, retired: false, outcome: None, queued: false });
+        }
+        Ok(admission)
+    }
+    fn find(&self, owner: Owner, ticket: Ticket) -> Option<usize> {
+        self.slots.iter().position(|w| w.is_some_and(|w| w.owner == owner && w.ticket == ticket))
+    }
+    fn publish(&mut self, idx: usize) {
+        let w = self.slots[idx].as_mut().expect("live reservation");
+        if w.retired && w.outcome.is_some() && !w.queued {
+            assert!(self.ready.len() < self.slots.len());
+            self.ready.push_back(idx);
+            w.queued = true;
+        }
+    }
+    /// Bounded sweep only on an admission-changing event, never periodic
+    /// polling. Distinct receipts discovered in a single event are ordered
+    /// by slot index; channel record admission itself retains its FIFO.
+    fn collect(&mut self) {
+        for idx in 0..self.slots.len() {
+            let Some(w) = self.slots[idx] else { continue };
+            if w.outcome.is_some() { continue; }
+            let receipt = self.channel.take_ready(w.owner, w.ticket).expect("owned waiter or receipt");
+            if let Some(result) = receipt {
+                self.slots[idx].as_mut().expect("live reservation").outcome = Some(match result {
+                    Ok(()) => Outcome::Admitted,
+                    Err(e) => Outcome::Rejected(e),
+                });
+                self.publish(idx);
+            }
+        }
+    }
+    /// A successful cancel is pre-admission only. The channel may promote a
+    /// different waiter after cancellation; collect those receipts too.
+    pub fn cancel(&mut self, owner: Owner, ticket: Ticket) -> bool {
+        let Some(idx) = self.find(owner, ticket) else { return false };
+        if self.slots[idx].expect("live reservation").outcome.is_some() ||
+            !self.channel.cancel(owner, ticket) { return false; }
+        self.slots[idx].as_mut().expect("live reservation").outcome = Some(Outcome::Cancelled);
+        self.publish(idx);
+        self.collect();
+        true
+    }
+    /// This is physical carrier retirement, NOT BufferedStdio::retire(owner),
+    /// which abandons a generation. The trusted caller must ensure quiescence.
+    pub fn retire_carrier(&mut self, owner: Owner, ticket: Ticket) -> bool {
+        let Some(idx) = self.find(owner, ticket) else { return false };
+        let w = self.slots[idx].as_mut().expect("live reservation");
+        if w.retired { return false; }
+        w.retired = true;
+        self.publish(idx);
+        true
+    }
+    /// Trusted scheduler consumes exactly once. Slot credit returns when
+    /// dispatch is claimed, not when the channel admits the record.
+    pub fn dispatch(&mut self) -> Option<Resume> {
+        let idx = self.ready.pop_front()?;
+        let w = self.slots[idx].take().expect("published reservation");
+        assert!(w.retired && w.queued);
+        Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
+    }
+    pub fn take_sink(&mut self) -> Option<(SinkTicket, String)> { self.channel.take_sink() }
+    pub fn finish_sink(&mut self, ticket: SinkTicket, success: bool) -> Result<(), Error> {
+        let result = self.channel.finish_sink(ticket, success);
+        self.collect();
+        result
+    }
+    pub fn seal(&mut self) { self.channel.seal(); self.collect(); }
+    pub fn abort(&mut self) { self.channel.abort(); self.collect(); }
+    /// Queue drain does not establish that a dispatched guest has finished.
+    pub fn drained(&self) -> bool { self.channel.drained() && self.live_waits() == 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+    const B: Owner = Owner { execution: 2, generation: 1 };
+    const C: Owner = Owner { execution: 3, generation: 1 };
+    fn pending(a: Admission) -> Ticket {
+        match a { Admission::Pending(t) => t, Admission::Accepted => panic!("expected pressure") }
+    }
+    #[test]
+    fn completion_and_retirement_both_orders() {
+        for early in [false, true] {
+            let mut s = StdioScheduler::new(1, 4, 1, 4).unwrap();
+            assert_eq!(s.write(A, "éé"), Ok(Admission::Accepted));
+            let t = pending(s.write(B, "x").unwrap());
+            assert_eq!(s.write(B, "y"), Err(Error::Quota));
+            assert_eq!(s.write(C, "y"), Err(Error::Quota));
+            assert!(!s.retire_carrier(A, t));
+            let (sink, text) = s.take_sink().unwrap();
+            assert_eq!(text, "éé");
+            assert_eq!(s.accounting().accepted_bytes, 4);
+            if early { assert!(s.retire_carrier(B, t)); }
+            assert_eq!(s.dispatch(), None);
+            s.finish_sink(sink, true).unwrap();
+            assert!(!s.cancel(B, t));
+            if !early { assert_eq!(s.dispatch(), None); assert!(s.retire_carrier(B, t)); }
+            assert!(!s.retire_carrier(B, t));
+            assert_eq!(s.dispatch(), Some(Resume { owner: B, ticket: t, outcome: Outcome::Admitted }));
+            assert_eq!(s.dispatch(), None);
+            let (sink, text) = s.take_sink().unwrap();
+            assert_eq!(text, "x");
+            s.finish_sink(sink, true).unwrap();
+            assert!(s.drained());
+        }
+    }
+    #[test]
+    fn cancellation_promotes_successor_without_barging() {
+        let mut s = StdioScheduler::new(2, 4, 2, 8).unwrap();
+        s.write(A, "abc").unwrap();
+        let b = pending(s.write(B, "xx").unwrap());
+        let c = pending(s.write(C, "y").unwrap());
+        assert!(s.retire_carrier(C, c));
+        assert!(!s.cancel(C, b));
+        assert!(s.cancel(B, b));
+        assert!(!s.cancel(B, b));
+        assert_eq!(s.dispatch(), Some(Resume { owner: C, ticket: c, outcome: Outcome::Admitted }));
+        assert!(s.retire_carrier(B, b));
+        assert_eq!(s.dispatch(), Some(Resume { owner: B, ticket: b, outcome: Outcome::Cancelled }));
+        for expected in ["abc", "y"] {
+            let (sink, text) = s.take_sink().unwrap();
+            assert_eq!(text, expected);
+            s.finish_sink(sink, true).unwrap();
+        }
+        assert!(s.drained());
+    }
+    #[test]
+    fn terminal_events_settle_once_and_preserve_active_charge() {
+        for failed in [false, true] {
+            let mut s = StdioScheduler::new(1, 4, 2, 8).unwrap();
+            s.write(A, "éé").unwrap();
+            let (sink, _) = s.take_sink().unwrap();
+            let b = pending(s.write(B, "x").unwrap());
+            let c = pending(s.write(C, "y").unwrap());
+            assert!(s.retire_carrier(B, b));
+            if failed { s.abort(); } else { s.seal(); }
+            assert_eq!(s.accounting().accepted_bytes, 4);
+            let expected = Outcome::Rejected(if failed { Error::SinkFailed } else { Error::Closed });
+            assert_eq!(s.dispatch().unwrap().outcome, expected);
+            assert_eq!(s.dispatch(), None);
+            assert!(s.retire_carrier(C, c));
+            assert_eq!(s.dispatch().unwrap().outcome, expected);
+            assert!(!s.drained());
+            s.finish_sink(sink, true).unwrap();
+            assert_eq!(s.finish_sink(sink, true), Err(Error::Stale));
+            assert!(s.drained());
+        }
+    }
+    #[test]
+    fn foreign_and_reused_reservations_are_rejected() {
+        let mut s = StdioScheduler::new(1, 4, 1, 4).unwrap();
+        let mut foreign = StdioScheduler::new(1, 4, 1, 4).unwrap();
+        s.write(A, "a").unwrap(); foreign.write(A, "a").unwrap();
+        let t = pending(s.write(B, "b").unwrap());
+        let f = pending(foreign.write(B, "b").unwrap());
+        assert!(!s.cancel(B, f)); assert!(!s.retire_carrier(B, f));
+        assert!(s.cancel(B, t)); assert!(s.retire_carrier(B, t)); s.dispatch().unwrap();
+        let t2 = pending(s.write(B, "c").unwrap());
+        assert_ne!(t, t2);
+        assert!(!s.cancel(B, t)); assert!(!s.retire_carrier(B, t));
+        assert!(s.cancel(B, t2)); assert!(s.retire_carrier(B, t2)); s.dispatch().unwrap();
+        assert_eq!(s.live_waits(), 0);
+    }
+}
