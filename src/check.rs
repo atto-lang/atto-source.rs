@@ -1075,7 +1075,7 @@ mod compiler_copy_descriptor_tests {
     // Replay only known straight-line bindings in a fixture. The ledger
     // cannot certify branches, calls, field identities or external aliases.
     fn replay_roots(events:&[RootEvent]) -> Option<BTreeMap<u32,(u32,u32)>> {
-        let mut roots=BTreeMap::new();
+        let mut roots:BTreeMap<u32,(u32,u32)>=BTreeMap::new();
         let mut next=0u32;
         for event in events {
             let (dest, value)=match *event {
