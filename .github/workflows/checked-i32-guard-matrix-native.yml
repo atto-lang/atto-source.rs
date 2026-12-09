@@ -51,6 +51,9 @@ jobs:
           test "$(git hash-object native/tests/fixtures/checked-i32-multiply-rewrite-validator.smt2)" = 88e63b915bff63f92c5ac7658011ffb3c6321e7b
           timeout 60s z3 native/tests/fixtures/checked-i32-multiply-rewrite-validator.smt2 > "$RUNNER_TEMP/checked-i32-multiply-rewrite-validator.smt2.log"
           printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-rewrite-validator.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
+          timeout 60s z3 native/tests/fixtures/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/checked-i32-rewrite-context-ledger.smt2.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-rewrite-context-ledger.smt2.log"
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
