@@ -68,7 +68,7 @@ fn plan(before: &Snapshot, source: u32, dest: u32,
 mod canonical;
 use canonical::{FieldKind, TypeDescriptor, TypeId};
 
-fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeSet<Path>, Denial> {
+fn descriptor_inventory(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeMap<Path, (TypeId, FieldKind)>, Denial> {
     if descriptors.is_empty() || descriptors.len() > MAX_CELLS { return Err(Denial::Budget); }
     let mut all = BTreeMap::new();
     let mut fields = 0usize;
@@ -84,7 +84,7 @@ fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTre
         }
     }
     fn walk(id: TypeId, all: &BTreeMap<TypeId, &TypeDescriptor>, path: &mut Path,
-            pending: &mut BTreeSet<TypeId>, result: &mut BTreeSet<Path>,
+            pending: &mut BTreeSet<TypeId>, result: &mut BTreeMap<Path, (TypeId, FieldKind)>,
             work: &mut usize) -> Result<(), Denial> {
         if !pending.insert(id) { return Err(Denial::Layout); }
         let ty = all.get(&id).ok_or(Denial::Layout)?;
@@ -99,7 +99,7 @@ fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTre
                         return Err(Denial::Budget);
                     }
                     path.push(f.id);
-                    if !result.insert(path.clone()) { return Err(Denial::Layout); }
+                    if result.insert(path.clone(), (child, f.kind)).is_some() { return Err(Denial::Layout); }
                     walk(child, all, path, pending, result, work)?;
                     path.pop();
                 }
@@ -111,9 +111,76 @@ fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTre
         pending.remove(&id);
         Ok(())
     }
-    let mut result = BTreeSet::new();
+    let mut result = BTreeMap::new();
     walk(root, &all, &mut Vec::new(), &mut BTreeSet::new(), &mut result, &mut 0)?;
     Ok(result)
+}
+
+fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeSet<Path>, Denial> {
+    Ok(descriptor_inventory(descriptors, root)?.into_keys().collect())
+}
+
+// A separate typed staging API. No external receipt decoding, authentication
+// of producer identities or production admission is implied. Bind the entire
+// descriptor table and root/type mapping to the snapshot; never select a root
+// type from a caller's requested copy type. OwnedMutable remains denied until
+// a distinct transition contract exists for ownership-bearing fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TypedSnapshot {
+    state: Snapshot,
+    root_types: BTreeMap<u32, TypeId>,
+    descriptors: Vec<TypeDescriptor>,
+}
+#[derive(Debug)]
+struct TypedCandidate {
+    before: TypedSnapshot,
+    after: TypedSnapshot,
+}
+fn validate_typed(before: &TypedSnapshot) -> Result<(), Denial> {
+    if before.root_types.len() > MAX_ROOTS || before.state.cells.len() > MAX_CELLS
+        || before.descriptors.len() > MAX_CELLS {
+        return Err(Denial::Budget);
+    }
+    if before.root_types.keys().copied().collect::<BTreeSet<_>>() != before.state.roots {
+        return Err(Denial::Layout);
+    }
+    let mut group_types = BTreeMap::new();
+    let mut covered = 0usize;
+    for (&root, &ty) in &before.root_types {
+        let expected = descriptor_inventory(&before.descriptors, ty)?;
+        let actual: BTreeMap<_,_> = before.state.cells.iter()
+            .filter(|((r,_),_)| *r == root)
+            .map(|((_,p),g)| (p.clone(), *g)).collect();
+        if actual.keys().ne(expected.keys()) { return Err(Denial::Coverage); }
+        covered += actual.len();
+        for (path, (child, kind)) in expected {
+            if matches!(kind, FieldKind::OwnedMutable(_)) { return Err(Denial::Layout); }
+            let group = actual[&path];
+            if group == 0 || group_types.insert(group, child).is_some_and(|old| old != child) {
+                return Err(Denial::Layout);
+            }
+        }
+    }
+    if covered != before.state.cells.len() { return Err(Denial::Coverage); }
+    Ok(())
+}
+fn plan_typed(before: &TypedSnapshot, source: u32, dest: u32, send: bool)
+              -> Result<TypedCandidate, Denial> {
+    if send { return Err(Denial::Send); }
+    validate_typed(before)?;
+    let ty = *before.root_types.get(&source).ok_or(Denial::Layout)?;
+    let paths = descriptor_paths(&before.descriptors, ty)?;
+    let transition = plan(&before.state, source, dest, &paths, false)?;
+    let mut after = before.clone();
+    after.state = transition.after;
+    after.root_types.insert(dest, ty);
+    validate_typed(&after)?;
+    Ok(TypedCandidate { before: before.clone(), after })
+}
+fn install_typed(current: &mut TypedSnapshot, candidate: TypedCandidate) -> Result<(), Denial> {
+    if *current != candidate.before { return Err(Denial::Stale); }
+    *current = candidate.after;
+    Ok(())
 }
 
 fn plan_from_descriptors(before: &Snapshot, source: u32, dest: u32,
@@ -299,6 +366,61 @@ mod tests {
             vec![(1,FieldKind::SharedMutable(id+1))]
         } else {vec![]})).collect();
         assert_eq!(descriptor_paths(&chain,1),Err(Denial::Budget));
+    }
+    fn typed_snapshot() -> TypedSnapshot {
+        let mut state = snapshot();
+        // Unrelated root has a scalar-only layout and no mutable paths.
+        state.cells.remove(&(3,vec![2]));
+        let mut descriptors = layout();
+        descriptors[1].fields[0].kind = FieldKind::SharedMutable(3);
+        TypedSnapshot { state, root_types: [(1,1),(3,3)].into_iter().collect(), descriptors }
+    }
+    #[test]
+    fn typed_plan_derives_root_type_and_installs_exact_destination_type() {
+        let mut s = typed_snapshot();
+        let before = s.clone();
+        let c = plan_typed(&s,1,2,false).unwrap();
+        assert_eq!(s,before);
+        install_typed(&mut s,c).unwrap();
+        assert_eq!(s.root_types[&2],1);
+        assert_eq!(s.root_types[&3],3);
+        assert_eq!(s.state.cells[&(2,vec![1,2])],2);
+        assert_eq!(s.descriptors,before.descriptors);
+        assert!(!unique(&s.state,1) && !unique(&s.state,2));
+    }
+    #[test]
+    fn typed_plan_rejects_wrong_types_and_inconsistent_alias_groups() {
+        let mut s=typed_snapshot();
+        s.root_types.insert(1,2);
+        assert_eq!(plan_typed(&s,1,2,false).unwrap_err(),Denial::Coverage);
+        s=typed_snapshot();
+        s.state.cells.insert((1,vec![1,2]),1);
+        assert_eq!(plan_typed(&s,1,2,false).unwrap_err(),Denial::Layout);
+        s=typed_snapshot();
+        s.descriptors[1].fields[0].kind=FieldKind::OwnedMutable(3);
+        assert_eq!(plan_typed(&s,1,2,false).unwrap_err(),Denial::Layout);
+        s=typed_snapshot();
+        s.root_types.remove(&3);
+        assert_eq!(plan_typed(&s,1,2,false).unwrap_err(),Denial::Layout);
+        s=typed_snapshot();
+        s.state.cells.insert((3,vec![1]),3);
+        assert_eq!(plan_typed(&s,1,2,false).unwrap_err(),Denial::Coverage);
+    }
+    #[test]
+    fn typed_receipts_reject_descriptor_and_root_type_drift() {
+        for variant in 0..4 {
+            let mut s=typed_snapshot();
+            let c=plan_typed(&s,1,2,false).unwrap();
+            match variant {
+                0=>{s.descriptors[2].fields[0].kind=FieldKind::ImmutableShared;},
+                1=>{s.root_types.insert(1,2);},
+                2=>{s.descriptors.reverse();},
+                _=>{s.state.domain=2;},
+            }
+            let before=s.clone();
+            assert_eq!(install_typed(&mut s,c),Err(Denial::Stale));
+            assert_eq!(s,before);
+        }
     }
     #[test]
     fn bound_and_malformed_path_controls() {
