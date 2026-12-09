@@ -168,7 +168,11 @@ mod tests {
                 for (i, ticket) in tickets.iter().enumerate() {
                     assert_eq!(ticket.sequence, start + i as u64);
                 }
-                assert!(matches!(q.reserve(99), Err(Denial::Full)));
+                if start == END - CAP as u64 {
+                    assert!(matches!(q.reserve(99), Err(Denial::Exhausted)));
+                } else {
+                    assert!(matches!(q.reserve(99), Err(Denial::Full)));
+                }
                 let mut writers: Vec<_> = reservations.into_iter().map(|r| r.begin().unwrap()).collect();
                 for i in (1..CAP).rev() {
                     let mut writer = writers.pop().unwrap();
