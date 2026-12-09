@@ -249,6 +249,70 @@ pub mod span_buffer {
         Some(BatchHeader { owner_epoch, count })
     }
 
+
+    /// Maximum serialized frame, including its header.
+    pub const MAX_BATCH_BYTES: usize =
+        BATCH_HEADER_BYTES + MAX_BATCH_RECORDS * RECORD_BYTES;
+
+    /// Trusted host's reservation for one nonshared wasm32 memory instance.
+    /// Not derived from guest arguments. Host must bind the reservation and
+    /// expected epoch to the authenticated instance, artifact and tenant.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct GuestBatchRegion { start: u32, len: u32 }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GuestBatchError {
+        InvalidRegion, InvalidLength, OutsideRegion, OutsideMemory,
+        InvalidFrame, WrongEpoch, OutputTooSmall,
+    }
+
+    impl GuestBatchRegion {
+        pub fn new(start: u32, len: u32) -> Option<Self> {
+            if (len as u64) < BATCH_HEADER_BYTES as u64
+                || (len as u64) > MAX_BATCH_BYTES as u64
+                || u64::from(start) + u64::from(len) > (1u64 << 32) {
+                return None;
+            }
+            Some(Self { start, len })
+        }
+
+        /// Guest pointers are offsets, never native addresses. Widen before
+        /// addition so an end exactly at 2^32 is not confused with wraparound.
+        fn range(self, offset: u32, len: u32) -> Result<std::ops::Range<usize>, GuestBatchError> {
+            if (len as u64) < BATCH_HEADER_BYTES as u64
+                || (len as u64) > MAX_BATCH_BYTES as u64
+                || (len as usize - BATCH_HEADER_BYTES) % RECORD_BYTES != 0 {
+                return Err(GuestBatchError::InvalidLength);
+            }
+            let end = u64::from(offset) + u64::from(len);
+            if offset < self.start || end > u64::from(self.start) + u64::from(self.len) {
+                return Err(GuestBatchError::OutsideRegion);
+            }
+            let begin = usize::try_from(offset).map_err(|_| GuestBatchError::OutsideMemory)?;
+            let end = usize::try_from(end).map_err(|_| GuestBatchError::OutsideMemory)?;
+            Ok(begin..end)
+        }
+
+        /// Copy one validated diagnostic frame from a *stable immutable* view
+        /// of a paused, nonshared guest memory into host-owned storage.
+        /// All rejection paths leave output unchanged. No guest reentry,
+        /// allocation, I/O, sink admission, or replay protection here.
+        /// Do not manufacture this slice from concurrently writable memory.
+        pub fn copy_batch(
+            self, memory: &[u8], offset: u32, len: u32,
+            expected_epoch: u64, output: &mut [u8],
+        ) -> Result<BatchHeader, GuestBatchError> {
+            if expected_epoch == 0 { return Err(GuestBatchError::InvalidRegion); }
+            let range = self.range(offset, len)?;
+            let frame = memory.get(range).ok_or(GuestBatchError::OutsideMemory)?;
+            let header = validate_batch(frame).ok_or(GuestBatchError::InvalidFrame)?;
+            if header.owner_epoch != expected_epoch { return Err(GuestBatchError::WrongEpoch); }
+            let dst = output.get_mut(..frame.len()).ok_or(GuestBatchError::OutputTooSmall)?;
+            dst.copy_from_slice(frame);
+            Ok(header)
+        }
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Finish { Recorded, Dropped, Stale }
 
@@ -519,6 +583,62 @@ pub mod span_buffer {
             let mut long = [0; 49];
             long[..48].copy_from_slice(&good);
             assert!(validate_batch(&long).is_none());
+        }
+
+
+        #[test]
+        fn golden_wire_and_host_copy() {
+            // Independently specified bytes, not produced by the decoder.
+            const GOLDEN: [u8; 48] = [
+                0x41,0x54,0x53,0x50, 1,0,24,0, 1,0,0,0, 0,0,0,0,
+                7,0,0,0,0,0,0,0,
+                1,0,0,0,0,0,0,0, 23,0,0,0, 2,1,0,0,
+                0x08,0x07,0x06,0x05,0x04,0x03,0x02,0x01,
+            ];
+            let mut b = SpanBuffer::<1, 1>::new(7, true).unwrap();
+            let t = token(b.begin(23, 0, 1, || 0));
+            assert_eq!(b.finish(t, Outcome::Cancelled, || 0x0102030405060708), Finish::Recorded);
+            let mut memory = [0xA5; 128];
+            assert_eq!(b.drain_wire(&mut memory[32..80]), Some(48));
+            assert_eq!(&memory[32..80], &GOLDEN);
+            let region = GuestBatchRegion::new(24, 64).unwrap();
+            let mut output = [0xCC; 64];
+            assert_eq!(region.copy_batch(&memory, 32, 48, 7, &mut output),
+                       Ok(BatchHeader { owner_epoch: 7, count: 1 }));
+            assert_eq!(&output[..48], &GOLDEN);
+            assert_eq!(&output[48..], &[0xCC; 16]);
+            memory[32] = 0;
+            assert_eq!(&output[..48], &GOLDEN); // independent host ownership
+        }
+
+        #[test]
+        fn guest_copy_rejection_is_atomic() {
+            let mut b = SpanBuffer::<1, 1>::new(7, true).unwrap();
+            let t = token(b.begin(23, 0, 1, || 0));
+            b.finish(t, Outcome::Returned, || 1);
+            let mut memory = [0; 128];
+            b.drain_wire(&mut memory[32..80]).unwrap();
+            let region = GuestBatchRegion::new(32, 48).unwrap();
+            let mut out = [0xA5; 48];
+            use GuestBatchError::*;
+            for (offset, len, epoch, expected) in [
+                (32, 48, 0, InvalidRegion),
+                (32, 23, 7, InvalidLength), (32, 47, 7, InvalidLength),
+                (32, u32::MAX, 7, InvalidLength),
+                (31, 48, 7, OutsideRegion), (33, 48, 7, OutsideRegion),
+                (u32::MAX, 48, 7, OutsideRegion), (32, 48, 8, WrongEpoch),
+            ] {
+                assert_eq!(region.copy_batch(&memory, offset, len, epoch, &mut out), Err(expected));
+                assert_eq!(out, [0xA5; 48]);
+            }
+            assert_eq!(region.copy_batch(&memory[..79], 32, 48, 7, &mut out), Err(OutsideMemory));
+            assert_eq!(region.copy_batch(&memory, 32, 48, 7, &mut out[..47]), Err(OutputTooSmall));
+            memory[32] = 0;
+            assert_eq!(region.copy_batch(&memory, 32, 48, 7, &mut out), Err(InvalidFrame));
+            assert_eq!(out, [0xA5; 48]);
+            assert!(GuestBatchRegion::new(u32::MAX - 23, 24).is_some());
+            assert!(GuestBatchRegion::new(u32::MAX - 22, 24).is_none());
+            assert!(GuestBatchRegion::new(0, MAX_BATCH_BYTES as u32 + 1).is_none());
         }
 
         #[test]
