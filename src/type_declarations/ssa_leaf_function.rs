@@ -11,27 +11,33 @@ fn reject()->Diagnostic {Diagnostic::new(Pos::default(),"E_UNSUPPORTED","candida
 /// A fixed symbol, one function per assembly object. All SSA values are
 /// stored in distinct frame slots; one volatile GPR is reserved for copies.
 pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,false,0,false)
+    leaf(blocks,ret,target,false,0,false,false)
 }
 
 /// Opt-in verified spill reuse. The legacy unique-slot emitter remains available.
 pub fn candidate_leaf_function_reusing_spills(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,0,false)
+    leaf(blocks,ret,target,true,0,false,false)
 }
 
 /// Opt-in two volatile GPRs plus verified same-kind spill reuse.
 /// No calls; R8/R9 or X8/X9 are disjoint from the transfer temporary and return register.
 pub fn candidate_leaf_function_mixed(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2,false)
+    leaf(blocks,ret,target,true,2,false,false)
 }
 
 /// Opt-in direct scalar copies using the verified mixed allocation.
 /// Preserve the staged mixed mode for differential comparison.
 pub fn candidate_leaf_function_mixed_direct(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2,true)
+    leaf(blocks,ret,target,true,2,true,false)
 }
 
-fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool)->R<CandidateLeafFunction>{
+/// Opt-in direct literal writes and same-block spill-copy rematerialization.
+/// No constant facts are inferred through phis or across block boundaries.
+pub fn candidate_leaf_function_mixed_constants(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,true,2,true,true)
+}
+
+fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
     use CandidateSsaExpr as E;
@@ -94,11 +100,64 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
             _=>Err(reject()),
         }
     };
+    // Return None when a direct literal write cannot be encoded without staging.
+    let literal=|id:u32,kind:CandidateScalarKind,v:i64|->R<Option<Vec<String>>>{
+        if kind==Bool && v!=0 && v!=1 {return Err(reject());}
+        match cell(id)? {
+            CandidateCell::Integer(r)=>{
+                let root=p.integer.get(r as usize).ok_or_else(reject)?;
+                if x {return Ok(Some(vec![format!("movabsq ${v}, %r{root}")]));}
+                if kind==Bool {return Ok(Some(vec![format!("mov w{root}, #{v}")]));}
+                let bits=v as u64;
+                let mut out=vec![format!("movz x{root}, #{}",bits&65535)];
+                for sh in [16,32,48]{out.push(format!("movk x{root}, #{}, lsl #{sh}",(bits>>sh)&65535));}
+                Ok(Some(out))
+            }
+            CandidateCell::Spill(s)=>{
+                let off=offset(s,kind)?;
+                if x&&kind==Bool {return Ok(Some(vec![format!("movb ${v}, {off}(%rsp)")]));}
+                // x86-64 MOV r/m64, imm32 sign-extends, so never truncate i64.
+                if x&&v>=i32::MIN as i64&&v<=i32::MAX as i64 {
+                    return Ok(Some(vec![format!("movq ${v}, {off}(%rsp)")]));
+                }
+                Ok(None)
+            }
+            _=>Err(reject()),
+        }
+    };
     let mut lines=vec![".text".to_owned(),".globl atto_candidate_leaf".to_owned(),"atto_candidate_leaf:".to_owned()];
     if f.size!=0{lines.push(if x{format!("subq ${}, %rsp",f.size)}else{format!("sub sp, sp, #{}",f.size)});}
     for (i,b) in blocks.iter().enumerate(){
         lines.push(format!(".Lblock{i}:"));
+        // Facts are keyed by verified SSA ID, not reusable physical location.
+        // They are intentionally cleared at each block, and never derived from phis.
+        let mut known=BTreeMap::<u32,i64>::new();
         for d in &b.defs{
+            let fact=match d.expr {
+                E::Bool(v)=>Some(if v{1}else{0}),
+                E::Int(v)=>Some(v),
+                E::Copy{source,..}=>known.get(&source).copied(),
+                E::FloatBits(_)=>None,
+            };
+            if constants {
+                if let Some(v)=fact {
+                    known.insert(d.result,v);
+                    let kind=match d.expr {
+                        E::Bool(_)=>Some(Bool),
+                        E::Int(_)=>Some(Int),
+                        E::Copy{source,kind}=>{
+                            // Only replace a distinct spill-to-spill copy; same-cell
+                            // and direct register copies are already at most one instruction.
+                            let s=cell(source)?;let t=cell(d.result)?;
+                            if s!=t&&matches!(s,CandidateCell::Spill(_))&&matches!(t,CandidateCell::Spill(_)){Some(kind)}else{None}
+                        }
+                        E::FloatBits(_)=>None,
+                    };
+                    if let Some(kind)=kind {
+                        if let Some(ops)=literal(d.result,kind,v)? {lines.extend(ops);continue;}
+                    }
+                }
+            }
             match d.expr{
                 E::Bool(v)=>{
                     let v=u8::from(v);
@@ -215,6 +274,9 @@ mod tests{
             assert_eq!(mixed.frame_size,0);
             assert_eq!(direct.frame_size,0);
             assert_eq!(mixed.assembly.lines().count()-direct.assembly.lines().count(),254);
+            let constants=candidate_leaf_function_mixed_constants(&b,k,target).unwrap();
+            assert_eq!(constants.frame_size,0);
+            assert_eq!(direct.assembly.lines().count()-constants.assembly.lines().count(),1);
         }
     }
     #[test]
