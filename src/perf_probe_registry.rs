@@ -29,20 +29,29 @@ pub enum RecordOutcome {
     Recorded,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct CounterObservation {
+    pub count: u64,
+    pub saturated: bool,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PerfCounterBank {
     enabled: bool,
     counts: [u64; 7],
+    saturated: [bool; 7],
 }
 
 impl PerfCounterBank {
     pub const fn new(enabled: bool) -> Self {
-        Self { enabled, counts: [0; 7] }
+        Self { enabled, counts: [0; 7], saturated: [false; 7] }
     }
 
     /// O(1) actor-local counter hook: no clock reads, allocations, formatting,
     /// atomics, locks, I/O, runnable tasks, guest code or imports.
     /// A disabled sink must not sample or resolve the probe ID.
+    /// Recorded means admitted, not necessarily a representable increment;
+    /// consult observation for sticky saturation.
     pub fn record(&mut self, probe: u32, sample_key: i64, every_n: i64) -> RecordOutcome {
         if !self.enabled {
             return RecordOutcome::Disabled;
@@ -53,10 +62,24 @@ impl PerfCounterBank {
         let Some(slot) = slot_for_probe(probe) else {
             return RecordOutcome::UnknownProbe;
         };
-        self.counts[slot] = self.counts[slot].saturating_add(1);
+        if self.counts[slot] == u64::MAX {
+            self.saturated[slot] = true;
+        } else {
+            self.counts[slot] += 1;
+        }
         RecordOutcome::Recorded
     }
 
+    /// Exact until an admitted increment would exceed MAX. Sticky thereafter,
+    /// including across disable/enable; a saturated value is only a lower bound.
+    /// No conversion to artifact-local function call counts is implied.
+    pub fn observation(&self, probe: u32) -> Option<CounterObservation> {
+        slot_for_probe(probe).map(|slot| CounterObservation {
+            count: self.counts[slot], saturated: self.saturated[slot],
+        })
+    }
+
+    /// Legacy numeric projection; callers requiring exactness use observation.
     pub fn count(&self, probe: u32) -> Option<u64> {
         slot_for_probe(probe).map(|slot| self.counts[slot])
     }
@@ -113,11 +136,23 @@ mod tests {
         let mut b = PerfCounterBank::new(true);
         b.counts[0] = u64::MAX - 1;
         assert_eq!(b.record(23, 42, 1), RecordOutcome::Recorded);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:false}));
+        b.set_enabled(false);
+        assert_eq!(b.record(23,42,1),RecordOutcome::Disabled);
+        b.set_enabled(true);
+        assert_eq!(b.record(23,42,0),RecordOutcome::Unsampled);
+        assert_eq!(b.record(30,42,1),RecordOutcome::UnknownProbe);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:false}));
         assert_eq!(b.record(23, 42, 1), RecordOutcome::Recorded);
         assert_eq!(b.count(23), Some(u64::MAX));
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:true}));
+        assert_eq!(b.observation(24), Some(CounterObservation {count:0,saturated:false}));
+        assert_eq!(b.observation(30),None);
+        b.set_enabled(false);
+        b.set_enabled(true);
+        assert_eq!(b.observation(23), Some(CounterObservation {count:u64::MAX,saturated:true}));
     }
 }
-
 
 /// Fixed-capacity owner-lane diagnostic span storage. This is a Rust
 /// substrate, not compiler insertion, a distributed context or a Wasm ABI.
@@ -146,6 +181,72 @@ pub mod span_buffer {
         pub probe: u32,
         pub elapsed_ns: Option<u64>,
         pub outcome: Outcome,
+    }
+
+
+    /// Diagnostic-only candidate wire format, not OTLP or authorization.
+    /// Integers are little-endian; no native Rust layout crosses the boundary.
+    pub const BATCH_HEADER_BYTES: usize = 24;
+    pub const RECORD_BYTES: usize = 24;
+    pub const MAX_BATCH_RECORDS: usize = 1024;
+    const MAGIC: &[u8; 4] = b"ATSP";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BatchHeader {
+        pub owner_epoch: u64,
+        pub count: usize,
+    }
+
+    fn put_record(out: &mut [u8], r: Record) {
+        out[..RECORD_BYTES].fill(0);
+        out[0..8].copy_from_slice(&r.serial.to_le_bytes());
+        out[8..12].copy_from_slice(&r.probe.to_le_bytes());
+        out[12] = match r.outcome {
+            Outcome::Returned => 1, Outcome::Cancelled => 2, Outcome::Error => 3,
+        };
+        if let Some(ns) = r.elapsed_ns {
+            out[13] = 1;
+            out[16..24].copy_from_slice(&ns.to_le_bytes());
+        }
+    }
+
+    pub fn decode_record(bytes: &[u8]) -> Option<Record> {
+        if bytes.len() != RECORD_BYTES { return None; }
+        let serial = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+        let probe = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+        if serial == 0 || slot_for_probe(probe).is_none()
+            || bytes[14] != 0 || bytes[15] != 0 { return None; }
+        let outcome = match bytes[12] {
+            1 => Outcome::Returned, 2 => Outcome::Cancelled, 3 => Outcome::Error,
+            _ => return None,
+        };
+        let ns = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+        let elapsed_ns = match bytes[13] {
+            0 if ns == 0 => None,
+            1 => Some(ns),
+            _ => return None,
+        };
+        Some(Record { serial, probe, elapsed_ns, outcome })
+    }
+
+    /// Validate complete framing and every record before export.
+    /// Host must independently bind the batch to its trusted instance,
+    /// tenant and artifact; owner_epoch is not authorization.
+    pub fn validate_batch(bytes: &[u8]) -> Option<BatchHeader> {
+        if bytes.len() < BATCH_HEADER_BYTES || &bytes[..4] != MAGIC
+            || bytes[4..6] != 1u16.to_le_bytes()
+            || bytes[6..8] != (RECORD_BYTES as u16).to_le_bytes()
+            || bytes[12..16] != [0; 4] { return None; }
+        let count = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+        let owner_epoch = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+        if owner_epoch == 0 || count > MAX_BATCH_RECORDS
+            || bytes.len() != BATCH_HEADER_BYTES + count * RECORD_BYTES {
+            return None;
+        }
+        for record in bytes[BATCH_HEADER_BYTES..].chunks_exact(RECORD_BYTES) {
+            decode_record(record)?;
+        }
+        Some(BatchHeader { owner_epoch, count })
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +342,29 @@ pub mod span_buffer {
             });
             self.count += 1;
             Finish::Recorded
+        }
+
+        /// Direct bounded FIFO transfer to caller memory; no intermediate
+        /// allocation. Insufficient space for one pending record changes
+        /// neither the queue nor output. Return exact bytes used, not delivery.
+        pub fn drain_wire(&mut self, output: &mut [u8]) -> Option<usize> {
+            let capacity = output.len().checked_sub(BATCH_HEADER_BYTES)? / RECORD_BYTES;
+            let n = self.count.min(capacity).min(MAX_BATCH_RECORDS);
+            if n == 0 && self.count != 0 { return None; }
+            let used = BATCH_HEADER_BYTES + n * RECORD_BYTES;
+            output[..BATCH_HEADER_BYTES].fill(0);
+            output[..4].copy_from_slice(MAGIC);
+            output[4..6].copy_from_slice(&1u16.to_le_bytes());
+            output[6..8].copy_from_slice(&(RECORD_BYTES as u16).to_le_bytes());
+            output[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+            output[16..24].copy_from_slice(&self.owner_epoch.to_le_bytes());
+            for item in output[BATCH_HEADER_BYTES..used].chunks_exact_mut(RECORD_BYTES) {
+                let record = self.queue[self.head].take().expect("occupied FIFO slot");
+                put_record(item, record);
+                self.head = (self.head + 1) % Q;
+            }
+            self.count -= n;
+            Some(used)
         }
         /// Transfer only a bounded FIFO prefix into caller-owned memory.
         /// No delivery guarantee: the independent sink owns transferred data.
@@ -345,6 +469,56 @@ pub mod span_buffer {
             assert_eq!(a.drops(), (u64::MAX, false));
             assert_eq!(a.begin(23, 0, 1, no_clock), Begin::Exhausted);
             assert_eq!(a.drops(), (u64::MAX, true));
+        }
+
+
+        #[test]
+        fn wire_partial_drain_and_canonical_record() {
+            let mut b = SpanBuffer::<2, 2>::new(7, true).unwrap();
+            let a = token(b.begin(23, 0, 1, || 5));
+            let c = token(b.begin(24, 0, 1, || 5));
+            assert_eq!(b.finish(c, Outcome::Cancelled, || 5), Finish::Recorded);
+            assert_eq!(b.finish(a, Outcome::Error, || 4), Finish::Recorded);
+            for len in 0..48 {
+                let mut short = [0xA5; 48];
+                assert_eq!(b.drain_wire(&mut short[..len]), None);
+                assert_eq!(short, [0xA5; 48]);
+                assert_eq!(b.queued(), 2);
+            }
+            let mut buf = [0xA5; 49];
+            assert_eq!(b.drain_wire(&mut buf), Some(48));
+            assert_eq!(buf[48], 0xA5);
+            assert_eq!(validate_batch(&buf[..48]), Some(BatchHeader { owner_epoch: 7, count: 1 }));
+            assert_eq!(decode_record(&buf[24..48]), Some(Record {
+                serial: c.serial, probe: 24, elapsed_ns: Some(0), outcome: Outcome::Cancelled,
+            }));
+            assert_eq!(b.drain_wire(&mut buf), Some(48));
+            assert_eq!(decode_record(&buf[24..48]), Some(Record {
+                serial: a.serial, probe: 23, elapsed_ns: None, outcome: Outcome::Error,
+            }));
+            assert_eq!(b.drain_wire(&mut buf), Some(24));
+            assert_eq!(validate_batch(&buf[..24]), Some(BatchHeader { owner_epoch: 7, count: 0 }));
+        }
+
+        #[test]
+        fn wire_validation_rejects_noncanonical_and_truncated_data() {
+            let mut b = SpanBuffer::<1, 1>::new(7, true).unwrap();
+            let t = token(b.begin(23, 0, 1, || 2));
+            b.finish(t, Outcome::Returned, || 1);
+            let mut good = [0; 48];
+            assert_eq!(b.drain_wire(&mut good), Some(48));
+            assert!(validate_batch(&good).is_some());
+            for len in 0..48 { assert!(validate_batch(&good[..len]).is_none()); }
+            for (offset, value) in [(0, 0), (4, 2), (6, 25), (8, 2),
+                (12, 1), (16, 0), (24, 0), (32, 0), (36, 4),
+                (37, 2), (38, 1), (39, 1), (40, 1)] {
+                let mut bad = good;
+                bad[offset] = value;
+                assert!(validate_batch(&bad).is_none(), "offset {offset}");
+            }
+            let mut long = [0; 49];
+            long[..48].copy_from_slice(&good);
+            assert!(validate_batch(&long).is_none());
         }
 
         #[test]
