@@ -715,3 +715,76 @@ fn candidate_ssa_loop_phi_distinguishes_entry_and_latch_uses() {
     blocks[2].exit=X::Goto(0);
     assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNSUPPORTED");
 }
+
+#[test]
+fn parallel_copy_preserves_simultaneous_values_for_all_four_cell_maps() {
+    use atto_compiler::type_declarations::{candidate_parallel_copy,CandidateParallelCopy,
+        CandidateCopyStep,CandidateCopySource,CandidateScalarKind};
+    let locations=(0..4u32).map(|i|(i,CandidateScalarKind::Int)).collect();
+    let old=[11i64,22,33,44];
+    let mut cases=0usize;
+    for code in 0..625usize {
+        let mut n=code;
+        let mut copies=Vec::new();
+        let mut want=old;
+        for d in 0..4usize {
+            let choice=n%5;n/=5;
+            if choice<4 {
+                copies.push(CandidateParallelCopy{destination:d as u32,source:choice as u32});
+                want[d]=old[choice];
+            }
+        }
+        for reverse in [false,true] {
+            if reverse {copies.reverse();}
+            let steps=candidate_parallel_copy(&locations,&copies,4).unwrap();
+            let mut actual=old;
+            let mut scratch=[None;4];
+            let mut writing=false;
+            let mut count=0usize;
+            for step in steps {
+                match step {
+                    CandidateCopyStep::Save{scratch:id,source,kind}=>{
+                        assert!(!writing);
+                        assert_eq!(kind,CandidateScalarKind::Int);
+                        assert!(scratch[id].replace(actual[source as usize]).is_none());
+                        count+=1;
+                    }
+                    CandidateCopyStep::Write{destination,source,kind}=>{
+                        writing=true;
+                        assert_eq!(kind,CandidateScalarKind::Int);
+                        let value=match source {
+                            CandidateCopySource::Location(id)=>actual[id as usize],
+                            CandidateCopySource::Scratch(id)=>scratch[id].unwrap(),
+                        };
+                        actual[destination as usize]=value;
+                    }
+                }
+            }
+            assert_eq!(actual,want,"{copies:?}");
+            assert!(candidate_parallel_copy(&locations,&copies,count).is_ok());
+            if count>0 {
+                assert_eq!(candidate_parallel_copy(&locations,&copies,count-1).unwrap_err().code,"E_SOURCE_LIMIT");
+            }
+            cases+=1;
+        }
+    }
+    assert_eq!(cases,1250);
+    println!("RUST_PARALLEL_COPY cases={cases}");
+}
+
+#[test]
+fn parallel_copy_rejects_bad_types_ids_duplicates_and_checks_identity() {
+    use atto_compiler::type_declarations::{candidate_parallel_copy,CandidateParallelCopy,
+        CandidateCopyStep,CandidateCopySource,CandidateScalarKind::*};
+    let kinds=[(0,Int),(1,Int),(2,Bool),(3,Float)].into_iter().collect();
+    let c=|destination,source|CandidateParallelCopy{destination,source};
+    assert!(candidate_parallel_copy(&kinds,&[c(0,0),c(2,2)],0).unwrap().is_empty());
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,1)],0).unwrap(),
+        vec![CandidateCopyStep::Write{destination:0,source:CandidateCopySource::Location(1),kind:Int}]);
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,1),c(1,0)],2).unwrap().len(),4);
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,2)],2).unwrap_err().code,"E_TYPE");
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,3)],2).unwrap_err().code,"E_TYPE");
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(99,99)],2).unwrap_err().code,"E_NO_FIELD");
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,0),c(0,1)],2).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(candidate_parallel_copy(&kinds,&[c(0,1),c(1,0)],1).unwrap_err().code,"E_SOURCE_LIMIT");
+}

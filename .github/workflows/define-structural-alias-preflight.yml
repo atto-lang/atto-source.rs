@@ -29,9 +29,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 6a22f2b26e7242ce71ea80345332040be2a363d2
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = 7c57171bbcadcf0f473e1979584ab54ced9f6167
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
-          test "$(git hash-object --no-filters tests/type_declarations.rs)" = 2dc0aae99ce983f8a1a3ffd0d1a557c987437ad5
+          test "$(git hash-object --no-filters tests/type_declarations.rs)" = 7db77570739a0a1060c45fa32439dd81e14330b5
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture

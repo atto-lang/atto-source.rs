@@ -1165,3 +1165,71 @@ pub fn verify_candidate_ssa(blocks: &[CandidateSsaBlock], return_kind: Candidate
     }
     Ok(())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateParallelCopy {
+    pub destination: u32,
+    pub source: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateCopySource {
+    Location(u32),
+    Scratch(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateCopyStep {
+    Save { scratch: usize, source: u32, kind: CandidateScalarKind },
+    Write { destination: u32, source: CandidateCopySource, kind: CandidateScalarKind },
+}
+
+/// Pure scalar parallel-copy metadata for a single selected CFG edge.
+/// Location IDs describe disjoint, initialized, scalar cells in this abstract
+/// model; no aliasing, pointer, physical register, ownership or runtime
+/// allocation proof is inferred. Scratch IDs are a separate namespace.
+/// All necessary snapshots precede every write. Identities still undergo
+/// type and uniqueness checks before elimination.
+pub fn candidate_parallel_copy(
+    locations: &BTreeMap<u32,CandidateScalarKind>,
+    copies: &[CandidateParallelCopy],
+    scratch_cap: usize,
+) -> R<Vec<CandidateCopyStep>> {
+    let bad = |code: &'static str| Diagnostic::new(Pos::default(),code,
+        "candidate parallel copy rejected");
+    if locations.len()>65_536 || copies.len()>65_536 || scratch_cap>65_536 {
+        return Err(bad("E_SOURCE_LIMIT"));
+    }
+    let mut destinations=BTreeSet::new();
+    let mut writes=BTreeSet::new();
+    for c in copies {
+        let dest=locations.get(&c.destination).ok_or_else(||bad("E_NO_FIELD"))?;
+        let src=locations.get(&c.source).ok_or_else(||bad("E_NO_FIELD"))?;
+        if dest!=src {return Err(bad("E_TYPE"));}
+        if !destinations.insert(c.destination) {return Err(bad("E_DUPLICATE"));}
+        if c.destination!=c.source {writes.insert(c.destination);}
+    }
+    let mut snapshots=BTreeMap::new();
+    for c in copies {
+        if c.destination!=c.source && writes.contains(&c.source) &&
+            !snapshots.contains_key(&c.source) {
+            if snapshots.len()==scratch_cap {return Err(bad("E_SOURCE_LIMIT"));}
+            let index=snapshots.len();
+            snapshots.insert(c.source,index);
+        }
+    }
+    let mut steps=Vec::with_capacity(snapshots.len()+writes.len());
+    for (&source,&scratch) in &snapshots {
+        steps.push(CandidateCopyStep::Save{scratch,source,kind:locations[&source]});
+    }
+    for c in copies {
+        if c.destination==c.source {continue;}
+        let source=match snapshots.get(&c.source) {
+            Some(&id)=>CandidateCopySource::Scratch(id),
+            None=>CandidateCopySource::Location(c.source),
+        };
+        steps.push(CandidateCopyStep::Write{destination:c.destination,source,
+            kind:locations[&c.destination]});
+    }
+    Ok(steps)
+}
