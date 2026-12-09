@@ -2,7 +2,11 @@
 export function boundaryGuests(source) {
   const marker="pub fnc claim_cases(): int {";
   if(source.split(marker).length!==2)throw Error("canonical fixture prefix absent");
-  const prefix=source.split(marker)[0];
+  const oldHelper="pub fnc mismatch(int actual, int expected): int {\n  return (actual - expected) * (actual - expected);\n}\n";
+  const newHelper="pub fnc mismatch(int actual, int expected): int {\n  if actual eq expected { return 0; }\n  return 1;\n}\n";
+  const original=source.split(marker)[0];
+  if(original.split(oldHelper).length!==2||!original.endsWith(oldHelper))throw Error("canonical mismatch helper drift");
+  const prefix=original.replace(oldHelper,newHelper);
   const domain=[-(1n<<63n),-1n,0n,1n,2n,3n,(1n<<63n)-1n];
   const literal=x=>x<0n?x===domain[0]?"((0 - 9223372036854775807) - 1)":`(0 - ${-x})`:String(x);
   const clock=(now,watermark)=>now>=0n&&now>=watermark;

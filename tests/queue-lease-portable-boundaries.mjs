@@ -10,6 +10,9 @@ const corpus=boundaryGuests(source);
 assert.equal(corpus.admitted,51);
 assert.equal(corpus.guests.length,24);
 assert.equal(new Set(corpus.guests.map(g=>g.name)).size,24);
+let digest=0xcbf29ce484222325n;
+for(const g of corpus.guests)for(const byte of Buffer.from(g.name+'\0'+g.expected+'\0'+g.source+'\0'))digest=BigInt.asUintN(64,(digest^BigInt(byte))*0x100000001b3n);
+assert.equal(digest.toString(16),'1f8cea124e320fac');
 for(const g of corpus.guests){
   const dir=mkdtempSync(join(tmpdir(),'atto-queue-boundary-'));
   try{

@@ -29,8 +29,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 63cf9e511822da01285d51a06a8f81741ee26aa2
-          test "$(git hash-object --no-filters tests/queue-lease-portable-boundaries.mjs)" = 0ee14e0a419d003b289e576b09f33f9cfd0a1bed
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
+          test "$(git hash-object --no-filters tests/queue-lease-portable-boundaries.mjs)" = 689216389748bf0b0b55b77c774a410a46d2a183
       - run: cargo build --locked --release --bin attoc
       - name: Execute portable baseline and wrong-oracle guests
         run: |
