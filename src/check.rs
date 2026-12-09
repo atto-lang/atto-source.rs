@@ -1128,11 +1128,31 @@ mod compiler_copy_descriptor_tests {
         Some(root)
     }
     #[test]
+    fn actual_source_copy_guests_compile_and_export_for_execution() {
+        // Exercise the ordinary source -> checked IR -> Wasm pipeline.
+        // These are the currently admitted scalar/immutable-leaf cases,
+        // not a grant of mutable scoped-copy admission.
+        let cases = [
+            ("scalar", "define class Boxed as pub let int n = 20; end pub fnc main(): int { let a = new Boxed(); let b = a; let c = copy! b; let d = copy!! c; return d.n; }"),
+            ("nested", "define class Leaf as pub val int n = 21; end define class Pair as pub val Leaf left = new Leaf(); pub val Leaf right = new Leaf(); end pub fnc main(): int { let a = new Pair(); let b = copy! a; let c = copy!! b; return b.left.n + c.right.n; }"),
+        ];
+        let dir=std::env::var_os("ATTO_COPY_SOURCE_FIXTURES").map(std::path::PathBuf::from);
+        for (name, source) in cases {
+            let wasm=crate::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(&wasm[..8],b"\0asm\x01\0\0\0");
+            if let Some(dir)=&dir {
+                std::fs::write(dir.join(format!("{name}.wasm")),wasm)
+                    .expect("export actual source-compiled fixture");
+            }
+        }
+    }
+
+    #[test]
     fn checked_constructor_occurrences_have_distinct_descendant_identities() {
         let source="define class Leaf as pub val int n = 21; end define class Pair as pub val Leaf left = new Leaf(); pub val Leaf right = new Leaf(); end pub fnc main(): int { let a = new Pair(); let b = new Pair(); return a.left.n + b.right.n; }";
         let mut captured=None;
         let bytes=crate::compile_inner_mode(source,None,false,false,Some(&mut captured)).unwrap();
-        assert_eq!(&bytes[..8],b"\\0asm\\x01\\0\\0\\0");
+        assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
         let p=captured.expect("ordinary checked IR");
         let main=&p.funcs[p.main as usize];
         let calls:Vec<_>=main.body.iter().filter_map(|s|match s {
