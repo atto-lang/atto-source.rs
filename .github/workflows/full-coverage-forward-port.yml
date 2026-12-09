@@ -53,4 +53,5 @@ jobs:
           cargo +1.85.1 test --locked --test coverage_function_guest
           cargo +1.85.1 test --locked --test tooling_combined_guest
           cargo +1.85.1 test --locked --lib tooling_counter_boundary_tests::emitted_hit_saturates_and_instances_are_isolated
+          cargo +1.85.1 test --locked --lib coverage_export::
           node formal/test_coverage_index_identity.mjs target/debug/attoc

@@ -37,6 +37,15 @@ use std::collections::BTreeMap;
 use crate::diag::Pos;
 
 pub const MAX: i64 = u32::MAX as i64;
+const MAX_SITES: usize = 1_000_000;
+
+// Reserve space for the physical global prefix as well as the logical slot.
+fn reserved_slot(base: u32, ordinal: usize, limit: usize) -> Option<u32> {
+    if ordinal >= limit { return None; }
+    let slot = base.checked_add(u32::try_from(ordinal).ok()?)?;
+    slot.checked_add(2)?;
+    Some(slot)
+}
 
 #[derive(Clone, Debug)]
 pub struct Site {
@@ -117,6 +126,7 @@ pub(crate) fn finish_body(index: u32, func: &str, event_count: usize) {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         if let Some(st) = b.as_mut() {
+            st.emitted = None;
             let key = (index, func.to_string());
             if let Some(old) = st.body_event_counts.insert(key, event_count) {
                 if old != event_count { st.invalid = true; }
@@ -154,7 +164,8 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
         st.emitted = None;
-        if st.invalid || st.sites.is_empty() || st.sites.len() > 1_000_000 ||
+        if st.invalid || st.sites.is_empty() || st.sites.len() > MAX_SITES ||
+            reserved_slot(st.base, st.sites.len()-1, MAX_SITES).is_none() ||
             (st.base as usize).checked_add(st.sites.len()) != Some(global_count) {
             return None;
         }
@@ -177,7 +188,7 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
 
 /// True for a coverage counter global (never observable program state).
 pub(crate) fn is_counter(g: u32) -> bool {
-    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| g >= st.base && g < st.base + st.sites.len() as u32))
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| g.checked_sub(st.base).is_some_and(|i| (i as usize) < st.sites.len())))
 }
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
@@ -186,25 +197,34 @@ pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
+        // Any visit after planning invalidates the old snapshot.
+        st.emitted = None;
+        if st.invalid { return None; }
         let key = (index, func.to_string(), event);
         if let Some(&o) = st.by_key.get(&key) {
             let old = &st.sites[o as usize];
             // Rechecked bodies must not silently alias different obligations.
             if old.kind != kind || old.detail != detail || old.pos != pos || old.statement != statement {
                 st.invalid = true;
+                return None;
             }
-            return Some(st.base + o);
+            return st.base.checked_add(o);
         }
+        let Some(slot) = reserved_slot(st.base, st.sites.len(), MAX_SITES) else {
+            st.invalid = true;
+            return None;
+        };
         let o = st.sites.len() as u32;
         st.sites.push(Site { func: func.to_string(), function_index: index, event, statement, kind, detail: detail.to_string(), pos });
         st.by_key.insert(key, o);
-        Some(st.base + o)
+        Some(slot)
     })
 }
 
 pub fn finish() -> (String, Vec<Site>) {
     STATE.with(|s| {
         let Some(st) = s.borrow_mut().take() else { return Default::default(); };
+        if st.invalid { return (st.unit, Vec::new()); }
         let names = canonical_functions(&st.sites);
         let sites = st.emitted.unwrap_or_default().into_iter().map(|i| {
             let mut site = st.sites[i].clone();
@@ -504,5 +524,48 @@ mod tests {
             assert!(single_unit_manifest_sha256(unit, &source, "0.2.0", None).is_none(), "{unit:?}");
         }
         assert!(single_unit_manifest_sha256("src/a.atto", &source, " ", None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod bounded_reservation_tests {
+    use super::*;
+    #[test]
+    fn slot_reservation_obeys_budget_and_physical_prefix() {
+        for base in [0,1,2,u32::MAX-3,u32::MAX-2,u32::MAX-1,u32::MAX] {
+            for ordinal in 0usize..5 {
+                for limit in 0usize..5 {
+                    let wide = u64::from(base) + ordinal as u64;
+                    let expected = if ordinal < limit && wide+2 <= u64::from(u32::MAX) { Some(wide as u32) } else { None };
+                    assert_eq!(reserved_slot(base,ordinal,limit),expected);
+                }
+            }
+        }
+        assert_eq!(reserved_slot(0,MAX_SITES-1,MAX_SITES),Some((MAX_SITES-1) as u32));
+        assert_eq!(reserved_slot(0,MAX_SITES,MAX_SITES),None);
+    }
+
+    #[test]
+    fn rejected_or_stale_plan_never_publishes_sites() {
+        let p = Pos {line:1,col:1};
+        begin("src/x.atto");
+        set_base(u32::MAX);
+        assert_eq!(site(0,"f/0",0,None,"function","",p),None);
+        assert_eq!(count(),0);
+        assert!(!is_counter(u32::MAX));
+        assert!(emission_plan(0).is_none());
+        assert!(finish().1.is_empty());
+        for case in 0..3 {
+            begin("src/x.atto");
+            set_base(0);
+            assert_eq!(site(0,"f/0",0,None,"function","",p),Some(0));
+            assert!(emission_plan(1).is_some());
+            match case {
+                0 => { assert_eq!(site(0,"f/0",1,Some(0),"region","",p),Some(1)); }
+                1 => { assert_eq!(site(0,"f/0",0,None,"branch","",p),None); }
+                _ => { finish_body(0,"f/0",1); }
+            }
+            assert!(finish().1.is_empty(),"case {case} published stale map");
+        }
     }
 }
