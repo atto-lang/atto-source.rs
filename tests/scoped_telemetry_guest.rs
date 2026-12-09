@@ -3,8 +3,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn execute(source: &str, oracle: &str) {
-    let guest = compile(source).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(guest, compile(source).expect("deterministic artifact"));
+    execute_profile(source, oracle, compile);
+}
+
+fn execute_profile(source: &str, oracle: &str,
+                   compiler: fn(&str) -> Result<Vec<u8>, atto_compiler::Diagnostic>) {
+    let guest = compiler(source).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(guest, compiler(source).expect("deterministic artifact"));
     let harness = format!(r#"
 import assert from 'node:assert/strict';
 import {{ readFileSync }} from 'node:fs';
@@ -29,7 +34,11 @@ const instance = new WebAssembly.Instance(module, {{ atto: {{
     telemetry.imports.trace_span_end(token);
   }},
   print_i64: () => {{}},
-  print_newline: () => telemetry.setEnabled(false),
+  print_newline: () => {{
+    telemetry.setEnabled(false);
+    const gate = instance.exports.__atto_telemetry_enabled_v1;
+    if (gate) gate.value = 0;
+  }},
 }} }});
 telemetry.bindMemory(instance.exports.memory);
 const run = () => telemetry.invoke(instance.exports.main);
@@ -213,4 +222,48 @@ assert.equal(receipt.active, 0);
 assert.equal(receipt.dropped, 0);
 assert.ok(endedTokens.every(token => token !== 0n));
 "#);
+}
+
+#[test]
+fn opt_in_guest_gate_skips_both_imports_and_latches_admitted_cleanup() {
+    execute_profile(r#"
+pub fnc main(): int {
+  using telemetry.span("outer") as parent {
+    stdio.println(0);
+    using telemetry.span("inner") as child { return 42; }
+  }
+  return 0;
+}
+"#, r#"
+const gate = instance.exports.__atto_telemetry_enabled_v1;
+assert.ok(gate instanceof WebAssembly.Global);
+assert.equal(gate.value, 0);
+telemetry.setEnabled(true);
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 0);
+assert.equal(endCalls, 0);
+assert.deepEqual(telemetry.drain(), {completed: [], active: 0, dropped: 0});
+gate.value = 1;
+telemetry.setEnabled(true);
+assert.equal(run(), 42n);
+assert.equal(gate.value, 0);
+assert.equal(beginCalls, 1);
+assert.equal(endCalls, 1);
+const receipt = telemetry.drain();
+assert.deepEqual(receipt.completed.map(s => s.operation), ['outer']);
+assert.equal(receipt.active, 0);
+assert.equal(receipt.dropped, 0);
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 1);
+assert.equal(endCalls, 1);
+"#, atto_compiler::compile_scoped_telemetry_gated);
+}
+
+#[test]
+fn opt_in_gate_rejects_uninstrumented_program_and_preserves_legacy_profile() {
+    assert!(atto_compiler::compile_scoped_telemetry_gated(
+        "pub fnc main(): int { return 42; }").is_err());
+    execute("pub fnc main(): int { using telemetry.span(\"x\") as s { return 42; } return 0; }",
+        r#"assert.equal(instance.exports.__atto_telemetry_enabled_v1, undefined);
+assert.equal(run(), 42n);"#);
 }

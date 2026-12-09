@@ -147,6 +147,7 @@ const STRING_HELPERS: u32 = 8;
 
 struct Layout {
     imports: Vec<Import>,
+    telemetry_gate: Option<u32>,
     helpers: u32,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
@@ -813,9 +814,20 @@ impl Emit<'_> {
             }
             TExpr::StrConst(offset, len) => self.i64c(((*offset as i64) << 32) | *len as i64),
             TExpr::TraceSpanBegin { offset, len } => {
+                // Opt-in instance-local host-controlled gate. Disabled begin
+                // returns the ABI's zero sentinel without any host crossing.
+                if let Some(gate) = self.l.telemetry_gate {
+                    self.global_get(gate);
+                    self.op(0x04); self.op(I64); // if (result i64)
+                }
                 self.i32c(*offset as i32);
                 self.i32c(*len as i32);
                 self.call(self.l.import(Import::TraceSpanBegin));
+                if self.l.telemetry_gate.is_some() {
+                    self.op(0x05); // else
+                    self.i64c(0);
+                    self.op(0x0b); // end
+                }
             }
             TExpr::TraceSpanEnd { token } => {
                 // The synchronous scoped-telemetry ABI reserves zero for
@@ -1639,6 +1651,26 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
     emit_inner(p,false,false,None,true)
 }
 fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool) -> Vec<u8> {
+    emit_profile(p, quantity_division, function_coverage, sequence_runner, host_task, false)
+}
+
+/// Explicit synchronous profile, not the default browser ABI. No actor,
+/// task, generator, state-hook or heap profile is admitted by this API.
+pub(crate) fn emit_scoped_telemetry_gated(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.heap || !p.globals.is_empty() || !p.actors.is_empty()
+        || !p.generators.is_empty() || !p.tasks.is_empty() || p.task_main
+        || !p.imports.contains(&Import::TraceSpanBegin)
+        || !p.imports.contains(&Import::TraceSpanEnd)
+        || p.imports.iter().any(|i| !matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd
+            | Import::PrintI64 | Import::PrintBool | Import::PrintStr
+            | Import::PrintNewline | Import::PrintF64)) {
+        return Err("requires checked synchronous scoped telemetry without heap or actor/task state");
+    }
+    Ok(emit_profile(p, false, false, None, false, true))
+}
+
+fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
+                sequence_runner: Option<u32>, host_task:bool, gated_telemetry: bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1646,8 +1678,16 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
+    // Append the optional gate after ordinary runtime and coverage globals,
+    // before the optional recursive-depth counter. Never renumber older globals.
+    let telemetry_gate = gated_telemetry.then_some(
+        1 + u32::from(p.heap) + p.globals.len() as u32
+            + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
+            + if p.tasks.is_empty() { 0 } else { 3 } + coverage_count
+    );
     let layout = Layout {
         imports: p.imports.clone(),
+        telemetry_gate,
         helpers: base_helpers + 2 * u32::from(quantity_division),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
@@ -1829,7 +1869,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + if has_tasks { 3 } else { 0 } + coverage_count + u32::from(gated_telemetry);
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1991,7 +2031,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
         + if has_tasks { 3 } else { 0 }
-        + u64::from(depth_used) + u64::from(coverage_count));
+        + u64::from(depth_used) + u64::from(coverage_count) + u64::from(gated_telemetry));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -2018,13 +2058,16 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
     }
+    if gated_telemetry {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // default disabled
+    }
     if depth_used {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // live recursive call depth
     }
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(gated_telemetry));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2062,6 +2105,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         name(&mut exp,&format!("__atto_cov_fn_{i}"));
         exp.push(0x00);
         uleb(&mut exp,(coverage_getter_base+i) as u64);
+    }
+    if let Some(gate) = telemetry_gate {
+        name(&mut exp, "__atto_telemetry_enabled_v1");
+        exp.push(0x03); // global, host-owned control; any nonzero enables
+        uleb(&mut exp, gate as u64);
     }
     section(&mut out, 7, exp);
 

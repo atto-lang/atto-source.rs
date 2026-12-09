@@ -381,6 +381,23 @@ pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(&source, None, false, true, None)
 }
 
+/// Opt-in synchronous guest profile with a default-off, instance-local
+/// telemetry gate. Ordinary compile() output and legacy hosts are unchanged.
+/// The trusted host sets the exported i32 global to enable begin calls.
+/// No export or guest bytes are returned for specialized unsupported lanes.
+pub fn compile_scoped_telemetry_gated(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    let mut checked = None;
+    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), true)?;
+    if checked.is_none() { return Err(telemetry_gate_unsupported()); }
+    Ok(bytes)
+}
+
+fn telemetry_gate_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos { line: 1, col: 1 }, "E_TELEMETRY_GATE_UNSUPPORTED",
+        "gated telemetry requires the checked synchronous scoped guest profile")
+}
+
 fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
         "function coverage is limited to the checked synchronous scalar Wasm profile")
@@ -593,6 +610,11 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_profile(source, logical_path, javascript, coverage, capture, false)
+}
+
+fn compile_inner_profile(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, telemetry_gate: bool)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -638,7 +660,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, None, telemetry_gate)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -750,6 +772,11 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+    -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, return_origin, false)
+}
+
+fn compile_prelexed_profile(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, telemetry_gate: bool)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
     if contextual_specialization::present(&tokens) {
@@ -1123,7 +1150,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = if coverage {
+    let mut bytes = if telemetry_gate {
+        wasm::emit_scoped_telemetry_gated(&typed).map_err(|_| telemetry_gate_unsupported())?
+    } else if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
     } else {
