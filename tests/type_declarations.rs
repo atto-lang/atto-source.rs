@@ -657,3 +657,61 @@ fn scalar_loop_entry_backedge_keeps_empty_entry_path() {
     blocks[0].ops=vec![Load{slot:0,kind:Bool}];
     assert_eq!(r.candidate_scalar_loop_cfg(root,16,2,3,&blocks).unwrap_err().code,"E_UNINITIALIZED");
 }
+
+#[test]
+fn candidate_ssa_phi_checks_exact_predecessors_and_edge_dominance() {
+    use atto_compiler::type_declarations::{verify_candidate_ssa,CandidateScalarKind::*,
+        CandidateSsaBlock,CandidateSsaDef,CandidateSsaExpr as E,CandidateSsaExit as X,CandidateSsaPhi};
+    let def=|result,expr|CandidateSsaDef{result,expr};
+    let mut blocks=vec![
+        CandidateSsaBlock{phis:vec![],defs:vec![def(0,E::Bool(true)),def(1,E::Int(42))],exit:X::Branch{condition:0,yes:1,no:2}},
+        CandidateSsaBlock{phis:vec![],defs:vec![def(2,E::Int(1))],exit:X::Goto(3)},
+        CandidateSsaBlock{phis:vec![],defs:vec![def(3,E::Int(2))],exit:X::Goto(3)},
+        CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:4,kind:Int,incoming:vec![(1,2),(2,3)]}],defs:vec![def(5,E::Copy{source:4,kind:Int})],exit:X::Return(5)},
+    ];
+    assert!(verify_candidate_ssa(&blocks,Int).is_ok());
+    let mut cases=0;
+    for l in 0..=5u32 {for r in 0..=5u32 {for reversed in [false,true] {
+        let mut incoming=vec![(1,l),(2,r)];
+        if reversed {incoming.reverse();}
+        blocks[3].phis[0].incoming=incoming;
+        let want=matches!(l,1|2)&&matches!(r,1|3);
+        assert_eq!(verify_candidate_ssa(&blocks,Int).is_ok(),want,"{l} {r} {reversed}");
+        cases+=1;
+    }}}
+    assert_eq!(cases,72);
+    for incoming in [vec![(1,2)],vec![(1,2),(1,2)],vec![(1,2),(99,3)],vec![(1,2),(2,3),(2,3)]] {
+        blocks[3].phis[0].incoming=incoming;
+        assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNSUPPORTED");
+    }
+    blocks[3].phis[0].incoming=vec![(1,2),(2,3)];
+    blocks[3].defs[0].expr=E::Copy{source:5,kind:Int};
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNINITIALIZED");
+    blocks[3].defs[0].expr=E::Copy{source:4,kind:Bool};
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_TYPE");
+    blocks[3].defs[0]=def(4,E::Int(0));
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_DUPLICATE");
+}
+
+#[test]
+fn candidate_ssa_loop_phi_distinguishes_entry_and_latch_uses() {
+    use atto_compiler::type_declarations::{verify_candidate_ssa,CandidateScalarKind::*,
+        CandidateSsaBlock,CandidateSsaDef,CandidateSsaExpr as E,CandidateSsaExit as X,CandidateSsaPhi};
+    let mut blocks=vec![
+        CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:0,expr:E::Int(42)},CandidateSsaDef{result:1,expr:E::Bool(true)}],exit:X::Goto(1)},
+        CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:2,kind:Int,incoming:vec![(0,0),(2,3)]}],defs:vec![],exit:X::Branch{condition:1,yes:2,no:3}},
+        CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:3,expr:E::Copy{source:2,kind:Int}}],exit:X::Goto(1)},
+        CandidateSsaBlock{phis:vec![],defs:vec![],exit:X::Return(2)},
+    ];
+    assert!(verify_candidate_ssa(&blocks,Int).is_ok());
+    blocks[1].phis[0].incoming[1].1=2;
+    assert!(verify_candidate_ssa(&blocks,Int).is_ok()); // unchanged loop-carried value
+    blocks[1].phis[0].incoming[0].1=2;
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNINITIALIZED");
+    blocks[1].phis[0].incoming[0].1=0;
+    blocks[3].exit=X::Return(3);
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNINITIALIZED");
+    blocks[3].exit=X::Return(2);
+    blocks[2].exit=X::Goto(0);
+    assert_eq!(verify_candidate_ssa(&blocks,Int).unwrap_err().code,"E_UNSUPPORTED");
+}

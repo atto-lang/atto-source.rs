@@ -1034,3 +1034,134 @@ impl ClosedShapes {
         Ok(output)
     }
 }
+
+#[derive(Clone, Debug)]
+pub struct CandidateSsaPhi {
+    pub result: u32,
+    pub kind: CandidateScalarKind,
+    pub incoming: Vec<(usize,u32)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CandidateSsaExpr {
+    Bool(bool),
+    Int(i64),
+    FloatBits(u64),
+    Copy { source: u32, kind: CandidateScalarKind },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CandidateSsaDef {
+    pub result: u32,
+    pub expr: CandidateSsaExpr,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CandidateSsaExit {
+    Return(u32),
+    Goto(usize),
+    Branch { condition: u32, yes: usize, no: usize },
+}
+
+#[derive(Clone, Debug)]
+pub struct CandidateSsaBlock {
+    pub phis: Vec<CandidateSsaPhi>,
+    pub defs: Vec<CandidateSsaDef>,
+    pub exit: CandidateSsaExit,
+}
+
+/// Verify a separate bounded pure scalar SSA candidate, not executable IR.
+/// Phi operands are uses at predecessor exits, not at the phi destination.
+/// No aggregate storage, ownership, effect, liveness or guest emission claim.
+pub fn verify_candidate_ssa(blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind) -> R<()> {
+    let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+        "candidate scalar SSA verification rejected");
+    let n=blocks.len();
+    if n==0 || n>128 {return Err(bad("E_SOURCE_LIMIT"));}
+    let mut edges=Vec::with_capacity(n);
+    let mut preds=vec![BTreeSet::<usize>::new();n];
+    let mut budget=65_536usize;
+    for (i,b) in blocks.iter().enumerate() {
+        budget=budget.checked_sub(b.phis.len()).and_then(|v|v.checked_sub(b.defs.len()))
+            .ok_or_else(||bad("E_SOURCE_LIMIT"))?;
+        for p in &b.phis {
+            budget=budget.checked_sub(p.incoming.len()).ok_or_else(||bad("E_SOURCE_LIMIT"))?;
+        }
+        let next=match b.exit {
+            CandidateSsaExit::Return(_)=>vec![],
+            CandidateSsaExit::Goto(t) if t<n && t!=0=>vec![t],
+            CandidateSsaExit::Branch{yes,no,..} if yes<n && no<n && yes!=no && yes!=0 && no!=0=>vec![yes,no],
+            _=>return Err(bad("E_UNSUPPORTED")),
+        };
+        for &t in &next {preds[t].insert(i);}
+        edges.push(next);
+    }
+    if !blocks.iter().any(|b|matches!(b.exit,CandidateSsaExit::Return(_))) {
+        return Err(bad("E_UNSUPPORTED"));
+    }
+    // Independent graph-cut definition of dominance. At most 129 traversals
+    // of a 128-node graph with <= 2 outgoing edges per node.
+    let reachable_without=|cut:Option<usize>| {
+        let mut seen=vec![false;n];
+        let mut stack=vec![0usize];
+        while let Some(i)=stack.pop() {
+            if Some(i)==cut || seen[i] {continue;}
+            seen[i]=true;
+            stack.extend(edges[i].iter().copied());
+        }
+        seen
+    };
+    if reachable_without(None).iter().any(|&v|!v) {return Err(bad("E_UNSUPPORTED"));}
+    let dominates=(0..n).map(|d|reachable_without(Some(d)).into_iter()
+        .map(|v|!v).collect::<Vec<_>>()).collect::<Vec<_>>();
+    // Position 0 denotes a phi, positions 1.. are ordinary definitions.
+    // Global uniqueness applies to every SSA result, including phi results.
+    let mut defs=BTreeMap::<u32,(usize,usize,CandidateScalarKind)>::new();
+    for (i,b) in blocks.iter().enumerate() {
+        if i==0 && !b.phis.is_empty() {return Err(bad("E_UNSUPPORTED"));}
+        for p in &b.phis {
+            if defs.insert(p.result,(i,0,p.kind)).is_some() {return Err(bad("E_DUPLICATE"));}
+        }
+        for (j,d) in b.defs.iter().enumerate() {
+            let kind=match d.expr {
+                CandidateSsaExpr::Bool(_)=>CandidateScalarKind::Bool,
+                CandidateSsaExpr::Int(_)=>CandidateScalarKind::Int,
+                CandidateSsaExpr::FloatBits(_)=>CandidateScalarKind::Float,
+                CandidateSsaExpr::Copy{kind,..}=>kind,
+            };
+            if defs.insert(d.result,(i,j+1,kind)).is_some() {return Err(bad("E_DUPLICATE"));}
+        }
+    }
+    let check=|value:u32,kind:CandidateScalarKind,at:usize,pos:usize| -> R<()> {
+        let &(origin,ord,ty)=defs.get(&value).ok_or_else(||bad("E_UNINITIALIZED"))?;
+        if ty!=kind {return Err(bad("E_TYPE"));}
+        if !dominates[origin][at] || (origin==at && ord>=pos) {
+            return Err(bad("E_UNINITIALIZED"));
+        }
+        Ok(())
+    };
+    for (i,b) in blocks.iter().enumerate() {
+        for p in &b.phis {
+            let mut covered=BTreeSet::new();
+            for &(pred,value) in &p.incoming {
+                if !preds[i].contains(&pred) || !covered.insert(pred) {
+                    return Err(bad("E_UNSUPPORTED"));
+                }
+                check(value,p.kind,pred,blocks[pred].defs.len()+1)?;
+            }
+            if covered!=preds[i] {return Err(bad("E_UNSUPPORTED"));}
+        }
+        for (j,d) in b.defs.iter().enumerate() {
+            if let CandidateSsaExpr::Copy{source,kind}=d.expr {
+                check(source,kind,i,j+1)?;
+            }
+        }
+        let end=b.defs.len()+1;
+        match b.exit {
+            CandidateSsaExit::Return(v)=>check(v,return_kind,i,end)?,
+            CandidateSsaExit::Branch{condition,..}=>check(condition,CandidateScalarKind::Bool,i,end)?,
+            CandidateSsaExit::Goto(_)=>{}
+        }
+    }
+    Ok(())
+}
