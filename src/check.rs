@@ -3284,9 +3284,30 @@ impl<'a> FnCx<'a> {
         r
     }
 
+    /// Resolve only a live compiler-issued catch view or a checked immutable
+    /// local owner. Ordinary expression lookup must not expose the identity.
+    fn lexical_error_slot(&self, name: &str) -> Option<ErrorHandleSlot> {
+        self.catch_views.iter().rev().find(|(binder, _)| binder == name)
+            .map(|(_, slot)| *slot)
+            .or_else(|| self.lookup(name)
+                .filter(|l| l.ty == Type::Error && !l.mutable && !self.moved.contains(&l.slot))
+                .map(|l| ErrorHandleSlot(l.slot)))
+    }
+
+    /// Only the explicit local binding path may resolve the built-in Error
+    /// annotation. All other source type positions remain fail-closed.
+    fn error_local_annotation(&self, ty: Option<Type>) -> bool {
+        match ty {
+            Some(Type::Error) => true,
+            Some(Type::Named(i)) => self.g.type_names.get(i as usize)
+                .is_some_and(|(name, _)| name == "Error"),
+            _ => false,
+        }
+    }
+
     /// Lower a checked Error operand into a private immutable identity.
-    /// Source-level Error values remain gated; only construction in a
-    /// throw/raise operand and lexically caught rethrows are admitted.
+    /// Construction and lexical throw are admitted; general value transfer
+    /// remains gated until deterministic lifetime management is available.
     fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -3296,15 +3317,12 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 format!("'{what}' inside a defer/recover body would replace the pending failure")));
         }
-        // The catch snapshot is compiler-issued and lexical. Never accept
-        // an ordinary string/int local as an Error or expose the handle as a
-        // first-class value. Keep raise-from-catch operands gated.
+        // Do not admit arbitrary expression values, aliases or implicit
+        // conversions. Raise of an existing identity remains gated.
         if what == "throw" {
             if let ExprKind::Var(name) = &error.kind {
-                if let Some((_, slot)) = self.catch_views.iter().rev()
-                    .find(|(binder, _)| binder == name)
-                {
-                    return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Error }));
+                if let Some(slot) = self.lexical_error_slot(name) {
+                    return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(slot), ty: Type::Error }));
                 }
             }
         }
@@ -3667,6 +3685,33 @@ impl<'a> FnCx<'a> {
         }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
+                if self.error_local_annotation(*ty) {
+                    // Restrict the initial source-level Error profile to one
+                    // fresh constructor per explicit immutable local binding.
+                    // No loop-local allocation, suspension, cleanup capture,
+                    // aliasing, or aggregate storage is qualified here.
+                    if *kind != BindKind::Val || self.owner != Owner::TopLevel
+                        || self.suspending || self.cleanup_depth != 0
+                        || !self.loop_floors.is_empty() || self.loops != 0
+                    {
+                        return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
+                            "Error local requires val in a synchronous top-level function outside loops and cleanup"));
+                    }
+                    if name == "Error" || !matches!(&init.kind,
+                        ExprKind::Call(n, _) | ExprKind::New(n, _) if n == "Error")
+                    {
+                        return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
+                            "Error local requires a fresh unshadowed Error(message) constructor"));
+                    }
+                    let operand = self.guest_error_handle(init, "construct", *pos)?;
+                    let slot = self.declare_local(name, Type::Error, false, *pos, false)?;
+                    if let Some(tr) = self.trace.as_mut() {
+                        tr.unavailable("nominal Error reclamation and owner events are not qualified");
+                    }
+                    if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
+                    if let Some(ix) = self.ix.as_mut() { ix.gap("nominal Error ownership and allocation provenance not qualified"); }
+                    return Ok(TStmt::Set(slot, operand.0));
+                }
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
                 }
@@ -5796,6 +5841,10 @@ impl<'a> FnCx<'a> {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
             }
             ExprKind::Var(name) => match self.lookup(name) {
+                Some(l) if l.ty == Type::Error => {
+                    return Err(Diagnostic::new(pos, "E_ERROR_ESCAPE",
+                        "Error local permits message/identity observation and lexical throw, not general value transfer"));
+                }
                 Some(l) if l.mail.is_some() => {
                     return Err(Diagnostic::new(
                         pos,
@@ -6207,9 +6256,9 @@ impl<'a> FnCx<'a> {
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
         if let ExprKind::Var(n) = &base.kind {
-            if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
+            if let Some(slot) = self.lexical_error_slot(n) {
                 return match name {
-                    "message" => Ok(TE { e: TExpr::ErrorMessage(*slot), ty: Type::Str }),
+                    "message" => Ok(TE { e: TExpr::ErrorMessage(slot), ty: Type::Str }),
                     _ => Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown caught Error property '{name}'"))),
                 };
             }
@@ -6415,7 +6464,7 @@ impl<'a> FnCx<'a> {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
-            if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
+            if let Some(slot) = self.lexical_error_slot(n) {
                 if name != "is_same_instance" {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "only caught Error.is_same_instance is admitted"));
                 }
@@ -6425,10 +6474,10 @@ impl<'a> FnCx<'a> {
                 let ExprKind::Var(other) = &args[0].kind else {
                     return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
                 };
-                let Some((_, other_slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == other) else {
+                let Some(other_slot) = self.lexical_error_slot(other) else {
                     return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
                 };
-                return Ok(TE { e: TExpr::ErrorSameIdentity(*slot, *other_slot), ty: Type::Bool });
+                return Ok(TE { e: TExpr::ErrorSameIdentity(slot, other_slot), ty: Type::Bool });
             }
             if self.lookup(n).is_none() {
                 if let Some(c) = self.g.class(n) {
@@ -6716,8 +6765,8 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
-        if self.catch_views.iter().any(|(binder, _)| binder == name) {
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error is not callable"));
+        if self.lexical_error_slot(name).is_some() {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));
         }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
