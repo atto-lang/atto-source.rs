@@ -1,0 +1,36 @@
+name: Portable checked status Wasm v1
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'verification/portable-status-wasm-v1.mjs'
+      - 'verification/foreign-source/portable-checked-scalar-v1.tsv'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/portable-status-wasm-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile exact-head compiler and execute actual Wasm guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/foreign-source/portable-checked-scalar-v1.tsv)" = cd60ed4370d096056fc44a1dd85a972782dc9caf
+          rustc --version --verbose
+          node --version
+          cargo build --locked --bin attoc
+          node verification/portable-status-wasm-v1.mjs target/debug/attoc | tee "$RUNNER_TEMP/portable-wasm.log"
+          grep -Fx 'RUST_PORTABLE_STATUS_WASM_PASS canonical=48 dynamic=1196 negatives=11' "$RUNNER_TEMP/portable-wasm.log"
