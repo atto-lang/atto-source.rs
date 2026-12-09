@@ -128,6 +128,62 @@ pub fn candidate_leaf_function_mixed_pruned(blocks:&[CandidateSsaBlock],ret:Cand
     leaf(&pruned,ret,target,true,2,true,true,true)
 }
 
+/// Remove only pure, unused scalar definitions from an already verified
+/// forward Bool/Int CFG. Every return and branch condition is a root.
+/// Phi dependencies include ALL surviving predecessor operands.
+/// Reject unsupported operations even when their results are unused.
+pub fn candidate_eliminate_dead_scalar_defs(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind)->R<Vec<CandidateSsaBlock>>{
+    use CandidateScalarKind::*;
+    use CandidateSsaExit::*;
+    use CandidateSsaExpr as E;
+    candidate_ssa_liveness(blocks,ret)?;
+    if ret==Float{return Err(reject());}
+    let mut deps=BTreeMap::<u32,Vec<u32>>::new();
+    let mut work=Vec::<u32>::new();
+    for (i,b) in blocks.iter().enumerate(){
+        match b.exit{
+            Goto(t) if t<=i=>return Err(reject()),
+            Branch{yes,no,..} if yes<=i||no<=i=>return Err(reject()),
+            Return(v)=>work.push(v),
+            Branch{condition,..}=>work.push(condition),
+            _=>{}
+        }
+        for phi in &b.phis{
+            if phi.kind==Float{return Err(reject());}
+            deps.insert(phi.result,phi.incoming.iter().map(|&(_,id)|id).collect());
+        }
+        for d in &b.defs{
+            let inputs=match d.expr{
+                E::Bool(_)|E::Int(_)=>vec![],
+                E::Copy{source,kind} if kind!=Float=>vec![source],
+                _=>return Err(reject()),
+            };
+            deps.insert(d.result,inputs);
+        }
+    }
+    let mut live=BTreeSet::<u32>::new();
+    while let Some(id)=work.pop(){
+        if live.insert(id){
+            work.extend(deps.get(&id).ok_or_else(reject)?.iter().copied());
+        }
+    }
+    let out=blocks.iter().map(|b|CandidateSsaBlock{
+        phis:b.phis.iter().filter(|p|live.contains(&p.result)).cloned().collect(),
+        defs:b.defs.iter().filter(|d|live.contains(&d.result)).cloned().collect(),
+        exit:b.exit,
+    }).collect::<Vec<_>>();
+    candidate_ssa_liveness(&out,ret)?;
+    Ok(out)
+}
+
+/// Eighth opt-in mode: prune unreachable edges, remove unused pure values,
+/// and rebuild liveness, allocation, frame and edge-transfer certificates.
+pub fn candidate_leaf_function_mixed_dead_defs(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    let pruned=candidate_prune_scalar_cfg(blocks,ret)?;
+    let reduced=candidate_eliminate_dead_scalar_defs(&pruned,ret)?;
+    leaf(&reduced,ret,target,true,2,true,true,true)
+}
+
 fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool,phi_constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
@@ -428,6 +484,34 @@ mod tests{
         for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
             let f=candidate_leaf_function_mixed_pruned(&b,k,target).unwrap();
             assert!(!f.assembly.contains(".Ledge1_3:"));
+        }
+    }
+    #[test]
+    fn dead_phi_chain_and_live_branch_dependencies(){
+        let k=CandidateScalarKind::Int;
+        let b=vec![
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:1,expr:E::Bool(true)}],exit:Branch{condition:1,yes:1,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:2,expr:E::Int(17)},CandidateSsaDef{result:3,expr:E::Int(99)}],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:4,expr:E::Int(-19)},CandidateSsaDef{result:5,expr:E::Int(88)}],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![
+                CandidateSsaPhi{result:6,kind:k,incoming:vec![(1,2),(2,4)]},
+                CandidateSsaPhi{result:7,kind:k,incoming:vec![(1,3),(2,5)]},
+            ],defs:vec![CandidateSsaDef{result:8,expr:E::Copy{source:7,kind:k}},CandidateSsaDef{result:9,expr:E::Copy{source:6,kind:k}}],exit:Return(9)},
+        ];
+        let reduced=candidate_eliminate_dead_scalar_defs(&b,k).unwrap();
+        let l=candidate_ssa_liveness(&reduced,k).unwrap();
+        assert_eq!(l.values,vec![1,2,4,6,9]);
+        assert_eq!(reduced[3].phis.len(),1);
+        assert_eq!(reduced[3].phis[0].incoming,vec![(1,2),(2,4)]);
+        assert_eq!(candidate_ssa_liveness(&candidate_eliminate_dead_scalar_defs(&reduced,k).unwrap(),k).unwrap().values,l.values);
+        let mut invalid=b.clone();
+        invalid[3].defs[0].expr=E::Copy{source:999,kind:k};
+        assert!(candidate_eliminate_dead_scalar_defs(&invalid,k).is_err());
+        let mut unsupported=b.clone();
+        unsupported[3].defs.push(CandidateSsaDef{result:10,expr:E::FloatBits(0)});
+        assert!(candidate_eliminate_dead_scalar_defs(&unsupported,k).is_err());
+        for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
+            assert_eq!(candidate_leaf_function_mixed_dead_defs(&b,k,target).unwrap().frame_size,0);
         }
     }
     #[test]
