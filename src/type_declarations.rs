@@ -1397,7 +1397,7 @@ mod ssa_target_assembly;
 pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};
 
 mod ssa_leaf_function;
-pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function, candidate_leaf_function_reusing_spills};
+pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function, candidate_leaf_function_reusing_spills, candidate_leaf_function_mixed};
 
 #[cfg(test)]
 mod ssa_leaf_differential;
