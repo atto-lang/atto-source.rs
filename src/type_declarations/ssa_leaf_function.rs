@@ -43,6 +43,91 @@ pub fn candidate_leaf_function_mixed_phi_constants(blocks:&[CandidateSsaBlock],r
     leaf(blocks,ret,target,true,2,true,true,true)
 }
 
+/// Prune proven-untaken edges in a verified forward Bool/Int CFG.
+/// Keep original SSA value IDs; renumber block IDs and filter phi inputs by
+/// surviving *edges*, not just live predecessor blocks. No dead-definition
+/// removal or cyclic CFG support. Validate input even if a block will be dead.
+pub fn candidate_prune_scalar_cfg(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind)->R<Vec<CandidateSsaBlock>>{
+    use CandidateScalarKind::*;
+    use CandidateSsaExit::*;
+    use CandidateSsaExpr as E;
+    candidate_ssa_liveness(blocks,ret)?;
+    if ret==Float{return Err(reject());}
+    for (i,b) in blocks.iter().enumerate(){
+        if b.phis.iter().any(|p|p.kind==Float)||b.defs.iter().any(|d|matches!(d.expr,E::FloatBits(_)|E::Copy{kind:Float,..})){return Err(reject());}
+        match b.exit{
+            Goto(t) if t<=i=>return Err(reject()),
+            Branch{yes,no,..} if yes<=i||no<=i=>return Err(reject()),
+            _=>{}
+        }
+    }
+    let n=blocks.len();
+    let mut reachable=vec![false;n];reachable[0]=true;
+    let mut edges=BTreeSet::<(usize,usize)>::new();
+    let mut known=BTreeMap::<u32,i64>::new();
+    let mut exits=vec![None;n];
+    for (i,b) in blocks.iter().enumerate(){
+        if !reachable[i]{continue;}
+        for phi in &b.phis{
+            let incoming=phi.incoming.iter().filter(|&&(pred,_)|edges.contains(&(pred,i))).collect::<Vec<_>>();
+            let &(_,first)=incoming.first().copied().ok_or_else(reject)?;
+            if let Some(v)=known.get(&first).copied(){
+                if incoming.iter().all(|&&(_,id)|known.get(&id)==Some(&v)){
+                    known.insert(phi.result,v);
+                }
+            }
+        }
+        for d in &b.defs{
+            let value=match d.expr{
+                E::Bool(v)=>Some(if v{1}else{0}),
+                E::Int(v)=>Some(v),
+                E::Copy{source,..}=>known.get(&source).copied(),
+                E::FloatBits(_)=>return Err(reject()),
+            };
+            if let Some(v)=value{known.insert(d.result,v);}
+        }
+        let exit=match b.exit{
+            Branch{condition,yes,no}=>match known.get(&condition).copied(){
+                Some(0)=>Goto(no),Some(1)=>Goto(yes),Some(_)=>return Err(reject()),None=>b.exit,
+            },
+            _=>b.exit,
+        };
+        exits[i]=Some(exit);
+        let successors=match exit{Return(_)=>vec![],Goto(t)=>vec![t],Branch{yes,no,..}=>vec![yes,no]};
+        for t in successors{edges.insert((i,t));reachable[t]=true;}
+    }
+    let mut remap=vec![None;n];let mut count=0usize;
+    for i in 0..n{if reachable[i]{remap[i]=Some(count);count+=1;}}
+    let mapped=|i:usize|remap.get(i).copied().flatten().ok_or_else(reject);
+    let mut out=Vec::with_capacity(count);
+    for (i,b) in blocks.iter().enumerate(){
+        if !reachable[i]{continue;}
+        let mut phis=Vec::with_capacity(b.phis.len());
+        for p in &b.phis{
+            let mut incoming=Vec::new();
+            for &(pred,id) in &p.incoming{
+                if edges.contains(&(pred,i)){incoming.push((mapped(pred)?,id));}
+            }
+            if incoming.is_empty(){return Err(reject());}
+            phis.push(CandidateSsaPhi{result:p.result,kind:p.kind,incoming});
+        }
+        let exit=match exits[i].ok_or_else(reject)?{
+            Return(v)=>Return(v),Goto(t)=>Goto(mapped(t)?),
+            Branch{condition,yes,no}=>Branch{condition,yes:mapped(yes)?,no:mapped(no)?},
+        };
+        out.push(CandidateSsaBlock{phis,defs:b.defs.clone(),exit});
+    }
+    // Recompute all liveness and verify the compacted CFG before returning.
+    candidate_ssa_liveness(&out,ret)?;
+    Ok(out)
+}
+
+/// Seventh opt-in mode: rebuild allocation and every certificate from pruned SSA.
+pub fn candidate_leaf_function_mixed_pruned(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    let pruned=candidate_prune_scalar_cfg(blocks,ret)?;
+    leaf(&pruned,ret,target,true,2,true,true,true)
+}
+
 fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool,phi_constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
@@ -324,6 +409,26 @@ mod tests{
             if a==b {assert!(new.assembly.contains(if a{"jmp .Ledge3_4"}else{"jmp .Ledge3_5"}));}
             assert!(new.assembly.contains(".Ledge3_4:")&&new.assembly.contains(".Ledge3_5:"));
         }}
+    }
+    #[test]
+    fn prune_edge_even_when_predecessor_survives(){
+        let k=CandidateScalarKind::Int;
+        let b=vec![
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:1,expr:E::Bool(true)}],exit:Branch{condition:1,yes:1,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:2,expr:E::Bool(false)},CandidateSsaDef{result:3,expr:E::Int(99)}],exit:Branch{condition:2,yes:3,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:4,expr:E::Int(17)}],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:5,kind:k,incoming:vec![(1,3),(2,4)]}],defs:vec![],exit:Return(5)},
+        ];
+        let p=candidate_prune_scalar_cfg(&b,k).unwrap();
+        assert_eq!(p.len(),4);
+        assert!(matches!(p[0].exit,Goto(1))&&matches!(p[1].exit,Goto(2)));
+        assert_eq!(p[3].phis[0].incoming,vec![(2,4)]);
+        let mut bad=b.clone();bad[3].phis[0].incoming.pop();
+        assert!(candidate_prune_scalar_cfg(&bad,k).is_err());
+        for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
+            let f=candidate_leaf_function_mixed_pruned(&b,k,target).unwrap();
+            assert!(!f.assembly.contains(".Ledge1_3:"));
+        }
     }
     #[test]
     fn reject_back_edge_and_float(){
