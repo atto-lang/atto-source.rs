@@ -469,3 +469,30 @@ fn scalar_local_compaction_preserves_interleaved_application_bindings() {
 assert.equal(new WebAssembly.Instance(module, {}).exports.main(), 42n);
 "#, atto_compiler::compile_scoped_telemetry_stripped);
 }
+
+
+#[test]
+fn checked_trace_inventory_is_deterministic_and_keeps_same_name_sites_distinct() {
+    use atto_compiler::{compile_scoped_telemetry_inventory, scoped_trace_inventory::ScopedTraceSite};
+    let source = r#"
+pub fnc main(): int {
+  using telemetry.span("same") as outer {
+    using telemetry.span("same") as inner { }
+    using telemetry.span("same") as sibling { return 42; }
+  }
+  return 0;
+}
+"#;
+    let result = compile_scoped_telemetry_inventory(source).unwrap();
+    assert_eq!(result, compile_scoped_telemetry_inventory(source).unwrap());
+    assert_eq!(result.artifact, atto_compiler::compile_scoped_telemetry_gated(source).unwrap());
+    assert_eq!(result.sites, vec![
+        ScopedTraceSite { function_index: 0, site_ordinal: 0, parent_ordinal: None },
+        ScopedTraceSite { function_index: 0, site_ordinal: 1, parent_ordinal: Some(0) },
+        ScopedTraceSite { function_index: 0, site_ordinal: 2, parent_ordinal: Some(0) },
+    ]);
+    let invalid = r#"pub fnc main(): int {
+      using telemetry.span("same") as scope { return scope; } return 0;
+    }"#;
+    assert!(compile_scoped_telemetry_inventory(invalid).is_err());
+}

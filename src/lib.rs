@@ -9,6 +9,8 @@
 pub mod ast;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
+/// Compilation-local inventory of checked synchronous diagnostic scope sites.
+pub mod scoped_trace_inventory;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
@@ -391,6 +393,23 @@ pub fn compile_scoped_telemetry_gated(source: &str) -> Result<Vec<u8>, Diagnosti
     let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Gated)?;
     if checked.is_none() { return Err(telemetry_gate_unsupported()); }
     Ok(bytes)
+}
+
+/// Compile a gated synchronous artifact and return its pre-optimization
+/// scope inventory from the same successful checked compilation. The
+/// inventory does not add guest imports, counters or metadata sections.
+pub fn compile_scoped_telemetry_inventory(source: &str)
+    -> Result<scoped_trace_inventory::ScopedTraceCompilation, Diagnostic>
+{
+    let source = library::expand(source)?;
+    let mut checked = None;
+    let artifact = compile_inner_profile(&source, None, false, false,
+        Some(&mut checked), wasm::ScopedTelemetryProfile::Gated)?;
+    let checked = checked.ok_or_else(telemetry_gate_unsupported)?;
+    let sites = scoped_trace_inventory::inventory(&checked).map_err(|_| Diagnostic::new(
+        Pos { line: 1, col: 1 }, "E_TELEMETRY_INVENTORY",
+        "checked scoped telemetry inventory is inconsistent or exceeds its bound"))?;
+    Ok(scoped_trace_inventory::ScopedTraceCompilation { artifact, sites })
 }
 
 /// Opt-in synchronous AOT profile without optional trace host imports.
