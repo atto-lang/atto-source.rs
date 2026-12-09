@@ -595,6 +595,22 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+// Restricted straight-line test replay. Object IDs are abstract creation
+// events, not runtime addresses. Never use this test ledger for admission.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootEvent {
+    New { dest:u32, class:u32 },
+    Move { source:u32, dest:u32, class:u32 },
+    Copy { source:u32, dest:u32, class:u32 },
+    Unknown,
+}
+#[cfg(test)]
+std::thread_local! {
+    static ROOT_EVENTS: std::cell::RefCell<Option<Vec<RootEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -1055,6 +1071,64 @@ mod compiler_copy_descriptor_tests {
         let records = COPY_LOCAL_OBSERVATIONS.with(|r| r.replace(None).unwrap());
         assert!(result.is_ok(), "{:?}", result.err());
         records
+    }
+    // Replay only known straight-line bindings in a fixture. The ledger
+    // cannot certify branches, calls, field identities or external aliases.
+    fn replay_roots(events:&[RootEvent]) -> Option<BTreeMap<u32,(u32,u32)>> {
+        let mut roots=BTreeMap::new();
+        let mut next=0u32;
+        for event in events {
+            let (dest, value)=match *event {
+                RootEvent::New { dest,class } => { next=next.checked_add(1)?; (dest,(next,class)) }
+                RootEvent::Move { source,dest,class } => {
+                    if source==dest || roots.contains_key(&dest) { return None; }
+                    let value=roots.remove(&source)?;
+                    if value.1!=class {return None;}
+                    (dest,value)
+                }
+                RootEvent::Copy { source,dest,class } => {
+                    let &(_,ty)=roots.get(&source)?;
+                    if ty!=class {return None;}
+                    next=next.checked_add(1)?;
+                    (dest,(next,class))
+                }
+                RootEvent::Unknown => return None,
+            };
+            if roots.insert(dest,value).is_some() {return None;}
+        }
+        Some(roots)
+    }
+    #[test]
+    fn checked_binding_events_distinguish_object_creation_move_and_copy() {
+        let source="define class Boxed as pub let int n = 20; end pub fnc main(): int { let a = new Boxed(); let b = a; let c = copy! b; let d = copy!! c; return d.n; }";
+        ROOT_EVENTS.with(|r| assert!(r.replace(Some(vec![])).is_none()));
+        let result=crate::compile(source);
+        let events=ROOT_EVENTS.with(|r| r.replace(None).unwrap());
+        assert!(result.is_ok(), "{:?}",result.err());
+        let [RootEvent::New{dest:a,class},RootEvent::Move{source,dest:b,class:mc},
+             RootEvent::Copy{source:cs,dest:c,class:cc},RootEvent::Copy{source:ds,dest:d,class:dc}]=events.as_slice()
+             else {panic!("unexpected checked binding sequence: {events:?}")};
+        assert_eq!((a,class),(source,mc));
+        assert_eq!((b,class),(cs,cc));
+        assert_eq!((c,class),(ds,dc));
+        let roots=replay_roots(&events).unwrap();
+        assert!(!roots.contains_key(a));
+        assert_eq!(roots[b],(1,*class));
+        assert_eq!(roots[c],(2,*class));
+        assert_eq!(roots[d],(3,*class));
+        assert_eq!(roots.len(),3);
+        // Mutations: a consumed source, mismatched class, occupied destination,
+        // and an unsupported event all fail closed in the replay.
+        for invalid in [
+            RootEvent::Copy{source:*a,dest:99,class:*class},
+            RootEvent::Move{source:*b,dest:99,class:class+1},
+            RootEvent::Copy{source:*b,dest:*c,class:*class},
+            RootEvent::Unknown,
+        ] {
+            let mut mutant=events.clone();
+            mutant.push(invalid);
+            assert!(replay_roots(&mutant).is_none());
+        }
     }
     #[test]
     fn actual_local_copy_observations_preserve_slot_and_freshness_distinctions() {
@@ -3879,6 +3953,32 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
+                #[cfg(test)]
+                if let Type::Class(ci) = v.ty {
+                    ROOT_EVENTS.with(|events| {
+                        if let Some(events) = events.borrow_mut().as_mut() {
+                            assert!(events.len() < 64, "root event budget");
+                            let event = match (&init.kind, &v.e) {
+                                (ExprKind::New(..), TExpr::Call(index, _))
+                                    if self.g.classes[ci as usize].new_idx == *index =>
+                                    RootEvent::New { dest:slot, class:ci },
+                                (ExprKind::Var(_), TExpr::Local(source))
+                                    if self.moved.contains(source) =>
+                                    RootEvent::Move { source:*source, dest:slot, class:ci },
+                                (ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _),
+                                 TExpr::Call(_, args)) if fresh_copy => {
+                                    match args.as_slice() {
+                                        [TE { e:TExpr::Local(source), ty:Type::Class(from) }] if *from==ci =>
+                                            RootEvent::Copy { source:*source, dest:slot, class:ci },
+                                        _ => RootEvent::Unknown,
+                                    }
+                                }
+                                _ => RootEvent::Unknown,
+                            };
+                            events.push(event);
+                        }
+                    });
+                }
                 if fresh_copy || (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
