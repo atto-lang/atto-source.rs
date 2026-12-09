@@ -1,0 +1,42 @@
+name: Queue lease portable boundary guests (COMPILED_GUEST)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'contracts/queue-delivery-v1/**'
+      - 'tests/queue-lease-portable-boundaries.mjs'
+      - '.github/workflows/queue-lease-portable-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and portable input generator
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 63cf9e511822da01285d51a06a8f81741ee26aa2
+          test "$(git hash-object --no-filters tests/queue-lease-portable-boundaries.mjs)" = 0ee14e0a419d003b289e576b09f33f9cfd0a1bed
+      - run: cargo build --locked --release --bin attoc
+      - name: Execute portable baseline and wrong-oracle guests
+        run: |
+          set -euo pipefail
+          node --version
+          sha256sum target/release/attoc
+          node tests/queue-lease-portable-boundaries.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/results"
+          grep -Fx 'QUEUE_LEASE_PORTABLE_BOUNDARY_PASS cases=140 admitted=51 guests=20 wrong_oracle_controls=4' "$RUNNER_TEMP/results"
+          git diff --exit-code HEAD --
