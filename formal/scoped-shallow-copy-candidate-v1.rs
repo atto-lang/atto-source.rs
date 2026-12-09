@@ -58,6 +58,70 @@ fn plan(before: &Snapshot, source: u32, dest: u32,
     }
     Ok(Candidate { before: before.clone(), after })
 }
+// The canonical descriptor producer remains trusted; this adapter independently
+// enumerates every mutable descendant occurrence in a bounded acyclic layout.
+// No public boolean or user-provided list can substitute for this enumeration.
+// Inheritance and recursive layouts are deliberately outside this first slice.
+#[path = "../src/copy_graph_v1.rs"]
+mod canonical;
+use canonical::{FieldKind, TypeDescriptor, TypeId};
+
+fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeSet<Path>, Denial> {
+    if descriptors.is_empty() || descriptors.len() > MAX_CELLS { return Err(Denial::Budget); }
+    let mut all = BTreeMap::new();
+    let mut fields = 0usize;
+    for d in descriptors {
+        if d.id == 0 || d.parent.is_some() || all.insert(d.id, d).is_some() {
+            return Err(Denial::Layout);
+        }
+        fields = fields.checked_add(d.fields.len()).ok_or(Denial::Budget)?;
+        if fields > MAX_CELLS { return Err(Denial::Budget); }
+        let mut ids = BTreeSet::new();
+        for f in &d.fields {
+            if f.id == 0 || !ids.insert(f.id) { return Err(Denial::Layout); }
+        }
+    }
+    fn walk(id: TypeId, all: &BTreeMap<TypeId, &TypeDescriptor>, path: &mut Path,
+            pending: &mut BTreeSet<TypeId>, result: &mut BTreeSet<Path>,
+            work: &mut usize) -> Result<(), Denial> {
+        if !pending.insert(id) { return Err(Denial::Layout); }
+        let ty = all.get(&id).ok_or(Denial::Layout)?;
+        if !ty.shallow_copy_witness { return Err(Denial::Layout); }
+        for f in &ty.fields {
+            *work = work.checked_add(1).ok_or(Denial::Budget)?;
+            if *work > MAX_CELLS { return Err(Denial::Budget); }
+            match f.kind {
+                FieldKind::Scalar | FieldKind::ImmutableShared => {}
+                FieldKind::OwnedMutable(child) | FieldKind::SharedMutable(child) => {
+                    if path.len() >= MAX_DEPTH || result.len() >= MAX_CELLS {
+                        return Err(Denial::Budget);
+                    }
+                    path.push(f.id);
+                    if !result.insert(path.clone()) { return Err(Denial::Layout); }
+                    walk(child, all, path, pending, result, work)?;
+                    path.pop();
+                }
+                FieldKind::Borrowed | FieldKind::Resource | FieldKind::Unresolved => {
+                    return Err(Denial::Layout);
+                }
+            }
+        }
+        pending.remove(&id);
+        Ok(())
+    }
+    let mut result = BTreeSet::new();
+    walk(root, &all, &mut Vec::new(), &mut BTreeSet::new(), &mut result, &mut 0)?;
+    Ok(result)
+}
+
+fn plan_from_descriptors(before: &Snapshot, source: u32, dest: u32,
+                         descriptors: &[TypeDescriptor], root: TypeId, send: bool)
+                         -> Result<Candidate, Denial> {
+    if send { return Err(Denial::Send); }
+    let paths = descriptor_paths(descriptors, root)?;
+    plan(before, source, dest, &paths, false)
+}
+
 fn install(current: &mut Snapshot, candidate: Candidate) -> Result<(), Denial> {
     if *current != candidate.before { return Err(Denial::Stale); }
     *current = candidate.after;
@@ -174,6 +238,65 @@ mod tests {
         }
         s.active_loans.extend(1..=65);
         assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Budget);
+    }
+    fn desc(id:u32, fields:Vec<(u32, FieldKind)>) -> TypeDescriptor {
+        TypeDescriptor { id, parent: None,
+            fields: fields.into_iter().map(|(id,kind)| canonical::Field { id,kind }).collect(),
+            shallow_copy_witness:true, deep_copy_witness:true, sendable:false }
+    }
+    fn layout() -> Vec<TypeDescriptor> {
+        vec![desc(1,vec![(1,FieldKind::SharedMutable(2))]),
+             desc(2,vec![(2,FieldKind::OwnedMutable(3))]),
+             desc(3,vec![(1,FieldKind::Scalar)])]
+    }
+    #[test]
+    fn descriptor_adapter_derives_nested_inventory_without_claimed_paths() {
+        let d=layout();
+        assert_eq!(descriptor_paths(&d,1).unwrap(),paths());
+        let mut s=snapshot();
+        let receipt=plan_from_descriptors(&s,1,2,&d,1,false).unwrap();
+        install(&mut s,receipt).unwrap();
+        assert_eq!(s.cells[&(2,vec![1,2])],2);
+        // The canonical unscoped API must still reject this layout.
+        let r=canonical::CopyRequest { concrete_type:1,static_type:1,
+            mode:canonical::CopyMode::Shallow,actor_send:false };
+        assert_eq!(canonical::admit_copy(&d,r).unwrap_err().0,"E_COPY_SHALLOW_ALIAS");
+        let deep=canonical::CopyRequest { mode:canonical::CopyMode::Deep,..r };
+        assert!(canonical::admit_copy(&d,deep).is_ok());
+    }
+    #[test]
+    fn descriptor_adapter_rejects_invalid_or_incomplete_layouts() {
+        for variant in 0..8 {
+            let mut d=layout();
+            match variant {
+                0=>{d[1].fields[0].kind=FieldKind::SharedMutable(1);},
+                1=>{d[1].fields[0].kind=FieldKind::OwnedMutable(99);},
+                2=>{d[2].fields[0].kind=FieldKind::Borrowed;},
+                3=>{d[2].fields[0].kind=FieldKind::Resource;},
+                4=>{d[2].fields[0].kind=FieldKind::Unresolved;},
+                5=>{d[2].parent=Some(1);},
+                6=>{d[2].shallow_copy_witness=false;},
+                _=>{d[2].fields.push(d[2].fields[0].clone());},
+            }
+            assert_eq!(descriptor_paths(&d,1),Err(Denial::Layout));
+        }
+        let mut s=snapshot();
+        s.cells.remove(&(1,vec![1,2]));
+        assert_eq!(plan_from_descriptors(&s,1,2,&layout(),1,false).unwrap_err(),Denial::Coverage);
+        let mut d=layout();
+        d[2].fields[0].kind=FieldKind::ImmutableShared;
+        assert_eq!(descriptor_paths(&d,1).unwrap(),paths());
+    }
+    #[test]
+    fn descriptor_adapter_counts_repeated_type_occurrences_not_just_types() {
+        let mut d=layout();
+        d[0].fields.push(canonical::Field {id:3,kind:FieldKind::SharedMutable(2)});
+        let expected:BTreeSet<Path>=[vec![1],vec![1,2],vec![3],vec![3,2]].into_iter().collect();
+        assert_eq!(descriptor_paths(&d,1).unwrap(),expected);
+        let chain:Vec<_>=(1..=6).map(|id|desc(id,if id<6 {
+            vec![(1,FieldKind::SharedMutable(id+1))]
+        } else {vec![]})).collect();
+        assert_eq!(descriptor_paths(&chain,1),Err(Denial::Budget));
     }
     #[test]
     fn bound_and_malformed_path_controls() {
