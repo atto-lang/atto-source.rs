@@ -289,3 +289,81 @@ fn restart_strategy_oracle_vectors() {
         &[5,-3,3,9223372036854775807,8,5,2,-3,1,-3,4,7,-3,9223372036854775807,1,6,-2,-2,-4,3,4,0,5,2],
         &["7","-4","-3","-4","4","-3","-3","-4","-3","-4","-3","-3","-4","-4","-3","-3","0","0","-4","7","-3","1","-3","-3"]);
 }
+
+// Both endpoint profiles stay explicit; Java restart circuit counts age == W.
+const INCLUSIVE_SLIDING_SOURCE:&str=include_str!("vrtl-restart/sliding_inclusive_actor.atto");
+#[test]
+fn restart_boundary_profile_vectors() {
+    run_actor("boundary-open-0", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[0,0,9,10,-1,-3,11,11,12,-2],
+        &["1","2","-3","1","1","10","2","-3","-3","12"]);
+    run_actor("boundary-closed-0", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[0,0,9,10,-1,-3,11,11,12,-2],
+        &["1","2","-3","-3","2","0","1","2","-3","12"]);
+    run_actor("boundary-open-1", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[0,1,10,11,11,12,-1,-3],
+        &["1","2","2","2","-3","-3","2","10"]);
+    run_actor("boundary-closed-1", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[0,1,10,11,11,12,-1,-3],
+        &["1","2","-3","2","-3","2","2","11"]);
+    run_actor("boundary-open-2", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[9223372036854775796,9223372036854775797,9223372036854775806,9223372036854775807,9223372036854775807,-1,-2,-3],
+        &["1","2","2","2","-3","2","9223372036854775807","9223372036854775806"]);
+    run_actor("boundary-closed-2", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[9223372036854775796,9223372036854775797,9223372036854775806,9223372036854775807,9223372036854775807,-1,-2,-3],
+        &["1","2","-3","2","-3","2","9223372036854775807","9223372036854775797"]);
+    run_actor("boundary-open-3", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[9223372036854775797,9223372036854775797,9223372036854775807,9223372036854775807,-1,-3],
+        &["1","2","1","2","2","9223372036854775807"]);
+    run_actor("boundary-closed-3", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[9223372036854775797,9223372036854775797,9223372036854775807,9223372036854775807,-1,-3],
+        &["1","2","-3","-3","2","9223372036854775797"]);
+    run_actor("boundary-open-4", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[9,9,10,10,19,20,19,-1,-2,-3],
+        &["1","2","-3","-3","1","2","-2","2","20","19"]);
+    run_actor("boundary-closed-4", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[9,9,10,10,19,20,19,-1,-2,-3],
+        &["1","2","-3","-3","-3","1","-2","1","20","20"]);
+    run_actor("boundary-open-5", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[0,0,9,10,-1,-3,11,-1,-3],
+        &["1","2","-3","1","1","10","2","2","10"]);
+    run_actor("boundary-closed-5", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[0,0,9,10,-1,-3,11,-1,-3],
+        &["1","2","-3","-3","2","0","1","1","11"]);
+    run_actor("boundary-open-6", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[1,1,10,11,-1,-3,12,-1,-3],
+        &["1","2","-3","1","1","11","2","2","11"]);
+    run_actor("boundary-closed-6", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[1,1,10,11,-1,-3,12,-1,-3],
+        &["1","2","-3","-3","2","1","1","1","12"]);
+    run_actor("boundary-open-7", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[8,8,17,18,-1,-3,19,-1,-3],
+        &["1","2","-3","1","1","18","2","2","18"]);
+    run_actor("boundary-closed-7", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[8,8,17,18,-1,-3,19,-1,-3],
+        &["1","2","-3","-3","2","8","1","1","19"]);
+    run_actor("boundary-open-8", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[9,9,18,19,-1,-3,20,-1,-3],
+        &["1","2","-3","1","1","19","2","2","19"]);
+    run_actor("boundary-closed-8", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[9,9,18,19,-1,-3,20,-1,-3],
+        &["1","2","-3","-3","2","9","1","1","20"]);
+    run_actor("boundary-open-9", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[10,10,19,20,-1,-3,21,-1,-3],
+        &["1","2","-3","1","1","20","2","2","20"]);
+    run_actor("boundary-closed-9", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[10,10,19,20,-1,-3,21,-1,-3],
+        &["1","2","-3","-3","2","10","1","1","21"]);
+    run_actor("boundary-open-10", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[19,19,28,29,-1,-3,30,-1,-3],
+        &["1","2","-3","1","1","29","2","2","29"]);
+    run_actor("boundary-closed-10", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[19,19,28,29,-1,-3,30,-1,-3],
+        &["1","2","-3","-3","2","19","1","1","30"]);
+    run_actor("boundary-open-11", "VirtualSlidingRestartBudget", SLIDING_SOURCE,
+        &[9223372036854775796,9223372036854775796,9223372036854775805,9223372036854775806,-1,-3,9223372036854775807,-1,-3],
+        &["1","2","-3","1","1","9223372036854775806","2","2","9223372036854775806"]);
+    run_actor("boundary-closed-11", "VirtualInclusiveSlidingRestartBudget", INCLUSIVE_SLIDING_SOURCE,
+        &[9223372036854775796,9223372036854775796,9223372036854775805,9223372036854775806,-1,-3,9223372036854775807,-1,-3],
+        &["1","2","-3","-3","2","9223372036854775796","1","1","9223372036854775807"]);
+}

@@ -31,5 +31,7 @@ jobs:
         run: node tests/vrtl-restart/backoff_model.mjs
       - name: Execute independent strategy admission reference
         run: node tests/vrtl-restart/strategy_model.mjs
+      - name: Execute boundary profile discrimination model
+        run: node tests/vrtl-restart/sliding_boundary_model.mjs
       - name: Compile and execute real actor guest
         run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_restart_actor -- --nocapture
