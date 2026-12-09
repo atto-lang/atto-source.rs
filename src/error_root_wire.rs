@@ -116,42 +116,40 @@ fn label(k:Kind)->&'static str{
 /// presence of an event somewhere in the graph. No inferred disposition.
 fn validate_transfer(nodes:&[error_path_census::Node],event:Option<usize>)->R<()>{
     if nodes.is_empty()||nodes.len()>256{return Err(denied("root graph budget"));}
-    // Independently validate the actual wire graph before following any edge.
-    // This narrow producer accepts only a reachable DAG and at most one
-    // recoverable event. An unreachable malformed row is not harmless.
-    let mut edges=0usize;
+    // The single-slot model cannot represent recurrence, hidden issue nodes,
+    // malformed terminals or noncanonical edges. Check these independently
+    // of the projection builder before trusting any history annotation.
     let mut indegree=vec![0usize;nodes.len()];
-    let mut found=None;
-    for (id,node) in nodes.iter().enumerate(){
-        let transition=matches!(node.kind,Kind::Step|Kind::Throw|Kind::Raise);
-        if transition!=!node.targets.is_empty(){return Err(denied("invalid transition shape"));}
-        if matches!(node.kind,Kind::Throw|Kind::Raise){
-            if found.replace(id).is_some(){return Err(denied("multiple source events"));}
+    let mut edges=0usize;
+    let mut actual_event=None;
+    for (id,n) in nodes.iter().enumerate(){
+        if matches!(n.kind,Kind::Throw|Kind::Raise) && actual_event.replace(id).is_some(){
+            return Err(denied("multiple issue nodes"));
         }
-        edges=edges.checked_add(node.targets.len()).ok_or_else(||denied("edge overflow"))?;
-        if edges>1024{return Err(denied("root edge budget"));}
-        let mut prior=None;
-        for &target in &node.targets{
-            if target>=nodes.len()||prior.is_some_and(|p|p>=target){
-                return Err(denied("noncanonical path endpoint"));
-            }
-            prior=Some(target);
-            indegree[target]+=1;
+        let step=matches!(n.kind,Kind::Step|Kind::Throw|Kind::Raise);
+        if step==n.targets.is_empty(){return Err(denied("invalid path terminal or step"));}
+        if n.targets.windows(2).any(|w|w[0]>=w[1]){
+            return Err(denied("noncanonical path edges"));
+        }
+        edges=edges.checked_add(n.targets.len()).ok_or_else(||denied("edge count overflow"))?;
+        if edges>1024{return Err(denied("root graph edge budget"));}
+        for &target in &n.targets{
+            let d=indegree.get_mut(target).ok_or_else(||denied("invalid path endpoint"))?;
+            *d+=1;
         }
     }
-    if found!=event{return Err(denied("event identity mismatch"));}
-    // Kahn elimination independently checks the builder's DAG guarantee.
+    if event!=actual_event{return Err(denied("issue node identity mismatch"));}
     let mut ready=std::collections::VecDeque::new();
-    for (i,&degree) in indegree.iter().enumerate(){if degree==0{ready.push_back(i);}}
-    let mut removed=0;
-    while let Some(i)=ready.pop_front(){
-        removed+=1;
-        for &t in &nodes[i].targets{
+    for (id,&d) in indegree.iter().enumerate(){if d==0{ready.push_back(id);}}
+    let mut visited=0;
+    while let Some(id)=ready.pop_front(){
+        visited+=1;
+        for &t in &nodes[id].targets{
             indegree[t]-=1;
             if indegree[t]==0{ready.push_back(t);}
         }
     }
-    if removed!=nodes.len(){return Err(denied("cyclic root path"));}
+    if visited!=nodes.len(){return Err(denied("recurring path unsupported"));}
     let mut seen=vec![[false;2];nodes.len()];
     let mut queue=std::collections::VecDeque::from([(0usize,false)]);
     seen[0][0]=true;
@@ -214,4 +212,18 @@ mod tests{
         ]{assert!(source_root(source).is_err(),"{source}");}
         assert_eq!(source_root("fnc main(): int { return 42; }").unwrap(),None);
     }
+    #[test]
+    fn independently_rejects_invalid_graph_before_history(){
+        for (graph,event) in [
+            (vec![n(Kind::Step,&[1]),n(Kind::Throw,&[1])],Some(1)),
+            (vec![n(Kind::Step,&[1,2]),n(Kind::Return,&[2]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Step,&[1,1]),n(Kind::Return,&[])],None),
+            (vec![n(Kind::Step,&[2,1]),n(Kind::Return,&[]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Step,&[1]),n(Kind::Step,&[])],None),
+            (vec![n(Kind::Step,&[2]),n(Kind::Gap,&[])],None),
+            (vec![n(Kind::Throw,&[1]),n(Kind::Raise,&[2]),n(Kind::Return,&[])],Some(0)),
+            (vec![n(Kind::Step,&[1]),n(Kind::Propagate,&[])],Some(0)),
+        ]{assert!(validate_transfer(&graph,event).is_err(),"{graph:?}");}
+    }
+
 }
