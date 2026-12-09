@@ -16,6 +16,7 @@ struct Wait {
     retired: bool,
     outcome: Option<Outcome>,
     queued: bool,
+    abandoned: bool,
 }
 /// One continuation per live execution generation on this output descriptor.
 /// Slot and ready-credit capacity is fixed at construction. BufferedStdio
@@ -42,7 +43,7 @@ impl StdioScheduler {
         let idx = self.slots.iter().position(Option::is_none).ok_or(Error::Quota)?;
         let admission = self.channel.admit(owner, text)?;
         if let Admission::Pending(ticket) = admission {
-            self.slots[idx] = Some(Wait { owner, ticket, retired: false, outcome: None, queued: false });
+            self.slots[idx] = Some(Wait { owner, ticket, retired: false, outcome: None, queued: false, abandoned: false });
         }
         Ok(admission)
     }
@@ -52,7 +53,7 @@ impl StdioScheduler {
     fn publish(&mut self, idx: usize) {
         let capacity = self.slots.len();
         let w = self.slots[idx].as_mut().expect("live reservation");
-        if w.retired && w.outcome.is_some() && !w.queued {
+        if w.retired && w.outcome.is_some() && !w.queued && !w.abandoned {
             assert!(self.ready.len() < capacity);
             self.ready.push_back(idx);
             w.queued = true;
@@ -64,7 +65,7 @@ impl StdioScheduler {
     fn collect(&mut self) {
         for idx in 0..self.slots.len() {
             let Some(w) = self.slots[idx] else { continue };
-            if w.outcome.is_some() { continue; }
+            if w.abandoned || w.outcome.is_some() { continue; }
             let receipt = self.channel.take_ready(w.owner, w.ticket).expect("owned waiter or receipt");
             if let Some(result) = receipt {
                 self.slots[idx].as_mut().expect("live reservation").outcome = Some(match result {
@@ -79,7 +80,8 @@ impl StdioScheduler {
     /// different waiter after cancellation; collect those receipts too.
     pub fn cancel(&mut self, owner: Owner, ticket: Ticket) -> bool {
         let Some(idx) = self.find(owner, ticket) else { return false };
-        if self.slots[idx].expect("live reservation").outcome.is_some() ||
+        let w = self.slots[idx].expect("live reservation");
+        if w.abandoned || w.outcome.is_some() ||
             !self.channel.cancel(owner, ticket) { return false; }
         self.slots[idx].as_mut().expect("live reservation").outcome = Some(Outcome::Cancelled);
         self.publish(idx);
@@ -93,7 +95,36 @@ impl StdioScheduler {
         let w = self.slots[idx].as_mut().expect("live reservation");
         if w.retired { return false; }
         w.retired = true;
-        self.publish(idx);
+        if w.abandoned {
+            self.slots[idx] = None;
+        } else {
+            self.publish(idx);
+        }
+        true
+    }
+    /// Trusted supervisor abandons an exact suspended operation. It must also
+    /// revoke the execution generation at the scheduler authority boundary.
+    /// No new calls by that dead generation may subsequently be admitted.
+    /// This method does not retract committed output. Retain the reservation
+    /// until physical retirement even if all channel receipts are discarded.
+    /// Once dispatch has claimed a continuation, cancellation belongs to the
+    /// running execution, not this adapter.
+    pub fn abandon(&mut self, owner: Owner, ticket: Ticket) -> bool {
+        let Some(idx) = self.find(owner, ticket) else { return false };
+        let w = self.slots[idx].expect("live reservation");
+        if w.abandoned { return false; }
+        self.channel.retire(owner);
+        if w.queued {
+            self.ready.retain(|&i| i != idx);
+        }
+        if w.retired {
+            self.slots[idx] = None;
+        } else {
+            let w = self.slots[idx].as_mut().expect("live reservation");
+            w.abandoned = true;
+            w.queued = false;
+        }
+        self.collect();
         true
     }
     /// Trusted scheduler consumes exactly once. Slot credit returns when
@@ -101,7 +132,7 @@ impl StdioScheduler {
     pub fn dispatch(&mut self) -> Option<Resume> {
         let idx = self.ready.pop_front()?;
         let w = self.slots[idx].take().expect("published reservation");
-        assert!(w.retired && w.queued);
+        assert!(w.retired && w.queued && !w.abandoned);
         Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
     }
     pub fn take_sink(&mut self) -> Option<(SinkTicket, String)> { self.channel.take_sink() }
@@ -208,4 +239,66 @@ mod tests {
         assert!(s.cancel(B, t2)); assert!(s.retire_carrier(B, t2)); s.dispatch().unwrap();
         assert_eq!(s.live_waits(), 0);
     }
+    #[test]
+    fn abandon_before_retirement_holds_credit_and_promotes_successor() {
+        let mut s = StdioScheduler::new(2, 4, 2, 8).unwrap();
+        s.write(A, "abc").unwrap();
+        let b = pending(s.write(B, "xx").unwrap());
+        let c = pending(s.write(C, "y").unwrap());
+        assert!(s.retire_carrier(C, c));
+        assert!(!s.abandon(C, b));
+        assert!(s.abandon(B, b));
+        assert!(!s.abandon(B, b));
+        assert_eq!(s.live_waits(), 2);
+        assert_eq!(s.dispatch(), Some(Resume { owner: C, ticket: c, outcome: Outcome::Admitted }));
+        assert_eq!(s.live_waits(), 1);
+        assert_eq!(s.write(B, "z"), Err(Error::Quota));
+        assert!(!s.cancel(B, b));
+        assert!(s.retire_carrier(B, b));
+        assert!(!s.retire_carrier(B, b));
+        assert_eq!(s.live_waits(), 0);
+        for expected in ["abc", "y"] {
+            let (sink, text) = s.take_sink().unwrap();
+            assert_eq!(text, expected);
+            s.finish_sink(sink, true).unwrap();
+        }
+        assert!(s.drained());
+    }
+
+    #[test]
+    fn abandonment_after_admission_never_retracts_output() {
+        for retired in [false, true] {
+            let mut s = StdioScheduler::new(1, 4, 1, 4).unwrap();
+            s.write(A, "a").unwrap();
+            let b = pending(s.write(B, "b").unwrap());
+            if retired { assert!(s.retire_carrier(B, b)); }
+            let (sink, _) = s.take_sink().unwrap();
+            s.finish_sink(sink, true).unwrap();
+            assert!(s.abandon(B, b));
+            assert_eq!(s.dispatch(), None);
+            if !retired {
+                assert_eq!(s.live_waits(), 1);
+                assert_eq!(s.write(C, "c"), Err(Error::Quota));
+                assert!(s.retire_carrier(B, b));
+            }
+            assert_eq!(s.live_waits(), 0);
+            let (sink, text) = s.take_sink().unwrap();
+            assert_eq!(text, "b");
+            s.finish_sink(sink, true).unwrap();
+            assert!(s.drained());
+        }
+    }
+
+    #[test]
+    fn abandonment_after_dispatch_is_rejected() {
+        let mut s = StdioScheduler::new(1, 4, 1, 4).unwrap();
+        s.write(A, "a").unwrap();
+        let b = pending(s.write(B, "b").unwrap());
+        assert!(s.cancel(B, b));
+        assert!(s.retire_carrier(B, b));
+        assert_eq!(s.dispatch().unwrap().outcome, Outcome::Cancelled);
+        assert!(!s.abandon(B, b));
+        assert_eq!(s.live_waits(), 0);
+    }
+
 }
