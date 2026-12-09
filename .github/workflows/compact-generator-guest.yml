@@ -47,6 +47,7 @@ jobs:
             if [ "$mode" = release ]; then args+=(--release); fi
             cargo test --locked "${args[@]}" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
             grep -F 'arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
+            grep -F 'stable_arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
           done
           cargo test --locked --lib guest_free_index_tests | tee /tmp/free-index-test.txt
           grep -F 'all_masks_and_requests_match_scan ... ok' /tmp/free-index-test.txt
