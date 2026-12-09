@@ -10,6 +10,8 @@ const MAX_DEPTH: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
+    // Trusted, non-reused compilation/snapshot domain in this abstract model.
+    domain: u64,
     epoch: u64,
     cells: Groups,
     active_loans: BTreeSet<u32>,
@@ -28,12 +30,13 @@ fn valid_path(p: &Path) -> bool {
 fn plan(before: &Snapshot, source: u32, dest: u32,
         inventory: &BTreeSet<Path>, send: bool) -> Result<Candidate, Denial> {
     if send { return Err(Denial::Send); }
-    if before.cells.len() > MAX_CELLS || inventory.len() > MAX_CELLS {
+    if before.cells.len() > MAX_CELLS || inventory.len() > MAX_CELLS || before.active_loans.len() > MAX_CELLS {
         return Err(Denial::Budget);
     }
-    if source == 0 || dest == 0 || source == dest ||
+    if before.domain == 0 || source == 0 || dest == 0 || source == dest ||
        before.cells.iter().any(|((r,p),g)| *r == 0 || *g == 0 || !valid_path(p)) ||
-       inventory.iter().any(|p| !valid_path(p)) {
+       inventory.iter().any(|p| !valid_path(p)) ||
+       before.active_loans.iter().any(|g| *g == 0 || !before.cells.values().any(|v| v == g)) {
         return Err(Denial::Layout);
     }
     let epoch = before.epoch.checked_add(1).ok_or(Denial::Exhausted)?;
@@ -70,7 +73,7 @@ mod tests {
     use super::*;
     fn paths() -> BTreeSet<Path> { [vec![1],vec![1,2]].into_iter().collect() }
     fn snapshot() -> Snapshot {
-        Snapshot { epoch: 7, cells: [((1,vec![1]),1),((1,vec![1,2]),2),
+        Snapshot { domain: 1, epoch: 7, cells: [((1,vec![1]),1),((1,vec![1,2]),2),
             ((3,vec![2]),3)].into_iter().collect(), active_loans: BTreeSet::new() }
     }
     #[test]
@@ -103,13 +106,14 @@ mod tests {
     }
     #[test]
     fn stale_receipt_rejects_epoch_path_and_loan_changes() {
-        for variant in 0..3 {
+        for variant in 0..4 {
             let mut s=snapshot();
             let c=plan(&s,1,2,&paths(),false).unwrap();
             match variant {
                 0 => s.epoch+=1,
                 1 => { s.cells.insert((3,vec![2]),4); },
-                _ => { s.active_loans.insert(2); },
+                2 => { s.active_loans.insert(2); },
+                _ => { s.domain=2; },
             }
             let before=s.clone();
             assert_eq!(install(&mut s,c),Err(Denial::Stale));
@@ -153,6 +157,20 @@ mod tests {
             }
         }}}
         assert_eq!(count,108);
+    }
+    #[test]
+    fn invalid_domain_and_loan_inventory_fail_closed() {
+        let mut s=snapshot();
+        s.domain=0;
+        assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Layout);
+        s=snapshot();
+        for g in [0,99] {
+            s.active_loans.insert(g);
+            assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Layout);
+            s.active_loans.clear();
+        }
+        s.active_loans.extend(1..=65);
+        assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Budget);
     }
     #[test]
     fn bound_and_malformed_path_controls() {
