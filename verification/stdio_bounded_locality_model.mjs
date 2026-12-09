@@ -1,0 +1,7 @@
+// Independent finite reference for preferred-owner selection; not Rust execution.
+function choose(q,b,p){const i=b<3?q.indexOf(p):-1;const pos=i<0?0:i;return q.length?{q:q.filter((_,j)=>j!==pos),b:pos===0?0:b+1,picked:q[pos]}:{q:[],b:0,picked:null}}
+function verify(){let cases=0,checks=0;const check=x=>{checks++;if(!x)throw Error("invariant")};const queues=[[]];for(let i=0;i<queues.length;i++)for(const owner of [1,2,3,4])if(!queues[i].includes(owner))queues.push([...queues[i],owner]);
+for(const q of queues)for(let b=0;b<=3;b++)for(const p of [null,1,2,3,4,5]){const r=choose(q,b,p);cases++;check(r.b>=0&&r.b<=3);check(r.q.length===Math.max(0,q.length-1));check(!q.length?r.picked===null:q.includes(r.picked));check(r.q.join()===q.filter(x=>x!==r.picked).join());check(!q.length||b!==3||r.picked===q[0]);check(!q.length||q.includes(p)||r.picked===q[0]);check(!q.length||r.picked===q[0]||r.b===b+1);check(q.length&&r.picked!==q[0]||r.b===0);}
+let traces=0;for(const q of queues.filter(x=>x.length>=2))for(let b=0;b<=3;b++){const head=q[0];function visit(cur,age,depth){if(depth>4)throw Error("head starvation");for(const p of [null,1,2,3,4,5]){const r=choose(cur,age,p);traces++;if(r.picked!==head){check(depth<4);visit([...r.q,r.picked],r.b,depth+1);}}}visit(q,b,1)}
+return {scope:"SERIALIZED_LOCALITY_SELECTION_REFERENCE",cases,traceDispatches:traces,checks}}
+console.log(JSON.stringify(verify()));
