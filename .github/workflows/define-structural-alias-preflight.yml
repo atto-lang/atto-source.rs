@@ -12,6 +12,7 @@ on:
       - 'src/type_declarations/ssa_target_assembly.rs'
       - 'src/type_declarations/ssa_leaf_function.rs'
       - 'src/type_declarations/ssa_leaf_differential.rs'
+      - 'tests/ssa_leaf_abi_x86_64.s'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -49,7 +50,8 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = c3bacded3d97f2b2166ee6db56d7bacdd40cddac
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = e9112d17879ee2706993d0590b88ef564171e901
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
@@ -72,7 +74,7 @@ jobs:
           cargo test --locked --offline --lib ssa_leaf_differential_interpreter_census -- --nocapture | tee /tmp/ssa-interpreter.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-interpreter.log
           cargo test --locked --offline --lib ssa_leaf_differential_native_actual_output -- --ignored --nocapture | tee /tmp/ssa-native-output.log
-          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272 ARM64 assembled=142' /tmp/ssa-native-output.log
+          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272 ARM64 assembled=142 ABI_checked=2272' /tmp/ssa-native-output.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-native-output.log
           echo 'SSA_LEAF_FUNCTION_PASS candidate leaf assembly only'
           echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
