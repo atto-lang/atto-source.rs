@@ -147,22 +147,30 @@ impl StdioScheduler {
         self.dispatch_preferred(None)
     }
 
-    /// Optional caller-supplied locality preference, never execution authority.
-    /// A head receives service after at most three younger dispatches while
-    /// continuously queued and dispatch calls continue. No wall-clock bound.
-    /// Serialized owner lane: removal and credit return are one operation.
-    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
+    // Preview on a copy: authority failure leaves the real budget unchanged.
+    fn selected_pos(&self, preferred: Option<Owner>) -> (Option<usize>, LocalityBudget) {
         let preference = match preferred {
             None => Preference::None,
             Some(owner) => self.ready.iter().position(|&idx| {
                 self.slots[idx].is_some_and(|w| w.owner == owner)
             }).map_or(Preference::Missing, Preference::Ready),
         };
-        let pos = self.locality.select(self.ready.len(), preference)?;
-        let idx = self.ready.remove(pos).expect("selected queue entry");
+        let mut next = self.locality;
+        let pos = next.select(self.ready.len(), preference);
+        (pos, next)
+    }
+
+    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
+        let (pos, next) = self.selected_pos(preferred);
+        self.locality = next;
+        Some(self.take_selected(pos?))
+    }
+
+    fn take_selected(&mut self, pos: usize) -> Resume {
+        let idx = self.ready.remove(pos).expect("selected ready reservation");
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
-        Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
+        Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") }
     }
     pub fn take_sink(&mut self) -> Option<(SinkTicket, String)> { self.channel.take_sink() }
     pub fn finish_sink(&mut self, ticket: SinkTicket, success: bool) -> Result<(), Error> {
@@ -185,6 +193,8 @@ impl StdioScheduler {
 struct Generation {
     epoch: u64,
     phase: u8, // 0 free, 1 live, 2 revoked
+    carrier_serial: u64,
+    carrier: Option<u64>
 }
 pub struct AuthorizedStdio {
     scheduler: StdioScheduler,
@@ -195,7 +205,7 @@ impl AuthorizedStdio {
                pending_bytes: usize) -> Result<Self, Error> {
         if !(1..=65_536).contains(&executions) { return Err(Error::Quota); }
         Ok(Self { scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
-                  generations: vec![Generation { epoch: 0, phase: 0 }; executions] })
+                  generations: vec![Generation { epoch: 0, phase: 0, carrier_serial: 0, carrier: None }; executions] })
     }
     fn index(&self, execution: u64) -> Result<usize, Error> {
         let i = usize::try_from(execution.checked_sub(1).ok_or(Error::InvalidOwner)?)
@@ -216,11 +226,44 @@ impl AuthorizedStdio {
         if g.phase != 0 { return Err(Error::Quota); }
         g.epoch = g.epoch.checked_add(1).ok_or(Error::Exhausted)?;
         g.phase = 1;
+        g.carrier_serial = 0;
         Ok(Owner { execution, generation: g.epoch })
     }
-    pub fn write(&mut self, owner: Owner, text: &str) -> Result<Admission, Error> {
-        if !self.live(owner) { return Err(Error::Stale); }
+    fn owns_carrier(&self, owner: Owner, serial: u64) -> bool {
+        self.index(owner.execution).ok().is_some_and(|i| {
+            let g = self.generations[i];
+            g.phase != 0 && g.epoch == owner.generation && g.carrier == Some(serial)
+        })
+    }
+    pub fn write(&mut self, owner: Owner, serial: u64, text: &str) -> Result<Admission, Error> {
+        if !self.live(owner) || !self.owns_carrier(owner, serial) { return Err(Error::Stale); }
+        // Reserve a representable future carrier identity before allowing a
+        // write to park. At exhaustion conservatively deny even immediate writes.
+        if serial == u64::MAX { return Err(Error::Exhausted); }
         self.scheduler.write(owner, text)
+    }
+    /// Register physical ownership before entering a carrier. This is a
+    /// trusted host operation; the serial is scoped to the exact generation.
+    pub fn enter_carrier(&mut self, owner: Owner) -> Result<u64, Error> {
+        if !self.live(owner) { return Err(Error::Stale); }
+        if self.scheduler.has_wait(owner) { return Err(Error::Quota); }
+        let i = self.index(owner.execution)?;
+        let g = &mut self.generations[i];
+        if g.carrier.is_some() { return Err(Error::Quota); }
+        g.carrier_serial = g.carrier_serial.checked_add(1).ok_or(Error::Exhausted)?;
+        g.carrier = Some(g.carrier_serial);
+        Ok(g.carrier_serial)
+    }
+    /// Only after all physical access ceases. Revoked owners may exit.
+    pub fn exit_carrier(&mut self, owner: Owner, serial: u64) -> bool {
+        if self.scheduler.has_wait(owner) { return false; }
+        let Ok(i) = self.index(owner.execution) else { return false; };
+        let g = &mut self.generations[i];
+        if g.phase == 0 || g.epoch != owner.generation || g.carrier != Some(serial) {
+            return false;
+        }
+        g.carrier = None;
+        true
     }
     /// Revoke before abandoning receipts: no subsequent write or dispatch
     /// from this generation is authorized on this serialized owner lane.
@@ -236,27 +279,54 @@ impl AuthorizedStdio {
     pub fn reclaim_quiesced(&mut self, owner: Owner) -> bool {
         let Ok(i) = self.index(owner.execution) else { return false; };
         let g = self.generations[i];
-        if g.phase != 2 || g.epoch != owner.generation || self.scheduler.has_wait(owner) {
+        if g.phase != 2 || g.epoch != owner.generation || g.carrier.is_some() || self.scheduler.has_wait(owner) {
             return false;
         }
         self.generations[i].phase = 0;
         true
     }
-    pub fn retire_carrier(&mut self, owner: Owner, ticket: Ticket) -> bool {
-        // A revoked owner must still be permitted to retire its old carrier.
-        self.scheduler.retire_carrier(owner, ticket)
+    /// Release the old carrier and publish (or reclaim abandoned credit)
+    /// in one serialized transition. Caller has already ceased frame access.
+    pub fn retire_carrier(&mut self, owner: Owner, serial: u64, ticket: Ticket) -> bool {
+        if !self.owns_carrier(owner, serial) { return false; }
+        let Some(slot) = self.scheduler.find(owner, ticket) else { return false; };
+        if self.scheduler.slots[slot].expect("live reservation").retired { return false; }
+        let i = self.index(owner.execution).expect("validated owner");
+        self.generations[i].carrier = None;
+        assert!(self.scheduler.retire_carrier(owner, ticket));
+        true
     }
     pub fn cancel(&mut self, owner: Owner, ticket: Ticket) -> bool {
         self.live(owner) && self.scheduler.cancel(owner, ticket)
     }
-    pub fn dispatch(&mut self) -> Option<Resume> {
+    /// Claim ready work and install the next carrier before releasing
+    /// its ready credit. No callback or guest runs inside this owner transition.
+    pub fn dispatch(&mut self) -> Result<Option<(Resume, u64)>, Error> {
         self.dispatch_preferred(None)
     }
-    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
+
+    /// Preference is advisory; only the exact selected owner receives a new
+    /// carrier serial. No queue or budget mutation on authority failure.
+    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Result<Option<(Resume, u64)>, Error> {
         let preferred = preferred.filter(|owner| self.live(*owner));
-        let r = self.scheduler.dispatch_preferred(preferred)?;
-        assert!(self.live(r.owner), "revoked continuation reached dispatch");
-        Some(r)
+        let (pos, next_budget) = self.scheduler.selected_pos(preferred);
+        let Some(pos) = pos else {
+            self.scheduler.locality = next_budget;
+            return Ok(None);
+        };
+        let slot = self.scheduler.ready[pos];
+        let w = self.scheduler.slots[slot].expect("published reservation");
+        if !self.live(w.owner) { return Err(Error::Stale); }
+        let i = self.index(w.owner.execution)?;
+        let g = &mut self.generations[i];
+        if g.carrier.is_some() { return Err(Error::Quota); }
+        let serial = g.carrier_serial.checked_add(1).ok_or(Error::Exhausted)?;
+        g.carrier_serial = serial;
+        g.carrier = Some(serial);
+        self.scheduler.locality = next_budget;
+        let r = self.scheduler.take_selected(pos);
+        assert_eq!(r.owner, w.owner);
+        Ok(Some((r, serial)))
     }
     pub fn take_sink(&mut self) -> Option<(SinkTicket, String)> { self.scheduler.take_sink() }
     pub fn finish_sink(&mut self, ticket: SinkTicket, success: bool) -> Result<(), Error> {
@@ -427,24 +497,27 @@ mod tests {
         let mut a = AuthorizedStdio::new(2, 1, 8, 1, 8).unwrap();
         let first = a.start(1).unwrap();
         let writer = a.start(2).unwrap();
-        assert_eq!(a.write(first, "old"), Ok(Admission::Accepted));
-        let t = pending(a.write(writer, "pending").unwrap());
+        let fc = a.enter_carrier(first).unwrap();
+        let wc = a.enter_carrier(writer).unwrap();
+        assert_eq!(a.write(first, fc, "old"), Ok(Admission::Accepted));
+        let t = pending(a.write(writer, wc, "pending").unwrap());
         assert!(a.revoke(writer));
-        assert_eq!(a.write(writer, "invalid"), Err(Error::Stale));
+        assert_eq!(a.write(writer, wc, "invalid"), Err(Error::Stale));
         assert_eq!(a.start(2), Err(Error::Quota));
         assert!(!a.reclaim_quiesced(writer));
-        assert!(a.retire_carrier(writer, t));
+        assert!(a.retire_carrier(writer, wc, t));
         assert!(a.reclaim_quiesced(writer));
         let next = a.start(2).unwrap();
         assert_eq!(next.generation, writer.generation + 1);
-        assert_eq!(a.write(writer, "old"), Err(Error::Stale));
+        assert_eq!(a.write(writer, wc, "old"), Err(Error::Stale));
         assert!(!a.revoke(writer));
-        assert!(!a.retire_carrier(writer, t));
-        assert_eq!(a.dispatch(), None);
+        assert!(!a.retire_carrier(writer, wc, t));
+        assert_eq!(a.dispatch(), Ok(None));
         let (sink, text) = a.take_sink().unwrap();
         assert_eq!(text, "old");
         a.finish_sink(sink, true).unwrap();
-        assert_eq!(a.write(next, "new"), Ok(Admission::Accepted));
+        let nc = a.enter_carrier(next).unwrap();
+        assert_eq!(a.write(next, nc, "new"), Ok(Admission::Accepted));
     }
 
     #[test]
@@ -452,13 +525,15 @@ mod tests {
         let mut a = AuthorizedStdio::new(2, 1, 4, 1, 4).unwrap();
         let x = a.start(1).unwrap();
         let y = a.start(2).unwrap();
-        a.write(x, "a").unwrap();
-        let t = pending(a.write(y, "b").unwrap());
-        assert!(a.retire_carrier(y, t));
+        let xc = a.enter_carrier(x).unwrap();
+        let yc = a.enter_carrier(y).unwrap();
+        a.write(x, xc, "a").unwrap();
+        let t = pending(a.write(y, yc, "b").unwrap());
+        assert!(a.retire_carrier(y, yc, t));
         let (sink, _) = a.take_sink().unwrap();
         a.finish_sink(sink, true).unwrap();
         assert!(a.revoke(y));
-        assert_eq!(a.dispatch(), None);
+        assert_eq!(a.dispatch(), Ok(None));
         assert!(a.reclaim_quiesced(y));
         let (sink, text) = a.take_sink().unwrap();
         assert_eq!(text, "b");
@@ -510,6 +585,42 @@ mod tests {
     }
 
     #[test]
+    fn preferred_handoff_installs_serial_for_selected_owner_not_head() {
+        let mut a = AuthorizedStdio::new(3, 1, 8, 2, 8).unwrap();
+        let x = a.start(1).unwrap();
+        let y = a.start(2).unwrap();
+        let z = a.start(3).unwrap();
+        let xc = a.enter_carrier(x).unwrap();
+        let yc = a.enter_carrier(y).unwrap();
+        let zc = a.enter_carrier(z).unwrap();
+        a.write(x, xc, "x").unwrap();
+        let yt = pending(a.write(y, yc, "y").unwrap());
+        let zt = pending(a.write(z, zc, "z").unwrap());
+        assert!(a.cancel(y, yt));
+        assert!(a.retire_carrier(y, yc, yt));
+        assert!(a.cancel(z, zt));
+        assert!(a.retire_carrier(z, zc, zt));
+        // Exhaustion is rejected without draining or spending the bypass.
+        a.generations[2].carrier_serial = u64::MAX;
+        assert_eq!(a.dispatch_preferred(Some(z)), Err(Error::Exhausted));
+        assert_eq!(a.scheduler.ready_count(), 2);
+        assert_eq!(a.locality_stats(), LocalityStats::default());
+        a.generations[2].carrier_serial = zc;
+        let (r, serial) = a.dispatch_preferred(Some(z)).unwrap().unwrap();
+        assert_eq!(r.owner, z);
+        assert!(a.owns_carrier(z, serial));
+        assert!(!a.owns_carrier(y, serial));
+        assert_eq!(a.write(z, zc, "stale"), Err(Error::Stale));
+        let (r, serial) = a.dispatch().unwrap().unwrap();
+        assert_eq!(r.owner, y);
+        assert!(a.owns_carrier(y, serial));
+        assert_eq!(a.dispatch(), Ok(None));
+        assert_eq!(a.locality_stats(), LocalityStats {
+            fifo: 1, preference_hits: 1, preference_misses: 0, forced_fifo: 0,
+        });
+    }
+
+    #[test]
     fn generation_exhaustion_does_not_wrap() {
         let mut a = AuthorizedStdio::new(1, 1, 1, 1, 1).unwrap();
         assert_eq!(a.start(0), Err(Error::InvalidOwner));
@@ -520,7 +631,71 @@ mod tests {
         assert!(a.revoke(owner));
         assert!(a.reclaim_quiesced(owner));
         assert_eq!(a.start(1), Err(Error::Exhausted));
-        assert_eq!(a.write(owner, "x"), Err(Error::Stale));
+        assert_eq!(a.write(owner, 1, "x"), Err(Error::Stale));
+    }
+
+    #[test]
+    fn registered_carrier_fences_reclamation_and_stale_exit() {
+        let mut a = AuthorizedStdio::new(1, 1, 4, 1, 4).unwrap();
+        let x = a.start(1).unwrap();
+        let first = a.enter_carrier(x).unwrap();
+        assert_eq!(a.enter_carrier(x), Err(Error::Quota));
+        assert!(a.exit_carrier(x, first));
+        let second = a.enter_carrier(x).unwrap();
+        assert_ne!(first, second);
+        assert!(!a.exit_carrier(x, first));
+        assert!(a.revoke(x));
+        assert_eq!(a.enter_carrier(x), Err(Error::Stale));
+        assert!(!a.reclaim_quiesced(x));
+        assert!(a.exit_carrier(x, second));
+        assert!(!a.exit_carrier(x, second));
+        assert!(a.reclaim_quiesced(x));
+        let y = a.start(1).unwrap();
+        let current = a.enter_carrier(y).unwrap();
+        assert!(!a.exit_carrier(x, current));
+        assert!(a.exit_carrier(y, current));
+    }
+
+    #[test]
+    fn dispatch_and_retirement_are_one_carrier_handoff() {
+        let mut a = AuthorizedStdio::new(2, 1, 4, 1, 4).unwrap();
+        let x = a.start(1).unwrap();
+        let y = a.start(2).unwrap();
+        let xc = a.enter_carrier(x).unwrap();
+        let yc = a.enter_carrier(y).unwrap();
+        assert_eq!(a.write(x, xc, "a"), Ok(Admission::Accepted));
+        let t = pending(a.write(y, yc, "b").unwrap());
+        assert!(!a.exit_carrier(y, yc));
+        assert_eq!(a.enter_carrier(y), Err(Error::Quota));
+        let (sink, _) = a.take_sink().unwrap();
+        a.finish_sink(sink, true).unwrap();
+        assert_eq!(a.dispatch(), Ok(None));
+        assert!(!a.retire_carrier(y, yc + 1, t));
+        assert!(a.retire_carrier(y, yc, t));
+        assert_eq!(a.enter_carrier(y), Err(Error::Quota));
+        let (r, nc) = a.dispatch().unwrap().unwrap();
+        assert_eq!(r.owner, y);
+        assert_eq!(r.outcome, Outcome::Admitted);
+        assert_ne!(nc, yc);
+        assert_eq!(a.dispatch(), Ok(None));
+        assert_eq!(a.write(y, yc, "c"), Err(Error::Stale));
+        assert!(!a.exit_carrier(y, yc));
+        assert!(a.revoke(y));
+        assert!(!a.reclaim_quiesced(y));
+        assert!(a.exit_carrier(y, nc));
+        assert!(a.reclaim_quiesced(y));
+    }
+    #[test]
+    fn last_carrier_serial_cannot_create_unresumable_wait() {
+        let mut a = AuthorizedStdio::new(1, 1, 4, 1, 4).unwrap();
+        let x = a.start(1).unwrap();
+        a.generations[0].carrier_serial = u64::MAX - 1;
+        let serial = a.enter_carrier(x).unwrap();
+        assert_eq!(serial, u64::MAX);
+        assert_eq!(a.write(x, serial, "x"), Err(Error::Exhausted));
+        assert!(a.drained());
+        assert!(a.exit_carrier(x, serial));
+        assert_eq!(a.enter_carrier(x), Err(Error::Exhausted));
     }
 
 }
