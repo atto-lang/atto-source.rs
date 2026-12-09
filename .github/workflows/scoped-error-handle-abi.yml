@@ -28,10 +28,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = b773bba1cdaeec241731e49c9a0c8cba9e22202d
+          test "$(git hash-object src/check.rs)" = b8d69ebe338db2bac7c50466abf0072755483e25
           test "$(git hash-object src/wasm.rs)" = efab03dc2e2a594479b5ace400250fdc97aa991c
-          test "$(git hash-object tests/preview_defer_recover.rs)" = 772777503fe3615662bf26ea80c40fb6536950b0
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = a7de0efd15ca3b1d811877c2db9b8790796159b4
+          test "$(git hash-object tests/preview_defer_recover.rs)" = b98df10b67bf5aa85be16e99606c14b6f5715f1c
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = 6bed4ed945a00eaa4d8fdcd86dfd05532459f443
           test "$(git hash-object src/ast.rs)" = a16d5d6f95a86ab7d1b53b6c7fe4bfff36ff295e
           test "$(git hash-object src/check/task_plan.rs)" = f242f06b33620dd75d1338a43b1ea22a276bfcec
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = d9feb08bd1996e52da86a2c229683b461fe275e3
@@ -43,6 +43,7 @@ jobs:
           cargo +1.85.1 test --locked --offline --test preview_defer_recover -- --nocapture | tee "$RUNNER_TEMP/error-compile.log"
           grep -F 'test caught_error_identity_is_nominal_and_lexically_scoped ... ok' "$RUNNER_TEMP/error-compile.log"
           grep -F 'test checked_exception_operands_reject_non_error_carriers ... ok' "$RUNNER_TEMP/error-compile.log"
+          grep -F 'test explicit_immutable_error_local_has_observation_and_throw_only ... ok' "$RUNNER_TEMP/error-compile.log"
           cargo +1.85.1 test --locked --offline --lib pending_failure_requires_nominal_error_slot -- --nocapture | tee "$RUNNER_TEMP/nominal-error.log"
           grep -F 'test check::cleanup_slot_integrity_tests::pending_failure_requires_nominal_error_slot ... ok' "$RUNNER_TEMP/nominal-error.log"
           cargo +1.85.1 test --locked --offline --test bounded_scalar_array_dynamic --test bounded_scalar_array_recovery
@@ -54,6 +55,7 @@ jobs:
           ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/defer_recover_guest.mjs | tee "$RUNNER_TEMP/error-guest.log"
           grep -Fx 'PASS unwind guest: same-message errors are distinct and rethrow preserves identity' "$RUNNER_TEMP/error-guest.log"
           grep -Fx 'PASS unwind guest: error message evaluated exactly once before construction' "$RUNNER_TEMP/error-guest.log"
+          grep -Fx 'PASS unwind guest: immutable Error local preserves identity across throw and catch' "$RUNNER_TEMP/error-guest.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

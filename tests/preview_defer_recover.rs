@@ -832,3 +832,33 @@ fn checked_exception_operands_reject_non_error_carriers() {
         catch (Error caught) { stdio.println(caught.message); return 42; }
     }"#);
 }
+
+
+#[test]
+fn explicit_immutable_error_local_has_observation_and_throw_only() {
+    pass(r#"pub fnc main(): int {
+        val Error first = Error("same");
+        val Error second = new Error("same");
+        stdio.println(first.message);
+        stdio.println(first.is_same_instance(second));
+        try { throw first; }
+        catch (Error caught) {
+            stdio.println(first.is_same_instance(caught));
+            return 42;
+        }
+    }"#);
+    for source in [
+        r#"pub fnc main(): int { let Error e = Error("x"); return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); val Error alias = e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); while true do val Error f = Error("y"); done return 0; }"#,
+    ] { reject("E_ERROR_LOCAL_PROFILE", source); }
+    for source in [
+        r#"pub fnc main(): int { val Error e = Error("x"); val alias = e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); val alias = take! e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); return e; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); stdio.println(e); return 0; }"#,
+    ] { reject("E_ERROR_ESCAPE", source); }
+    reject("E_IMMUTABLE", r#"pub fnc main(): int {
+        val Error e = Error("x"); e = Error("y"); return 0;
+    }"#);
+}

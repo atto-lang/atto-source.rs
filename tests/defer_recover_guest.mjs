@@ -693,6 +693,21 @@ pub fnc main(): int {
     stdout: 'once\nconstructed\n', value: 42n,
   },
   {
+    name: 'immutable Error local preserves identity across throw and catch',
+    src: `pub fnc main(): int {
+      val Error first = Error("same");
+      val Error second = new Error("same");
+      stdio.println(first.message);
+      stdio.println(first.is_same_instance(second));
+      try { throw first; }
+      catch (Error caught) {
+        stdio.println(first.is_same_instance(caught));
+        return 42;
+      }
+    }`,
+    stdout: 'same\nfalse\ntrue\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }
