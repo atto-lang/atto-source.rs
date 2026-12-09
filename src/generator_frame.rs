@@ -934,3 +934,294 @@ mod guest_free_index_tests {
         assert!(!index.audit());
     }
 }
+
+
+/// Stable-slot host candidate. The old reference remains a comparison baseline.
+/// No guest ABI change; receipts are private, instance-local capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestStableArenaReceipt {
+    arena: u64,
+    slot: usize,
+    generation: u32,
+}
+#[derive(Clone, Copy, Debug)]
+struct StableArenaExtent {
+    offset: u32,
+    capacity: u8,
+    requested: Option<u8>,
+    generation: u32,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+pub struct GuestStableArenaReference {
+    arena: u64,
+    bytes: Vec<u8>,
+    slots: Vec<Option<StableArenaExtent>>,
+    vacant: Vec<usize>,
+    free: GuestFreeIndex,
+    first: Option<usize>,
+    last: Option<usize>,
+    tail: u32,
+    generation: u32,
+    requested: u32,
+    live: u32,
+}
+impl GuestStableArenaReference {
+    pub fn new(bytes: u32, cap: usize) -> Option<Self> {
+        if !(8..=MAX_GUEST_ARENA_BYTES).contains(&bytes)
+            || bytes % FRAME_ALIGNMENT != 0
+            || cap > (MAX_GUEST_ARENA_BYTES / GUEST_HEADER_BYTES) as usize {
+            return None;
+        }
+        let mut storage = Vec::new();
+        storage.try_reserve_exact(bytes as usize).ok()?;
+        storage.resize(bytes as usize, 0);
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(cap).ok()?;
+        slots.resize(cap, None);
+        let mut vacant = Vec::new();
+        vacant.try_reserve_exact(cap).ok()?;
+        vacant.extend((0..cap).rev());
+        let free = GuestFreeIndex::new(cap)?;
+        let arena = NEXT_GUEST_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1)).ok()?;
+        Some(Self { arena, bytes: storage, slots, vacant, free, first: None,
+            last: None, tail: 8, generation: 0, requested: 0, live: 0 })
+    }
+    fn extent(&self, id: usize) -> StableArenaExtent {
+        self.slots[id].expect("linked slot")
+    }
+    fn size(class: u8) -> u32 {
+        GuestClassPlan::frame_bytes(class).expect("validated class")
+    }
+    fn insert_after(&mut self, prev: Option<usize>, mut e: StableArenaExtent) -> usize {
+        let id = self.vacant.pop().expect("preflight metadata");
+        let next = prev.map_or(self.first, |p| self.extent(p).next);
+        e.prev = prev;
+        e.next = next;
+        self.slots[id] = Some(e);
+        if let Some(p) = prev {
+            self.slots[p].as_mut().unwrap().next = Some(id);
+        } else { self.first = Some(id); }
+        if let Some(n) = next {
+            self.slots[n].as_mut().unwrap().prev = Some(id);
+        } else { self.last = Some(id); }
+        id
+    }
+    fn unlink(&mut self, id: usize) {
+        let e = self.extent(id);
+        if let Some(p) = e.prev {
+            self.slots[p].as_mut().unwrap().next = e.next;
+        } else { self.first = e.next; }
+        if let Some(n) = e.next {
+            self.slots[n].as_mut().unwrap().prev = e.prev;
+        } else { self.last = e.prev; }
+        self.slots[id] = None;
+        self.vacant.push(id);
+    }
+    fn resolve(&self, r: GuestStableArenaReceipt) -> Option<StableArenaExtent> {
+        if r.arena != self.arena || r.generation == 0 { return None; }
+        let e = self.slots.get(r.slot)?.as_ref().copied()?;
+        if e.generation != r.generation || e.requested.is_none() { return None; }
+        Some(e)
+    }
+    /// Fixed-class best fit; LIFO equal-class ties. Split only if representable
+    /// and a metadata slot is available; otherwise charge the entire extent.
+    pub fn allocate(&mut self, requested: u8) -> Option<GuestStableArenaReceipt> {
+        let size = GuestClassPlan::frame_bytes(requested)?;
+        let generation = self.generation.checked_add(1)?;
+        let id = if let Some(id) = self.free.choose(requested) {
+            self.free.remove(id).expect("chosen free extent");
+            id
+        } else {
+            let end = self.tail.checked_add(size)?;
+            if end as usize > self.bytes.len() || self.vacant.is_empty() { return None; }
+            let id = self.insert_after(self.last, StableArenaExtent {
+                offset: self.tail, capacity: requested, requested: None,
+                generation: 0, prev: None, next: None });
+            self.tail = end;
+            id
+        };
+        let e = self.extent(id);
+        let remainder = Self::size(e.capacity) - size;
+        if remainder >= GUEST_HEADER_BYTES && !self.vacant.is_empty() {
+            let c = ((remainder - GUEST_HEADER_BYTES) / FRAME_ALIGNMENT) as u8;
+            self.slots[id].as_mut().unwrap().capacity = requested;
+            let rid = self.insert_after(Some(id), StableArenaExtent {
+                offset: e.offset + size, capacity: c, requested: None,
+                generation: 0, prev: None, next: None });
+            self.free.insert(rid, c).expect("new remainder");
+        }
+        let e = self.slots[id].as_mut().unwrap();
+        e.requested = Some(requested);
+        e.generation = generation;
+        self.live += Self::size(e.capacity);
+        self.requested += size;
+        self.generation = generation;
+        Some(GuestStableArenaReceipt { arena: self.arena, slot: id, generation })
+    }
+    pub fn write_slot(&mut self, r: GuestStableArenaReceipt, slot: u8, value: u64) -> Option<()> {
+        let e = self.resolve(r)?;
+        if slot >= e.requested? { return None; }
+        let offset = (e.offset + GUEST_HEADER_BYTES + 8 * u32::from(slot)) as usize;
+        self.bytes[offset..offset+8].copy_from_slice(&value.to_le_bytes());
+        Some(())
+    }
+    pub fn read_slot(&self, r: GuestStableArenaReceipt, slot: u8) -> Option<u64> {
+        let e = self.resolve(r)?;
+        if slot >= e.requested? { return None; }
+        let offset = (e.offset + GUEST_HEADER_BYTES + 8 * u32::from(slot)) as usize;
+        Some(u64::from_le_bytes(self.bytes[offset..offset+8].try_into().ok()?))
+    }
+    /// Remove the neighboring indexed free extent and combine physical links.
+    /// The caller's newly closed extent is not indexed until both checks finish.
+    fn merge_pair(&mut self, left: usize, right: usize) {
+        let size = Self::size(self.extent(left).capacity) + Self::size(self.extent(right).capacity);
+        self.unlink(right);
+        self.slots[left].as_mut().unwrap().capacity =
+            ((size - GUEST_HEADER_BYTES) / FRAME_ALIGNMENT) as u8;
+        self.slots[left].as_mut().unwrap().generation = 0;
+    }
+    /// Synchronous scrub, at most two physical-neighbor coalesces.
+    pub fn close(&mut self, r: GuestStableArenaReceipt) -> Option<()> {
+        let e = self.resolve(r)?;
+        let bytes = Self::size(e.capacity);
+        self.bytes[e.offset as usize..(e.offset + bytes) as usize].fill(0);
+        self.live -= bytes;
+        self.requested -= Self::size(e.requested?);
+        let mut id = r.slot;
+        self.slots[id].as_mut().unwrap().requested = None;
+        self.slots[id].as_mut().unwrap().generation = 0;
+        if let Some(p) = e.prev {
+            let left = self.extent(p);
+            if left.requested.is_none() && Self::size(left.capacity) + bytes <= 184 {
+                self.free.remove(p).expect("indexed predecessor");
+                self.merge_pair(p, id);
+                id = p;
+            }
+        }
+        if let Some(n) = self.extent(id).next {
+            let right = self.extent(n);
+            if right.requested.is_none()
+                && Self::size(self.extent(id).capacity) + Self::size(right.capacity) <= 184 {
+                self.free.remove(n).expect("indexed successor");
+                self.merge_pair(id, n);
+            }
+        }
+        self.free.insert(id, self.extent(id).capacity).expect("closed extent");
+        Some(())
+    }
+    /// Incremental suffix retirement; one extent at most, no OS release.
+    pub fn trim_one(&mut self) -> u32 {
+        let Some(id) = self.last else { return 0; };
+        let e = self.extent(id);
+        if e.requested.is_some() { return 0; }
+        self.free.remove(id).expect("indexed tail");
+        self.unlink(id);
+        self.tail = e.offset;
+        Self::size(e.capacity)
+    }
+    pub fn usage(&self) -> (u32, u32, u32, u32) {
+        let committed = self.tail - 8;
+        (self.requested, self.live, committed - self.live, committed)
+    }
+    /// Diagnostic-only independent partition, membership and accounting audit.
+    pub fn audit(&self) -> bool {
+        if !self.free.audit() || self.tail as usize > self.bytes.len() { return false; }
+        let (mut next, mut prev, mut cursor, mut count) = (self.first, None, 8u32, 0usize);
+        let (mut requested, mut live) = (0u32, 0u32);
+        while let Some(id) = next {
+            let Some(Some(e)) = self.slots.get(id) else { return false; };
+            let Some(size) = GuestClassPlan::frame_bytes(e.capacity) else { return false; };
+            let Some(end) = cursor.checked_add(size) else { return false; };
+            count += 1;
+            if count > self.slots.len() || e.prev != prev || e.offset != cursor || end > self.tail {
+                return false;
+            }
+            if let Some(c) = e.requested {
+                let Some(n) = GuestClassPlan::frame_bytes(c) else { return false; };
+                if n > size || e.generation == 0 || e.generation > self.generation
+                    || self.free.nodes[id].is_some() { return false; }
+                requested += n;
+                live += size;
+            } else {
+                if e.generation != 0 || self.free.nodes[id].map(|n| n.class) != Some(e.capacity)
+                    || self.bytes[cursor as usize..end as usize].iter().any(|&b| b != 0) {
+                    return false;
+                }
+            }
+            cursor = end;
+            prev = Some(id);
+            next = e.next;
+        }
+        if cursor != self.tail || prev != self.last || requested != self.requested || live != self.live
+            || count != self.slots.iter().filter(|s| s.is_some()).count()
+            || count + self.vacant.len() != self.slots.len() { return false; }
+        // No allocation in audit; quadratic vacancy census is diagnostic-only.
+        self.slots.iter().enumerate().all(|(id, s)| {
+            self.vacant.iter().filter(|&&v| v == id).count() == usize::from(s.is_none())
+                && (s.is_some() || self.free.nodes[id].is_none())
+        })
+    }
+}
+#[cfg(test)]
+mod guest_stable_arena_tests {
+    use super::*;
+    #[test]
+    fn stable_slots_split_coalesce_trim_and_fence() {
+        let mut a = GuestStableArenaReference::new(1024, 3).unwrap();
+        let x = a.allocate(0).unwrap();
+        let y = a.allocate(0).unwrap();
+        let z = a.allocate(1).unwrap();
+        a.write_slot(z, 0, 99).unwrap();
+        a.close(y).unwrap();
+        a.close(x).unwrap();
+        assert!(a.audit());
+        let q = a.allocate(0).unwrap();
+        assert_eq!(q.slot, x.slot);
+        assert_ne!(q.generation, x.generation);
+        assert_eq!(a.close(x), None);
+        assert_eq!(a.close(y), None);
+        assert_eq!(a.read_slot(z, 0), Some(99));
+        assert_eq!(a.read_slot(q, 0), None);
+        let mut b = GuestStableArenaReference::new(1024, 1).unwrap();
+        assert_eq!(b.close(q), None);
+        let h = b.allocate(16).unwrap();
+        b.close(h).unwrap();
+        let k = b.allocate(0).unwrap();
+        assert_eq!(b.usage(), (56,184,0,184));
+        b.close(k).unwrap();
+        assert_eq!(b.trim_one(), 184);
+        assert!(b.audit());
+        a.close(q).unwrap();
+        a.close(z).unwrap();
+        while a.trim_one() != 0 { assert!(a.audit()); }
+        assert_eq!(a.usage(), (0,0,0,0));
+        assert!(a.audit());
+    }
+    #[test]
+    fn mixed_trace_and_generation_exhaustion() {
+        let mut a = GuestStableArenaReference::new(2048, 16).unwrap();
+        let mut live = [None; 16];
+        let mut seed = 7u32;
+        for step in 0..16384 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let i = ((seed >> 16) & 15) as usize;
+            if let Some(r) = live[i].take() {
+                a.close(r).unwrap();
+                let before = a.usage();
+                assert_eq!(a.close(r), None);
+                assert_eq!(a.usage(), before);
+            } else {
+                live[i] = a.allocate(((seed >> 24) % 17) as u8);
+            }
+            if step % 7 == 0 { a.trim_one(); }
+            assert!(a.audit());
+        }
+        a.generation = u32::MAX;
+        let before = a.usage();
+        assert_eq!(a.allocate(0), None);
+        assert_eq!(a.usage(), before);
+        assert!(a.audit());
+    }
+}
