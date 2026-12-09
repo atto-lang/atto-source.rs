@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object experiments/mailbox-writer-guard-v1.rs)" = 71ad1697b7683e78a9df4884541c7a17717554ba
+          test "$(git hash-object experiments/mailbox-writer-guard-v1.rs)" = 852e1c7d7812a25e99ddc25085d2deed699fadc8
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --version
           for opt in 0 3; do
