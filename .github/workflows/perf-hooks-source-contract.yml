@@ -12,6 +12,7 @@ on:
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
+      - 'src/lexer.rs'
       - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
@@ -36,6 +37,7 @@ on:
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
+      - 'src/lexer.rs'
       - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
@@ -111,6 +113,8 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Test immutable lexical source snapshot membership
+        run: cargo test --locked --lib source_snapshot
       - name: Test canonical trace UUID projection and child lineage
         run: cargo test --locked --lib trace_source_identity
       - name: Check producer-issued generic specialization lineage

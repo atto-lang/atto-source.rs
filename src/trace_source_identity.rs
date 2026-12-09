@@ -77,6 +77,18 @@ impl TraceOrigin {
             line, column, children: Vec::new() })
     }
 
+    /// Construct coordinates only from a direct lexical candidate belonging
+    /// to this immutable snapshot. Package, path and routine still require
+    /// trusted static resolution, and this does not admit a macro invocation.
+    pub fn from_direct_site(
+        snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
+        site: &crate::lexer::source_snapshot::DirectMacroSite,
+        package: &str, path: &str, routine: &str,
+    ) -> Result<Self, IdentityError> {
+        let pos = snapshot.invocation_position(site).map_err(|_| IdentityError::InvalidCoordinate)?;
+        Self::new(package,path,routine,pos.line,pos.col)
+    }
+
     /// A forwarding expansion is identity on source context.
     pub fn forwarded(&self) -> Self { self.clone() }
 

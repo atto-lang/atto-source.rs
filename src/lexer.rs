@@ -81,6 +81,12 @@ pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    lex_recording(source, None)
+}
+
+// Record scalar offsets at the actual lexer emission sites. Ordinary lex()
+// retains its existing Token layout and behavior.
+fn lex_recording(source: &str, mut starts: Option<&mut Vec<usize>>) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
     for c in source.chars() {
@@ -160,6 +166,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
         }
+        if let Some(starts) = starts.as_deref_mut() { starts.push(i); }
         if matches!(c, '⧖' | '∂') {
             bump!();
             out.push(Token { tok: Tok::Ident("suspends".to_owned()), pos });
@@ -458,6 +465,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         }
         out.push(Token { tok, pos });
     }
+    if let Some(starts) = starts.as_deref_mut() { starts.push(chars.len()); }
     out.push(Token {
         tok: Tok::Eof,
         pos: Pos { line, col },
@@ -504,5 +512,195 @@ mod ownership_arrow_lex_tests {
         assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
         assert_eq!(tokens.len(), 3);
         assert_eq!(tokens[2].tok, Tok::Eof);
+    }
+}
+
+
+/// Opt-in snapshot provenance for direct lexical macro prefix candidates.
+/// Not a parser admission, static binding, or authenticated package identity.
+/// Synthetic/lowered token lists cannot be used to construct this snapshot.
+pub mod source_snapshot {
+    use super::{lex_recording, Diagnostic, Pos, Tok, Token};
+    use std::sync::Arc;
+
+    const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SnapshotError { ForeignSite, NotMacroPrefix, InvalidOffset }
+
+    /// Opaque in-process membership witness. Equality of source text,
+    /// token values or coordinates cannot substitute for snapshot membership.
+    #[derive(Clone, Debug)]
+    pub struct DirectMacroSite {
+        owner: Arc<()>,
+        token: usize,
+    }
+
+    #[derive(Debug)]
+    pub struct SourceSnapshot {
+        owner: Arc<()>,
+        source: String,
+        tokens: Vec<Token>,
+        starts: Vec<usize>,
+        lines: Vec<usize>,
+        // Non-ASCII scalar starts and cumulative extra UTF-8 byte counts.
+        // Every entry represents one complete scalar.
+        excess: Vec<(usize, usize)>,
+    }
+
+    impl SourceSnapshot {
+        pub fn lex(source: &str) -> Result<Self, Diagnostic> {
+            if source.len() > MAX_SOURCE_BYTES {
+                return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT",
+                    "source identity snapshot exceeds byte budget"));
+            }
+            if source.as_bytes().iter().enumerate().any(|(i, &b)|
+                b == b'\r' && source.as_bytes().get(i+1) != Some(&b'\n')) {
+                return Err(Diagnostic::new(Pos::default(), "E_SOURCE_COORDINATE",
+                    "isolated carriage return in source identity snapshot"));
+            }
+            let mut scalar_starts = Vec::new();
+            let tokens = lex_recording(source, Some(&mut scalar_starts))?;
+            let mut lines = vec![0];
+            let mut excess = Vec::new();
+            let mut extra = 0;
+            let mut starts = Vec::with_capacity(tokens.len());
+            let mut next = scalar_starts.iter().peekable();
+            for (scalar, (offset, c)) in source.char_indices().enumerate() {
+                if next.peek().is_some_and(|&&n| n == scalar) {
+                    starts.push(offset);
+                    next.next();
+                }
+                if c == '\n' { lines.push(offset+1); }
+                if c.len_utf8() > 1 {
+                    extra += c.len_utf8()-1;
+                    excess.push((offset, extra));
+                }
+            }
+            // The lexer records exactly one final EOF start.
+            if next.next().is_none() || next.next().is_some() ||
+                starts.len()+1 != tokens.len() {
+                return Err(Diagnostic::new(Pos::default(), "E_SOURCE_COORDINATE",
+                    "inconsistent lexer source origin inventory"));
+            }
+            starts.push(source.len());
+            let result = Self { owner: Arc::new(()), source: source.to_owned(),
+                tokens, starts, lines, excess };
+            for (index, token) in result.tokens.iter().enumerate() {
+                if result.coordinate(result.starts[index]).ok() != Some(token.pos) {
+                    return Err(Diagnostic::new(token.pos, "E_SOURCE_COORDINATE",
+                        "lexer and canonical source coordinate disagree"));
+                }
+            }
+            Ok(result)
+        }
+
+        pub fn tokens(&self) -> &[Token] { &self.tokens }
+
+        fn rank_excess(&self, offset: usize) -> usize {
+            let i = self.excess.partition_point(|&(start,_)| start < offset);
+            if i == 0 { 0 } else { self.excess[i-1].1 }
+        }
+
+        /// One-based Unicode scalar coordinates, including EOF. Interior
+        /// UTF-8 bytes and the boundary between CR and LF are invalid.
+        fn coordinate(&self, offset: usize) -> Result<Pos, SnapshotError> {
+            if !self.source.is_char_boundary(offset) ||
+                (offset > 0 && self.source.as_bytes().get(offset-1) == Some(&b'\r')
+                    && self.source.as_bytes().get(offset) == Some(&b'\n')) {
+                return Err(SnapshotError::InvalidOffset);
+            }
+            let line = self.lines.partition_point(|&start| start <= offset);
+            let start = self.lines[line-1];
+            let column = offset-start-(self.rank_excess(offset)-self.rank_excess(start))+1;
+            Ok(Pos { line: u32::try_from(line).map_err(|_| SnapshotError::InvalidOffset)?,
+                col: u32::try_from(column).map_err(|_| SnapshotError::InvalidOffset)? })
+        }
+
+        /// Only authentic lexer tokens with a contiguous expand! prefix
+        /// and the mandatory ASCII whitespace separator can be enrolled.
+        /// Parser must separately prove grammar position and static binding.
+        pub fn direct_macro_site(&self, index: usize) -> Result<DirectMacroSite, SnapshotError> {
+            let fail = SnapshotError::NotMacroPrefix;
+            let name = self.tokens.get(index).ok_or(fail)?;
+            let bang = index.checked_add(1).ok_or(fail)?;
+            let following = index.checked_add(2).ok_or(fail)?;
+            if !matches!(&name.tok, Tok::Ident(s) if s == "expand") ||
+                !matches!(self.tokens.get(bang).map(|t| &t.tok), Some(Tok::Bang)) ||
+                !matches!(self.tokens.get(following).map(|t| &t.tok), Some(Tok::Ident(_))) {
+                return Err(fail);
+            }
+            let start = self.starts[index];
+            let tail = self.source.as_bytes().get(start..).ok_or(fail)?;
+            if !tail.starts_with(b"expand!") ||
+                self.starts[bang] != start+6 ||
+                !tail.get(7).is_some_and(|b| matches!(*b,b' '|b'\t'|b'\r'|b'\n'|0x0b|0x0c)) {
+                return Err(fail);
+            }
+            Ok(DirectMacroSite { owner: Arc::clone(&self.owner), token: index })
+        }
+
+        pub fn invocation_position(&self, site: &DirectMacroSite) -> Result<Pos, SnapshotError> {
+            if !Arc::ptr_eq(&self.owner,&site.owner) {
+                return Err(SnapshotError::ForeignSite);
+            }
+            self.coordinate(*self.starts.get(site.token).ok_or(SnapshotError::InvalidOffset)?)
+        }
+
+        pub fn source_digest(&self) -> [u8;32] {
+            crate::sha256::sha256(self.source.as_bytes())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn direct_prefix_membership_and_lexical_negative_controls() {
+            let source = "/* 💡 */ expand! trace.gen_trace_id()\r\nexpand! x()";
+            let a = SourceSnapshot::lex(source).unwrap();
+            let b = SourceSnapshot::lex(source).unwrap();
+            let site = a.direct_macro_site(0).unwrap();
+            assert_eq!(a.invocation_position(&site), Ok(Pos { line: 1, col: 9 }));
+            assert_eq!(b.invocation_position(&site), Err(SnapshotError::ForeignSite));
+            assert_eq!(a.source_digest(), b.source_digest());
+            let next = a.tokens().iter().position(|t| t.pos.line==2).unwrap();
+            assert_eq!(a.invocation_position(&a.direct_macro_site(next).unwrap()),
+                Ok(Pos { line: 2, col: 1 }));
+            for bad in ["expand ! x()", "expand!x()", "expand!/*c*/x()",
+                "expand!= x()", "\"expand! x()\"", "/* expand! x() */ 42", "expand! (x)"] {
+                let s = SourceSnapshot::lex(bad).unwrap();
+                assert!((0..s.tokens().len()).all(|i| s.direct_macro_site(i).is_err()),"{bad}");
+            }
+            assert!(SourceSnapshot::lex("x\ry").is_err());
+        }
+
+        #[test]
+        fn canonical_utf8_boundaries_and_legacy_lexer_equivalence() {
+            let alphabet = ["a","é","e\u{0301}","💡","\n","\r\n"];
+            for n in 0..6usize.pow(4) {
+                let mut n=n;
+                let mut source=String::from("/*");
+                for _ in 0..4 { source.push_str(alphabet[n%6]); n/=6; }
+                source.push_str("*/ expand! x()");
+                let s=SourceSnapshot::lex(&source).unwrap();
+                let old=super::super::lex(&source).unwrap();
+                assert_eq!(s.tokens().iter().map(|t| (&t.tok,t.pos)).collect::<Vec<_>>(),
+                    old.iter().map(|t| (&t.tok,t.pos)).collect::<Vec<_>>());
+                for offset in 0..=source.len() {
+                    if !source.is_char_boundary(offset) || (offset>0 &&
+                        source.as_bytes().get(offset-1)==Some(&b'\r') &&
+                        source.as_bytes().get(offset)==Some(&b'\n')) {
+                        assert_eq!(s.coordinate(offset),Err(SnapshotError::InvalidOffset));
+                        continue;
+                    }
+                    let prefix=&source[..offset];
+                    let line=prefix.bytes().filter(|&b| b==b'\n').count()+1;
+                    let col=prefix.rsplit('\n').next().unwrap().chars().count()+1;
+                    assert_eq!(s.coordinate(offset),Ok(Pos {line:line as u32,col:col as u32}));
+                }
+            }
+        }
     }
 }
