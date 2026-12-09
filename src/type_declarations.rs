@@ -1374,3 +1374,6 @@ pub fn candidate_lower_phi_edges(
     }
     Ok(output)
 }
+
+mod ssa_liveness;
+pub use ssa_liveness::{candidate_ssa_liveness, CandidateSsaLiveness};
