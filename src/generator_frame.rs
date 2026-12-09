@@ -253,3 +253,114 @@ mod guest_class_plan_tests {
         assert_eq!(GuestClassPlan::frame_bytes(255),None);
     }
 }
+
+
+/// Reference inventory for a future segregated generator allocator.
+/// Counts are in physical capacity classes, not requested classes.
+/// Retired backing remains charged. All totals exclude unrelated arena
+/// allocations, alignment gaps and allocator metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuestClassCounts {
+    pub live: u32,
+    pub reusable: u32,
+    pub retired: u32,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuestBackingCensus {
+    pub live_backing: u64,
+    pub reusable_backing: u64,
+    pub retired_backing: u64,
+    pub total_backing: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestClassChoice {
+    Reuse { capacity_class: u8 },
+    Fresh { capacity_class: u8 },
+}
+
+/// Diagnostic-only census over a fixed 17-class inventory. The supplied
+/// budget is for generator backing only, not total arena or process RSS.
+pub fn guest_backing_census(
+    counts: &[GuestClassCounts; GUEST_SLOT_CLASSES],
+    cap: u64,
+) -> Option<GuestBackingCensus> {
+    let mut out = GuestBackingCensus::default();
+    for (i, c) in counts.iter().enumerate() {
+        let bytes = u64::from(GuestClassPlan::frame_bytes(i as u8)?);
+        out.live_backing = out.live_backing.checked_add(bytes.checked_mul(u64::from(c.live))?)?;
+        out.reusable_backing = out.reusable_backing.checked_add(bytes.checked_mul(u64::from(c.reusable))?)?;
+        out.retired_backing = out.retired_backing.checked_add(bytes.checked_mul(u64::from(c.retired))?)?;
+    }
+    out.total_backing = out.live_backing.checked_add(out.reusable_backing)?
+        .checked_add(out.retired_backing)?;
+    if out.total_backing > cap { return None; }
+    Some(out)
+}
+
+/// Policy candidate only: prefer the smallest reusable capacity >= request,
+/// then a fresh exact-class extent if generator backing and contiguous arena
+/// tail both permit it. The caller must separately validate actual list
+/// membership, generation, extent provenance and allocator metadata.
+/// This function does not mutate the inventory or reserve physical bytes.
+pub fn guest_class_choice(
+    counts: &[GuestClassCounts; GUEST_SLOT_CLASSES],
+    requested_class: u8,
+    cap: u64,
+    contiguous_tail: u64,
+) -> Option<GuestClassChoice> {
+    let bytes = u64::from(GuestClassPlan::frame_bytes(requested_class)?);
+    let census = guest_backing_census(counts, cap)?;
+    for (i, c) in counts.iter().enumerate().skip(requested_class as usize) {
+        if c.reusable != 0 {
+            return Some(GuestClassChoice::Reuse { capacity_class: i as u8 });
+        }
+    }
+    if bytes <= cap.checked_sub(census.total_backing)? && bytes <= contiguous_tail {
+        Some(GuestClassChoice::Fresh { capacity_class: requested_class })
+    } else { None }
+}
+
+#[cfg(test)]
+mod guest_backing_census_tests {
+    use super::*;
+    #[test]
+    fn all_class_masks_choose_smallest_adequate_extent() {
+        for mask in 0u32..(1u32<<GUEST_SLOT_CLASSES) {
+            let mut counts = [GuestClassCounts::default(); GUEST_SLOT_CLASSES];
+            let mut backing = 0u64;
+            for (i, c) in counts.iter_mut().enumerate() {
+                c.reusable = (mask >> i) & 1;
+                backing += u64::from(c.reusable) * (56 + 8*i as u64);
+            }
+            let census = guest_backing_census(&counts, backing).unwrap();
+            assert_eq!(census.reusable_backing, backing);
+            assert_eq!(census.total_backing, backing);
+            for requested in 0..GUEST_SLOT_CLASSES {
+                let expected = (requested..GUEST_SLOT_CLASSES)
+                    .find(|&i| mask & (1u32 << i) != 0)
+                    .map(|i| GuestClassChoice::Reuse { capacity_class: i as u8 });
+                assert_eq!(guest_class_choice(&counts, requested as u8, backing, 0), expected);
+                let bytes=56+8*requested as u64;
+                let fresh=Some(GuestClassChoice::Fresh { capacity_class: requested as u8 });
+                assert_eq!(guest_class_choice(&counts, requested as u8, backing+bytes, bytes),
+                    expected.or(fresh));
+            }
+        }
+    }
+    #[test]
+    fn retired_backing_and_tail_are_never_refunded_by_choice() {
+        let mut counts=[GuestClassCounts::default(); GUEST_SLOT_CLASSES];
+        counts[0].live=1; counts[1].reusable=1; counts[16].retired=1;
+        let c=guest_backing_census(&counts,304).unwrap();
+        assert_eq!((c.live_backing,c.reusable_backing,c.retired_backing,c.total_backing),
+            (56,64,184,304));
+        assert!(guest_backing_census(&counts,303).is_none());
+        assert_eq!(guest_class_choice(&counts,0,304,0),
+            Some(GuestClassChoice::Reuse{capacity_class:1}));
+        assert_eq!(guest_class_choice(&counts,2,376,71),None);
+        assert_eq!(guest_class_choice(&counts,2,375,72),None);
+        assert_eq!(guest_class_choice(&counts,2,376,72),
+            Some(GuestClassChoice::Fresh{capacity_class:2}));
+        assert_eq!(guest_class_choice(&counts,17,u64::MAX,u64::MAX),None);
+    }
+}
