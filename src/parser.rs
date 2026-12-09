@@ -506,57 +506,69 @@ impl Parser {
         snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
     ) -> R<ParsedTraceMacro> {
         let mut p = Self::new(snapshot.tokens().to_vec());
-        p.expect_word("import")?;
-        p.expect_word("namespace")?;
-        let (alias, alias_pos) = p.ident("a macro namespace alias")?;
+        let alias = p.parse_trace_import()?;
+        let result = p.parse_trace_invocation(snapshot, &alias)?;
+        p.eat(&Tok::Semi);
+        p.expect(Tok::Eof, "end of macro fragment")?;
+        Ok(result)
+    }
+
+    fn parse_trace_import(&mut self) -> R<String> {
+        self.expect_word("import")?;
+        self.expect_word("namespace")?;
+        let (alias, alias_pos) = self.ident("a macro namespace alias")?;
         if alias == "_" {
             return Err(Diagnostic::new(alias_pos, "E_MACRO_BINDING",
                 "macro namespace alias must be named"));
         }
-        p.expect_word("from")?;
-        let module_pos = p.pos();
-        match p.advance().tok {
+        self.expect_word("from")?;
+        let module_pos = self.pos();
+        match self.advance().tok {
             Tok::Str(module) if module == "core.trace" => {}
             _ => return Err(Diagnostic::new(module_pos, "E_MACRO_BINDING",
                 "only the compiler-owned core.trace binding is admitted in this fragment")),
         }
-        p.expect(Tok::Semi, "';'")?;
-        let pos = p.pos();
-        let site = snapshot.direct_macro_site(p.i).map_err(|_|
+        self.expect(Tok::Semi, "';'")?;
+        Ok(alias)
+    }
+
+    fn parse_trace_invocation(
+        &mut self, snapshot: &crate::lexer::source_snapshot::SourceSnapshot, alias: &str,
+    ) -> R<ParsedTraceMacro> {
+        let pos = self.pos();
+        let site = snapshot.direct_macro_site(self.i).map_err(|_|
             Diagnostic::new(pos, "E_MACRO_ORIGIN",
                 "expected direct contiguous expand! invocation with ASCII separator"))?;
-        p.expect_word("expand")?;
-        p.expect(Tok::Bang, "'!'")?;
-        let (qualifier, qualifier_pos) = p.ident("a macro namespace")?;
+        self.expect_word("expand")?;
+        self.expect(Tok::Bang, "'!'")?;
+        let (qualifier, qualifier_pos) = self.ident("a macro namespace")?;
         if qualifier != alias {
             return Err(Diagnostic::new(qualifier_pos, "E_MACRO_BINDING",
                 "macro namespace does not match the fragment import"));
         }
-        if !p.eat(&Tok::Dot) && !p.eat(&Tok::ColonColon) {
-            return Err(p.expected("'.' or '::'"));
+        if !self.eat(&Tok::Dot) && !self.eat(&Tok::ColonColon) {
+            return Err(self.expected("'.' or '::'"));
         }
-        p.expect_word("gen_trace_id")?;
-        p.expect(Tok::LParen, "'('")?;
+        self.expect_word("gen_trace_id")?;
+        self.expect(Tok::LParen, "'('")?;
         let mut strings = Vec::new();
-        if !p.eat(&Tok::RParen) {
+        if !self.eat(&Tok::RParen) {
             loop {
                 if strings.len() == 2 {
-                    return Err(Diagnostic::new(p.pos(), "E_MACRO_ARGUMENT",
+                    return Err(Diagnostic::new(self.pos(), "E_MACRO_ARGUMENT",
                         "only zero, one or two const string literals are admitted"));
                 }
-                p.expect_word("const")?;
-                let arg_pos = p.pos();
-                match p.advance().tok {
+                self.expect_word("const")?;
+                let arg_pos = self.pos();
+                match self.advance().tok {
                     Tok::Str(s) if !s.is_empty() && !s.contains('\0') => strings.push(s),
                     _ => return Err(Diagnostic::new(arg_pos, "E_MACRO_ARGUMENT",
                         "expected nonempty const string literal")),
                 }
-                if p.eat(&Tok::RParen) { break; }
-                p.expect(Tok::Comma, "','")?;
+                if self.eat(&Tok::RParen) { break; }
+                self.expect(Tok::Comma, "','")?;
             }
         }
-        p.eat(&Tok::Semi);
-        p.expect(Tok::Eof, "end of macro fragment")?;
         let args = match strings.len() {
             0 => TraceMacroArguments::Coordinate,
             1 => TraceMacroArguments::RoutineLabel(strings.remove(0)),
@@ -564,6 +576,101 @@ impl Parser {
             _ => unreachable!("bounded argument parser"),
         };
         Ok(ParsedTraceMacro { site, args })
+    }
+
+    /// Experimental closed single-function UUID source profile. Uses the
+    /// original snapshot, not extracted source fragments. The caller must
+    /// supply resolver-authenticated package/path/routine metadata.
+    /// No ordinary-program ABI change or implicit coercion to scalar types.
+    pub fn compile_trace_uuid_program(
+        snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
+        package: &str, path: &str, routine: &str,
+    ) -> R<crate::trace_uuid_literal::TraceUuidProgramArtifact> {
+        use crate::trace_uuid_literal::{CheckedUuidProgram, UuidOperand, UuidReturn};
+        use crate::trace_source_identity::{Admission, TraceIdentityRegistry, TraceOrigin};
+        let mut p = Self::new(snapshot.tokens().to_vec());
+        let alias = p.parse_trace_import()?;
+        p.expect_word("pub")?;
+        p.expect_word("fnc")?;
+        p.expect_word("main")?;
+        p.expect(Tok::LParen, "'('")?;
+        let mut names = std::collections::BTreeMap::<String,u32>::new();
+        let mut params = 0u32;
+        if !p.eat(&Tok::RParen) {
+            loop {
+                p.expect_word("Uuid")?;
+                let (name,pos) = p.ident("a UUID parameter")?;
+                if params >= 16 || name == alias || names.contains_key(&name) {
+                    return Err(Diagnostic::new(pos,"E_UUID_BINDING","invalid or duplicate UUID parameter"));
+                }
+                names.insert(name,params); params += 1;
+                if p.eat(&Tok::RParen) { break; }
+                p.expect(Tok::Comma, "','")?;
+            }
+        }
+        p.expect(Tok::Colon, "':'")?;
+        let bool_result = if p.eat_word("Uuid") { false }
+            else if p.eat_word("bool") { true }
+            else { return Err(p.expected("'Uuid' or 'bool'")); };
+        p.expect(Tok::LBrace, "'{'")?;
+        // Validate even a parameter-only program's caller context. This does
+        // not authenticate the caller or establish a canonical routine key.
+        TraceOrigin::new(package,path,routine,1,1).map_err(|e|
+            Diagnostic::new(p.pos(),"E_MACRO_IDENTITY",format!("{e:?}")))?;
+        // A fresh registry belongs exclusively to this compilation. No
+        // partially registered state or artifact escapes a rejected program.
+        let mut registry = TraceIdentityRegistry::new(256, 4*1024*1024).map_err(|e|
+            Diagnostic::new(p.pos(),"E_MACRO_IDENTITY",format!("{e:?}")))?;
+        let mut bindings = Vec::new();
+        while p.eat_word("const") {
+            p.expect_word("Uuid")?;
+            let (name,pos) = p.ident("a UUID local")?;
+            if bindings.len() >= 256 || name == alias || names.contains_key(&name) {
+                return Err(Diagnostic::new(pos,"E_UUID_BINDING","invalid or duplicate UUID local"));
+            }
+            p.expect(Tok::Assign, "'='")?;
+            let value = if p.is_word("expand") {
+                let invocation = p.parse_trace_invocation(snapshot,&alias)?;
+                // Only this closed single-routine profile issues these
+                // build-local declaration keys. Distinct admitted local
+                // declarations have distinct ordinal keys, not semantic IDs.
+                let key = format!("closed-uuid-local:{}",bindings.len());
+                let declaration = match &invocation.args {
+                    TraceMacroArguments::Coordinate => None,
+                    _ => Some(key.as_str()),
+                };
+                let id = match invocation.register(snapshot,package,path,Some(routine),declaration,&mut registry)? {
+                    Admission::Inserted(id) | Admission::Replay(id) => id,
+                };
+                UuidOperand::Literal(id)
+            } else {
+                p.parse_uuid_local_operand(&names)?
+            };
+            p.expect(Tok::Semi, "';'")?;
+            let slot = params + bindings.len() as u32;
+            names.insert(name,slot);
+            bindings.push(value);
+        }
+        p.expect_word("return")?;
+        let left = p.parse_uuid_local_operand(&names)?;
+        let result = if bool_result {
+            let negate = if p.eat(&Tok::EqEq) { false }
+                else if p.eat(&Tok::NotEq) { true }
+                else { return Err(p.expected("'==' or '!=' for bool UUID comparison")); };
+            UuidReturn::Equal { left, right: p.parse_uuid_local_operand(&names)?, negate }
+        } else { UuidReturn::Value(left) };
+        p.expect(Tok::Semi, "';'")?;
+        p.expect(Tok::RBrace, "'}'")?;
+        p.expect(Tok::Eof, "end of UUID program")?;
+        crate::trace_uuid_literal::emit_checked_uuid_program(CheckedUuidProgram { params, bindings, result })
+            .ok_or_else(|| Diagnostic::new(p.pos(),"E_UUID_IR","invalid checked UUID program"))
+    }
+
+    fn parse_uuid_local_operand(&mut self, names: &std::collections::BTreeMap<String,u32>)
+        -> R<crate::trace_uuid_literal::UuidOperand> {
+        let (name,pos) = self.ident("a previously declared UUID value")?;
+        names.get(&name).copied().map(crate::trace_uuid_literal::UuidOperand::Local)
+            .ok_or_else(|| Diagnostic::new(pos,"E_UUID_BINDING","unknown or uninitialized UUID value"))
     }
 
     pub fn new(toks: Vec<Token>) -> Self {

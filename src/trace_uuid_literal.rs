@@ -95,3 +95,79 @@ for(let i=0;i<input.length;i+=75){
         assert!(child.wait().unwrap().success());
     }
 }
+
+
+/// Nominal UUID operands in the closed profile; no integer/string
+/// conversion, reference representation or implicit heap storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UuidOperand { Literal([u8;16]), Local(u32) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UuidReturn {
+    Value(UuidOperand),
+    Equal { left: UuidOperand, right: UuidOperand, negate: bool },
+}
+
+pub(crate) struct CheckedUuidProgram {
+    pub params: u32,
+    pub bindings: Vec<UuidOperand>,
+    pub result: UuidReturn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UuidResultType { Uuid, Bool }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TraceUuidProgramArtifact {
+    wasm: Vec<u8>,
+    parameters: u32,
+    result: UuidResultType,
+}
+impl TraceUuidProgramArtifact {
+    pub fn wasm(&self) -> &[u8] { &self.wasm }
+    pub fn parameters(&self) -> u32 { self.parameters }
+    pub fn result_type(&self) -> UuidResultType { self.result }
+}
+
+pub(crate) fn emit_checked_uuid_program(p: CheckedUuidProgram) -> Option<TraceUuidProgramArtifact> {
+    use crate::wasm::{name, section, uleb};
+    if p.params > 16 || p.bindings.len() > 256 { return None; }
+    fn operand(out: &mut Vec<u8>, value: UuidOperand, initialized: u32) -> Option<()> {
+        match value {
+            UuidOperand::Literal(bytes) => { out.extend_from_slice(&[0xfd,0x0c]); out.extend_from_slice(&bytes); }
+            UuidOperand::Local(index) if index < initialized => { out.push(0x20); uleb(out,index as u64); }
+            UuidOperand::Local(_) => return None,
+        }
+        Some(())
+    }
+    let mut body = Vec::new();
+    if p.bindings.is_empty() { body.push(0); } else {
+        body.push(1); uleb(&mut body,p.bindings.len() as u64); body.push(0x7b);
+    }
+    let mut initialized = p.params;
+    for value in p.bindings {
+        operand(&mut body,value,initialized)?;
+        body.push(0x21); uleb(&mut body,initialized as u64);
+        initialized += 1;
+    }
+    let result = match p.result {
+        UuidReturn::Value(value) => { operand(&mut body,value,initialized)?; UuidResultType::Uuid }
+        UuidReturn::Equal { left,right,negate } => {
+            operand(&mut body,left,initialized)?; operand(&mut body,right,initialized)?;
+            body.extend_from_slice(&[0xfd,0x23,0xfd,0x63]); // i8x16.eq; i8x16.all_true
+            if negate { body.push(0x45); }
+            UuidResultType::Bool
+        }
+    };
+    body.push(0x0b);
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    let mut ty = vec![1,0x60];
+    uleb(&mut ty,p.params as u64);
+    ty.extend(std::iter::repeat(0x7b).take(p.params as usize));
+    ty.extend_from_slice(&[1,if result == UuidResultType::Uuid {0x7b} else {0x7f}]);
+    section(&mut out,1,ty); section(&mut out,3,vec![1,0]);
+    let mut exports = vec![1]; name(&mut exports,"uuid_main"); exports.extend_from_slice(&[0,0]);
+    section(&mut out,7,exports);
+    let mut code = vec![1]; uleb(&mut code,body.len() as u64); code.extend(body); section(&mut out,10,code);
+    Some(TraceUuidProgramArtifact { wasm: out, parameters:p.params, result })
+}
