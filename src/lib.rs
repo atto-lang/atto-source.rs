@@ -13,6 +13,8 @@ pub mod perf_probe_registry;
 pub mod scoped_trace_inventory;
 /// Compiler-host trace source-identity projection, not macro expansion admission.
 pub mod trace_source_identity;
+/// Experimental standalone SIMD trace UUID constant artifact.
+pub mod trace_uuid_literal;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
