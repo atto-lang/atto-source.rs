@@ -28,10 +28,11 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/parser.rs)" = 10d4921baea304187e441293c4595449c39792e4
-          test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = 5dacd0df6bf1a478bd80fe89742a2b18a7be452a
+          test "$(git hash-object src/lexer.rs)" = 8f7c7d4db08c0aa40c19a14cc454b197ea169426
+          test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = d7ef819cb0285456c5772bf90b1683fc6f7a6861
           rustup toolchain install 1.85.1 --profile minimal
           CARGO_TARGET_DIR="$RUNNER_TEMP/trap-admission-build" cargo +1.85.1 test --locked --offline --test canonical_trap_bang_admission -- --nocapture | tee "$RUNNER_TEMP/trap-admission.log"
-          grep -E 'test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/trap-admission.log"
+          grep -E 'test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/trap-admission.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

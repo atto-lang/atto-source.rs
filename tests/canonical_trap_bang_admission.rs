@@ -4,8 +4,8 @@ use atto_compiler::{compile, lexer::lex, parser::Parser};
 #[test]
 fn contiguous_canonical_trap_fails_before_legacy_option_lowering() {
     for expr in [
-        "trap! 42", "trap!42", "trap!(42)", "trap!? 42", "trap!?",
-        "trap!!42", "trap!/*comment*/42", "trap!\n42",
+        "trap! 42", "trap! (42)", "trap!\t42", "trap!\n42",
+        "trap!\r\n42", "trap!\x0b42", "trap!\x0c42", "trap!? 42", "trap!?",
     ] {
         let source = format!("pub fnc main(): int {{ val x = {expr}; return 42; }}");
         let d = compile(&source).expect_err(&source);
@@ -33,5 +33,23 @@ fn unrelated_bangs_comments_and_bare_compatibility_still_compile() {
     ] {
         let guest = compile(source).expect(source);
         assert!(guest.starts_with(b"\0asm\x01\0\0\0"), "{source}");
+    }
+}
+
+#[test]
+fn canonical_trap_requires_raw_whitespace_without_consuming_comparisons() {
+    for expr in ["trap!42", "trap!(42)", "trap!!42", "trap!/*comment*/42",
+                 "trap!//comment\n42", "trap!eqx", "trap!"] {
+        let d = lex(expr).expect_err(expr);
+        assert_eq!(d.code, "E_BANG_KEYWORD_WHITESPACE", "{expr}: {d}");
+        assert_eq!((d.pos.line, d.pos.col), (1, 1), "{expr}: {d}");
+        let source = format!("pub fnc main(): int {{ val x = {expr}; return 42; }}");
+        let d = compile(&source).expect_err(&source);
+        assert_eq!(d.code, "E_BANG_KEYWORD_WHITESPACE", "{source}: {d}");
+    }
+    // Lexical controls only: no claim that the parser admits trap as a value.
+    for expr in ["trap!=42", "trap!eq 42", "trapped!42", "trap !42",
+                 "trap/*comment*/!42", "\"trap!42\"", "// trap!42\n42"] {
+        assert!(lex(expr).is_ok(), "{expr}");
     }
 }
