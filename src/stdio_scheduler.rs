@@ -165,6 +165,8 @@ impl StdioScheduler {
 struct Generation {
     epoch: u64,
     phase: u8, // 0 free, 1 live, 2 revoked
+    carrier_serial: u64,
+    carrier: Option<u64>
 }
 pub struct AuthorizedStdio {
     scheduler: StdioScheduler,
@@ -175,7 +177,7 @@ impl AuthorizedStdio {
                pending_bytes: usize) -> Result<Self, Error> {
         if !(1..=65_536).contains(&executions) { return Err(Error::Quota); }
         Ok(Self { scheduler: StdioScheduler::new(records, bytes, waiters, pending_bytes)?,
-                  generations: vec![Generation { epoch: 0, phase: 0 }; executions] })
+                  generations: vec![Generation { epoch: 0, phase: 0, carrier_serial: 0, carrier: None }; executions] })
     }
     fn index(&self, execution: u64) -> Result<usize, Error> {
         let i = usize::try_from(execution.checked_sub(1).ok_or(Error::InvalidOwner)?)
@@ -196,11 +198,33 @@ impl AuthorizedStdio {
         if g.phase != 0 { return Err(Error::Quota); }
         g.epoch = g.epoch.checked_add(1).ok_or(Error::Exhausted)?;
         g.phase = 1;
+        g.carrier_serial = 0;
         Ok(Owner { execution, generation: g.epoch })
     }
     pub fn write(&mut self, owner: Owner, text: &str) -> Result<Admission, Error> {
         if !self.live(owner) { return Err(Error::Stale); }
         self.scheduler.write(owner, text)
+    }
+    /// Register physical ownership before entering a carrier. This is a
+    /// trusted host operation; the serial is scoped to the exact generation.
+    pub fn enter_carrier(&mut self, owner: Owner) -> Result<u64, Error> {
+        if !self.live(owner) { return Err(Error::Stale); }
+        let i = self.index(owner.execution)?;
+        let g = &mut self.generations[i];
+        if g.carrier.is_some() { return Err(Error::Quota); }
+        g.carrier_serial = g.carrier_serial.checked_add(1).ok_or(Error::Exhausted)?;
+        g.carrier = Some(g.carrier_serial);
+        Ok(g.carrier_serial)
+    }
+    /// Only after all physical access ceases. Revoked owners may exit.
+    pub fn exit_carrier(&mut self, owner: Owner, serial: u64) -> bool {
+        let Ok(i) = self.index(owner.execution) else { return false; };
+        let g = &mut self.generations[i];
+        if g.phase == 0 || g.epoch != owner.generation || g.carrier != Some(serial) {
+            return false;
+        }
+        g.carrier = None;
+        true
     }
     /// Revoke before abandoning receipts: no subsequent write or dispatch
     /// from this generation is authorized on this serialized owner lane.
@@ -216,7 +240,7 @@ impl AuthorizedStdio {
     pub fn reclaim_quiesced(&mut self, owner: Owner) -> bool {
         let Ok(i) = self.index(owner.execution) else { return false; };
         let g = self.generations[i];
-        if g.phase != 2 || g.epoch != owner.generation || self.scheduler.has_wait(owner) {
+        if g.phase != 2 || g.epoch != owner.generation || g.carrier.is_some() || self.scheduler.has_wait(owner) {
             return false;
         }
         self.generations[i].phase = 0;
@@ -453,6 +477,28 @@ mod tests {
         assert!(a.reclaim_quiesced(owner));
         assert_eq!(a.start(1), Err(Error::Exhausted));
         assert_eq!(a.write(owner, "x"), Err(Error::Stale));
+    }
+
+    #[test]
+    fn registered_carrier_fences_reclamation_and_stale_exit() {
+        let mut a = AuthorizedStdio::new(1, 1, 4, 1, 4).unwrap();
+        let x = a.start(1).unwrap();
+        let first = a.enter_carrier(x).unwrap();
+        assert_eq!(a.enter_carrier(x), Err(Error::Quota));
+        assert!(a.exit_carrier(x, first));
+        let second = a.enter_carrier(x).unwrap();
+        assert_ne!(first, second);
+        assert!(!a.exit_carrier(x, first));
+        assert!(a.revoke(x));
+        assert_eq!(a.enter_carrier(x), Err(Error::Stale));
+        assert!(!a.reclaim_quiesced(x));
+        assert!(a.exit_carrier(x, second));
+        assert!(!a.exit_carrier(x, second));
+        assert!(a.reclaim_quiesced(x));
+        let y = a.start(1).unwrap();
+        let current = a.enter_carrier(y).unwrap();
+        assert!(!a.exit_carrier(x, current));
+        assert!(a.exit_carrier(y, current));
     }
 
 }
