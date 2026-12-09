@@ -611,6 +611,50 @@ pub mod span_buffer {
             assert_eq!(&output[..48], &GOLDEN); // independent host ownership
         }
 
+        // Independent interval-subtraction oracle. Exercise the actual range
+        // helper at wasm32 limits; on a 32-bit host the exclusive 2^32 end
+        // cannot be represented in usize and is deliberately rejected.
+        #[test]
+        fn wasm32_reservation_range_boundary_matrix() {
+            let address_end = 1u64 << 32;
+            let max = MAX_BATCH_BYTES as u64;
+            let starts = [0, 1, 23, 24, 4096, address_end - max - 1,
+                address_end - max, address_end - max + 1, address_end - 48,
+                address_end - 24, address_end - 23, address_end - 1];
+            let lengths = [0, 1, 23, 24, 25, 47, 48, 49, max - 1, max,
+                max + 1, address_end - 1];
+            for start in starts {
+                for size in lengths {
+                    let valid_region = (24..=max).contains(&size)
+                        && size <= address_end - start;
+                    let region = GuestBatchRegion::new(start as u32, size as u32);
+                    assert_eq!(region.is_some(), valid_region);
+                    if let Some(region) = region {
+                        let end = start + size;
+                        let offsets = [0, 1, start.saturating_sub(1), start,
+                            start + 1, end.saturating_sub(49), end.saturating_sub(48),
+                            end.saturating_sub(24), end.saturating_sub(23),
+                            end, address_end - 1];
+                        for offset in offsets.into_iter().filter(|&o| o < address_end) {
+                            for len in lengths {
+                                let in_frame = (24..=max).step_by(24).any(|n| n == len);
+                                let expected = in_frame && offset >= start && offset < end
+                                    && len <= end - offset
+                                    && usize::try_from(offset + len).is_ok();
+                                let actual = region.range(offset as u32, len as u32);
+                                assert_eq!(actual.is_ok(), expected,
+                                    "start={start} size={size} offset={offset} len={len}");
+                                if let Ok(range) = actual {
+                                    assert_eq!(range.start as u64, offset);
+                                    assert_eq!(range.end as u64, offset + len);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         #[test]
         fn guest_copy_rejection_is_atomic() {
             let mut b = SpanBuffer::<1, 1>::new(7, true).unwrap();
