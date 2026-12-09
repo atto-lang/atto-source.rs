@@ -1,0 +1,44 @@
+name: Rust scalar CFG exact receipt budget
+on:
+  pull_request:
+    paths:
+      - 'src/index_scalar_cfg.rs'
+      - 'src/lib.rs'
+      - 'tests/index_scalar_cfg.rs'
+      - 'verification/formal/scalar-cfg-quoted-unit-budget.smt2'
+      - '.github/workflows/scalar-cfg-receipt-budget.yml'
+permissions:
+  contents: read
+jobs:
+  budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact model and compiler regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/index_scalar_cfg.rs)" = 68000e37e47e5e2462207bb3107722c152867057
+          test "$(git hash-object src/lib.rs)" = cc80064d3825673339b490f769bfd63583c1612f
+          test "$(git hash-object tests/index_scalar_cfg.rs)" = cba61969341a1ae5c47d0fdfbc1a45b07678a616
+          test "$(git hash-object verification/formal/scalar-cfg-quoted-unit-budget.smt2)" = a5e41fb3d2e4aa10143d5bcffbc897d817ef20c6
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          rustc --version
+          z3 --version
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60s z3 -smt2 verification/formal/scalar-cfg-quoted-unit-budget.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          cargo test --locked --test index_scalar_cfg -- --nocapture | tee "$RUNNER_TEMP/receipt"
+          grep -Fqx 'RUST_CFG_RECEIPT_BUDGET_PASS exact=2 one_over=2 preflight=3 guest_invariance=2' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --
