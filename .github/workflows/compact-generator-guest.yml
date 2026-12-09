@@ -12,6 +12,7 @@ on:
       - 'tests/generator_stable_arena_model.mjs'
       - 'tests/generator_stable_slot_state_model.mjs'
       - 'tests/generator_stable_slot_induction.smt2'
+      - 'tests/generator_stable_slot_bv.smt2'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -74,6 +75,10 @@ jobs:
           z3 -smt2 tests/generator_stable_slot_induction.smt2 | tee /tmp/stable-slot-smt.txt
           printf '%s\n' 'fresh-generation' 'unsat' 'allocate-free-conservation' 'unsat' 'close-conservation' 'unsat' 'trim-conservation' 'unsat' 'fresh-tail-conservation' 'unsat' 'mutant-generation-reuse' 'sat' 'mutant-double-credit' 'sat' 'mutant-trim-live' 'sat' > /tmp/stable-slot-smt-expected.txt
           diff -u /tmp/stable-slot-smt-expected.txt /tmp/stable-slot-smt.txt
+          test "$(git hash-object tests/generator_stable_slot_bv.smt2)" = '1b1c674b713b1af095d4deb87d5c23eae35aae4e'
+          z3 -smt2 tests/generator_stable_slot_bv.smt2 | tee /tmp/stable-slot-bv.txt
+          printf '%s\n' 'fresh-tail-no-wrap' 'unsat' 'reuse-census-no-wrap' 'unsat' 'close-census-no-underflow' 'unsat' 'split-representable' 'unsat' 'payload-interval-contained' 'unsat' 'generation-no-wrap' 'unsat' 'mutant-generation-wrap' 'sat' 'mutant-padding-access' 'sat' 'mutant-early-refund' 'sat' > /tmp/stable-slot-bv-expected.txt
+          diff -u /tmp/stable-slot-bv-expected.txt /tmp/stable-slot-bv.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
