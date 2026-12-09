@@ -4,6 +4,9 @@
 //! methods, supplies live owners and retires only after physical frame access ends.
 use crate::buffered_stdio::{Accounting, Admission, BufferedStdio, Error, Owner, SinkTicket, Ticket};
 use std::collections::VecDeque;
+use crate::locality_budget::{LocalityBudget, LocalityStats, Preference};
+#[cfg(test)]
+use crate::locality_budget::LOCALITY_BYPASS_LIMIT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome { Admitted, Cancelled, Rejected(Error) }
@@ -25,18 +28,17 @@ pub struct StdioScheduler {
     channel: BufferedStdio,
     slots: Vec<Option<Wait>>,
     ready: VecDeque<usize>,
-    // Consecutive non-head dispatches; never grows beyond LOCALITY_BYPASS_LIMIT.
-    locality_bypasses: u8,
+    locality: LocalityBudget,
 }
-const LOCALITY_BYPASS_LIMIT: u8 = 3;
 impl StdioScheduler {
     pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
         let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
-        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality_bypasses: 0 })
+        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality: LocalityBudget::default() })
     }
     pub fn accounting(&self) -> Accounting { self.channel.accounting() }
     pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
     pub fn ready_count(&self) -> usize { self.ready.len() }
+    pub fn locality_stats(&self) -> LocalityStats { self.locality.stats() }
     /// This query is for the trusted generation authority, not a guest API.
     fn has_wait(&self, owner: Owner) -> bool {
         self.slots.iter().flatten().any(|w| w.owner == owner)
@@ -150,21 +152,14 @@ impl StdioScheduler {
     /// continuously queued and dispatch calls continue. No wall-clock bound.
     /// Serialized owner lane: removal and credit return are one operation.
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
-        if self.ready.is_empty() {
-            self.locality_bypasses = 0;
-            return None;
-        }
-        let pos = if self.locality_bypasses < LOCALITY_BYPASS_LIMIT {
-            preferred.and_then(|owner| self.ready.iter().position(|&idx| {
+        let preference = match preferred {
+            None => Preference::None,
+            Some(owner) => self.ready.iter().position(|&idx| {
                 self.slots[idx].is_some_and(|w| w.owner == owner)
-            })).unwrap_or(0)
-        } else { 0 };
+            }).map_or(Preference::Missing, Preference::Ready),
+        };
+        let pos = self.locality.select(self.ready.len(), preference)?;
         let idx = self.ready.remove(pos).expect("selected queue entry");
-        if pos == 0 {
-            self.locality_bypasses = 0;
-        } else {
-            self.locality_bypasses += 1;
-        }
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
         Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
@@ -270,6 +265,7 @@ impl AuthorizedStdio {
     pub fn seal(&mut self) { self.scheduler.seal(); }
     pub fn abort(&mut self) { self.scheduler.abort(); }
     pub fn drained(&self) -> bool { self.scheduler.drained() }
+    pub fn locality_stats(&self) -> LocalityStats { self.scheduler.locality_stats() }
 }
 
 #[cfg(test)]
@@ -487,6 +483,9 @@ mod tests {
         assert_eq!(s.dispatch().unwrap().owner, C);
         assert_eq!(s.dispatch_preferred(Some(C)), None);
         assert_eq!(s.live_waits(), 0);
+        assert_eq!(s.locality_stats(), LocalityStats {
+            fifo: 1, preference_hits: 3, preference_misses: 0, forced_fifo: 1,
+        });
     }
 
     #[test]
