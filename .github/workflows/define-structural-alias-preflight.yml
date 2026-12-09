@@ -13,6 +13,7 @@ on:
       - 'src/type_declarations/ssa_leaf_function.rs'
       - 'src/type_declarations/ssa_leaf_differential.rs'
       - 'tests/ssa_leaf_abi_x86_64.s'
+      - 'tests/ssa_leaf_abi_reference_v1.py'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -52,6 +53,8 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = e9112d17879ee2706993d0590b88ef564171e901
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
+          python3 tests/ssa_leaf_abi_reference_v1.py
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
