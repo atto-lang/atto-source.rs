@@ -58,18 +58,18 @@ jobs:
           test "$(python3 tests/ssa_backedge_native_reference.py)" = '{"maps": 625, "scratch_allowed": 625, "no_scratch_accepted": 432, "no_scratch_rejected": 193, "layouts": 6, "functions": 6342, "native_calls": 25368, "scheduled_ops": 15360, "mutant_calls": 3360, "detected": 3360}'
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 6841a27ccdd8baf821c5046a9800d6a054180321
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = 5e217b5128acb03df75a6ed87eb536d9c144e666
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
-          test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 48191a242975e82d8a6e2d38d5bd75644b55643c
+          test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 36e3f801afe3fb61517b8aeac22a33ca0e46842b
           test "$(git hash-object --no-filters src/type_declarations/ssa_assigned_copy.rs)" = 4a515882bd8902c14e8b70ea1918e2b708f462bd
-          test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 31604c061e2fc2d06d120bc5f0cd0d6f5cb40cb1
+          test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 7460a738aded138a34ca8230a2849adb348b6cfa
           test "$(git hash-object --no-filters src/type_declarations/ssa_typed_transfer.rs)" = 7aa47596dab084f4716bffbd7424b88e3812c498
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = 67d0477f9b45b6aee2a72353b187ba2f101504ac
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c6039bbfc0930199400b912bd3f55bfa2989e25e
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = ec66654790dacd2075874f48851ee426917ea511
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
           python3 tests/ssa_leaf_abi_reference_v1.py
@@ -98,7 +98,7 @@ jobs:
           cargo test --locked --offline --lib ssa_leaf_differential_interpreter_census -- --nocapture | tee /tmp/ssa-interpreter.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-interpreter.log
           cargo test --locked --offline --lib ssa_leaf_differential_native_actual_output -- --ignored --nocapture | tee /tmp/ssa-native-output.log
-          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272 ARM64 assembled=142 ABI_checked=2272' /tmp/ssa-native-output.log
+          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=2 calls=4544 ARM64 assembled=284 ABI_checked=4544' /tmp/ssa-native-output.log
           grep -E 'test result: ok\. 1 passed' /tmp/ssa-native-output.log
           echo 'SSA_LEAF_FUNCTION_PASS candidate leaf assembly only'
           echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
