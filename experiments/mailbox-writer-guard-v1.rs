@@ -157,6 +157,49 @@ mod tests {
         q.close(); assert_eq!(q.drain(), Drain::Done);
         assert!(matches!(q.reserve(0), Err(Denial::Closed)));
     }
+    // Match Java's forced close/drain schedules, adding active-writer revocation.
+    #[test]
+    fn forced_close_drain_at_ticket_boundaries() {
+        for start in [0, (i64::MAX as u64) - 3, END - CAP as u64] {
+            for cancel_head in [false, true] {
+                let q = Queue::at(start);
+                let reservations: Vec<_> = (0..CAP).map(|i| q.reserve(i as u32).unwrap()).collect();
+                let tickets: Vec<_> = reservations.iter().map(|r| r.ticket()).collect();
+                for (i, ticket) in tickets.iter().enumerate() {
+                    assert_eq!(ticket.sequence, start + i as u64);
+                }
+                assert!(matches!(q.reserve(99), Err(Denial::Full)));
+                let mut writers: Vec<_> = reservations.into_iter().map(|r| r.begin().unwrap()).collect();
+                for i in (1..CAP).rev() {
+                    let mut writer = writers.pop().unwrap();
+                    writer.write(i as u64);
+                    assert!(writer.finish());
+                }
+                let mut head = writers.pop().unwrap();
+                head.write(0);
+                if cancel_head {
+                    assert_eq!(q.revoke(tickets[0]), Revoke::Pending);
+                }
+                q.close();
+                assert!(matches!(q.reserve(99), Err(Denial::Closed)));
+                assert_eq!(q.drain(), Drain::Blocked);
+                assert_eq!(q.revoke(tickets[1]), Revoke::Denied);
+                assert!(head.finish());
+                for i in 0..CAP {
+                    let ticket = start + i as u64;
+                    let expected = if i == 0 && cancel_head { Drain::Cancelled(ticket) }
+                        else { Drain::Delivered(ticket, i as u64) };
+                    assert_eq!(q.drain(), expected);
+                }
+                assert_eq!(q.drain(), Drain::Done);
+                assert_eq!(q.drain(), Drain::Done);
+                for ticket in tickets { assert_eq!(q.revoke(ticket), Revoke::Denied); }
+                let state = q.state.lock().unwrap();
+                assert_eq!(state.head, state.tail);
+                assert!(state.slots.iter().all(|slot| slot.phase == Phase::Free));
+            }
+        }
+    }
     #[test]
     fn concurrent_scoped_producers() {
         let q = Queue::new();
@@ -181,15 +224,25 @@ mod tests {
                 let mut next = 0;
                 let mut delivered = 0;
                 let mut cancelled = 0;
+                let mut seen = [false; 4000];
                 loop {
                     match q.drain() {
-                        Drain::Delivered(t, _) => { assert_eq!(t, next); next += 1; delivered += 1; }
+                        Drain::Delivered(t, value) => {
+                            assert_eq!(t, next);
+                            assert!(value < 4000 && (value % 1000) % 7 != 0);
+                            assert!(!seen[value as usize]);
+                            seen[value as usize] = true;
+                            next += 1; delivered += 1;
+                        }
                         Drain::Cancelled(t) => { assert_eq!(t, next); next += 1; cancelled += 1; }
                         Drain::Blocked => std::thread::yield_now(),
                         Drain::Done => break,
                     }
                 }
                 assert_eq!((next, delivered, cancelled), (4000, 3428, 572));
+                for (value, observed) in seen.into_iter().enumerate() {
+                    assert_eq!(observed, (value % 1000) % 7 != 0);
+                }
             });
             for p in producers { p.join().unwrap(); }
             q.close(); consumer.join().unwrap();
