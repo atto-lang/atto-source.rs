@@ -60,6 +60,8 @@ jobs:
             cargo test --locked "${args[@]}" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
             grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
             grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
+            grep -F 'split_remainder_merges_and_trim_reuses_slot_without_authority ... ok' /tmp/stable-arena.txt
+            grep -F 'independent_audit_detects_duplicate_live_generation_and_index_corruption ... ok' /tmp/stable-arena.txt
           done
           node tests/generator_stable_arena_model.mjs | tee /tmp/stable-arena-model.txt
           grep -Fx '{"scope":"finite class arithmetic; no Rust implementation refinement","splitCases":85724,"closeCases":1079568,"splitMerge":6675,"closeMerge":254964,"retained":17480,"mutantSplit":6675,"mutantClose":254243}' /tmp/stable-arena-model.txt
