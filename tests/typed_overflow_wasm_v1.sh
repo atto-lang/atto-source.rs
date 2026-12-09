@@ -57,4 +57,37 @@ for source in bad-*.atto; do
     grep -F E_TYPED_OVERFLOW_V1 err
     echo "RUST_RECOVERY_NEGATIVE_PASS $source"
 done
-echo 'RUST_NESTED_RECOVERY_PASS dynamic=85683 closed=30 invalid=9'
+# Additional arithmetic and ABI controls: subtract, negate, slot order,
+# and failure before the next operand. No native arithmetic oracle shortcuts.
+printf 'pub fnc main(a:int,b:int):int{try{return a-b;%s\n' "$handler" > subtract.atto
+printf 'pub fnc main(a:int):int{try{return -a;%s\n' "$handler" > negate.atto
+printf 'pub fnc main(a:int,b:int,c:int,d:int):int{try{return ((a*100+b)*100+c)*100+d;%s\n' "$handler" > slots.atto
+for mode in subtract negate slots; do
+    "$compiler" --typed-overflow-recovery-v1 "$mode.atto" -o "$mode.wasm"
+done
+node --input-type=module <<'EOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const lo=-(1n<<63n),hi=(1n<<63n)-1n;
+const edge=[lo,lo+1n,-2n,-1n,0n,1n,2n,hi-1n,hi];
+let count=0;
+for(const mode of ['subtract','negate','slots']){
+    const m=new WebAssembly.Module(fs.readFileSync(mode+'.wasm'));
+    assert.deepEqual(WebAssembly.Module.imports(m),[]);
+    const {exports:e}=new WebAssembly.Instance(m);
+    const p=e.__heap_base.value, mem=new DataView(e.memory.buffer);
+    function call(a,b,c,d,want){
+        mem.setBigInt64(p,17n,true);
+        assert.equal(e.oreslang_scalar_entry(a,b,c,d,p),0);
+        assert.equal(mem.getBigInt64(p,true),want);count++;
+    }
+    if(mode==='subtract')for(const a of edge)for(const b of edge){
+        const r=a-b;call(a,b,0n,0n,r<lo||r>hi?73n:r);
+    }
+    if(mode==='negate')for(const a of edge)call(a,0n,0n,0n,a===lo?73n:-a);
+    if(mode==='slots'){call(1n,2n,3n,4n,1020304n);call(4n,3n,2n,1n,4030201n);}
+}
+assert.equal(count,92);
+console.log('RUST_RECOVERY_EXTRA_PASS calls=92');
+EOF
+echo 'RUST_NESTED_RECOVERY_PASS dynamic=85683 closed=30 extra=92 invalid=9'
