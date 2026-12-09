@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_gpr_views.py'
       - 'tests/ssa_xmm_root_reference.py'
       - 'tests/ssa_mixed_transfer.py'
       - 'tests/ssa_backedge_native_reference.py'
@@ -43,6 +44,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_gpr_views.py)" = 52fd4f446055a99923754885b76b5e4bf2b44959
+          test "$(python3 tests/ssa_gpr_views.py)" = '{"baseline": 1728, "detected": {"load8": 96, "move16": 336, "move32": 256, "move64": 256, "move8": 336, "store8": 96}, "equivalent": {"move16": 48, "move32": 128, "move64": 128, "move8": 48}, "functions": 576}'
           test "$(git hash-object --no-filters tests/ssa_xmm_root_reference.py)" = 783e747f5a0bcacb22494d48459d0348b5cd5409
           test "$(python3 tests/ssa_xmm_root_reference.py)" = '{"baseline": 1920, "detected": {"load": 192, "move": 1440, "store": 192}, "equivalent": {"load": 0, "move": 96, "store": 0}, "mutants": 1920}'
           test "$(git hash-object --no-filters tests/ssa_mixed_transfer.py)" = 91773e7f6d6880ac35f214973999f69230634320
