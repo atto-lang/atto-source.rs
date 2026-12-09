@@ -1,4 +1,4 @@
-//! Restricted callable no-argument Bool/Int leaf, all-spill storage.
+//! Restricted callable no-argument Bool/Int leaf, spill or mixed storage.
 //! No back edges, calls, floating point, external inputs or production parser.
 use super::*;
 
@@ -11,15 +11,21 @@ fn reject()->Diagnostic {Diagnostic::new(Pos::default(),"E_UNSUPPORTED","candida
 /// A fixed symbol, one function per assembly object. All SSA values are
 /// stored in distinct frame slots; one volatile GPR is reserved for copies.
 pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,false)
+    leaf(blocks,ret,target,false,0)
 }
 
 /// Opt-in verified spill reuse. The legacy unique-slot emitter remains available.
 pub fn candidate_leaf_function_reusing_spills(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true)
+    leaf(blocks,ret,target,true,0)
 }
 
-fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool)->R<CandidateLeafFunction>{
+/// Opt-in two volatile GPRs plus verified same-kind spill reuse.
+/// No calls; R8/R9 or X8/X9 are disjoint from the transfer temporary and return register.
+pub fn candidate_leaf_function_mixed(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,true,2)
+}
+
+fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
     use CandidateSsaExpr as E;
@@ -37,64 +43,90 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
         }
     }
     let n=l.values.len();
-    let a=if reuse {candidate_allocate_ssa_reusing_spills(blocks,ret,0,0,n)?}
+    let a=if reuse {candidate_allocate_ssa_reusing_spills(blocks,ret,integer_cap,0,n)?}
         else {CandidateAllocation{values:l.values,cells:(0..n).map(|i|CandidateCell::Spill(i as u8)).collect()}};
     let e=candidate_schedule_assigned_edges(blocks,ret,0,0,n,&a,reuse)?;
     let f=candidate_stack_frame(blocks,ret,0,0,n,&a,reuse,&e,1040)?;
     let t=candidate_lower_typed_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,true,false)?;
     let x=target==CandidateTarget::X86_64SysV;
-    let p=CandidateRegisterProfile{target,integer:vec![],float:vec![],integer_temp:Some(if x{11}else{17}),float_temp:None};
+    let p=CandidateRegisterProfile{target,integer:if integer_cap==2{vec![8,9]}else{vec![]},float:vec![],integer_temp:Some(if x{11}else{17}),float_temp:None};
     let edge_code=candidate_assembly_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,&p,&t)?;
-    let slot=|id:u32|->R<CandidateSpillSlot>{
+    let cell=|id:u32|->R<CandidateCell>{
         let i=a.values.binary_search(&id).map_err(|_|reject())?;
-        let id=match a.cells[i]{CandidateCell::Spill(id)=>id,_=>return Err(reject())};
-        f.slots.iter().find(|s|s.id==id).copied().ok_or_else(reject)
+        Ok(a.cells[i])
+    };
+    let offset=|id:u8,kind:CandidateScalarKind|->R<u32>{
+        f.slots.iter().find(|s|s.id==id&&s.kind==kind).map(|s|s.offset).ok_or_else(reject)
+    };
+    // All ordinary transfers use one reserved whole-GPR temporary.
+    // Register Bool values are canonical 0/1; memory Bool occupies one byte.
+    let load=|id:u32,kind:CandidateScalarKind|->R<String>{
+        match cell(id)? {
+            CandidateCell::Integer(r)=>{
+                let root=p.integer.get(r as usize).ok_or_else(reject)?;
+                Ok(if x{format!("movq %r{root}, %r11")}else{format!("mov x17, x{root}")})
+            }
+            CandidateCell::Spill(s)=>{
+                let off=offset(s,kind)?;
+                Ok(if x{if kind==Bool{format!("movzbq {off}(%rsp), %r11")}else{format!("movq {off}(%rsp), %r11")}}
+                    else if kind==Bool{format!("ldrb w17, [sp, #{off}]")}else{format!("ldr x17, [sp, #{off}]")})
+            }
+            _=>Err(reject()),
+        }
+    };
+    let store=|id:u32,kind:CandidateScalarKind|->R<String>{
+        match cell(id)? {
+            CandidateCell::Integer(r)=>{
+                let root=p.integer.get(r as usize).ok_or_else(reject)?;
+                Ok(if x{format!("movq %r11, %r{root}")}else{format!("mov x{root}, x17")})
+            }
+            CandidateCell::Spill(s)=>{
+                let off=offset(s,kind)?;
+                Ok(if x{if kind==Bool{format!("movb %r11b, {off}(%rsp)")}else{format!("movq %r11, {off}(%rsp)")}}
+                    else if kind==Bool{format!("strb w17, [sp, #{off}]")}else{format!("str x17, [sp, #{off}]")})
+            }
+            _=>Err(reject()),
+        }
     };
     let mut lines=vec![".text".to_owned(),".globl atto_candidate_leaf".to_owned(),"atto_candidate_leaf:".to_owned()];
     if f.size!=0{lines.push(if x{format!("subq ${}, %rsp",f.size)}else{format!("sub sp, sp, #{}",f.size)});}
     for (i,b) in blocks.iter().enumerate(){
         lines.push(format!(".Lblock{i}:"));
         for d in &b.defs{
-            let dst=slot(d.result)?;let off=dst.offset;
             match d.expr{
                 E::Bool(v)=>{
                     let v=u8::from(v);
-                    if x{lines.push(format!("movb ${v}, {off}(%rsp)"));}
-                    else{lines.push(format!("mov w17, #{v}"));lines.push(format!("strb w17, [sp, #{off}]"));}
+                    lines.push(if x{format!("movq ${v}, %r11")}else{format!("mov w17, #{v}")});
+                    lines.push(store(d.result,Bool)?);
                 }
                 E::Int(v)=>{
-                    if x{lines.push(format!("movabsq ${v}, %r11"));lines.push(format!("movq %r11, {off}(%rsp)"));}
+                    if x{lines.push(format!("movabsq ${v}, %r11"));}
                     else{
                         let bits=v as u64;
                         lines.push(format!("movz x17, #{}",bits&65535));
                         for sh in [16,32,48]{lines.push(format!("movk x17, #{}, lsl #{sh}",(bits>>sh)&65535));}
-                        lines.push(format!("str x17, [sp, #{off}]"));
                     }
+                    lines.push(store(d.result,Int)?);
                 }
                 E::Copy{source,kind}=>{
-                    let src=slot(source)?.offset;
-                    if x {
-                        if kind==Bool{lines.push(format!("movzbq {src}(%rsp), %r11"));lines.push(format!("movb %r11b, {off}(%rsp)"));}
-                        else{lines.push(format!("movq {src}(%rsp), %r11"));lines.push(format!("movq %r11, {off}(%rsp)"));}
-                    }else if kind==Bool{lines.push(format!("ldrb w17, [sp, #{src}]"));lines.push(format!("strb w17, [sp, #{off}]"));}
-                    else{lines.push(format!("ldr x17, [sp, #{src}]"));lines.push(format!("str x17, [sp, #{off}]"));}
+                    lines.push(load(source,kind)?);
+                    lines.push(store(d.result,kind)?);
                 }
                 E::FloatBits(_)=>return Err(reject()),
             }
         }
         match b.exit {
             Return(v)=>{
-                let off=slot(v)?.offset;
-                lines.push(if x{if ret==Bool{format!("movzbq {off}(%rsp), %rax")}else{format!("movq {off}(%rsp), %rax")}}
-                    else if ret==Bool{format!("ldrb w0, [sp, #{off}]")}else{format!("ldr x0, [sp, #{off}]")});
+                lines.push(load(v,ret)?);
+                lines.push(if x{"movq %r11, %rax".to_owned()}else{"mov x0, x17".to_owned()});
                 if f.size!=0{lines.push(if x{format!("addq ${}, %rsp",f.size)}else{format!("add sp, sp, #{}",f.size)});}
                 lines.push("ret".to_owned());
             }
             Goto(j)=>lines.push(if x{format!("jmp .Ledge{i}_{j}")}else{format!("b .Ledge{i}_{j}")}),
             Branch{condition,yes,no}=>{
-                let off=slot(condition)?.offset;
-                if x{lines.push(format!("cmpb $0, {off}(%rsp)"));lines.push(format!("jne .Ledge{i}_{yes}"));lines.push(format!("jmp .Ledge{i}_{no}"));}
-                else{lines.push(format!("ldrb w17, [sp, #{off}]"));lines.push(format!("cbnz w17, .Ledge{i}_{yes}"));lines.push(format!("b .Ledge{i}_{no}"));}
+                lines.push(load(condition,Bool)?);
+                if x{lines.push("testq %r11, %r11".to_owned());lines.push(format!("jne .Ledge{i}_{yes}"));lines.push(format!("jmp .Ledge{i}_{no}"));}
+                else{lines.push(format!("cbnz w17, .Ledge{i}_{yes}"));lines.push(format!("b .Ledge{i}_{no}"));}
             }
         }
     }
@@ -141,6 +173,7 @@ mod tests{
         for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
             assert_eq!(candidate_leaf_function(&b,k,target).unwrap().frame_size,1024);
             assert_eq!(candidate_leaf_function_reusing_spills(&b,k,target).unwrap().frame_size,16);
+            assert_eq!(candidate_leaf_function_mixed(&b,k,target).unwrap().frame_size,0);
         }
     }
     #[test]
