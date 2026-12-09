@@ -14,6 +14,8 @@ on:
       - 'src/type_declarations/ssa_leaf_differential.rs'
       - 'tests/ssa_leaf_abi_x86_64.s'
       - 'tests/ssa_leaf_abi_reference_v1.py'
+      - 'tests/ssa_leaf_abi_x86_64_v2.s'
+      - 'tests/ssa_leaf_abi_reference_v2.py'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -51,10 +53,13 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = e9112d17879ee2706993d0590b88ef564171e901
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = 67d0477f9b45b6aee2a72353b187ba2f101504ac
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
           test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
           python3 tests/ssa_leaf_abi_reference_v1.py
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64_v2.s)" = 32db8419cb82a0e3aaeca947584a9dda8f4e8409
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v2.py)" = 84db35ae990e6fa57261c1976de47cf3c651c9f7
+          test "$(python3 tests/ssa_leaf_abi_reference_v2.py)" = 'ABI_V2_PASS calls=2048 mutants=12'
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
