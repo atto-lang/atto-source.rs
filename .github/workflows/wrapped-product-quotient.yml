@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/WrappedProductQuotient.smt2'
+      - 'formal/WrappedProductSpecialCases.smt2'
       - '.github/workflows/wrapped-product-quotient.yml'
 permissions:
   contents: read
@@ -32,6 +33,11 @@ jobs:
           test ! -s "$RUNNER_TEMP/quotient.stderr"
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/quotient.log"
           cat "$RUNNER_TEMP/quotient.log"
+          test "$(git hash-object formal/WrappedProductSpecialCases.smt2)" = c45e39cc5bf5b6e9057a082c45f3ce053964723f
+          timeout 30 z3 -smt2 formal/WrappedProductSpecialCases.smt2 > "$RUNNER_TEMP/special.log" 2> "$RUNNER_TEMP/special.stderr"
+          test ! -s "$RUNNER_TEMP/special.stderr"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/special.log"
+          cat "$RUNNER_TEMP/special.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
-          echo 'HOST_REFERENCE_ONLY: 4 UNSAT, 2 SAT controls; compiler NOT_EXECUTED'
+          echo 'HOST_REFERENCE_ONLY: 9 UNSAT, 4 SAT controls; compiler NOT_EXECUTED'
