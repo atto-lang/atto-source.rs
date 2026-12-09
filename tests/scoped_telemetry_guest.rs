@@ -11,9 +11,23 @@ import {{ readFileSync }} from 'node:fs';
 import {{ createScopedTelemetry }} from './runtime/scoped-telemetry.mjs';
 
 const telemetry = createScopedTelemetry();
+let beginCalls = 0;
+let endCalls = 0;
+let rejectNext = false;
+const endedTokens = [];
 const module = new WebAssembly.Module(readFileSync(0));
 const instance = new WebAssembly.Instance(module, {{ atto: {{
   ...telemetry.imports,
+  trace_span_begin: (offset, length) => {{
+    beginCalls++;
+    if (rejectNext) {{ rejectNext = false; return 0n; }}
+    return telemetry.imports.trace_span_begin(offset, length);
+  }},
+  trace_span_end: (token) => {{
+    endCalls++;
+    endedTokens.push(token);
+    telemetry.imports.trace_span_end(token);
+  }},
   print_i64: () => {{}},
   print_newline: () => telemetry.setEnabled(false),
 }} }});
@@ -156,4 +170,47 @@ fn span_alias_cannot_escape_or_shadow_an_existing_binding() {
         let denied = compile(&source).expect_err("opaque scope handle");
         assert_eq!(denied.code, "E_TELEMETRY_ALIAS", "{denied}");
     }
+}
+
+#[test]
+fn zero_token_skips_host_end_but_admitted_tokens_close_on_mask_change() {
+    execute(r#"
+pub fnc main(): int {
+  using telemetry.span("outer") as parent {
+    using telemetry.span("inner") as child {
+      stdio.println(0);
+      return 42;
+    }
+  }
+  return 0;
+}
+"#,
+    r#"
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 2);
+assert.equal(endCalls, 0);
+assert.deepEqual(telemetry.drain(), {completed: [], active: 0, dropped: 0});
+
+telemetry.setEnabled(true);
+rejectNext = true;
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 4);
+assert.equal(endCalls, 1);
+let receipt = telemetry.drain();
+assert.deepEqual(receipt.completed.map(s => [s.operation, s.parentId]), [['inner', 0n]]);
+assert.equal(receipt.active, 0);
+assert.equal(receipt.dropped, 0);
+assert.ok(endedTokens.every(token => token !== 0n));
+
+telemetry.setEnabled(true);
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 6);
+assert.equal(endCalls, 3);
+receipt = telemetry.drain();
+assert.deepEqual(receipt.completed.map(s => s.operation), ['inner', 'outer']);
+assert.deepEqual(endedTokens.slice(-2), receipt.completed.map(s => s.id));
+assert.equal(receipt.active, 0);
+assert.equal(receipt.dropped, 0);
+assert.ok(endedTokens.every(token => token !== 0n));
+"#);
 }

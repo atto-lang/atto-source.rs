@@ -9,6 +9,10 @@ on:
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
       - 'tests/perf_linked_guest.rs'
+      - 'src/wasm.rs'
+      - 'src/check.rs'
+      - 'runtime/scoped-telemetry.mjs'
+      - 'tests/scoped_telemetry_guest.rs'
       - 'src/linker.rs'
       - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
@@ -25,6 +29,10 @@ on:
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
       - 'tests/perf_linked_guest.rs'
+      - 'src/wasm.rs'
+      - 'src/check.rs'
+      - 'runtime/scoped-telemetry.mjs'
+      - 'tests/scoped_telemetry_guest.rs'
       - 'src/linker.rs'
       - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
@@ -95,3 +103,5 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Execute actual compiler-generated scoped span guests
+        run: cargo test --locked --test scoped_telemetry_guest -- --nocapture

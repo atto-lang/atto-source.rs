@@ -818,8 +818,18 @@ impl Emit<'_> {
                 self.call(self.l.import(Import::TraceSpanBegin));
             }
             TExpr::TraceSpanEnd { token } => {
+                // The synchronous scoped-telemetry ABI reserves zero for
+                // disabled/rejected admission. Do not cross the guest/host
+                // boundary for this sentinel. A nonzero token must close
+                // even if the runtime mask has changed since admission.
+                self.get(*token);
+                self.op(0x50); // i64.eqz
+                self.op(0x45); // i32.eqz
+                self.op(0x04); // if
+                self.op(0x40); // empty block type
                 self.get(*token);
                 self.call(self.l.import(Import::TraceSpanEnd));
+                self.op(0x0b); // end; no branch targets or result values
             }
             TExpr::IntToFloat(a) => {
                 self.expr(a);
