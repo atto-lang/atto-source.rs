@@ -788,3 +788,63 @@ fn parallel_copy_rejects_bad_types_ids_duplicates_and_checks_identity() {
     assert_eq!(candidate_parallel_copy(&kinds,&[c(0,0),c(0,1)],2).unwrap_err().code,"E_DUPLICATE");
     assert_eq!(candidate_parallel_copy(&kinds,&[c(0,1),c(1,0)],1).unwrap_err().code,"E_SOURCE_LIMIT");
 }
+
+#[test]
+fn optimized_parallel_copy_matches_oracle_and_reuses_one_scratch() {
+    use atto_compiler::type_declarations::{candidate_parallel_copy,candidate_parallel_copy_optimized,
+        CandidateParallelCopy,CandidateCopyStep,CandidateCopySource,CandidateScalarKind};
+    let locations=(0..4u32).map(|i|(i,CandidateScalarKind::Int)).collect();
+    let old=[11i64,22,33,44];
+    let execute=|steps:Vec<CandidateCopyStep>| {
+        let mut v=old;let mut tmp=[None;4];let mut saves=0;
+        for step in steps {
+            match step {
+                CandidateCopyStep::Save{scratch,source,..}=>{tmp[scratch]=Some(v[source as usize]);saves+=1;},
+                CandidateCopyStep::Write{destination,source,..}=>{
+                    v[destination as usize]=match source {
+                        CandidateCopySource::Location(i)=>v[i as usize],
+                        CandidateCopySource::Scratch(i)=>tmp[i].unwrap(),
+                    };
+                }
+            }
+        }
+        (v,saves)
+    };
+    let mut cases=0;
+    for code in 0..625usize {
+        let mut n=code;let mut copies=vec![];let mut want=old;
+        for d in 0..4 {let s=n%5;n/=5;if s<4{
+            copies.push(CandidateParallelCopy{destination:d as u32,source:s as u32});
+            want[d]=old[s];
+        }}
+        for rev in [false,true] {
+            if rev {copies.reverse();}
+            let reference=execute(candidate_parallel_copy(&locations,&copies,4).unwrap()).0;
+            let plan=candidate_parallel_copy_optimized(&locations,&copies,1).unwrap();
+            assert!(plan.iter().all(|p|!matches!(p,CandidateCopyStep::Save{scratch,..} if *scratch!=0)));
+            let (actual,saves)=execute(plan);
+            assert_eq!(actual,want);assert_eq!(actual,reference);
+            assert_eq!(candidate_parallel_copy_optimized(&locations,&copies,0).is_ok(),saves==0);
+            cases+=1;
+        }
+    }
+    assert_eq!(cases,1250);
+}
+#[test]
+fn optimized_parallel_copy_drains_chain_and_reuses_scratch_across_kinds() {
+    use atto_compiler::type_declarations::{candidate_parallel_copy_optimized,CandidateParallelCopy,
+        CandidateCopyStep,CandidateCopySource,CandidateScalarKind::*};
+    let kinds=[(0,Int),(1,Int),(2,Bool),(3,Bool),(4,Int)].into_iter().collect();
+    let c=|destination,source|CandidateParallelCopy{destination,source};
+    let chain=candidate_parallel_copy_optimized(&kinds,&[c(0,1),c(1,4)],0).unwrap();
+    assert_eq!(chain,vec![
+        CandidateCopyStep::Write{destination:0,source:CandidateCopySource::Location(1),kind:Int},
+        CandidateCopyStep::Write{destination:1,source:CandidateCopySource::Location(4),kind:Int}]);
+    let cycles=candidate_parallel_copy_optimized(&kinds,&[c(0,1),c(1,0),c(2,3),c(3,2)],1).unwrap();
+    let saves=cycles.iter().filter_map(|p|match p {CandidateCopyStep::Save{scratch,kind,..}=>Some((*scratch,*kind)),_=>None}).collect::<Vec<_>>();
+    assert_eq!(saves,vec![(0,Int),(0,Bool)]);
+    assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(0,1),c(1,0)],0).unwrap_err().code,"E_SOURCE_LIMIT");
+    assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(0,2)],1).unwrap_err().code,"E_TYPE");
+    assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(0,0),c(0,1)],1).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(99,99)],1).unwrap_err().code,"E_NO_FIELD");
+}

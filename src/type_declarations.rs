@@ -1233,3 +1233,69 @@ pub fn candidate_parallel_copy(
     }
     Ok(steps)
 }
+
+/** Dependency-aware alternative to the conservative snapshot oracle.
+ * Every location is a distinct initialized scalar cell. Acyclic dependencies
+ * drain without scratch; each residual cycle reuses one abstract scratch
+ * cell, whose kind may change only after the preceding cycle closes.
+ * No physical-register, alias, ownership, or emitted-instruction claim.
+ */
+pub fn candidate_parallel_copy_optimized(
+    locations: &BTreeMap<u32,CandidateScalarKind>,
+    copies: &[CandidateParallelCopy],
+    scratch_cap: usize,
+) -> R<Vec<CandidateCopyStep>> {
+    let bad=|code: &'static str|Diagnostic::new(Pos::default(),code,"optimized candidate parallel copy rejected");
+    if locations.len()>65_536 || copies.len()>65_536 || scratch_cap>65_536 {
+        return Err(bad("E_SOURCE_LIMIT"));
+    }
+    let mut seen=BTreeSet::new();
+    let mut pending=BTreeMap::<u32,u32>::new();
+    let mut uses=BTreeMap::<u32,usize>::new();
+    for c in copies {
+        let dst=locations.get(&c.destination).ok_or_else(||bad("E_NO_FIELD"))?;
+        let src=locations.get(&c.source).ok_or_else(||bad("E_NO_FIELD"))?;
+        if dst!=src {return Err(bad("E_TYPE"));}
+        if !seen.insert(c.destination) {return Err(bad("E_DUPLICATE"));}
+        if c.destination!=c.source {
+            pending.insert(c.destination,c.source);
+            *uses.entry(c.source).or_default()+=1;
+        }
+    }
+    let mut ready=pending.keys().filter(|d|uses.get(*d).copied().unwrap_or(0)==0)
+        .copied().collect::<BTreeSet<_>>();
+    let mut steps=Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        if let Some(d)=ready.iter().next().copied() {
+            ready.remove(&d);
+            let s=pending.remove(&d).ok_or_else(||bad("E_UNSUPPORTED"))?;
+            steps.push(CandidateCopyStep::Write{destination:d,source:CandidateCopySource::Location(s),kind:locations[&d]});
+            let count=uses.get_mut(&s).ok_or_else(||bad("E_UNSUPPORTED"))?;
+            *count=count.checked_sub(1).ok_or_else(||bad("E_UNSUPPORTED"))?;
+            if *count==0 && pending.contains_key(&s) {ready.insert(s);}
+            continue;
+        }
+        // With no ready destination, every pending destination has >=1
+        // incoming use. There are exactly as many pending edges as
+        // destinations, so the residual graph consists only of disjoint
+        // cycles, with no outside source or fanout. Rotate one full cycle.
+        if scratch_cap==0 {return Err(bad("E_SOURCE_LIMIT"));}
+        let pivot=*pending.keys().next().ok_or_else(||bad("E_UNSUPPORTED"))?;
+        let kind=locations[&pivot];
+        steps.push(CandidateCopyStep::Save{scratch:0,source:pivot,kind});
+        let mut d=pivot;
+        loop {
+            let s=pending.remove(&d).ok_or_else(||bad("E_UNSUPPORTED"))?;
+            if locations[&d]!=kind {return Err(bad("E_TYPE"));}
+            let count=uses.get_mut(&s).ok_or_else(||bad("E_UNSUPPORTED"))?;
+            if *count!=1 {return Err(bad("E_UNSUPPORTED"));}
+            *count=0;
+            let closes=s==pivot;
+            steps.push(CandidateCopyStep::Write{destination:d,
+                source:if closes {CandidateCopySource::Scratch(0)} else {CandidateCopySource::Location(s)},kind});
+            if closes {break;}
+            d=s;
+        }
+    }
+    Ok(steps)
+}
