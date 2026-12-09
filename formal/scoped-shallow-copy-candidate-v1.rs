@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Path = Vec<u32>;
 type Groups = BTreeMap<(u32, Path), u32>;
 const MAX_CELLS: usize = 64;
+const MAX_ROOTS: usize = 64;
 const MAX_DEPTH: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +14,8 @@ struct Snapshot {
     // Trusted, non-reused compilation/snapshot domain in this abstract model.
     domain: u64,
     epoch: u64,
+    // Includes occupied roots without tracked mutable descendants.
+    roots: BTreeSet<u32>,
     cells: Groups,
     active_loans: BTreeSet<u32>,
 }
@@ -30,19 +33,17 @@ fn valid_path(p: &[u32]) -> bool {
 fn plan(before: &Snapshot, source: u32, dest: u32,
         inventory: &BTreeSet<Path>, send: bool) -> Result<Candidate, Denial> {
     if send { return Err(Denial::Send); }
-    if before.cells.len() > MAX_CELLS || inventory.len() > MAX_CELLS || before.active_loans.len() > MAX_CELLS {
+    if before.cells.len() > MAX_CELLS || inventory.len() > MAX_CELLS || before.active_loans.len() > MAX_CELLS || before.roots.len() >= MAX_ROOTS {
         return Err(Denial::Budget);
     }
     if before.domain == 0 || source == 0 || dest == 0 || source == dest ||
-       before.cells.iter().any(|((r,p),g)| *r == 0 || *g == 0 || !valid_path(p)) ||
+       before.roots.contains(&0) || !before.roots.contains(&source) || before.roots.contains(&dest) ||
+       before.cells.iter().any(|((r,p),g)| !before.roots.contains(r) || *g == 0 || !valid_path(p)) ||
        inventory.iter().any(|p| !valid_path(p)) ||
        before.active_loans.iter().any(|g| *g == 0 || !before.cells.values().any(|v| v == g)) {
         return Err(Denial::Layout);
     }
     let epoch = before.epoch.checked_add(1).ok_or(Denial::Exhausted)?;
-    if before.cells.keys().any(|(r,_)| *r == dest) {
-        return Err(Denial::Layout);
-    }
     let actual: BTreeSet<_> = before.cells.keys()
         .filter(|(r,_)| *r == source).map(|(_,p)| p.clone()).collect();
     if actual.is_empty() || &actual != inventory { return Err(Denial::Coverage); }
@@ -51,6 +52,7 @@ fn plan(before: &Snapshot, source: u32, dest: u32,
     }
     let mut after = before.clone();
     after.epoch = epoch;
+    after.roots.insert(dest);
     for path in actual {
         let group = before.cells[&(source,path.clone())];
         if before.active_loans.contains(&group) { return Err(Denial::LiveLoan); }
@@ -137,7 +139,7 @@ mod tests {
     use super::*;
     fn paths() -> BTreeSet<Path> { [vec![1],vec![1,2]].into_iter().collect() }
     fn snapshot() -> Snapshot {
-        Snapshot { domain: 1, epoch: 7, cells: [((1,vec![1]),1),((1,vec![1,2]),2),
+        Snapshot { domain: 1, epoch: 7, roots: [1,3].into_iter().collect(), cells: [((1,vec![1]),1),((1,vec![1,2]),2),
             ((3,vec![2]),3)].into_iter().collect(), active_loans: BTreeSet::new() }
     }
     #[test]
@@ -304,7 +306,43 @@ mod tests {
         s.cells.insert((3,vec![0]),3);
         assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Layout);
         s=snapshot();
+        s.roots.insert(4);
         for i in 1..=62 { s.cells.insert((4,vec![i]),3); }
         assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Budget);
     }
+    #[test]
+    fn occupied_scalar_only_destination_is_not_vacant() {
+        let mut s=snapshot();
+        s.roots.insert(2);
+        let before=s.clone();
+        assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Layout);
+        assert_eq!(s,before);
+        s.roots.remove(&2);
+        let candidate=plan(&s,1,2,&paths(),false).unwrap();
+        install(&mut s,candidate).unwrap();
+        assert_eq!(s.roots,[1,2,3].into_iter().collect());
+    }
+    #[test]
+    fn orphan_cells_and_root_only_snapshot_changes_fail_closed() {
+        let mut s=snapshot();
+        s.roots.remove(&3);
+        assert_eq!(plan(&s,1,2,&paths(),false).unwrap_err(),Denial::Layout);
+        s=snapshot();
+        let c=plan(&s,1,2,&paths(),false).unwrap();
+        s.roots.insert(4);
+        let before=s.clone();
+        assert_eq!(install(&mut s,c),Err(Denial::Stale));
+        assert_eq!(s,before);
+    }
+    #[test]
+    fn root_budget_includes_scalar_only_roots() {
+        let mut s=snapshot();
+        s.roots.extend(4..=64);
+        assert_eq!(s.roots.len(),63);
+        let c=plan(&s,1,2,&paths(),false).unwrap();
+        install(&mut s,c).unwrap();
+        assert_eq!(s.roots.len(),64);
+        assert_eq!(plan(&s,1,65,&paths(),false).unwrap_err(),Denial::Budget);
+    }
+
 }
