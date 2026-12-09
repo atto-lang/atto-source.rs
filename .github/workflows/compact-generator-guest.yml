@@ -9,6 +9,10 @@ on:
       - 'src/generator_frame.rs'
       - 'tests/generator-execution.mjs'
       - 'tests/generator_arena_noalloc.rs'
+      - 'tests/generator_stable_arena_model.mjs'
+      - 'tests/generator_stable_slot_state_model.mjs'
+      - 'tests/generator_stable_slot_induction.smt2'
+      - 'tests/generator_stable_slot_bv.smt2'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -47,10 +51,35 @@ jobs:
             if [ "$mode" = release ]; then args+=(--release); fi
             cargo test --locked "${args[@]}" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
             grep -F 'arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
+            grep -F 'stable_arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
           done
           cargo test --locked --lib guest_free_index_tests | tee /tmp/free-index-test.txt
           grep -F 'all_masks_and_requests_match_scan ... ok' /tmp/free-index-test.txt
           grep -F 'middle_remove_duplicate_denial_and_lifo ... ok' /tmp/free-index-test.txt
+          for mode in debug release; do
+            args=()
+            if [ "$mode" = release ]; then args+=(--release); fi
+            cargo test --locked "${args[@]}" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
+            grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
+            grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
+            grep -F 'actual_helper_work_is_bounded_across_capacity_profiles ... ok' /tmp/stable-arena.txt
+            grep -F 'split_remainder_merges_and_trim_reuses_slot_without_authority ... ok' /tmp/stable-arena.txt
+            grep -F 'independent_audit_detects_duplicate_live_generation_and_index_corruption ... ok' /tmp/stable-arena.txt
+          done
+          node tests/generator_stable_arena_model.mjs | tee /tmp/stable-arena-model.txt
+          grep -Fx '{"scope":"finite class arithmetic; no Rust implementation refinement","splitCases":85724,"closeCases":1079568,"splitMerge":6675,"closeMerge":254964,"retained":17480,"mutantSplit":6675,"mutantClose":254243}' /tmp/stable-arena-model.txt
+          test "$(git hash-object tests/generator_stable_slot_state_model.mjs)" = '9f8312c0bde364121bc7f425d3b9d8066a818752'
+          node tests/generator_stable_slot_state_model.mjs | tee /tmp/stable-slot-state.txt
+          grep -Fx '{"scope":"bounded serial abstract slot/index model; no Rust refinement","bounds":{"slots":3,"bytes":248,"generations":4,"requests":[56,64,128]},"states":4136,"edges":388784,"denied":361560,"stale":98760,"foreign":123450,"trim":1233,"split":176,"coalesce":2496,"exhausted":10113,"defects":{"stale":"receipt authorization","omit-index":"free backing/index","early-accounting":"accounting","foreign":"receipt authorization","no-scrub":"free backing/index","trim-index":"index correspondence"}}' /tmp/stable-slot-state.txt
+          if ! command -v z3 >/dev/null; then sudo apt-get update && sudo apt-get install -y z3; fi
+          test "$(git hash-object tests/generator_stable_slot_induction.smt2)" = 'bf5ead5894f5b45ef2fd5bb2738a66745bf732d2'
+          z3 -smt2 tests/generator_stable_slot_induction.smt2 | tee /tmp/stable-slot-smt.txt
+          printf '%s\n' 'fresh-generation' 'unsat' 'allocate-free-conservation' 'unsat' 'close-conservation' 'unsat' 'trim-conservation' 'unsat' 'fresh-tail-conservation' 'unsat' 'mutant-generation-reuse' 'sat' 'mutant-double-credit' 'sat' 'mutant-trim-live' 'sat' > /tmp/stable-slot-smt-expected.txt
+          diff -u /tmp/stable-slot-smt-expected.txt /tmp/stable-slot-smt.txt
+          test "$(git hash-object tests/generator_stable_slot_bv.smt2)" = '1b1c674b713b1af095d4deb87d5c23eae35aae4e'
+          z3 -smt2 tests/generator_stable_slot_bv.smt2 | tee /tmp/stable-slot-bv.txt
+          printf '%s\n' 'fresh-tail-no-wrap' 'unsat' 'reuse-census-no-wrap' 'unsat' 'close-census-no-underflow' 'unsat' 'split-representable' 'unsat' 'payload-interval-contained' 'unsat' 'generation-no-wrap' 'unsat' 'mutant-generation-wrap' 'sat' 'mutant-padding-access' 'sat' 'mutant-early-refund' 'sat' > /tmp/stable-slot-bv-expected.txt
+          diff -u /tmp/stable-slot-bv-expected.txt /tmp/stable-slot-bv.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
