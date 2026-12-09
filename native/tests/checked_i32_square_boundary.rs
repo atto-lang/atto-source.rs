@@ -9,11 +9,15 @@ fn guarded_square_boundary_native() {
     fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
     let _cleanup = Cleanup(dir.clone());
     let observer = dir.join("observer.c");
-    fs::write(&observer, r#"#include <stdint.h>
+    fs::write(
+        &observer,
+        r#"#include <stdint.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,9 +32,24 @@ int main(int argc, char **argv) {
     printf("%" PRId32 "\n", atto_guest_main((int32_t)x));
     return 0;
 }
-"#).unwrap();
-    let inputs = [i32::MIN, -46342, -46341, -46340, -46339, -1, 0, 1,
-                  46339, 46340, 46341, 46342, i32::MAX];
+"#,
+    )
+    .unwrap();
+    let inputs = [
+        i32::MIN,
+        -46342,
+        -46341,
+        -46340,
+        -46339,
+        -1,
+        0,
+        1,
+        46339,
+        46340,
+        46341,
+        46342,
+        i32::MAX,
+    ];
     let mut values = 0;
     let mut traps = 0;
     let mut denials = 0;
@@ -49,13 +68,25 @@ int main(int argc, char **argv) {
             let obj = dir.join("guest.o");
             let exe = dir.join("guest");
             fs::write(&obj, object).unwrap();
-            let link = Command::new("cc").args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
-                .arg(&observer).arg(&obj).arg("-o").arg(&exe).output().unwrap();
-            assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
+            let link = Command::new("cc")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+                .arg(&observer)
+                .arg(&obj)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                link.status.success(),
+                "{}",
+                String::from_utf8_lossy(&link.stderr)
+            );
             for x in inputs {
                 let want = if x >= -limit && x <= limit {
                     i32::try_from(i128::from(x) * i128::from(x)).ok()
-                } else { Some(0) };
+                } else {
+                    Some(0)
+                };
                 let r = Command::new(&exe).arg(x.to_string()).output().unwrap();
                 if let Some(v) = want {
                     assert!(r.status.success(), "limit={limit} x={x}");
@@ -71,5 +102,7 @@ int main(int argc, char **argv) {
         }
     }
     assert_eq!((values, traps, denials), (37, 2, 1));
-    println!("CHECKED_I32_SQUARE_BOUNDARY_PASS values={values} traps={traps} static_denials={denials}");
+    println!(
+        "CHECKED_I32_SQUARE_BOUNDARY_PASS values={values} traps={traps} static_denials={denials}"
+    );
 }
