@@ -663,6 +663,24 @@ pub fnc main(): int {
     stdout: 'cleanup\noriginal\n', value: 42n,
   },
   {
+    name: 'same-message errors are distinct and rethrow preserves identity',
+    src: `pub fnc main(): int {
+      try { throw Error("same"); }
+      catch (Error first) {
+        stdio.println(first.is_same_instance(first));
+        try { throw Error("same"); }
+        catch (Error other) { stdio.println(first.is_same_instance(other)); }
+        try { throw first; }
+        catch (Error again) {
+          stdio.println(first.is_same_instance(again));
+          stdio.println(again.message);
+        }
+        return 42;
+      }
+    }`,
+    stdout: 'true\nfalse\ntrue\nsame\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }

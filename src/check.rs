@@ -132,6 +132,12 @@ pub enum StrOp {
     Cmp,
 }
 
+/// Compiler-issued lexical or scratch local containing a private i64 Error
+/// identity. Not a source integer, and never admitted as a general value.
+/// The physical i64 representation deliberately retains the existing EH tag ABI.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorHandleSlot(pub(crate) u32);
+
 #[derive(Clone, Debug)]
 pub enum TExpr {
     I64(i64),
@@ -141,6 +147,14 @@ pub enum TExpr {
     Bool(bool),
     /// string value `offset << 32 | len` into the module's string data
     StrConst(u32, u32),
+    /// Evaluate the message once, then allocate an immutable Error record.
+    ErrorNew { message: Box<TE>, message_tmp: u32, handle_tmp: ErrorHandleSlot },
+    /// Internal handle transfer, used only by catch snapshots and rethrow.
+    ErrorHandle(ErrorHandleSlot),
+    /// Read-only projection of the original Error message.
+    ErrorMessage(ErrorHandleSlot),
+    /// Compare identities of two active, lexically caught Errors.
+    ErrorSameIdentity(ErrorHandleSlot, ErrorHandleSlot),
     /// `int` widened to `float` (Java numeric promotion)
     IntToFloat(Box<TE>),
     FNeg(Box<TE>),
@@ -612,7 +626,7 @@ struct FnCx<'a> {
     /// Non-escaping error-view binder; only explicitly admitted read-only
     /// properties may be lowered from the compiler-owned unwind slots.
     recover_error: Option<String>,
-    catch_views: Vec<(String, u32)>,
+    catch_views: Vec<(String, ErrorHandleSlot)>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
     loan_census: Option<crate::loan_binding_census::Record>,
@@ -1830,7 +1844,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // The module's memory must not depend on a call constructing an ADT.
     let adt_memory_access = funcs.iter().any(|f| any_in_stmts(&f.body,
         &|e| matches!(e.e, TExpr::AdtNew { .. } | TExpr::AdtIs { .. }
-            | TExpr::AdtPayload(_) | TExpr::AdtPropagate { .. } | TExpr::Trap { .. })));
+            | TExpr::AdtPayload(_) | TExpr::AdtPropagate { .. } | TExpr::Trap { .. }
+            | TExpr::ErrorNew { .. } | TExpr::ErrorMessage(_))));
     let guest_eh = funcs.iter().any(|f| guest_eh_in_stmts(&f.body)
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
@@ -1965,6 +1980,8 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
         TExpr::PrintStrVal { tmp, .. } | TExpr::PrintObj { tmp, .. } |
         TExpr::AdtNew { tmp, .. } | TExpr::AdtExpect { tmp, .. } |
         TExpr::AdtPropagate { tmp, .. } => reserved.contains(tmp),
+        TExpr::ErrorNew { message_tmp, handle_tmp, .. } =>
+            reserved.contains(message_tmp) || reserved.contains(&handle_tmp.0),
         TExpr::Trap { value_tmp, some_tmp, none_tmp, .. } =>
             [value_tmp, some_tmp, none_tmp].iter().any(|slot| reserved.contains(*slot)),
         _ => false,
@@ -2122,7 +2139,8 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
         | TExpr::CollectionAlloc(_)
         | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
-        | TExpr::Spawn(_) => EscapeEffects::default(),
+        | TExpr::Spawn(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
+        | TExpr::ErrorSameIdentity(_, _) => EscapeEffects::default(),
         TExpr::RefinementCheck(v, _, _, _) | TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v)
         | TExpr::Not(v) | TExpr::Print { value: v, .. }
         | TExpr::PrintStrVal { value: v, .. } | TExpr::AdtIs { obj: v, .. }
@@ -2130,7 +2148,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::CollectionLoad { array: v, .. }
         | TExpr::StateFieldRead { obj: v, .. }
-        | TExpr::PrintObj { obj: v, .. } =>
+        | TExpr::PrintObj { obj: v, .. } | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
         TExpr::Trap { value: v, .. } =>
             expr_escape_effects(v, effects).without_throw(),
@@ -2964,6 +2982,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
+        TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
+        TExpr::ErrorSameIdentity(_, _) |
         TExpr::AdtPropagate { .. } | TExpr::AdtExpect { .. } |
         TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => false,
     }
@@ -3036,7 +3056,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         return true;
     }
     match &e.e {
-        TExpr::Trap { value, .. } => any_in(value, f),
+        TExpr::Trap { value, .. } | TExpr::ErrorNew { message: value, .. } => any_in(value, f),
         TExpr::RefinementCheck(a, _, _, _) | TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
@@ -3218,11 +3238,10 @@ impl<'a> FnCx<'a> {
         r
     }
 
-    /// Lower a checked Error operand into the legacy private tag payload.
-    /// Constructor operands supply a new message; a lexically caught Error
-    /// may be rethrown using its original snapshot. This is not yet a
-    /// first-class nominal Error handle or identity-preserving object ABI.
-    fn guest_error_message(&mut self, error: &Expr, what: &str, pos: Pos) -> R<TE> {
+    /// Lower a checked Error operand into a private immutable identity.
+    /// Source-level Error values remain gated; only construction in a
+    /// throw/raise operand and lexically caught rethrows are admitted.
+    fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<TE> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
@@ -3232,14 +3251,14 @@ impl<'a> FnCx<'a> {
                 format!("'{what}' inside a defer/recover body would replace the pending failure")));
         }
         // The catch snapshot is compiler-issued and lexical. Never accept
-        // an ordinary string local as an Error or expose the snapshot as a
-        // first-class value. Keep raise operands on their existing path.
+        // an ordinary string/int local as an Error or expose the handle as a
+        // first-class value. Keep raise-from-catch operands gated.
         if what == "throw" {
             if let ExprKind::Var(name) = &error.kind {
                 if let Some((_, slot)) = self.catch_views.iter().rev()
                     .find(|(binder, _)| binder == name)
                 {
-                    return Ok(TE { e: TExpr::Local(*slot), ty: Type::Str });
+                    return Ok(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Int });
                 }
             }
         }
@@ -3260,7 +3279,11 @@ impl<'a> FnCx<'a> {
         if msg.ty != Type::Str {
             return Err(type_err(args[0].pos, "Error(message) requires a string message"));
         }
-        Ok(msg)
+        let message_tmp = self.temp(Type::Str, pos)?;
+        let handle_tmp = ErrorHandleSlot(self.temp(Type::Int, pos)?);
+        // Type::Int here is the physical i64 ABI carrier only; the dedicated
+        // IR node and slot wrapper distinguish Error provenance.
+        Ok(TE { e: TExpr::ErrorNew { message: Box::new(msg), message_tmp, handle_tmp }, ty: Type::Int })
     }
 
     fn tn(&self, t: Type) -> String {
@@ -3706,7 +3729,7 @@ impl<'a> FnCx<'a> {
                 TStmt::RecoverNext
             }
             Stmt::Raise(error, pos) => {
-                let msg = self.guest_error_message(error, "raise", *pos)?;
+                let msg = self.guest_error_handle(error, "raise", *pos)?;
                 TStmt::Raise(msg)
             }
             Stmt::UsingTelemetry { operation, alias, body, pos } =>
@@ -3722,7 +3745,7 @@ impl<'a> FnCx<'a> {
                     // every move the body might have made before failing.
                     let catch = match catch {
                         Some((binder, handler)) => {
-                            // Bounded message-only view; no first-class Error ABI.
+                            // Bounded lexical Error handle; no first-class source type yet.
                             if self.lookup(binder).is_some()
                                 || self.catch_views.iter().any(|(name, _)| name == binder)
                                 || self.g.names.contains_key(binder)
@@ -3734,12 +3757,12 @@ impl<'a> FnCx<'a> {
                             {
                                 return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
                             }
-                            let slot = self.temp(Type::Str, *pos)?;
-                            let msg = self.unwind.expect("try needs unwind slots").2;
+                            let slot = ErrorHandleSlot(self.temp(Type::Int, *pos)?);
+                            let msg = ErrorHandleSlot(self.unwind.expect("try needs unwind slots").2);
                             self.catch_views.push((binder.clone(), slot));
                             let checked = self.scoped(handler);
                             self.catch_views.pop();
-                            let mut handler = vec![TStmt::Set(slot, TE { e: TExpr::Local(msg), ty: Type::Str })];
+                            let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Int })];
                             handler.extend(checked?);
                             Some(handler)
                         },
@@ -5243,7 +5266,7 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn guest_throw(&mut self, error: &Expr, pos: Pos) -> R<TStmt> {
-        Ok(TStmt::Throw(self.guest_error_message(error, "throw", pos)?))
+        Ok(TStmt::Throw(self.guest_error_handle(error, "throw", pos)?))
     }
 
     fn expr(&mut self, e: &Expr) -> R<TE> {
@@ -6136,7 +6159,7 @@ impl<'a> FnCx<'a> {
         if let ExprKind::Var(n) = &base.kind {
             if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
                 return match name {
-                    "message" => Ok(TE { e: TExpr::Local(*slot), ty: Type::Str }),
+                    "message" => Ok(TE { e: TExpr::ErrorMessage(*slot), ty: Type::Str }),
                     _ => Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown caught Error property '{name}'"))),
                 };
             }
@@ -6145,7 +6168,7 @@ impl<'a> FnCx<'a> {
                 // ErrorView is an ephemeral compiler-issued view, never a
                 // first-class object or a transferable/returnable handle.
                 return match name {
-                    "message" => Ok(TE { e: TExpr::Local(msg), ty: Type::Str }),
+                    "message" => Ok(TE { e: TExpr::ErrorMessage(ErrorHandleSlot(msg)), ty: Type::Str }),
                     "is_raise" => Ok(TE { e: TExpr::Local(kind), ty: Type::Bool }),
                     _ => Err(Diagnostic::new(pos, "E_UNBOUND",
                         format!("unknown ErrorView property '{name}'"))),
@@ -6342,8 +6365,20 @@ impl<'a> FnCx<'a> {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
-            if self.catch_views.iter().any(|(binder, _)| binder == n) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error methods are not admitted"));
+            if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
+                if name != "is_same_instance" {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "only caught Error.is_same_instance is admitted"));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::new(pos, "E_ARITY", "Error.is_same_instance requires one caught Error"));
+                }
+                let ExprKind::Var(other) = &args[0].kind else {
+                    return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
+                };
+                let Some((_, other_slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == other) else {
+                    return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
+                };
+                return Ok(TE { e: TExpr::ErrorSameIdentity(*slot, *other_slot), ty: Type::Bool });
             }
             if self.lookup(n).is_none() {
                 if let Some(c) = self.g.class(n) {

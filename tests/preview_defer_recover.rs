@@ -773,3 +773,31 @@ fn lexical_caught_error_can_be_rethrown_without_becoming_a_string_value() {
         catch (Error caught) { val x = caught; return 0; }
     }"#);
 }
+
+
+#[test]
+fn caught_error_identity_is_nominal_and_lexically_scoped() {
+    pass(r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) {
+            stdio.println(first.is_same_instance(first));
+            try { throw Error("same"); }
+            catch (Error other) { stdio.println(first.is_same_instance(other)); }
+            try { throw first; }
+            catch (Error again) { stdio.println(first.is_same_instance(again)); }
+            return 42;
+        }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { stdio.println(first.is_same_instance("same")); return 0; }
+    }"#);
+    reject("E_ARITY", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { stdio.println(first.is_same_instance()); return 0; }
+    }"#);
+    reject("E_UNSUPPORTED", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { val x = first; return 0; }
+    }"#);
+}
