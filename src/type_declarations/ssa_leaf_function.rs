@@ -184,6 +184,65 @@ pub fn candidate_leaf_function_mixed_dead_defs(blocks:&[CandidateSsaBlock],ret:C
     leaf(&reduced,ret,target,true,2,true,true,true)
 }
 
+/// Resolve ordinary copies and phis whose incoming representatives are
+/// identical (including single-predecessor phis). Only verified forward
+/// pure Bool/Int SSA is admitted. Preserve the CFG and original value IDs
+/// for remaining definitions; revalidate dominance and types after rewrite.
+pub fn candidate_propagate_scalar_copies(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind)->R<Vec<CandidateSsaBlock>>{
+    use CandidateSsaExit::*;
+    use CandidateSsaExpr as E;
+    // Also rejects unsupported operations even if they would be dead.
+    let input=candidate_eliminate_dead_scalar_defs(blocks,ret)?;
+    let mut reps=BTreeMap::<u32,u32>::new();
+    let mut out=Vec::with_capacity(input.len());
+    for b in &input{
+        let mut phis=Vec::new();
+        for p in &b.phis{
+            let incoming=p.incoming.iter().map(|&(pred,id)|
+                reps.get(&id).copied().map(|r|(pred,r)).ok_or_else(reject)
+            ).collect::<R<Vec<_>>>()?;
+            let first=incoming.first().ok_or_else(reject)?.1;
+            if incoming.iter().all(|&(_,id)|id==first){
+                reps.insert(p.result,first);
+            }else{
+                reps.insert(p.result,p.result);
+                phis.push(CandidateSsaPhi{result:p.result,kind:p.kind,incoming});
+            }
+        }
+        let mut defs=Vec::new();
+        for d in &b.defs{
+            match d.expr{
+                E::Copy{source,..}=>{
+                    let r=*reps.get(&source).ok_or_else(reject)?;
+                    reps.insert(d.result,r);
+                }
+                E::Bool(_)|E::Int(_)=>{
+                    reps.insert(d.result,d.result);
+                    defs.push(d.clone());
+                }
+                _=>return Err(reject()),
+            }
+        }
+        let representative=|id:u32|reps.get(&id).copied().ok_or_else(reject);
+        let exit=match b.exit{
+            Return(v)=>Return(representative(v)?),
+            Branch{condition,yes,no}=>Branch{condition:representative(condition)?,yes,no},
+            Goto(t)=>Goto(t),
+        };
+        out.push(CandidateSsaBlock{phis,defs,exit});
+    }
+    candidate_ssa_liveness(&out,ret)?;
+    candidate_eliminate_dead_scalar_defs(&out,ret)
+}
+
+/// Ninth opt-in mode: prune, propagate transitive copies and redundant
+/// phis, remove unused definitions and rebuild every physical certificate.
+pub fn candidate_leaf_function_mixed_copy_propagation(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    let pruned=candidate_prune_scalar_cfg(blocks,ret)?;
+    let reduced=candidate_propagate_scalar_copies(&pruned,ret)?;
+    leaf(&reduced,ret,target,true,2,true,true,true)
+}
+
 fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool,phi_constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
@@ -512,6 +571,29 @@ mod tests{
         assert!(candidate_eliminate_dead_scalar_defs(&unsupported,k).is_err());
         for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
             assert_eq!(candidate_leaf_function_mixed_dead_defs(&b,k,target).unwrap().frame_size,0);
+        }
+    }
+    #[test]
+    fn copy_propagation_preserves_disagreeing_phi_and_removes_single_edge_phi(){
+        let k=CandidateScalarKind::Int;
+        for same in [false,true]{
+            let b=vec![
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:1,expr:E::Bool(true)},CandidateSsaDef{result:2,expr:E::Int(17)},CandidateSsaDef{result:3,expr:E::Int(-19)}],exit:Branch{condition:1,yes:1,no:2}},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:4,expr:E::Copy{source:2,kind:k}}],exit:Goto(3)},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:5,expr:E::Copy{source:if same{2}else{3},kind:k}}],exit:Goto(3)},
+                CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:6,kind:k,incoming:vec![(1,4),(2,5)]}],defs:vec![CandidateSsaDef{result:7,expr:E::Copy{source:6,kind:k}}],exit:Goto(4)},
+                CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:8,kind:k,incoming:vec![(3,7)]}],defs:vec![CandidateSsaDef{result:9,expr:E::Copy{source:8,kind:k}}],exit:Return(9)},
+            ];
+            let p=candidate_propagate_scalar_copies(&b,k).unwrap();
+            assert!(p.iter().all(|x|x.defs.iter().all(|d|!matches!(d.expr,E::Copy{..}))));
+            assert!(p[4].phis.is_empty());
+            assert_eq!(p[3].phis.len(),if same{0}else{1});
+            assert!(matches!(p[4].exit,Return(v) if v==if same{2}else{6}));
+            if !same{assert_eq!(p[3].phis[0].incoming,vec![(1,2),(2,3)]);}
+            let q=candidate_propagate_scalar_copies(&p,k).unwrap();
+            assert_eq!(candidate_ssa_liveness(&p,k).unwrap(),candidate_ssa_liveness(&q,k).unwrap());
+            let mut bad=b.clone();bad[4].defs[0].expr=E::Copy{source:999,kind:k};
+            assert!(candidate_propagate_scalar_copies(&bad,k).is_err());
         }
     }
     #[test]
