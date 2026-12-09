@@ -457,10 +457,11 @@ mod guest_tail_plan_tests {
 
 /// Host reference for a dedicated, preallocated continuation arena.
 /// This is not the guest allocator. No external pointers or loans escape.
-/// Receipts are scoped to the originating arena by the caller; their numeric
-/// fields do not authenticate cross-arena identity.
+/// Private receipts carry a non-reused process/instance-local arena identity.
+/// No serialization or cross-process authentication is provided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestArenaReceipt {
+    arena: u64,
     offset: u32,
     generation: u32,
 }
@@ -471,7 +472,10 @@ struct ArenaExtent {
     requested: Option<u8>,
     generation: u32,
 }
+static NEXT_GUEST_ARENA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct GuestArenaReference {
+    arena: u64,
     bytes: Vec<u8>,
     extents: Vec<ArenaExtent>,
     extent_cap: usize,
@@ -490,10 +494,13 @@ impl GuestArenaReference {
         storage.resize(bytes as usize, 0);
         let mut extents = Vec::new();
         extents.try_reserve_exact(extent_cap).ok()?;
-        Some(Self { bytes: storage, extents, extent_cap, tail: 8, last_generation: 0 })
+        let arena = NEXT_GUEST_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1)).ok()?;
+        Some(Self { arena, bytes: storage, extents, extent_cap, tail: 8, last_generation: 0 })
     }
     /// Exact physical start plus current generation and live-state check.
     fn live_index(&self, r: GuestArenaReceipt) -> Option<usize> {
+        if r.arena != self.arena { return None; }
         let i = self.extents.binary_search_by_key(&r.offset, |e| e.offset).ok()?;
         let e = self.extents[i];
         if r.generation == 0 || e.generation != r.generation || e.requested.is_none() {
@@ -519,13 +526,24 @@ impl GuestArenaReference {
             self.tail = end;
             i
         };
+        // Split only a representable free remainder and only when preallocated
+        // metadata has room. Otherwise retain the larger backing extent.
+        let old = self.extents[i];
+        let old_bytes = GuestClassPlan::frame_bytes(old.capacity).expect("validated capacity");
+        let remainder = old_bytes - size;
+        if remainder >= GUEST_HEADER_BYTES && self.extents.len() < self.extent_cap {
+            let remainder_class = ((remainder - GUEST_HEADER_BYTES) / 8) as u8;
+            self.extents[i].capacity = requested;
+            self.extents.insert(i + 1, ArenaExtent { offset: old.offset + size,
+                capacity: remainder_class, requested: None, generation: 0 });
+        }
         let e = &mut self.extents[i];
         let end = e.offset + GuestClassPlan::frame_bytes(e.capacity).expect("validated capacity");
         self.bytes[e.offset as usize..end as usize].fill(0);
         e.generation = generation;
         e.requested = Some(requested);
         self.last_generation = generation;
-        Some(GuestArenaReceipt { offset: e.offset, generation })
+        Some(GuestArenaReceipt { arena: self.arena, offset: e.offset, generation })
     }
     /// Scalar payload only; never expose header or unused capacity.
     pub fn write_slot(&mut self, r: GuestArenaReceipt, slot: u8, value: u64) -> Option<()> {
@@ -548,6 +566,29 @@ impl GuestArenaReference {
         self.bytes[e.offset as usize..end as usize].fill(0);
         e.requested = None;
         Some(())
+    }
+    /// Coalesce adjacent scrubbed free extents only if their combined size
+    /// is representable in the current class ABI. Bounded pass (Vec removal shifts metadata);
+    /// live extents never move and the issuance watermark is untouched.
+    pub fn coalesce(&mut self) -> usize {
+        let mut i = 0;
+        let mut merged = 0;
+        while i + 1 < self.extents.len() {
+            let a = self.extents[i];
+            let b = self.extents[i + 1];
+            let a_bytes = GuestClassPlan::frame_bytes(a.capacity).expect("validated capacity");
+            let b_bytes = GuestClassPlan::frame_bytes(b.capacity).expect("validated capacity");
+            let combined = a_bytes + b_bytes;
+            if a.requested.is_none() && b.requested.is_none()
+                && a.offset + a_bytes == b.offset
+                && combined <= GuestClassPlan::frame_bytes(16).expect("max class") {
+                self.extents[i].capacity = ((combined - GUEST_HEADER_BYTES) / 8) as u8;
+                self.extents[i].generation = 0;
+                self.extents.remove(i + 1);
+                merged += 1;
+            } else { i += 1; }
+        }
+        merged
     }
     /// Synchronous scrub and exclusive ownership establish drain in this
     /// reference. Trim returns arena capacity to the tail, NOT OS memory.
@@ -587,7 +628,7 @@ mod guest_arena_reference_tests {
         assert!(arena.allocate(0).is_none());
         arena.write_slot(b,1,99).unwrap();
         assert_eq!(arena.read_slot(b,1),Some(99));
-        assert_eq!(arena.read_slot(GuestArenaReceipt{offset:b.offset+8,generation:b.generation},0),None);
+        assert_eq!(arena.read_slot(GuestArenaReceipt{arena:b.arena,offset:b.offset+8,generation:b.generation},0),None);
         arena.close(b).unwrap();
         let small = arena.allocate(0).unwrap();
         assert_eq!(small.offset,b.offset);
@@ -614,4 +655,40 @@ mod guest_arena_reference_tests {
         assert!(arena.allocate(0).is_none());
         assert_eq!(arena.usage(),(0,0,0,0));
     }
+    #[test]
+    fn coalesce_split_and_foreign_arena_denial() {
+        let mut a = GuestArenaReference::new(8 + 56 + 64 + 56, 3).unwrap();
+        let mut b = GuestArenaReference::new(8 + 56 + 64 + 56, 3).unwrap();
+        let x = a.allocate(0).unwrap();
+        let y = a.allocate(1).unwrap();
+        let guard = a.allocate(0).unwrap();
+        let foreign = b.allocate(0).unwrap();
+        assert_eq!(x.offset, foreign.offset);
+        assert_eq!(x.generation, foreign.generation);
+        assert!(a.close(foreign).is_none());
+        assert!(b.close(x).is_none());
+        a.close(x).unwrap();
+        a.close(y).unwrap();
+        assert_eq!(a.coalesce(), 1);
+        assert_eq!(a.usage(), (56,56,120,176));
+        let z = a.allocate(1).unwrap();
+        assert_eq!(z.offset, x.offset);
+        assert_eq!(a.usage(), (120,120,56,176));
+        assert_eq!(a.read_slot(z,0),Some(0));
+        assert!(a.close(x).is_none());
+        assert!(a.close(y).is_none());
+        let w = a.allocate(0).unwrap();
+        assert_eq!(w.offset, z.offset + 64);
+        assert_eq!(a.usage(), (176,176,0,176));
+        assert!(a.allocate(0).is_none());
+        assert_eq!(a.coalesce(),0);
+        a.close(z).unwrap();
+        a.close(w).unwrap();
+        assert_eq!(a.coalesce(),1);
+        assert_eq!(a.trim(),0);
+        a.close(guard).unwrap();
+        assert_eq!(a.trim(),176);
+        assert_eq!(a.usage(), (0,0,0,0));
+    }
+
 }
