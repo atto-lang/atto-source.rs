@@ -5,6 +5,7 @@ on:
       - 'formal/scoped-shallow-copy-*'
       - 'src/copy_graph_v1.rs'
       - 'src/check.rs'
+      - 'src/scoped_copy_inventory.rs'
       - 'src/wasm.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -43,7 +44,31 @@ jobs:
         run: |
           set -euo pipefail
           git hash-object src/check.rs
+          git hash-object src/scoped_copy_inventory.rs
+          export ATTO_COPY_SOURCE_FIXTURES="$RUNNER_TEMP/atto-copy-source-fixtures"
+          mkdir -p "$ATTO_COPY_SOURCE_FIXTURES"
+          rm -f "$ATTO_COPY_SOURCE_FIXTURES/scalar.wasm" "$ATTO_COPY_SOURCE_FIXTURES/nested.wasm"
           cargo test --locked --lib compiler_copy_descriptor_tests -- --nocapture
+          for fixture in scalar nested; do
+            test -s "$ATTO_COPY_SOURCE_FIXTURES/$fixture.wasm"
+            sha256sum "$ATTO_COPY_SOURCE_FIXTURES/$fixture.wasm"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          for (const [name, expected] of [['scalar',20n],['nested',42n]]) {
+            const bytes=readFileSync(join(process.env.ATTO_COPY_SOURCE_FIXTURES,name+'.wasm'));
+            const module=new WebAssembly.Module(bytes);
+            assert.deepEqual(WebAssembly.Module.imports(module),[]);
+            const {exports}=new WebAssembly.Instance(module);
+            for(let i=0;i<128;i++) {
+              assert.equal(exports.main(),expected);
+              assert.equal(exports.panic_code.value,0);
+            }
+            console.log('SOURCE_COPY_GUEST_PASS',name,'invocations=128');
+          }
+          JS
       - name: Verify actual emitted Wasm copy and execute fixture
         run: |
           set -euo pipefail
