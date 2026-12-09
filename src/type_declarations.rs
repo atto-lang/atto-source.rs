@@ -817,7 +817,7 @@ pub struct CandidateCheckedBlock {
     pub terminator: CandidateTerminator,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct CandidateInitFacts {
     must: Vec<bool>,
     may: Vec<bool>,
@@ -914,6 +914,122 @@ impl ClosedShapes {
                 CandidateTerminator::Branch {yes,no} => { propagate(yes); propagate(no); }
             }
             output.push(CandidateCheckedBlock {instructions,terminator:block.terminator});
+        }
+        Ok(output)
+    }
+}
+
+impl ClosedShapes {
+    /// Bounded, conservative fixed point for cyclic candidate CFGs.
+    /// All edges feasible. Gen-only transfer computes potential initialization
+    /// before checking admission; invalid operations cannot yield output.
+    /// No reset, move, exception, termination or executable lowering claim.
+    pub fn candidate_scalar_loop_cfg(&self, root: usize, byte_cap: u64,
+        leaf_cap: usize, work_cap: usize, blocks: &[CandidateBlock])
+        -> R<Vec<CandidateCheckedBlock>> {
+        let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+            "candidate cyclic scalar CFG rejected");
+        const MAX_FACT_CELLS: usize = 262_144;
+        let n = blocks.len();
+        if n == 0 || n > 256 { return Err(bad("E_SOURCE_LIMIT")); }
+        let mut total_ops = 0usize;
+        let mut successors = Vec::with_capacity(n);
+        for block in blocks {
+            total_ops = total_ops.checked_add(block.ops.len()).filter(|&v| v <= 65_536)
+                .ok_or_else(|| bad("E_SOURCE_LIMIT"))?;
+            let edges = match block.terminator {
+                CandidateTerminator::Return => vec![],
+                CandidateTerminator::Goto(t) if t < n => vec![t],
+                CandidateTerminator::Branch {yes,no} if yes < n && no < n && yes != no => vec![yes,no],
+                _ => return Err(bad("E_UNSUPPORTED")),
+            };
+            successors.push(edges);
+        }
+        let slots = self.candidate_scalar_slots(root,byte_cap,leaf_cap,work_cap)?;
+        let width = slots.len()+1;
+        if n.checked_mul(width).filter(|&v| v <= MAX_FACT_CELLS).is_none() {
+            return Err(bad("E_SOURCE_LIMIT"));
+        }
+        let empty = CandidateInitFacts { must:vec![false;slots.len()],may:vec![false;slots.len()],
+            must_seal:false,may_seal:false };
+        // Summarize gen sets once. Type/range checks precede all propagation.
+        let mut gen = Vec::with_capacity(n);
+        for block in blocks {
+            let mut g = empty.clone();
+            for &op in &block.ops {
+                match op {
+                    CandidateScalarOp::Init{slot,kind} | CandidateScalarOp::Load{slot,kind} => {
+                        let s = slots.get(slot).ok_or_else(||bad("E_NO_FIELD"))?;
+                        if s.kind != kind {return Err(bad("E_TYPE"));}
+                        if matches!(op,CandidateScalarOp::Init{..}) {g.may[slot]=true;g.must[slot]=true;}
+                    }
+                    CandidateScalarOp::Seal => {g.may_seal=true;g.must_seal=true;}
+                }
+            }
+            gen.push(g);
+        }
+        let mut incoming = vec![None;n];
+        incoming[0] = Some(empty);
+        let mut queue = std::collections::VecDeque::from([0usize]);
+        let mut queued = vec![false;n];
+        queued[0]=true;
+        // Bound actual propagation work independently from lattice storage.
+        // A conservative charge covers cloning, gen union and <=2 joins.
+        let mut credit = 8_388_608usize;
+        while let Some(i) = queue.pop_front() {
+            queued[i]=false;
+            credit = credit.checked_sub(16*width).ok_or_else(||bad("E_SOURCE_LIMIT"))?;
+            let mut out = incoming[i].as_ref().ok_or_else(||bad("E_UNSUPPORTED"))?.clone();
+            for j in 0..slots.len() {
+                out.must[j] |= gen[i].must[j];
+                out.may[j] |= gen[i].may[j];
+            }
+            out.must_seal |= gen[i].must_seal;
+            out.may_seal |= gen[i].may_seal;
+            for &target in &successors[i] {
+                let changed = match &mut incoming[target] {
+                    Some(prior) => {
+                        let old = prior.clone();
+                        prior.merge(&out);
+                        *prior != old
+                    }
+                    cell @ None => {*cell=Some(out.clone());true}
+                };
+                // Entry retains the empty path because it was seeded before any backedge.
+                if changed && !queued[target] {queued[target]=true;queue.push_back(target);}
+            }
+        }
+        if !blocks.iter().any(|b| matches!(b.terminator,CandidateTerminator::Return)) {
+            return Err(bad("E_UNSUPPORTED"));
+        }
+        let mut output = Vec::with_capacity(n);
+        for (i,block) in blocks.iter().enumerate() {
+            let mut facts = incoming[i].take().ok_or_else(||bad("E_UNSUPPORTED"))?;
+            let mut instructions = Vec::with_capacity(block.ops.len());
+            for &op in &block.ops {
+                let instruction = match op {
+                    CandidateScalarOp::Init{slot,kind:_} => {
+                        if facts.may[slot] || facts.may_seal {return Err(bad("E_DUPLICATE"));}
+                        facts.must[slot]=true;facts.may[slot]=true;
+                        CandidateScalarInstruction::Init{slot,storage:slots[slot]}
+                    }
+                    CandidateScalarOp::Load{slot,kind:_} => {
+                        if !facts.must[slot] {return Err(bad("E_UNINITIALIZED"));}
+                        CandidateScalarInstruction::Load{slot,storage:slots[slot]}
+                    }
+                    CandidateScalarOp::Seal => {
+                        if facts.may_seal {return Err(bad("E_DUPLICATE"));}
+                        if !facts.must.iter().all(|&v|v) {return Err(bad("E_UNINITIALIZED"));}
+                        facts.must_seal=true;facts.may_seal=true;
+                        CandidateScalarInstruction::Seal
+                    }
+                };
+                instructions.push(instruction);
+            }
+            if matches!(block.terminator,CandidateTerminator::Return) && !facts.must_seal {
+                return Err(bad("E_UNINITIALIZED"));
+            }
+            output.push(CandidateCheckedBlock{instructions,terminator:block.terminator});
         }
         Ok(output)
     }

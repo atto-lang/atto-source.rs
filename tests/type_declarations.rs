@@ -590,3 +590,70 @@ fn scalar_cfg_diamond_agrees_with_concrete_path_checks() {
     assert!(accepted>0);
     println!("RUST_CFG_DIAMOND cases={cases} accepted={accepted}");
 }
+
+#[test]
+fn scalar_loop_fixed_point_agrees_with_finite_concrete_reachability() {
+    use atto_compiler::type_declarations::{resolve_closed_source,CandidateScalarKind::*,
+        CandidateScalarOp::*,CandidateScalarOp,CandidateBlock,CandidateTerminator::*};
+    let r=resolve_closed_source("define tuple P (bool,int);").unwrap();
+    let root=r.symbols["P"];
+    let a=Init{slot:0,kind:Bool};let b=Init{slot:1,kind:Int};
+    let read=Load{slot:0,kind:Bool};
+    let choices=[vec![],vec![a],vec![b],vec![a,b],vec![read],vec![Seal],
+        vec![a,b,Seal],vec![Load{slot:1,kind:Int}]];
+    // Independent explicit concrete-state graph oracle. Both edges feasible;
+    // visit each (block, initialized mask, sealed) once.
+    let oracle=|blocks:&[CandidateBlock]| {
+        let mut seen=std::collections::BTreeSet::new();
+        let mut pending=vec![(0usize,0u8,false)];
+        while let Some((i,mut mask,mut sealed))=pending.pop() {
+            if !seen.insert((i,mask,sealed)) {continue;}
+            for &op in &blocks[i].ops {
+                match op {
+                    Init{slot,..}=>{let bit=1u8<<slot;if sealed || mask&bit!=0{return false;}mask|=bit;}
+                    Load{slot,..}=>{if mask&(1u8<<slot)==0{return false;}}
+                    CandidateScalarOp::Seal=>{if sealed||mask!=3{return false;}sealed=true;}
+                }
+            }
+            match blocks[i].terminator {
+                Return=>{if !sealed{return false;}}
+                Goto(t)=>pending.push((t,mask,sealed)),
+                Branch{yes,no}=>{pending.push((yes,mask,sealed));pending.push((no,mask,sealed));}
+            }
+        }
+        true
+    };
+    let mut cases=0usize;let mut accepted=0usize;
+    for entry in &choices {for body in &choices {for exit in &choices {
+        let blocks=[
+            CandidateBlock{ops:entry.clone(),terminator:Goto(1)},
+            CandidateBlock{ops:vec![],terminator:Branch{yes:2,no:3}},
+            CandidateBlock{ops:body.clone(),terminator:Goto(1)},
+            CandidateBlock{ops:exit.clone(),terminator:Return},
+        ];
+        let want=oracle(&blocks);
+        assert_eq!(r.candidate_scalar_loop_cfg(root,16,2,3,&blocks).is_ok(),want,"{blocks:?}");
+        cases+=1;accepted+=usize::from(want);
+    }}}
+    assert_eq!(cases,512);assert!(accepted>0);
+    println!("RUST_LOOP_REACHABILITY cases={cases} accepted={accepted}");
+}
+
+#[test]
+fn scalar_loop_entry_backedge_keeps_empty_entry_path() {
+    use atto_compiler::type_declarations::{resolve_closed_source,CandidateScalarKind::*,
+        CandidateScalarOp::*,CandidateBlock,CandidateTerminator::*};
+    let r=resolve_closed_source("define tuple P (bool,int);").unwrap();
+    let root=r.symbols["P"];
+    let a=Init{slot:0,kind:Bool};let b=Init{slot:1,kind:Int};
+    let mut blocks=[
+        CandidateBlock{ops:vec![a,b,Seal],terminator:Branch{yes:0,no:1}},
+        CandidateBlock{ops:vec![],terminator:Return},
+    ];
+    assert_eq!(r.candidate_scalar_loop_cfg(root,16,2,3,&blocks).unwrap_err().code,"E_DUPLICATE");
+    blocks[0].ops=vec![];
+    blocks[1].ops=vec![a,b,Seal];
+    assert!(r.candidate_scalar_loop_cfg(root,16,2,3,&blocks).is_ok());
+    blocks[0].ops=vec![Load{slot:0,kind:Bool}];
+    assert_eq!(r.candidate_scalar_loop_cfg(root,16,2,3,&blocks).unwrap_err().code,"E_UNINITIALIZED");
+}
