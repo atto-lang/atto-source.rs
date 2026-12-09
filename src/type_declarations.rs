@@ -657,3 +657,83 @@ impl ClosedShapes {
         Ok(CandidateProjection { shape, offset, bytes: last.bytes, alignment: last.alignment })
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateScalarKind { Bool, Int, Float }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateScalarSlot {
+    pub kind: CandidateScalarKind,
+    pub offset: u64,
+    pub bytes: u64,
+}
+
+/// Compiler-owned plan only, not a value, address or ownership grant.
+/// Separate leaf and traversal credits: a DAG can share metadata but a
+/// lowering plan must count each nonempty occurrence. Zero-byte products
+/// are validated by layout planning and skipped without expanding their DAG.
+impl ClosedShapes {
+    pub fn candidate_scalar_slots(&self, root: usize, byte_cap: u64,
+        leaf_cap: usize, work_cap: usize) -> R<Vec<CandidateScalarSlot>> {
+        let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+            "candidate scalar slot expansion rejected");
+        const MAX_PLAN_WORK: usize = 65_536;
+        if leaf_cap > MAX_PLAN_WORK || work_cap > MAX_PLAN_WORK {
+            return Err(bad("E_SOURCE_LIMIT"));
+        }
+        let plans = self.candidate_layout_table(root, byte_cap)?;
+        let lookup = |id: usize| plans.get(id).ok_or("E_UNSUPPORTED")
+            .and_then(|p| p.as_ref().map_err(|&code| code));
+        let total = lookup(root).map_err(&bad)?.bytes;
+        if total == 0 { return Ok(Vec::new()); }
+        let leaves = self.scalar_leaf_count(root, leaf_cap as u64)?;
+        let mut slots = Vec::with_capacity(leaves as usize);
+        let mut credit = work_cap.checked_sub(1).ok_or_else(|| bad("E_SOURCE_LIMIT"))?;
+        let mut pending = vec![(root, 0u64)];
+        let mut previous_end = 0u64;
+        while let Some((id, base)) = pending.pop() {
+            let p = lookup(id).map_err(&bad)?;
+            let end = base.checked_add(p.bytes).filter(|&n| n <= total)
+                .ok_or_else(|| bad("E_LAYOUT_OVERFLOW"))?;
+            if base % p.alignment != 0 { return Err(bad("E_LAYOUT_OVERFLOW")); }
+            let kind = match &self.nodes[id] {
+                ResolvedShape::Scalar(n) => Some(match n.as_str() {
+                    "bool" => CandidateScalarKind::Bool,
+                    "int" => CandidateScalarKind::Int,
+                    "float" => CandidateScalarKind::Float,
+                    _ => return Err(bad("E_UNSUPPORTED")),
+                }),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                if slots.len() >= leaf_cap || base < previous_end || p.bytes == 0 {
+                    return Err(bad("E_LAYOUT_OVERFLOW"));
+                }
+                slots.push(CandidateScalarSlot { kind, offset: base, bytes: p.bytes });
+                previous_end = end;
+                continue;
+            }
+            let child_at = |i: usize| match &self.nodes[id] {
+                ResolvedShape::Record(fields) => fields.get(i).map(|(_, c)| *c),
+                ResolvedShape::Tuple(items) => items.get(i).copied(),
+                _ => None,
+            };
+            for (i, &relative) in p.offsets.iter().enumerate().rev() {
+                let child = child_at(i).filter(|&c| c < id)
+                    .ok_or_else(|| bad("E_UNSUPPORTED"))?;
+                let cp = lookup(child).map_err(&bad)?;
+                if relative % cp.alignment != 0 ||
+                    relative.checked_add(cp.bytes).filter(|&e| e <= p.bytes).is_none() {
+                    return Err(bad("E_LAYOUT_OVERFLOW"));
+                }
+                if cp.bytes == 0 { continue; }
+                // Charge before scheduling, including repeated nonempty IDs.
+                credit = credit.checked_sub(1).ok_or_else(|| bad("E_SOURCE_LIMIT"))?;
+                let absolute = base.checked_add(relative).ok_or_else(|| bad("E_LAYOUT_OVERFLOW"))?;
+                pending.push((child, absolute));
+            }
+        }
+        if slots.len() as u64 != leaves { return Err(bad("E_UNSUPPORTED")); }
+        Ok(slots)
+    }
+}

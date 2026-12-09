@@ -402,3 +402,67 @@ fn rust_candidate_layout_differential_against_independent_scan_oracle() {
     assert!(projections>0);
     println!("RUST_LAYOUT_DIFFERENTIAL cases={cases} projections={projections}");
 }
+
+#[test]
+fn candidate_slots_preserve_occurrences_and_padding() {
+    use atto_compiler::type_declarations::{resolve_closed_source,CandidateScalarKind::*,CandidateScalarSlot};
+    let r=resolve_closed_source(concat!(
+        "define record R { bool a; int b; }",
+        "define tuple Empty (); define tuple P (R,Empty,R,float);"
+    )).unwrap();
+    let id=r.symbols["P"];
+    let expected=vec![
+        CandidateScalarSlot{kind:Bool,offset:0,bytes:1},
+        CandidateScalarSlot{kind:Int,offset:8,bytes:8},
+        CandidateScalarSlot{kind:Bool,offset:16,bytes:1},
+        CandidateScalarSlot{kind:Int,offset:24,bytes:8},
+        CandidateScalarSlot{kind:Float,offset:32,bytes:8},
+    ];
+    assert_eq!(r.candidate_scalar_slots(id,40,5,8).unwrap(),expected);
+    assert_eq!(r.candidate_scalar_slots(id,40,4,8).unwrap_err().code,"E_SOURCE_LIMIT");
+    assert_eq!(r.candidate_scalar_slots(id,40,5,7).unwrap_err().code,"E_SOURCE_LIMIT");
+    assert_eq!(r.candidate_scalar_slots(id,39,5,8).unwrap_err().code,"E_LAYOUT_OVERFLOW");
+    assert!(r.candidate_scalar_slots(id,40,5,65_537).is_err());
+}
+
+#[test]
+fn candidate_slots_skip_exponentially_repeated_empty_subgraphs() {
+    use atto_compiler::type_declarations::{ClosedShapes,ResolvedShape,CandidateScalarKind,CandidateScalarSlot};
+    let mut r=ClosedShapes{symbols:Default::default(),nodes:vec![ResolvedShape::Tuple(vec![])]};
+    for i in 0..50 {r.nodes.push(ResolvedShape::Tuple(vec![i,i]));}
+    assert!(r.candidate_scalar_slots(50,0,0,0).unwrap().is_empty());
+    r.nodes.push(ResolvedShape::Scalar("bool".into()));
+    r.nodes.push(ResolvedShape::Tuple(vec![50,51,50]));
+    assert_eq!(r.candidate_scalar_slots(52,1,1,2).unwrap(),
+        vec![CandidateScalarSlot{kind:CandidateScalarKind::Bool,offset:0,bytes:1}]);
+    assert_eq!(r.candidate_scalar_slots(52,1,1,1).unwrap_err().code,"E_SOURCE_LIMIT");
+}
+
+#[test]
+fn candidate_slots_agree_with_independent_nested_projection_walk() {
+    use atto_compiler::type_declarations::{ClosedShapes,ResolvedShape,CandidateScalarKind,CandidateScalarSlot,ShapeProjection};
+    let mut cases=0;
+    for a in 0..3usize {for b in 0..3usize {for c in 0..3usize {
+        let r=ClosedShapes{symbols:Default::default(),nodes:vec![
+            ResolvedShape::Scalar("bool".into()),ResolvedShape::Scalar("int".into()),ResolvedShape::Tuple(vec![]),
+            ResolvedShape::Tuple(vec![a,b]),ResolvedShape::Tuple(vec![3,c,3]),
+        ]};
+        let mut want=Vec::new();
+        for outer in 0..3 {
+            let paths:Vec<Vec<ShapeProjection<'_>>>=if outer==1 {
+                vec![vec![ShapeProjection::Element(outer)]]
+            } else {
+                (0..2).map(|inner|vec![ShapeProjection::Element(outer),ShapeProjection::Element(inner)]).collect()
+            };
+            for path in paths {
+                let p=r.candidate_project(4,&path,128).unwrap();
+                if p.bytes==0 {continue;}
+                let kind=if p.shape==0 {CandidateScalarKind::Bool} else {CandidateScalarKind::Int};
+                want.push(CandidateScalarSlot{kind,offset:p.offset,bytes:p.bytes});
+            }
+        }
+        assert_eq!(r.candidate_scalar_slots(4,128,5,8).unwrap(),want);
+        cases+=1;
+    }}}
+    assert_eq!(cases,27);
+}
