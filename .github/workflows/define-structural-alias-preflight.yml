@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_spill_reuse_reference.py'
       - 'tests/ssa_compact_frame_reference.py'
       - 'tests/ssa_gpr_views.py'
       - 'tests/ssa_xmm_root_reference.py'
@@ -45,6 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_spill_reuse_reference.py)" = 90bb00ce749041978ea72968558cf80b7d06b431
+          test "$(python3 tests/ssa_spill_reuse_reference.py)" = '{"invalid_aliases_rejected": 1320, "native_calls": 960, "new_bytes": 9280, "old_bytes": 12288, "programs": 480, "slot_reductions": 480, "smaller_frames": 188}'
           test "$(git hash-object --no-filters tests/ssa_compact_frame_reference.py)" = 9a4abfe3adcae02c5e71091dd9f8cc4d6d5fdfea
           test "$(python3 tests/ssa_compact_frame_reference.py)" = '{"configurations": 16382, "example_compact": 592, "example_old": 1040, "max_cases": 258, "new_total": 988864, "old_total": 1245696, "overlap_mutants": 24566, "smaller": 13336}'
           test "$(git hash-object --no-filters tests/ssa_gpr_views.py)" = 52fd4f446055a99923754885b76b5e4bf2b44959
