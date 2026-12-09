@@ -1,0 +1,112 @@
+//! Narrow source-declaration bridge to the partial AttoIndex wire.
+use crate::{ast::{Stmt,Type},check::TProgram,error_path_census::{self,Kind},
+    lexer::{self,Tok},parser::Parser,sha256::hex_digest,Diagnostic};
+use std::fmt::Write;
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Bundle {
+    pub source_sha256:String,
+    pub guest_sha256:String,
+    pub sites:String,
+    pub calls:String,
+    pub paths:String,
+    pub obligations:String,
+}
+type R<T>=Result<T,Diagnostic>;
+fn denied(msg:&str)->Diagnostic{error_path_census::denied(msg)}
+
+/// Check the original lexical envelope, not a transformed program. Only a
+/// single ordinary main declaration, with one explicit terminal statement,
+/// may map to source (module=0, declaration=0). No other top-level tokens.
+pub(crate) fn source_root(source:&str)->R<Option<Kind>>{
+    if source.len()>crate::SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(denied("invalid source"));
+    }
+    let tokens=lexer::lex(source)?;
+    let word=|i:usize,s:&str|matches!(tokens.get(i).map(|t|&t.tok),Some(Tok::Ident(n)) if n==s);
+    let tok=|i:usize,t:Tok|tokens.get(i).is_some_and(|v|v.tok==t);
+    if !word(0,"fnc")||!word(1,"main")||!tok(2,Tok::LParen)||!tok(3,Tok::RParen)
+        ||!tok(4,Tok::Colon)||!(word(5,"int")||word(5,"void"))||!tok(6,Tok::LBrace){
+        return Err(denied("single explicit main envelope required"));
+    }
+    let mut depth=0usize;
+    for (i,t) in tokens.iter().enumerate().skip(6){
+        match &t.tok{
+            Tok::LBrace=>{depth+=1;},
+            Tok::RBrace=>{
+                depth=depth.checked_sub(1).ok_or_else(||denied("unbalanced root"))?;
+                if depth==0 && (i+2!=tokens.len()||!tok(i+1,Tok::Eof)){
+                    return Err(denied("additional source declaration"));
+                }
+            },
+            Tok::Eof if depth!=0=>return Err(denied("unterminated root")),
+            _=>{},
+        }
+    }
+    if depth!=0{return Err(denied("unterminated root"));}
+    let p=Parser::new(tokens).parse_program()?;
+    if p.funcs.len()!=1||!p.classes.is_empty()||!p.enums.is_empty()||!p.actors.is_empty()
+        ||p.actor_interface.is_some(){return Err(denied("ambiguous source inventory"));}
+    let f=&p.funcs[0];
+    if f.name!="main"||!f.params.is_empty()||f.is_generator||f.is_suspending
+        ||!matches!(f.ret,Type::Int|Type::Void)||f.body.len()!=1{
+        return Err(denied("unsupported source root"));
+    }
+    match &f.body[0]{
+        Stmt::Return(..)=>Ok(None),
+        Stmt::Throw(..)=>Ok(Some(Kind::Throw)),
+        Stmt::Raise(..)=>Ok(Some(Kind::Raise)),
+        _=>Err(denied("single terminal source statement required")),
+    }
+}
+pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8],unit:&str,origin:Option<Kind>)->R<Bundle>{
+    if unit.is_empty()||unit.len()>512||!unit.bytes().all(|b|b.is_ascii_alphanumeric()||b"_./-".contains(&b))
+        ||!crate::valid_index_unit(unit){return Err(denied("invalid logical unit"));}
+    if p.main!=0||p.funcs.len()!=1||p.funcs[0].name!="main"||!p.funcs[0].params.is_empty(){
+        return Err(denied("checked main identity mismatch"));
+    }
+    let c=error_path_census::from_checked(p,source,guest)?;
+    let events=c.nodes.iter().enumerate().filter(|(_,n)|matches!(n.kind,Kind::Throw|Kind::Raise)).collect::<Vec<_>>();
+    let event=match (origin,events.as_slice()){
+        (None,[])=>None,
+        (Some(k),[(id,n)]) if k==n.kind=>Some((*id,k)),
+        _=>return Err(denied("source/IR event correspondence unavailable")),
+    };
+    // Deliberately incomplete lexical inventory: source terminal event plus
+    // a GAP for omitted lexical/operand facts. No call target is claimed.
+    let mut sites=format!("atto-error-sites-v1\t{unit}\t{}\tCOMPATIBILITY\tPARTIAL\nF\t0\t0\t0\t6d61696e\nN\t-1\tROOT\nN\t0\tGAP\n",c.source_sha256);
+    if let Some((_,k))=event{writeln!(sites,"N\t0\t{}",label(k)).unwrap();}
+    writeln!(sites,"E\nZ\t1\t{}",2+usize::from(event.is_some())).unwrap();
+    let calls=format!("atto-error-calls-v1\t{}\tPARTIAL\nZ\t0\n",hex_digest(sites.as_bytes()));
+    let mut paths=format!("atto-path-outcomes-v1\t{}\t0\t0\tCLOSED\tPARTIAL\n",hex_digest(calls.as_bytes()));
+    let mut edges=0;
+    for (i,n) in c.nodes.iter().enumerate(){
+        write!(paths,"N\t{i}\t{}",label(n.kind)).unwrap();
+        for t in &n.targets{write!(paths,"\t{t}").unwrap();edges+=1;}
+        paths.push('\n');
+    }
+    writeln!(paths,"Z\t{}\t{edges}",c.nodes.len()).unwrap();
+    let mut obligations=format!("atto-path-obligations-v1\t{}\tPARTIAL\n",hex_digest(paths.as_bytes()));
+    if let Some((id,k))=event{
+        // Checked guest_error_message admits only unshadowed Error(string).
+        // This digest is a source-bound backend-local spelling hint, NOT a
+        // portable nominal type identity or evidence for claim/discharge.
+        let hint=hex_digest(format!("atto-rust-unverified-constructor-v1\n{}\nError\n",c.source_sha256).as_bytes());
+        writeln!(obligations,"O\t0\t{id}\t{}\t{hint}",label(k)).unwrap();
+    }
+    for (i,n) in c.nodes.iter().enumerate(){
+        let action=match n.kind{
+            Kind::Step=>"PASS",Kind::Throw|Kind::Raise=>"ISSUE\t0",
+            Kind::Return=>"RETURN",Kind::Gap=>"GAP",
+            Kind::Propagate if event.is_some()=>"TRANSFER\t0",
+            Kind::Propagate=>return Err(denied("transfer without source event")),
+        };
+        writeln!(obligations,"N\t{i}\t{action}").unwrap();
+    }
+    writeln!(obligations,"Z\t{}\t{}",usize::from(event.is_some()),c.nodes.len()).unwrap();
+    Ok(Bundle{source_sha256:c.source_sha256,guest_sha256:c.guest_sha256,sites,calls,paths,obligations})
+}
+fn label(k:Kind)->&'static str{
+    match k{Kind::Step=>"STEP",Kind::Throw=>"THROW",Kind::Raise=>"RAISE",
+        Kind::Return=>"RETURN",Kind::Propagate=>"PROPAGATE",Kind::Gap=>"GAP"}
+}
