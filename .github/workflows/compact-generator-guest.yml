@@ -51,6 +51,13 @@ jobs:
           cargo test --locked --lib guest_free_index_tests | tee /tmp/free-index-test.txt
           grep -F 'all_masks_and_requests_match_scan ... ok' /tmp/free-index-test.txt
           grep -F 'middle_remove_duplicate_denial_and_lifo ... ok' /tmp/free-index-test.txt
+          for mode in debug release; do
+            args=()
+            if [ "$mode" = release ]; then args+=(--release); fi
+            cargo test --locked "${args[@]}" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
+            grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
+            grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
+          done
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
