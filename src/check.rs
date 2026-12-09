@@ -966,6 +966,49 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
     Ok(())
 }
 
+
+// Validate the emitted flat-copy typed IR, independently of its constructor.
+// This is a structural check, not a proof of Wasm emission or runtime alias
+// authority. Only the currently admitted scalar/immutable-leaf profile uses it.
+fn audit_generated_flat_copy(info: &ClassInfo, me: Type, function: &TFunc, pos: Pos) -> R<()> {
+    let invalid = || Diagnostic::new(pos, "E_COPY_AOT_WITNESS",
+        "generated flat copy does not match the checked concrete field layout");
+    let count = u32::try_from(info.fields.len()).map_err(|_| invalid())?;
+    let bytes = count.checked_mul(FIELD_BYTES).ok_or_else(invalid)?.max(FIELD_BYTES);
+    if !matches!(me, Type::Class(_)) || info.state_container ||
+        function.params.as_slice() != [me] || function.ret != me ||
+        function.locals.as_slice() != [me] ||
+        function.body.len() != info.fields.len() + 2 {
+        return Err(invalid());
+    }
+    let local = |v: &TE, expected: u32| {
+        v.ty == me && matches!(&v.e, TExpr::Local(slot) if *slot == expected)
+    };
+    if !matches!(&function.body[0], TStmt::Set(1, value)
+        if value.ty == me && matches!(&value.e, TExpr::Alloc(n) if *n == bytes)) {
+        return Err(invalid());
+    }
+    for (i, field) in info.fields.iter().enumerate() {
+        let expected = (i as u32).checked_mul(FIELD_BYTES).ok_or_else(invalid)?;
+        if field.slot != expected { return Err(invalid()); }
+        match &function.body[i+1] {
+            TStmt::FieldSet { obj, offset, ty, value }
+                if local(obj,1) && *offset == expected && *ty == field.ty &&
+                   value.ty == field.ty => {
+                if !matches!(&value.e, TExpr::FieldGet { obj: source, offset: from }
+                    if local(source.as_ref(),0) && *from == expected) {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !matches!(function.body.last(), Some(TStmt::Return(Some(value))) if local(value,1)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod compiler_copy_descriptor_tests {
     use super::*;
@@ -999,6 +1042,43 @@ mod compiler_copy_descriptor_tests {
         let d=compiler_copy_descriptors(&classes,pos).unwrap();
         assert!(!d[0].shallow_copy_witness && !d[0].deep_copy_witness);
     }
+    #[test]
+    fn generated_flat_copy_ir_rejects_layout_and_authority_mutations() {
+        let me = Type::Class(0);
+        let pos = Pos::default();
+        let mut info = class("Root",vec![field(Type::Int,false),field(Type::Bool,false)],false);
+        info.fields[1].slot=FIELD_BYTES;
+        let fixture = || {
+            let src = TE { e:TExpr::Local(0),ty:me };
+            let dst = TE { e:TExpr::Local(1),ty:me };
+            let mut body=vec![TStmt::Set(1,TE { e:TExpr::Alloc(2*FIELD_BYTES),ty:me })];
+            for f in &info.fields {
+                body.push(TStmt::FieldSet { obj:dst.clone(),offset:f.slot,ty:f.ty,
+                    value:TE { e:TExpr::FieldGet { obj:Box::new(src.clone()),offset:f.slot },ty:f.ty } });
+            }
+            body.push(TStmt::Return(Some(dst)));
+            TFunc { name:"fixture".into(),params:vec![me],ret:me,locals:vec![me],body }
+        };
+        assert!(audit_generated_flat_copy(&info,me,&fixture(),pos).is_ok());
+        for variant in 0..9 {
+            let mut f=fixture();
+            match variant {
+                0 => { f.body.remove(1); },
+                1 => { f.body.swap(1,2); },
+                2 => { f.body[0]=TStmt::Set(1,TE { e:TExpr::Alloc(FIELD_BYTES),ty:me }); },
+                3 => { f.body[3]=TStmt::Return(Some(TE { e:TExpr::Local(0),ty:me })); },
+                4 => { f.locals.clear(); },
+                5 => { if let TStmt::FieldSet { obj,.. }=&mut f.body[1] { obj.e=TExpr::Local(0); } },
+                6 => { if let TStmt::FieldSet { value,.. }=&mut f.body[1] {
+                    value.e=TExpr::FieldGet { obj:Box::new(TE { e:TExpr::Local(1),ty:me }),offset:0 };
+                } },
+                7 => { if let TStmt::FieldSet { value,.. }=&mut f.body[1] { value.ty=Type::Bool; } },
+                _ => { if let TStmt::FieldSet { offset,.. }=&mut f.body[2] { *offset=0; } },
+            }
+            assert_eq!(audit_generated_flat_copy(&info,me,&f,pos).unwrap_err().code,"E_COPY_AOT_WITNESS");
+        }
+    }
+
     #[test]
     fn complete_inventory_budget_is_checked_before_field_translation() {
         use crate::copy_graph_v1::{MAX_COPY_TYPES, MAX_COPY_FIELDS};
@@ -1768,10 +1848,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 });
             }
             body.push(TStmt::Return(Some(cloned)));
-            funcs[copy_idx as usize] = Some(TFunc {
+            let generated = TFunc {
                 name: format!("{}.{method_name}$generated", c.name),
                 params: vec![me], ret: me, locals: vec![me], body,
-            });
+            };
+            audit_generated_flat_copy(info, me, &generated, c.pos)?;
+            funcs[copy_idx as usize] = Some(generated);
         }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
             let owner = Owner::Class {
