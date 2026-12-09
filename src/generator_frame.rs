@@ -953,6 +953,18 @@ struct StableArenaExtent {
     prev: Option<usize>,
     next: Option<usize>,
 }
+// Test-only instrumentation of actual helper invocations, not wall-clock cost.
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct StableArenaWork {
+    choose: u32,
+    insert: u32,
+    remove: u32,
+    link: u32,
+    unlink: u32,
+    merge: u32,
+    scrub_bytes: u32,
+}
 pub struct GuestStableArenaReference {
     arena: u64,
     bytes: Vec<u8>,
@@ -965,6 +977,8 @@ pub struct GuestStableArenaReference {
     generation: u32,
     requested: u32,
     live: u32,
+    #[cfg(test)]
+    work: StableArenaWork,
 }
 impl GuestStableArenaReference {
     pub fn new(bytes: u32, cap: usize) -> Option<Self> {
@@ -986,7 +1000,25 @@ impl GuestStableArenaReference {
         let arena = NEXT_GUEST_ARENA.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1)).ok()?;
         Some(Self { arena, bytes: storage, slots, vacant, free, first: None,
-            last: None, tail: 8, generation: 0, requested: 0, live: 0 })
+            last: None, tail: 8, generation: 0, requested: 0, live: 0,
+            #[cfg(test)]
+            work: StableArenaWork::default(),
+        })
+    }
+    fn index_choose(&mut self, requested: u8) -> Option<usize> {
+        #[cfg(test)]
+        { self.work.choose += 1; }
+        self.free.choose(requested)
+    }
+    fn index_insert(&mut self, id: usize, class: u8) -> Option<()> {
+        #[cfg(test)]
+        { self.work.insert += 1; }
+        self.free.insert(id, class)
+    }
+    fn index_remove(&mut self, id: usize) -> Option<u8> {
+        #[cfg(test)]
+        { self.work.remove += 1; }
+        self.free.remove(id)
     }
     fn extent(&self, id: usize) -> StableArenaExtent {
         self.slots[id].expect("linked slot")
@@ -995,6 +1027,8 @@ impl GuestStableArenaReference {
         GuestClassPlan::frame_bytes(class).expect("validated class")
     }
     fn insert_after(&mut self, prev: Option<usize>, mut e: StableArenaExtent) -> usize {
+        #[cfg(test)]
+        { self.work.link += 1; }
         let id = self.vacant.pop().expect("preflight metadata");
         let next = prev.map_or(self.first, |p| self.extent(p).next);
         e.prev = prev;
@@ -1009,6 +1043,8 @@ impl GuestStableArenaReference {
         id
     }
     fn unlink(&mut self, id: usize) {
+        #[cfg(test)]
+        { self.work.unlink += 1; }
         let e = self.extent(id);
         if let Some(p) = e.prev {
             self.slots[p].as_mut().unwrap().next = e.next;
@@ -1030,8 +1066,8 @@ impl GuestStableArenaReference {
     pub fn allocate(&mut self, requested: u8) -> Option<GuestStableArenaReceipt> {
         let size = GuestClassPlan::frame_bytes(requested)?;
         let generation = self.generation.checked_add(1)?;
-        let id = if let Some(id) = self.free.choose(requested) {
-            self.free.remove(id).expect("chosen free extent");
+        let id = if let Some(id) = self.index_choose(requested) {
+            self.index_remove(id).expect("chosen free extent");
             id
         } else {
             let end = self.tail.checked_add(size)?;
@@ -1054,12 +1090,12 @@ impl GuestStableArenaReference {
             if let Some(n) = self.extent(rid).next {
                 let right = self.extent(n);
                 if right.requested.is_none() && Self::size(c) + Self::size(right.capacity) <= 184 {
-                    self.free.remove(n).expect("indexed successor");
+                    self.index_remove(n).expect("indexed successor");
                     self.merge_pair(rid, n);
                 }
             }
             let remainder_capacity = self.extent(rid).capacity;
-            self.free.insert(rid, remainder_capacity).expect("new remainder");
+            self.index_insert(rid, remainder_capacity).expect("new remainder");
         }
         let e = self.slots[id].as_mut().unwrap();
         e.requested = Some(requested);
@@ -1085,6 +1121,8 @@ impl GuestStableArenaReference {
     /// Remove the neighboring indexed free extent and combine physical links.
     /// The caller's newly closed extent is not indexed until both checks finish.
     fn merge_pair(&mut self, left: usize, right: usize) {
+        #[cfg(test)]
+        { self.work.merge += 1; }
         let size = Self::size(self.extent(left).capacity) + Self::size(self.extent(right).capacity);
         self.unlink(right);
         self.slots[left].as_mut().unwrap().capacity =
@@ -1096,6 +1134,8 @@ impl GuestStableArenaReference {
         let e = self.resolve(r)?;
         let bytes = Self::size(e.capacity);
         self.bytes[e.offset as usize..(e.offset + bytes) as usize].fill(0);
+        #[cfg(test)]
+        { self.work.scrub_bytes += bytes; }
         self.live -= bytes;
         self.requested -= Self::size(e.requested.expect("resolved live extent"));
         let mut id = r.slot;
@@ -1104,7 +1144,7 @@ impl GuestStableArenaReference {
         if let Some(p) = e.prev {
             let left = self.extent(p);
             if left.requested.is_none() && Self::size(left.capacity) + bytes <= 184 {
-                self.free.remove(p).expect("indexed predecessor");
+                self.index_remove(p).expect("indexed predecessor");
                 self.merge_pair(p, id);
                 id = p;
             }
@@ -1113,12 +1153,12 @@ impl GuestStableArenaReference {
             let right = self.extent(n);
             if right.requested.is_none()
                 && Self::size(self.extent(id).capacity) + Self::size(right.capacity) <= 184 {
-                self.free.remove(n).expect("indexed successor");
+                self.index_remove(n).expect("indexed successor");
                 self.merge_pair(id, n);
             }
         }
         let capacity = self.extent(id).capacity;
-        self.free.insert(id, capacity).expect("closed extent");
+        self.index_insert(id, capacity).expect("closed extent");
         Some(())
     }
     /// Incremental suffix retirement; one extent at most, no OS release.
@@ -1126,7 +1166,7 @@ impl GuestStableArenaReference {
         let Some(id) = self.last else { return 0; };
         let e = self.extent(id);
         if e.requested.is_some() { return 0; }
-        self.free.remove(id).expect("indexed tail");
+        self.index_remove(id).expect("indexed tail");
         self.unlink(id);
         self.tail = e.offset;
         Self::size(e.capacity)
@@ -1272,6 +1312,61 @@ mod guest_stable_arena_tests {
         a.free.insert(x.slot,0).unwrap();
         assert!(a.audit());
     }
+
+    #[test]
+    fn actual_helper_work_is_bounded_across_capacity_profiles() {
+        // Bounds are counts of actual index/link/merge helper invocations.
+        // Audit work, constructor, OS paging and timing are not included.
+        for cap in [1usize, 3, 16, 64] {
+            let mut a = GuestStableArenaReference::new(8 + 184 * cap as u32, cap).unwrap();
+            let mut active = [None; 64];
+            let mut seed = 0x9825a1fdu32;
+            for step in 0..16384 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let i = ((seed >> 16) as usize) % cap;
+                a.work = StableArenaWork::default();
+                if let Some(r) = active[i].take() {
+                    a.close(r).unwrap();
+                    let w = a.work;
+                    assert_eq!(w.choose, 0);
+                    assert_eq!(w.insert, 1);
+                    assert!(w.remove <= 2 && w.merge <= 2 && w.unlink <= 2);
+                    assert_eq!(w.remove, w.merge);
+                    assert_eq!(w.unlink, w.merge);
+                    assert_eq!(w.link, 0);
+                    assert!((56..=184).contains(&w.scrub_bytes));
+                    a.work = StableArenaWork::default();
+                    assert_eq!(a.close(r), None);
+                    assert_eq!(a.work, StableArenaWork::default());
+                } else {
+                    active[i] = a.allocate(((seed >> 24) % 17) as u8);
+                    let w = a.work;
+                    assert_eq!(w.choose, 1);
+                    assert!(w.insert <= 1 && w.remove <= 2 && w.link <= 1);
+                    assert!(w.merge <= 1 && w.unlink <= 1);
+                    assert_eq!(w.unlink, w.merge);
+                    assert_eq!(w.scrub_bytes, 0);
+                    if active[i].is_none() {
+                        assert_eq!(w, StableArenaWork { choose: 1, ..Default::default() });
+                    }
+                }
+                if step % 5 == 0 {
+                    a.work = StableArenaWork::default();
+                    let bytes = a.trim_one();
+                    let n = if bytes == 0 { 0 } else { 1 };
+                    assert_eq!(a.work, StableArenaWork {
+                        remove: n, unlink: n, ..Default::default()
+                    });
+                }
+                assert!(a.audit());
+            }
+            for r in active.into_iter().flatten() { a.close(r).unwrap(); }
+            while a.trim_one() != 0 {}
+            assert_eq!(a.usage(), (0,0,0,0));
+            assert!(a.audit());
+        }
+    }
+
     #[test]
     fn mixed_trace_and_generation_exhaustion() {
         let mut a = GuestStableArenaReference::new(2048, 16).unwrap();
