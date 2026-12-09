@@ -309,6 +309,14 @@ impl<'a> Scope<'a> {
                     self.expression(target,None,0)?;
                     self.expression(value,None,0)?;
                 }
+                // The main checker rejects indexed lvalues until a resolved
+                // Map/Record/Struct receiver and checked guest storage exist.
+                // Mirror that fail-closed decision here so the scoped preflight
+                // stays exhaustively in step with the AST.
+                Stmt::IndexAssign {pos,..} => {
+                    return Err(err(*pos,"E_UNSUPPORTED",
+                        "indexed assignment needs resolved Map/Record/Struct receiver, ownership and checked guest storage"));
+                }
                 Stmt::Block(inner) | Stmt::StateWrite {body:inner,..} => self.nested(inner)?,
                 Stmt::If {arms,otherwise,..} => {
                     let starting=self.clone();

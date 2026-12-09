@@ -232,3 +232,156 @@ fn indexing_is_never_emitted_as_unverified_guest_wasm() {
     let diagnostic = compile(source).expect_err("no checked runtime indexing");
     assert_eq!(diagnostic.code, "E_UNSUPPORTED");
 }
+
+#[test]
+fn nominal_entry_fat_arrow_parses_without_changing_map_items() {
+    // Entry literal: deliberately synthetic nominal factory AST, never Tuple
+    // or Record. This is a parse-only gate, not executable guest support.
+    let p = parse_binding("let Entry<string, int> entry = \"foo\" => 5;")
+        .expect("typed nominal Entry literal syntax");
+    match init_kind(&p) {
+        ExprKind::Call(name, args) => {
+            assert_eq!(name, "@builtin/Entry.of");
+            assert_eq!(args.len(), 2);
+            assert!(matches!(&args[0].kind, ExprKind::Str(s) if s == "foo"));
+            assert!(matches!(&args[1].kind, ExprKind::Int(Some(5))));
+        }
+        _ => panic!("standalone => must represent an Entry, not Map/Tuple/Record"),
+    }
+    let p = parse_binding(
+        "let Map<string,int> x = {\"foo\" => 5, \"bar\" => 7};"
+    ).expect("map braces still own their => delimiters");
+    assert!(matches!(init_kind(&p), ExprKind::Map(m) if m.len() == 2));
+    let p = parse_binding(
+        "let Map<string,Entry<string,int>> x = {\"foo\" => (\"bar\" => 7)};"
+    ).expect("a grouped nominal Entry is a Map value");
+    assert!(matches!(init_kind(&p), ExprKind::Map(m) if matches!(&m[0].1.kind,
+        ExprKind::Call(name, args) if name == "@builtin/Entry.of" && args.len() == 2)));
+}
+
+#[test]
+fn nominal_entry_syntax_rejects_ambiguous_arrow_chains_and_generic_arity() {
+    let bad = parse_binding("let Entry<string,int> e = \"a\" => 1 => 2;")
+        .expect_err("unparenthesized chained arrows are ambiguous");
+    assert_eq!(bad.code, "E_SYNTAX");
+    assert_eq!(
+        parse_binding("let Entry<int> e = 1 => 2;")
+            .expect_err("Entry requires exactly K and V").code,
+        "E_TYPE_ARITY"
+    );
+    // The module/tenant-level let binding and actual mutable Map guest
+    // operations require their own verified compiler/runtime implementation.
+    // This parser test intentionally does not pretend to execute either.
+}
+
+#[test]
+fn entry_literal_alone_cannot_bypass_guest_type_and_ownership_checks() {
+    let src = "fnc main(): int {
+        let Entry<string,int> e = \"foo\" => 5;
+        return 0;
+    }";
+    let diag = compile(src).expect_err("nominal Entry guest lowering not yet implemented");
+    assert_eq!(diag.code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn both_whole_entry_ascriptions_have_identical_nominal_ast() {
+    let first = parse_binding(
+        r#"let entry1 = ("foo" => 5) as Entry<string, int>;"#
+    ).expect("grouped Entry ascription");
+    let second = parse_binding(
+        r#"let entry1 = "foo" => 5 (as Entry<string, int>);"#
+    ).expect("trailing Entry ascription");
+    fn signature(p: &Program) -> (String, String, usize) {
+        match init_kind(p) {
+            ExprKind::Call(name, args) if args.len() == 1 => {
+                match &args[0].kind {
+                    ExprKind::Call(inner, parts) if inner == "@builtin/Entry.of" => {
+                        assert!(matches!(&parts[0].kind, ExprKind::Str(s) if s == "foo"));
+                        assert!(matches!(&parts[1].kind, ExprKind::Int(Some(5))));
+                        (name.clone(), inner.clone(), parts.len())
+                    },
+                    _ => panic!("cast must wrap an immutable Entry factory"),
+                }
+            }
+            _ => panic!("whole-entry ascription must use canonical typed AST"),
+        }
+    }
+    let one = signature(&first);
+    let two = signature(&second);
+    assert_eq!(one, two);
+    assert_eq!(one.0, "@builtin/Entry.ascribe<@builtin/Entry<string,int>>");
+}
+
+#[test]
+fn entry_type_ascriptions_reject_non_entry_casts_and_malformed_syntax() {
+    for src in [
+        r#"let e = ("foo" => 5) as Map<string,int>;"#,
+        r#"let e = "foo" => 5 (as Map<string,int>);"#,
+        r#"let e = 5 as Entry<string,int>;"#,
+    ] {
+        let e = parse_binding(src).expect_err(src);
+        assert_eq!(e.code, "E_TYPE", "{src}: {e}");
+    }
+    for src in [
+        r#"let e = ("foo" => 5) as Entry<string>;"#,
+        r#"let e = "foo" => 5 (as Entry<string>);"#,
+    ] {
+        assert_eq!(parse_binding(src).unwrap_err().code, "E_TYPE_ARITY", "{src}");
+    }
+    for src in [
+        r#"let e = "foo" => 5 (as Entry<string,int>;"#,
+        r#"let e = "foo" => 5 (as Entry<string,int>,);"#,
+    ] {
+        assert!(parse_binding(src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn bracket_lvalues_preserve_exact_index_target_without_guessing_record_or_map() {
+    let cases = [
+        r#"let mut Map<string,int> x = {"foo" => 5}; x["foo"] = 3;"#,
+        r#"let mut Record x = {foo: 5}; x["foo"] = 3;"#,
+        r#"let x = new Point(); x["foo"] = 3;"#,
+    ];
+    for case in cases {
+        let p = parse_binding(case).unwrap_or_else(|e| panic!("{case}: {e}"));
+        match &p.funcs[0].body[1] {
+            Stmt::IndexAssign { target, index, value, .. } => {
+                assert!(matches!(&target.kind, ExprKind::Var(n) if n == "x"));
+                assert!(matches!(&index.kind, ExprKind::Str(s) if s == "foo"));
+                assert!(matches!(&value.kind, ExprKind::Int(Some(3))));
+            }
+            _ => panic!("index lvalue must be a checked IndexAssign AST statement"),
+        }
+    }
+}
+
+#[test]
+fn dynamic_index_lvalue_preserves_unevaluated_receiver_key_and_rhs() {
+    let p = parse_binding(
+        r#"let int sentinel = 1; get_map()[next_key()] = next_value();"#
+    ).expect("parse-only dynamic indexed assignment");
+    match &p.funcs[0].body[1] {
+        Stmt::IndexAssign { target, index, value, .. } => {
+            assert!(matches!(&target.kind, ExprKind::Call(name, args)
+                if name == "get_map" && args.is_empty()));
+            assert!(matches!(&index.kind, ExprKind::Call(name, args)
+                if name == "next_key" && args.is_empty()));
+            assert!(matches!(&value.kind, ExprKind::Call(name, args)
+                if name == "next_value" && args.is_empty()));
+        }
+        _ => panic!("indexed lvalue must retain its unevaluated source AST"),
+    }
+}
+
+#[test]
+fn unchecked_index_assignment_never_emits_guest_code() {
+    let invalid = r#"fnc main(): int {
+        let int x = 1;
+        x["foo"] = 3;
+        return x;
+    }"#;
+    let err = compile(invalid).expect_err("no unproven index writer should execute");
+    assert_eq!(err.code, "E_UNSUPPORTED");
+}

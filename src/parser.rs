@@ -10,10 +10,10 @@ use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
 pub const MAX_DEPTH: u32 = 128;
-/// Lower recursion cap for nested lambda syntax and generic return types.
-/// The full expression depth limit is unchanged; these syntactic forms build
-/// deeper Rust call stacks per level and must fail before stack exhaustion.
-const MAX_LAMBDA_RECURSION: u32 = 48;
+// Lambda bodies traverse the entire expression precedence stack per level.
+// Bound that expensive recursion independently of the general AST budget.
+pub const MAX_LAMBDA_DEPTH: u32 = 16;
+const MAX_LAMBDA_TYPE_DEPTH: u32 = 32;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
@@ -189,6 +189,7 @@ const UNSUPPORTED_TYPES: &[&str] = &[
     "FixedArray",
     "FixedList",
     "Map",
+    "Entry",
     "Set",
     "char",
     "byte",
@@ -199,6 +200,7 @@ fn collection_type_name(name: &str) -> Option<&'static str> {
     match name {
         "Record" | "record" => Some("Record"),
         "Map" | "map" => Some("Map"),
+        "Entry" => Some("Entry"),
         "List" | "list" => Some("List"),
         "Array" | "array" => Some("Array"),
         "Tuple" | "tuple" => Some("Tuple"),
@@ -252,6 +254,11 @@ pub struct Parser {
     erlang_body: bool,
     state_method: bool,
     state_binder: Option<String>,
+    /// Scoped to the right operand of an Entry arrow. A following
+    /// (as Entry<K,V>) annotates the whole Entry, never only the RHS.
+    entry_rhs_depth: u32,
+    lambda_depth: u32,
+    lambda_type_depth: u32,
 }
 
 struct TypeFirstField {
@@ -305,6 +312,9 @@ impl Parser {
             erlang_body: false,
             state_method: false,
             state_binder: None,
+            entry_rhs_depth: 0,
+            lambda_depth: 0,
+            lambda_type_depth: 0,
         }
     }
 
@@ -470,6 +480,7 @@ impl Parser {
                     "Record" => !generic,
                     "Array" | "List" => !generic || args.len() == 1,
                     "Map" => !generic || args.len() == 2,
+                    "Entry" => generic && args.len() == 2,
                     "Tuple" => !generic || !args.is_empty(),
                     _ => unreachable!(),
                 };
@@ -1908,10 +1919,16 @@ impl Parser {
                                 pos,
                             })
                         }
+                        ExprKind::Index(target, index) => {
+                            // Typed lvalue lowering resolves Map, closed Record or forbidden Struct.
+                            // Do not wrap in a synthetic intrinsic or evaluate any child here.
+                            let value = value_of(self)?;
+                            Ok(Stmt::IndexAssign { target: *target, index: *index, value, pos })
+                        }
                         _ => Err(Diagnostic::new(
                             at,
                             "E_ASSIGN_TARGET",
-                            "only a local variable or a 'self' field can be assigned",
+                            "only a local, field or checked index lvalue may be assigned",
                         )),
                     };
                 }
@@ -2582,10 +2599,77 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
+        self.parse_expr_allow_entry(true)
+    }
+
+    /// Brace-map keys stop before their delimiter, without disabling
+    /// parenthesized standalone Entry expressions.
+    fn parse_map_key(&mut self) -> R<Expr> {
+        self.parse_expr_allow_entry(false)
+    }
+
+    /// Canonicalize both whole-Entry ascriptions to one typed AST node
+    /// represented by a compiler-private call. This is NOT a general cast,
+    /// and cannot turn a Record, Tuple, Map or arbitrary value into an Entry.
+    fn ascribe_entry(&mut self, entry: Expr) -> R<Expr> {
+        if !matches!(&entry.kind, ExprKind::Call(name, _) if name == "@builtin/Entry.of") {
+            return Err(Diagnostic::new(entry.pos, "E_TYPE",
+                "Entry type ascription requires a whole (key => value) expression"));
+        }
+        let at = self.pos();
+        let ty = self.parse_type()?;
+        let name = match ty {
+            Type::Named(i) => self.type_names[i as usize].0.clone(),
+            _ => return Err(Diagnostic::new(at, "E_TYPE",
+                "Entry ascription requires Entry<K,V>, not another type")),
+        };
+        if !name.starts_with("@builtin/Entry<") || !name.ends_with('>') {
+            return Err(Diagnostic::new(at, "E_TYPE",
+                "Entry ascription requires the nominal Entry<K,V> type"));
+        }
+        Ok(Expr {
+            pos: entry.pos,
+            kind: ExprKind::Call(format!("@builtin/Entry.ascribe<{name}>"), vec![entry]),
+        })
+    }
+
+    fn parse_expr_allow_entry(&mut self, allow_entry: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
-        let r = self.parse_ternary();
+        let r = (|| {
+            let lhs = self.parse_ternary()?;
+            let mut expr = if allow_entry && self.eat(&Tok::FatArrow) {
+                let pos = lhs.pos;
+                self.entry_rhs_depth += 1;
+                let right = self.parse_ternary();
+                self.entry_rhs_depth -= 1;
+                let rhs = right?;
+                if *self.peek() == Tok::FatArrow {
+                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                        "Entry => is non-associative; use parentheses to group"));
+                }
+                Expr {
+                    kind: ExprKind::Call("@builtin/Entry.of".into(), vec![lhs, rhs]),
+                    pos,
+                }
+            } else {
+                lhs
+            };
+            // The suffix '(as Entry<K,V>)' is only recognized after a
+            // complete Entry expression and annotates the whole pair.
+            if allow_entry && *self.peek() == Tok::LParen && self.word_at(1) == Some("as") {
+                self.advance();
+                self.advance();
+                expr = self.ascribe_entry(expr)?;
+                self.expect(Tok::RParen, "')' after Entry type ascription")?;
+            } else if allow_entry && self.eat_word("as") {
+                // Parenthesized Entry, then 'as Entry<K,V>'. Do not approve
+                // arbitrary x as T casts through this narrowly typed rule.
+                expr = self.ascribe_entry(expr)?;
+            }
+            Ok(expr)
+        })();
         self.cond = saved;
         self.leave();
         r
@@ -2752,7 +2836,12 @@ impl Parser {
                 Tok::Le => BinOp::Le,
                 Tok::Gt => BinOp::Gt,
                 Tok::Ge => BinOp::Ge,
-                Tok::Ident(s) if s == "as" || s == "matches" => return Err(unsupported(pos, &format!("'{s}'"))),
+                Tok::Ident(s) if s == "as"
+                    && (self.word_at(1) == Some("Entry")
+                        || matches!(&left.kind, ExprKind::Call(name, _)
+                            if name == "@builtin/Entry.of")) =>
+                    break,
+                Tok::Ident(s) if s == "as" || s == "matches" => return Err(unsupported(pos, &format!("'{s}"))),
                 _ => break,
             };
             self.advance();
@@ -2932,6 +3021,8 @@ impl Parser {
         let mut e = self.parse_primary()?;
         loop {
             match self.peek() {
+                Tok::LParen if self.entry_rhs_depth > 0
+                    && self.word_at(1) == Some("as") => break,
                 Tok::LParen => {
                     let name = match &e.kind {
                         ExprKind::Var(n) => n.clone(),
@@ -3028,11 +3119,11 @@ impl Parser {
     /// `|n| : Result<int, Error> -> ...`. Unlike executable browser types,
     /// this syntax-only annotation admits generic and qualified names.
     fn parse_lambda_type(&mut self) -> R<String> {
-        if self.depth >= MAX_LAMBDA_RECURSION {
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "nested lambda type exceeds the safe parser recursion budget"));
+        if self.lambda_type_depth >= MAX_LAMBDA_TYPE_DEPTH {
+            return Err(Diagnostic::new(self.pos(), "E_NESTING", "lambda type nesting budget exceeded"));
         }
         self.enter()?;
+        self.lambda_type_depth += 1;
         let result = (|| {
             let mut name = match self.peek().clone() {
                 Tok::Ident(s) if !is_reserved(&s) || s == "void" => {
@@ -3064,15 +3155,22 @@ impl Parser {
             }
             Ok(name)
         })();
+        self.lambda_type_depth -= 1;
         self.leave();
         result
     }
 
     fn parse_lambda(&mut self) -> R<ExprKind> {
-        if self.depth >= MAX_LAMBDA_RECURSION {
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "nested lambda expression exceeds the safe parser recursion budget"));
+        if self.lambda_depth >= MAX_LAMBDA_DEPTH {
+            return Err(Diagnostic::new(self.pos(), "E_NESTING", "lambda body nesting budget exceeded"));
         }
+        self.lambda_depth += 1;
+        let result = self.parse_lambda_inner();
+        self.lambda_depth -= 1;
+        result
+    }
+
+    fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         let mut params = Vec::new();
         if !self.eat(&Tok::Pipe) {
@@ -3210,7 +3308,7 @@ impl Parser {
                         "cannot mix record ':' entries and map '=>' entries"));
                 }
                 record_mode = Some(false);
-                let key = self.parse_expr()?;
+                let key = self.parse_map_key()?;
                 if !self.eat(&Tok::FatArrow) {
                     return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
                         "expected ':' for a record field or '=>' for a map entry"));
