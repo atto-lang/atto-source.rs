@@ -202,3 +202,23 @@ fn fixed_scalar_map_candidate_independent_entries_and_shared_denial() {
     assert_eq!(compile("pub fnc main(): int { let mut Map<string,int> a = {\"x\" => 1}; return a.get(\"y\").unwrap(); }").unwrap_err().code,"E_COPY_UNPROVEN");
     assert_eq!(compile("pub fnc main(): int { let mut Map<string,int> a = {\"x\" => 1,\"x\" => 2}; return 42; }").unwrap_err().code,"E_DUPLICATE");
 }
+
+#[test]
+fn exclusive_authority_cannot_be_shared_by_overloads() {
+    let decl = "define class Scores as pub let int n = 20; end\n";
+    let mutator = "fnc adjust(mut Scores s): void { s.n = 22; }\n";
+    let same_arity = "fnc adjust(int x): int { return x; }\n";
+    let main = "pub fnc main(): int { return 42; }";
+    for pair in [
+        format!("{mutator}{same_arity}"),
+        format!("{same_arity}{mutator}"),
+    ] {
+        let diagnostic = compile(&format!("{decl}{pair}{main}")).unwrap_err();
+        assert_eq!(diagnostic.code, "E_COPY_UNPROVEN");
+        assert!(diagnostic.message.contains("unambiguous declaration"));
+    }
+    let different_arity = "fnc adjust(int x, int y): int { return x+y; }\n";
+    wasm(&format!("{decl}{mutator}{different_arity}{main}"));
+    let separate = "fnc other(int x): int { return x; }\n";
+    wasm(&format!("{decl}{mutator}{separate}{main}"));
+}
