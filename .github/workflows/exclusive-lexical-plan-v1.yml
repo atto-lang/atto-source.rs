@@ -9,6 +9,8 @@ on:
       - 'verification/exclusive-lexical-plan-v1.smt2'
       - 'verification/exclusive-call-memory-model-v1.mjs'
       - 'verification/exclusive-call-memory-v1.smt2'
+      - 'verification/exclusive-receipt-model-v1.mjs'
+      - 'verification/exclusive-receipt-v1.smt2'
       - '.github/workflows/exclusive-lexical-plan-v1.yml'
 permissions:
   contents: read
@@ -27,9 +29,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/exclusive_lexical_plan_v1.rs)" = 2b64645877bcc88d9a7d08d185877a0b700b671e
+          test "$(git hash-object src/exclusive_lexical_plan_v1.rs)" = a6fd54569b3e21b4b0cde0a1fc2505151e91768a
           cargo test --locked --lib exclusive_lexical_plan_v1::tests -- --nocapture | tee /tmp/plan-tests
           grep -Fx 'EXCLUSIVE_PLAN_PASS valid=85184 admitted=624' /tmp/plan-tests
+          grep -Fx 'EXCLUSIVE_RECEIPT_INVALIDATION_PASS' /tmp/plan-tests
           grep -F 'exclusive_lexical_plan_controls ... ok' /tmp/plan-tests
           cargo test --locked --lib runtime_parking_effects::tests
       - name: Execute independent finite model and SMT obligations
@@ -54,3 +57,13 @@ jobs:
           z3 verification/exclusive-call-memory-v1.smt2 > /tmp/call-proof
           printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/call-expected
           diff -u /tmp/call-expected /tmp/call-proof
+      - name: Verify snapshot receipt invalidation model
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/exclusive-receipt-model-v1.mjs)" = eea2067953b87f89fc96ce97a7196270f20efdb5
+          test "$(git hash-object verification/exclusive-receipt-v1.smt2)" = 451269f49879197a0f9d9a66b2c2a16ea4223848
+          node verification/exclusive-receipt-model-v1.mjs > /tmp/receipt.json
+          node -e 'const a=require("/tmp/receipt.json");require("node:assert/strict").deepEqual(a,{cases:177147,matched:1,rejected:177146,negativeControls:11,falseAccept:Array(11).fill(2)})'
+          z3 verification/exclusive-receipt-v1.smt2 > /tmp/receipt-proof
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/receipt-expected
+          diff -u /tmp/receipt-expected /tmp/receipt-proof
