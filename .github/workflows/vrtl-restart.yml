@@ -25,5 +25,7 @@ jobs:
           test "$(git hash-object tests/vrtl-restart/restart_actor.atto)" = "d9f30e1228ae0146f7516d8bdca5355766d2fc47"
           rustup toolchain install 1.85.1 --profile minimal
           rustup default 1.85.1
+      - name: Execute independent sliding-window host reference
+        run: node tests/vrtl-restart/sliding_model.mjs
       - name: Compile and execute real actor guest
         run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_restart_actor -- --nocapture
