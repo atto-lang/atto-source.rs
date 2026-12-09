@@ -21,6 +21,7 @@ struct Claim {
 }
 struct Slot {
     origin: Origin,
+    converted: bool,
     state: State,
     claim: Option<Claim>,
     disposition: Option<Disposition>,
@@ -41,7 +42,7 @@ impl<'a> Ledger<'a> {
             if snapshot.key(origin.payload.ordinal).as_ref() != Some(&origin.payload) {
                 return Err("foreign origin".into());
             }
-            slots.push(Slot { origin, state: State::Fresh, claim: None, disposition: None });
+            slots.push(Slot { origin, converted: false, state: State::Fresh, claim: None, disposition: None });
         }
         Ok(Self { snapshot, path: path.to_owned(), slots })
     }
@@ -50,6 +51,25 @@ impl<'a> Ledger<'a> {
     }
     pub fn disposition(&self, slot: usize) -> Option<Disposition> {
         self.slots.get(slot).and_then(|s| s.disposition)
+    }
+    pub fn origin(&self, slot: usize) -> Option<&Origin> {
+        self.slots.get(slot).map(|s| &s.origin)
+    }
+    pub fn converted(&self, slot: usize) -> Option<bool> {
+        self.slots.get(slot).map(|s| s.converted)
+    }
+    pub fn effective_channel(&self, slot: usize) -> Option<Channel> {
+        self.slots.get(slot).map(|s| if s.converted { Channel::Err } else { s.origin.channel })
+    }
+    /// Conversion changes representation, never ownership or disposition.
+    pub fn trap(&mut self, expected_path: &str, slot: usize) -> bool {
+        if expected_path != self.path { return false; }
+        let Some(s) = self.slots.get_mut(slot) else { return false; };
+        if s.state != State::Pending || s.converted || s.origin.channel != Channel::Throw {
+            return false;
+        }
+        s.converted = true;
+        true
     }
     pub fn outstanding(&self) -> usize {
         self.slots.iter().filter(|s| matches!(s.state, State::Pending | State::Claimed)).count()
@@ -64,7 +84,8 @@ impl<'a> Ledger<'a> {
     pub fn claim(&mut self, expected_path: &str, slot: usize, channel: Channel, handler: &Key, site: usize) -> bool {
         if expected_path != self.path || site >= 4096 { return false; }
         let Some(s) = self.slots.get_mut(slot) else { return false; };
-        if s.state != State::Pending || channel != s.origin.channel
+        let effective = if s.converted { Channel::Err } else { s.origin.channel };
+        if s.state != State::Pending || channel != effective
             || self.snapshot.match_keys(self.snapshot.digest(), &s.origin.payload, s.origin.mode, handler) != Evidence::Yes {
             return false;
         }
@@ -196,6 +217,45 @@ mod tests {
             assert!(l.discharge(&path,slot,&key,0,d));
             assert_eq!(l.disposition(slot),Some(d));
             assert_eq!(l.outstanding(),0);
+        }
+    }
+
+    #[test]
+    fn trap_preserves_origin_and_responsibility() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let stale = "c".repeat(64);
+        let s = validate(&scope, &[Type{id:0,parents:vec![]}], true).unwrap();
+        let key = s.key(0).unwrap();
+        for channel in [Channel::Throw, Channel::Raise, Channel::Err] {
+            let origin = Origin { channel, payload:key.clone(), mode:Payload::Exact };
+            let mut l = Ledger::new(&s,&path,vec![origin.clone(),origin.clone()]).unwrap();
+            assert!(!l.trap(&path,0));
+            assert!(l.issue(&path,0) && l.issue(&path,1));
+            assert!(!l.trap(&stale,0));
+            assert!(!l.trap(&path,usize::MAX));
+            assert_eq!(l.trap(&path,0),channel == Channel::Throw);
+            let effective = if channel == Channel::Throw { Channel::Err } else { channel };
+            assert_eq!(l.origin(0),Some(&origin));
+            assert_eq!(l.effective_channel(0),Some(effective));
+            assert_eq!(l.effective_channel(1),Some(channel));
+            assert_eq!(l.converted(0),Some(channel == Channel::Throw));
+            assert_eq!(l.converted(1),Some(false));
+            assert_eq!(l.outstanding(),2);
+            assert!(!l.trap(&path,0));
+            assert!(!l.discharge(&path,0,&key,1,Disposition::Recovered));
+            if channel == Channel::Throw {
+                assert!(!l.claim(&path,0,Channel::Throw,&key,1));
+            }
+            assert!(l.claim(&path,0,effective,&key,1));
+            assert!(!l.trap(&path,0));
+            assert_eq!(l.outstanding(),2);
+            assert!(l.discharge(&path,0,&key,1,Disposition::Recovered));
+            assert!(!l.trap(&path,0));
+            assert_eq!(l.origin(0),Some(&origin));
+            assert_eq!(l.converted(0),Some(channel == Channel::Throw));
+            assert_eq!(l.outstanding(),1);
+            assert_eq!(l.state(1),Some(State::Pending));
         }
     }
 }
