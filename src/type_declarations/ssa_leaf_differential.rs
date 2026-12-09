@@ -106,7 +106,7 @@ fn ssa_leaf_differential_native_actual_output(){
     let dir=Temp(std::env::temp_dir().join(format!("atto-leaf-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
     fs::create_dir(&dir.0).unwrap();
     let mut x86=String::new();let mut arm=String::new();
-    let mut harness=String::from("#include <stdint.h>\n#include <stdio.h>\nextern int atto_checked_call(uint64_t (*f)(void), uint64_t *out);\n");
+    let mut harness=String::from("#include <stdint.h>\n#include <stdio.h>\nextern int atto_checked_call_v2(uint64_t (*f)(void), uint64_t *out);\n");
     let mut calls=String::new();
     let cases=corpus();
     for (i,(b,k)) in cases.iter().enumerate(){
@@ -121,7 +121,7 @@ fn ssa_leaf_differential_native_actual_output(){
             out.push_str(&text);
         }
         harness.push_str(&format!("extern uint64_t {symbol}(void);\n"));
-        calls.push_str(&format!("for (unsigned j=0;j<16;j++) {{ uint64_t observed=0; if (atto_checked_call({symbol}, &observed)!=1 || observed!=UINT64_C(0x{expected:016x})) {{ fprintf(stderr,\"case {i} mismatch\\n\"); return 1; }} }}\n"));
+        calls.push_str(&format!("for (unsigned j=0;j<16;j++) {{ uint64_t observed=0; if (atto_checked_call_v2({symbol}, &observed)!=1 || observed!=UINT64_C(0x{expected:016x})) {{ fprintf(stderr,\"case {i} mismatch\\n\"); return 1; }} }}\n"));
     }
     harness.push_str("int main(void){\n");
     harness.push_str(&calls);
@@ -129,7 +129,7 @@ fn ssa_leaf_differential_native_actual_output(){
     fs::write(dir.0.join("x86.s"),x86).unwrap();
     fs::write(dir.0.join("arm.s"),arm).unwrap();
     fs::write(dir.0.join("harness.c"),harness).unwrap();
-    fs::write(dir.0.join("abi.s"),include_str!("../../tests/ssa_leaf_abi_x86_64.s")).unwrap();
+    fs::write(dir.0.join("abi.s"),include_str!("../../tests/ssa_leaf_abi_x86_64_v2.s")).unwrap();
     run(Command::new("clang").current_dir(&dir.0).args(["-std=c11","-O2","-Wall","-Wextra","-Werror","harness.c","x86.s","abi.s","-o","leaf"]));
     let output=Command::new("timeout").current_dir(&dir.0).args(["30s","./leaf"]).output().unwrap();
     assert!(output.status.success(),"native: {}",String::from_utf8_lossy(&output.stderr));
