@@ -33,6 +33,11 @@ impl Builder {
         if self.nodes.len()>=256||targets.len()>1024-self.edges{
             return Err(denied("path graph budget"));
         }
+        // Allocation ordinal is a decreasing rank for every edge. Validate
+        // the invariant before publishing any node, not after traversal.
+        if targets.iter().any(|&t|t>=self.nodes.len()){
+            return Err(denied("invalid path allocation rank"));
+        }
         self.edges+=targets.len();
         let id=self.nodes.len();
         self.nodes.push(Node{kind,targets});Ok(id)
@@ -169,4 +174,17 @@ mod tests{
         assert_eq!(project(&[t]).unwrap()[0].kind,Kind::Gap);
         assert!(project(&vec![TStmt::Return(None);257]).is_err());
     }
+    #[test]
+    fn invalid_builder_rank_never_mutates_the_graph(){
+        let mut b=Builder{nodes:vec![],edges:0,fuel:10};
+        assert!(b.add(Kind::Step,vec![0]).is_err());
+        assert!(b.nodes.is_empty()&&b.edges==0);
+        let first=b.gap().unwrap();
+        assert_eq!(first,0);
+        assert!(b.add(Kind::Step,vec![0,1]).is_err());
+        assert_eq!(b.nodes.len(),1);
+        assert_eq!(b.edges,0);
+        assert_eq!(b.add(Kind::Step,vec![0]).unwrap(),1);
+    }
+
 }
