@@ -227,7 +227,21 @@ pub(crate) fn lower_map(p: &mut Program) {
     let mut owners = BTreeSet::new();
     const MAX_MAP_OWNERS: usize = 8;
     let mut queried = false;
+    let mut mutable_owners = BTreeSet::new();
+    let mut writes = Vec::new();
     for (index, s) in prefix.iter().enumerate() {
+        // Admit only statement-position replacement of an existing literal key.
+        // No insertion of a new key, deletion, returned old value or aliasing.
+        if let Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos }) = s {
+            let ExprKind::Var(owner) = &base.kind else { return; };
+            if method != "insert" || !mutable_owners.contains(owner) || args.len()!=2 { return; }
+            let Some(key)=static_key(&args[0]) else { return; };
+            let Some((_, pairs, _))=factory.as_ref() else { return; };
+            let Some(cell)=pairs.chunks_exact(2).position(|pair|static_key(&pair[0])==Some(key)) else { return; };
+            if !scalar(&args[1], &locals, None, &mut false) { return; }
+            writes.push((index, owner.clone(), cell*2+1, args[1].clone(), *pos));
+            continue;
+        }
         let Stmt::Bind { kind, name, ty, init, pos } = s else { return; };
         if matches!(name.as_str(), "Map" | "Entry" | MAP_CLASS | CLASS)
             || locals.contains(name)
@@ -239,6 +253,7 @@ pub(crate) fn lower_map(p: &mut Program) {
                 let Some(flat) = map_args(args, &locals) else { return; };
                 factory = Some((index, flat, *pos));
                 owners.insert(name.clone());
+                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -249,6 +264,7 @@ pub(crate) fn lower_map(p: &mut Program) {
             if *kind != BindKind::Const && ty.is_none() && owners.len() < MAX_MAP_OWNERS
                 && matches!(&source.kind, ExprKind::Var(n) if owners.contains(n)) {
                 owners.insert(name.clone());
+                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -261,7 +277,25 @@ pub(crate) fn lower_map(p: &mut Program) {
     let n = args.len()/2;
     let Stmt::Bind { init, .. } = &mut f.body[index] else { return; };
     init.kind = ExprKind::New(MAP_CLASS.into(), args);
-    p.classes.push(map_storage(n, pos));
+    let mut class=map_storage(n,pos);
+    if !writes.is_empty() {
+        // Only compiler-synthesized scalar value slots become writable.
+        // Keys remain final/private; all user expressions have been checked
+        // for the closed source grammar before exposing the synthetic fields.
+        for i in 0..n {
+            let field=&mut class.fields[2*i+1];
+            field.visibility=FieldVisibility::Public;
+            field.mode=FieldMode::Constructor;
+            field.binding=FieldBinding::Let;
+            field.init=Some(int(0,pos));
+        }
+        for (index, owner, cell, value, write_pos) in writes {
+            f.body[index]=Stmt::FieldAssign {
+                target:var(&owner,write_pos), field:format!("v{cell}"), value, pos:write_pos,
+            };
+        }
+    }
+    p.classes.push(class);
 }
 
 #[cfg(test)]
@@ -306,6 +340,29 @@ mod map_copy_guest_tests {
         }
     }
 
+    #[test]
+    fn map_copy_guest_existing_key_mutation_isolated() {
+        for op in ["copy!","copy!!"] {
+            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20),Entry.of(2,7)); let c={op} m; c.insert(1,22); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20)); let c={op} m; m.insert(1,9); c.insert(1,33); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+        }
+        execute("pub fnc main(): int { let m=Map.of(Entry.of(-1,10)); let a=copy! m; let b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
+    }
+    #[test]
+    fn map_copy_guest_mutation_fail_closed() {
+        for body in [
+            "val c=copy! m; c.insert(1,22); return c.get_or(1,0);",
+            "let c=copy! m; c.insert(2,22); return c.get_or(1,0);",
+            "let c=copy! m; val k=1; c.insert(k,22); return c.get_or(1,0);",
+            "let c=copy! m; c.v1=22; return c.get_or(1,0);",
+            "let c=copy! m; val old=c.insert(1,22); return old;",
+            "let c=copy! m; c.remove(1); return c.get_or(1,0);",
+            "let c=copy! m; c.insert(1,true); return c.get_or(1,0);",
+        ] {
+            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            assert!(compile(&src).is_err(),"unexpected mutation admission: {src}");
+        }
+    }
     #[test]
     fn map_copy_guest_bounded_owner_budget() {
         let mut source="pub fnc main(): int { val m=Map.of(Entry.of(1,42));".to_string();
