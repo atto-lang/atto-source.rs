@@ -11,33 +11,39 @@ fn reject()->Diagnostic {Diagnostic::new(Pos::default(),"E_UNSUPPORTED","candida
 /// A fixed symbol, one function per assembly object. All SSA values are
 /// stored in distinct frame slots; one volatile GPR is reserved for copies.
 pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,false,0,false,false)
+    leaf(blocks,ret,target,false,0,false,false,false)
 }
 
 /// Opt-in verified spill reuse. The legacy unique-slot emitter remains available.
 pub fn candidate_leaf_function_reusing_spills(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,0,false,false)
+    leaf(blocks,ret,target,true,0,false,false,false)
 }
 
 /// Opt-in two volatile GPRs plus verified same-kind spill reuse.
 /// No calls; R8/R9 or X8/X9 are disjoint from the transfer temporary and return register.
 pub fn candidate_leaf_function_mixed(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2,false,false)
+    leaf(blocks,ret,target,true,2,false,false,false)
 }
 
 /// Opt-in direct scalar copies using the verified mixed allocation.
 /// Preserve the staged mixed mode for differential comparison.
 pub fn candidate_leaf_function_mixed_direct(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2,true,false)
+    leaf(blocks,ret,target,true,2,true,false,false)
 }
 
 /// Opt-in direct literal writes and same-block spill-copy rematerialization.
 /// No constant facts are inferred through phis or across block boundaries.
 pub fn candidate_leaf_function_mixed_constants(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2,true,true)
+    leaf(blocks,ret,target,true,2,true,true,false)
 }
 
-fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool)->R<CandidateLeafFunction>{
+/// Opt-in unanimous phi facts on the verified forward CFG. No edge pruning
+/// in the certificates: retain all original blocks and all edge-copy bundles.
+pub fn candidate_leaf_function_mixed_phi_constants(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,true,2,true,true,true)
+}
+
+fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool,phi_constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
     use CandidateSsaExpr as E;
@@ -127,11 +133,23 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
     };
     let mut lines=vec![".text".to_owned(),".globl atto_candidate_leaf".to_owned(),"atto_candidate_leaf:".to_owned()];
     if f.size!=0{lines.push(if x{format!("subq ${}, %rsp",f.size)}else{format!("sub sp, sp, #{}",f.size)});}
+    // Facts are keyed by unique verified SSA IDs. Forward block order and
+    // the SSA verifier ensure all incoming definitions have been visited.
+    let mut known=BTreeMap::<u32,i64>::new();
     for (i,b) in blocks.iter().enumerate(){
         lines.push(format!(".Lblock{i}:"));
-        // Facts are keyed by verified SSA ID, not reusable physical location.
-        // They are intentionally cleared at each block, and never derived from phis.
-        let mut known=BTreeMap::<u32,i64>::new();
+        if !phi_constants {known.clear();}
+        else {
+            for phi in &b.phis {
+                if let Some(v)=phi.incoming.first().and_then(|&(_,id)|known.get(&id)).copied(){
+                    // Unknown or disagreeing incoming facts fail closed, including
+                    // predecessors made unreachable by a proven constant condition.
+                    if phi.incoming.iter().all(|&(_,id)|known.get(&id)==Some(&v)){
+                        known.insert(phi.result,v);
+                    }
+                }
+            }
+        }
         for d in &b.defs{
             let fact=match d.expr {
                 E::Bool(v)=>Some(if v{1}else{0}),
@@ -220,6 +238,13 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
             }
             Goto(j)=>lines.push(if x{format!("jmp .Ledge{i}_{j}")}else{format!("b .Ledge{i}_{j}")}),
             Branch{condition,yes,no}=>{
+                if phi_constants {
+                    if let Some(&v)=known.get(&condition){
+                        let target=match v {0=>no,1=>yes,_=>return Err(reject())};
+                        lines.push(if x{format!("jmp .Ledge{i}_{target}")}else{format!("b .Ledge{i}_{target}")});
+                        continue;
+                    }
+                }
                 lines.push(load(condition,Bool)?);
                 if x{lines.push("testq %r11, %r11".to_owned());lines.push(format!("jne .Ledge{i}_{yes}"));lines.push(format!("jmp .Ledge{i}_{no}"));}
                 else{lines.push(format!("cbnz w17, .Ledge{i}_{yes}"));lines.push(format!("b .Ledge{i}_{no}"));}
@@ -278,6 +303,27 @@ mod tests{
             assert_eq!(constants.frame_size,0);
             assert_eq!(direct.assembly.lines().count()-constants.assembly.lines().count(),1);
         }
+    }
+    #[test]
+    fn unanimous_phi_fact_and_disagreement(){
+        let k=CandidateScalarKind::Int;
+        for a in [false,true]{for b in [false,true]{
+            let blocks=vec![
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:1,expr:E::Bool(false)}],exit:Branch{condition:1,yes:1,no:2}},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:2,expr:E::Bool(a)}],exit:Goto(3)},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:3,expr:E::Bool(b)}],exit:Goto(3)},
+                CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:4,kind:CandidateScalarKind::Bool,incoming:vec![(1,2),(2,3)]}],defs:vec![CandidateSsaDef{result:5,expr:E::Copy{source:4,kind:CandidateScalarKind::Bool}}],exit:Branch{condition:5,yes:4,no:5}},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:6,expr:E::Int(11)}],exit:Return(6)},
+                CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:7,expr:E::Int(-17)}],exit:Return(7)},
+            ];
+            let old=candidate_leaf_function_mixed_constants(&blocks,k,CandidateTarget::X86_64SysV).unwrap();
+            let new=candidate_leaf_function_mixed_phi_constants(&blocks,k,CandidateTarget::X86_64SysV).unwrap();
+            assert_eq!(old.frame_size,new.frame_size);
+            assert!(old.assembly.contains("jne .Ledge3_4"));
+            assert_eq!(new.assembly.contains("jne .Ledge3_4"),a!=b);
+            if a==b {assert!(new.assembly.contains(if a{"jmp .Ledge3_4"}else{"jmp .Ledge3_5"}));}
+            assert!(new.assembly.contains(".Ledge3_4:")&&new.assembly.contains(".Ledge3_5:"));
+        }}
     }
     #[test]
     fn reject_back_edge_and_float(){
