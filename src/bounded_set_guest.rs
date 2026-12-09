@@ -289,6 +289,24 @@ mod map_copy_guest_tests {
         }
     }
     #[test]
+    fn map_copy_guest_differential_signed_keys_and_mixed_chains() {
+        // Independent ordered pair-list oracle; no compiler-generated lookup
+        // routine participates in calculating the expected guest result.
+        for (k1,k2) in [(i64::MIN,0),(0,i64::MAX),(-7,7)] {
+            for (v1,v2) in [(-19,61),(20,22),(100,-58)] {
+                let entries=[(k1,v1),(k2,v2)];
+                for (first,second) in [("copy!","copy!"),("copy!","copy!!"),("copy!!","copy!"),("copy!!","copy!!")] {
+                    for key in [k1,k2,-1] {
+                        let expected=entries.iter().find(|(k,_)| *k==key).map(|(_,v)|*v).unwrap_or(42);
+                        let src=format!("pub fnc main(): int {{ val m=Map.of(Entry.of({k1},{v1}),Entry.of({k2},{v2})); val a={first} m; val b={second} a; return b.get_or({key},42); }}");
+                        execute(&src,expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn map_copy_guest_bounded_owner_budget() {
         let mut source="pub fnc main(): int { val m=Map.of(Entry.of(1,42));".to_string();
         for i in 0..7 {source+=&format!("val c{i}=copy!! m;");}
