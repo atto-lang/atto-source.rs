@@ -797,3 +797,124 @@ impl ClosedShapes {
         Ok(instructions)
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateTerminator {
+    Return,
+    Goto(usize),
+    Branch { yes: usize, no: usize },
+}
+
+#[derive(Clone, Debug)]
+pub struct CandidateBlock {
+    pub ops: Vec<CandidateScalarOp>,
+    pub terminator: CandidateTerminator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateCheckedBlock {
+    pub instructions: Vec<CandidateScalarInstruction>,
+    pub terminator: CandidateTerminator,
+}
+
+#[derive(Clone)]
+struct CandidateInitFacts {
+    must: Vec<bool>,
+    may: Vec<bool>,
+    must_seal: bool,
+    may_seal: bool,
+}
+
+impl CandidateInitFacts {
+    fn merge(&mut self, other: &Self) {
+        for (a,b) in self.must.iter_mut().zip(&other.must) { *a &= *b; }
+        for (a,b) in self.may.iter_mut().zip(&other.may) { *a |= *b; }
+        self.must_seal &= other.must_seal;
+        self.may_seal |= other.may_seal;
+    }
+}
+
+impl ClosedShapes {
+    /// Candidate acyclic control-flow plan, not emitted instructions.
+    /// Blocks are topologically ordered; every block must be reachable.
+    /// All branch edges are considered feasible (no predicate analysis).
+    /// A load needs must-init; an init needs not-may-init and not-may-seal.
+    /// Each return requires must-seal. Loops and exceptional exits reject.
+    pub fn candidate_scalar_cfg(&self, root: usize, byte_cap: u64,
+        leaf_cap: usize, work_cap: usize, blocks: &[CandidateBlock])
+        -> R<Vec<CandidateCheckedBlock>> {
+        let bad = |code: &'static str| Diagnostic::new(Pos::default(), code,
+            "candidate scalar CFG rejected");
+        const MAX_BLOCKS: usize = 256;
+        const MAX_OPS: usize = 65_536;
+        const MAX_FACT_CELLS: usize = 262_144;
+        if blocks.is_empty() || blocks.len() > MAX_BLOCKS { return Err(bad("E_SOURCE_LIMIT")); }
+        let mut op_count = 0usize;
+        for (i, block) in blocks.iter().enumerate() {
+            op_count = op_count.checked_add(block.ops.len()).filter(|&n| n <= MAX_OPS)
+                .ok_or_else(|| bad("E_SOURCE_LIMIT"))?;
+            let valid = |target: usize| target > i && target < blocks.len();
+            match block.terminator {
+                CandidateTerminator::Return => {}
+                CandidateTerminator::Goto(t) if valid(t) => {}
+                CandidateTerminator::Branch { yes, no } if yes != no && valid(yes) && valid(no) => {}
+                _ => return Err(bad("E_UNSUPPORTED")),
+            }
+        }
+        let slots = self.candidate_scalar_slots(root,byte_cap,leaf_cap,work_cap)?;
+        if blocks.len().checked_mul(slots.len()).filter(|&n| n <= MAX_FACT_CELLS).is_none() {
+            return Err(bad("E_SOURCE_LIMIT"));
+        }
+        let mut incoming = vec![None;blocks.len()];
+        incoming[0] = Some(CandidateInitFacts {
+            must:vec![false;slots.len()],may:vec![false;slots.len()],
+            must_seal:false,may_seal:false,
+        });
+        let mut output = Vec::with_capacity(blocks.len());
+        for (i, block) in blocks.iter().enumerate() {
+            let mut facts = incoming[i].take().ok_or_else(|| bad("E_UNSUPPORTED"))?;
+            let mut instructions = Vec::with_capacity(block.ops.len());
+            for &op in &block.ops {
+                let instruction = match op {
+                    CandidateScalarOp::Init { slot, kind } => {
+                        let storage = *slots.get(slot).ok_or_else(|| bad("E_NO_FIELD"))?;
+                        if kind != storage.kind { return Err(bad("E_TYPE")); }
+                        if facts.may[slot] || facts.may_seal { return Err(bad("E_DUPLICATE")); }
+                        facts.must[slot] = true;
+                        facts.may[slot] = true;
+                        CandidateScalarInstruction::Init {slot,storage}
+                    }
+                    CandidateScalarOp::Load { slot, kind } => {
+                        let storage = *slots.get(slot).ok_or_else(|| bad("E_NO_FIELD"))?;
+                        if kind != storage.kind { return Err(bad("E_TYPE")); }
+                        if !facts.must[slot] { return Err(bad("E_UNINITIALIZED")); }
+                        CandidateScalarInstruction::Load {slot,storage}
+                    }
+                    CandidateScalarOp::Seal => {
+                        if facts.may_seal { return Err(bad("E_DUPLICATE")); }
+                        if !facts.must.iter().all(|&v| v) { return Err(bad("E_UNINITIALIZED")); }
+                        facts.must_seal = true;
+                        facts.may_seal = true;
+                        CandidateScalarInstruction::Seal
+                    }
+                };
+                instructions.push(instruction);
+            }
+            let mut propagate = |target: usize| {
+                match &mut incoming[target] {
+                    Some(prior) => prior.merge(&facts),
+                    cell @ None => *cell = Some(facts.clone()),
+                }
+            };
+            match block.terminator {
+                CandidateTerminator::Return => {
+                    if !facts.must_seal { return Err(bad("E_UNINITIALIZED")); }
+                }
+                CandidateTerminator::Goto(t) => propagate(t),
+                CandidateTerminator::Branch {yes,no} => { propagate(yes); propagate(no); }
+            }
+            output.push(CandidateCheckedBlock {instructions,terminator:block.terminator});
+        }
+        Ok(output)
+    }
+}

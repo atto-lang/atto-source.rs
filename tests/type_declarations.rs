@@ -523,3 +523,70 @@ fn scalar_construction_exhaustive_prefix_order_oracle() {
     assert!(accepted>0);
     println!("RUST_INIT_ORDER_ORACLE cases={cases} accepted={accepted}");
 }
+
+#[test]
+fn scalar_cfg_requires_must_init_and_rejects_may_reinitialization() {
+    use atto_compiler::type_declarations::{
+        resolve_closed_source,CandidateScalarKind::*,CandidateScalarOp::*,
+        CandidateBlock,CandidateTerminator::*
+    };
+    let r=resolve_closed_source("define tuple P (bool,int);").unwrap();
+    let root=r.symbols["P"];
+    let a=Init{slot:0,kind:Bool};
+    let b=Init{slot:1,kind:Int};
+    let read=Load{slot:0,kind:Bool};
+    let blocks=|left:Vec<_>,right:Vec<_>,tail:Vec<_>|vec![
+        CandidateBlock{ops:vec![],terminator:Branch{yes:1,no:2}},
+        CandidateBlock{ops:left,terminator:Goto(3)},
+        CandidateBlock{ops:right,terminator:Goto(3)},
+        CandidateBlock{ops:tail,terminator:Return},
+    ];
+    let check=|v:&[CandidateBlock]|r.candidate_scalar_cfg(root,16,2,3,v);
+    assert!(check(&blocks(vec![a,b],vec![b,a],vec![read,Seal])).is_ok());
+    assert_eq!(check(&blocks(vec![a],vec![],vec![read,b,Seal])).unwrap_err().code,"E_UNINITIALIZED");
+    assert_eq!(check(&blocks(vec![a],vec![],vec![a,b,Seal])).unwrap_err().code,"E_DUPLICATE");
+    assert_eq!(check(&blocks(vec![a],vec![b],vec![Seal])).unwrap_err().code,"E_UNINITIALIZED");
+    assert_eq!(check(&blocks(vec![a,b,Seal],vec![a,b],vec![Seal])).unwrap_err().code,"E_DUPLICATE");
+    assert!(check(&blocks(vec![a,b,Seal],vec![b,a,Seal],vec![read])).is_ok());
+    assert_eq!(check(&blocks(vec![a,b,Seal],vec![a,b],vec![read])).unwrap_err().code,"E_UNINITIALIZED");
+    let mut malformed=blocks(vec![a,b],vec![b,a],vec![Seal]);
+    malformed[1].terminator=Goto(1);
+    assert_eq!(check(&malformed).unwrap_err().code,"E_UNSUPPORTED");
+    malformed[1].terminator=Goto(99);
+    assert_eq!(check(&malformed).unwrap_err().code,"E_UNSUPPORTED");
+    malformed[1].terminator=Goto(3);
+    malformed[0].terminator=Goto(1);
+    assert_eq!(check(&malformed).unwrap_err().code,"E_UNSUPPORTED");
+}
+
+#[test]
+fn scalar_cfg_diamond_agrees_with_concrete_path_checks() {
+    use atto_compiler::type_declarations::{
+        resolve_closed_source,CandidateScalarKind::*,CandidateScalarOp::*,
+        CandidateBlock,CandidateTerminator::*
+    };
+    let r=resolve_closed_source("define tuple P (bool,int);").unwrap();
+    let root=r.symbols["P"];
+    let a=Init{slot:0,kind:Bool};let b=Init{slot:1,kind:Int};
+    let read=Load{slot:0,kind:Bool};
+    let choices=[vec![],vec![a],vec![b],vec![a,b],vec![b,a],vec![read],
+        vec![Seal],vec![a,b,Seal],vec![b,a,Seal],vec![a,b,read,Seal]];
+    let mut cases=0;let mut accepted=0;
+    for l in &choices {for rr in &choices {for j in &choices {
+        let left=l.iter().chain(j).copied().collect::<Vec<_>>();
+        let right=rr.iter().chain(j).copied().collect::<Vec<_>>();
+        let want=r.candidate_scalar_program(root,16,2,3,&left).is_ok()
+            &&r.candidate_scalar_program(root,16,2,3,&right).is_ok();
+        let blocks=[
+            CandidateBlock{ops:vec![],terminator:Branch{yes:1,no:2}},
+            CandidateBlock{ops:l.clone(),terminator:Goto(3)},
+            CandidateBlock{ops:rr.clone(),terminator:Goto(3)},
+            CandidateBlock{ops:j.clone(),terminator:Return},
+        ];
+        assert_eq!(r.candidate_scalar_cfg(root,16,2,3,&blocks).is_ok(),want,"{l:?} {rr:?} {j:?}");
+        cases+=1; if want {accepted+=1;}
+    }}}
+    assert_eq!(cases,1000);
+    assert!(accepted>0);
+    println!("RUST_CFG_DIAMOND cases={cases} accepted={accepted}");
+}
