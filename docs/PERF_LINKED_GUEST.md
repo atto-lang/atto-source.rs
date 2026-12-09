@@ -18,3 +18,21 @@ not proof of byte-identical or zero-instruction overhead. Neither profile
 covers actors, tasks, heap or specialized coroutine emission. The profiles
 are library entry points, not new CLI flags. Diagnostic scopes are not
 durable audit or metering. Compiler-generated execution remains required.
+
+### Scalar-leaf cleanup elision (candidate)
+
+The stripped profile additionally rewrites an entire checked scalar leaf
+only when every statement and expression belongs to a closed allowlist:
+scalar locals, arithmetic, boolean operations, conditionals, loops and
+returns, plus exact compiler-generated scope blocks with a matching
+opaque token and singleton span-end finalizer. Guest calls, host I/O,
+ordinary try/defer/recover, ADT propagation, unknown operations and
+catch-depth modules are not admitted to this optimization. Those functions
+retain their checked unwind regions and use trace-ABI stripping only.
+The admitted function loses the private token assignment, diagnostic
+try/finally and function unwind frame. Locals, string data, module
+exception metadata and helper functions are not compacted. Artifact
+tests compare the admitted main's executable instructions (excluding
+local declarations) to its uninstrumented equivalent and separately
+require ordinary finally I/O to survive. Actual compiler execution is
+required before qualification; no general full-stripping claim.

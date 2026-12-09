@@ -1669,11 +1669,102 @@ pub(crate) fn emit_scoped_telemetry_gated(p: &TProgram) -> Result<Vec<u8>, &'sta
     emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Gated)
 }
 
-/// Strip the optional trace ABI only, after all source/ownership/effect
-/// checks. Preserve the checked cleanup regions, locals and data even
-/// when redundant; this is not a claim of zero residual instructions.
+/// Strip the optional trace ABI after all source/ownership/effect checks.
+/// Elide diagnostic-only cleanup for a closed scalar-leaf subset, retaining
+/// ordinary cleanup, locals and literal data. Not general zero overhead.
 pub(crate) fn emit_scoped_telemetry_stripped(p: &TProgram) -> Result<Vec<u8>, &'static str> {
     emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Stripped)
+}
+
+// Closed scalar-leaf proof domain. Unknown expressions fail closed. In
+// particular, guest calls, host I/O, ADT propagation, allocation and trap
+// handlers cannot enter the cleanup-elision path. Arithmetic traps bypass
+// Wasm EH with or without the diagnostic wrapper.
+fn strip_leaf_expr(e: &TE) -> bool {
+    if !matches!(e.ty, Type::Int | Type::Bool | Type::Float) { return false; }
+    match &e.e {
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) =>
+            strip_leaf_expr(a),
+        TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) =>
+            strip_leaf_expr(a) && strip_leaf_expr(b),
+        TExpr::Ternary(c, a, b) =>
+            strip_leaf_expr(c) && strip_leaf_expr(a) && strip_leaf_expr(b),
+        _ => false,
+    }
+}
+
+// Recognize only the exact compiler-generated opaque token and matching
+// singleton finally; never remove an ordinary try/catch/finally. The
+// checker allocates these temporaries privately, so source cannot refer to
+// them. All other statements must be in the closed scalar-leaf domain.
+fn strip_leaf_stmts(stmts: &[TStmt], removed: &mut usize) -> Option<Vec<TStmt>> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        let rewritten = match stmt {
+            TStmt::Block(block) => {
+                if let [
+                    TStmt::Set(slot, TE { e: TExpr::TraceSpanBegin { .. }, ty: Type::Int }),
+                    TStmt::Try { body, catch: None, finally: Some(cleanup), .. },
+                ] = block.as_slice() {
+                    if let [TStmt::Expr(TE {
+                        e: TExpr::TraceSpanEnd { token }, ty: Type::Void,
+                    })] = cleanup.as_slice() {
+                        if slot == token {
+                            let body = strip_leaf_stmts(body, removed)?;
+                            *removed += 1;
+                            out.push(TStmt::Block(body));
+                            continue;
+                        }
+                    }
+                }
+                TStmt::Block(strip_leaf_stmts(block, removed)?)
+            }
+            TStmt::Set(_, value) | TStmt::Expr(value) if strip_leaf_expr(value) =>
+                stmt.clone(),
+            TStmt::Return(value) if value.as_ref().is_none_or(strip_leaf_expr) =>
+                stmt.clone(),
+            TStmt::If(arms, otherwise) => {
+                let mut checked = Vec::with_capacity(arms.len());
+                for (cond, body) in arms {
+                    if !strip_leaf_expr(cond) { return None; }
+                    checked.push((cond.clone(), strip_leaf_stmts(body, removed)?));
+                }
+                let otherwise = match otherwise {
+                    Some(body) => Some(strip_leaf_stmts(body, removed)?),
+                    None => None,
+                };
+                TStmt::If(checked, otherwise)
+            }
+            TStmt::Loop { cond, body, update } => {
+                if !cond.as_ref().is_none_or(strip_leaf_expr) { return None; }
+                TStmt::Loop {
+                    cond: cond.clone(),
+                    body: strip_leaf_stmts(body, removed)?,
+                    update: strip_leaf_stmts(update, removed)?,
+                }
+            }
+            TStmt::Break | TStmt::Continue | TStmt::Unreachable => stmt.clone(),
+            _ => return None,
+        };
+        out.push(rewritten);
+    }
+    Some(out)
+}
+
+// Rewrite a complete checked function, or leave it completely unchanged.
+// Leaf admission excludes recoverable exception/call-depth edges, ordinary
+// cleanup, and all operations using function unwind slots. The original
+// locals and data are deliberately retained; no general liveness/DCE claim.
+fn stripped_scalar_leaf(f: &crate::check::TFunc) -> Option<Vec<TStmt>> {
+    if !matches!(f.ret, Type::Int | Type::Bool | Type::Float | Type::Void)
+        || !f.params.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float))
+        || !matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })) {
+        return None;
+    }
+    let mut removed = 0;
+    let body = strip_leaf_stmts(&f.body[1..], &mut removed)?;
+    (removed != 0).then_some(body)
 }
 
 fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) -> Result<Vec<u8>, &'static str> {
@@ -1685,6 +1776,18 @@ fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) 
             | Import::PrintI64 | Import::PrintBool | Import::PrintStr
             | Import::PrintNewline | Import::PrintF64)) {
         return Err("requires checked synchronous scoped telemetry without heap or actor/task state");
+    }
+    if profile == ScopedTelemetryProfile::Stripped && !p.catch_depth {
+        // Do not optimize through the catch-depth/recover authority domain.
+        // Work on a clone of the checked IR; original capture and checks stay
+        // intact. Non-admitted functions still get trace-ABI stripping only.
+        let mut lowered = p.clone();
+        for f in &mut lowered.funcs {
+            if let Some(body) = stripped_scalar_leaf(f) {
+                f.body = body;
+            }
+        }
+        return Ok(emit_profile(&lowered, false, false, None, false, profile));
     }
     Ok(emit_profile(p, false, false, None, false, profile))
 }

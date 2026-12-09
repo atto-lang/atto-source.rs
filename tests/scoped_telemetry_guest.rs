@@ -344,3 +344,86 @@ fn stripped_profile_does_not_bypass_scope_checks() {
     assert!(atto_compiler::compile_scoped_telemetry_stripped(
         "pub fnc main(): int { return 42; }").is_err());
 }
+
+
+// Test-only parser for the emitted code section, not an opcode byte scan.
+// Single-source-function fixtures have their main body after helper bodies.
+fn last_body_instructions(bytes: &[u8]) -> &[u8] {
+    fn read_leb(bytes: &[u8], cursor: &mut usize) -> usize {
+        let mut value = 0usize;
+        for shift in (0..35).step_by(7) {
+            let b = bytes[*cursor];
+            *cursor += 1;
+            value |= usize::from(b & 127) << shift;
+            if b & 128 == 0 { return value; }
+        }
+        panic!("oversized section length")
+    }
+    let mut cursor = 8;
+    while cursor < bytes.len() {
+        let id = bytes[cursor];
+        cursor += 1;
+        let len = read_leb(bytes, &mut cursor);
+        let end = cursor + len;
+        if id != 10 { cursor = end; continue; }
+        let count = read_leb(bytes, &mut cursor);
+        assert!(count > 0);
+        let mut last = &bytes[0..0];
+        for _ in 0..count {
+            let size = read_leb(bytes, &mut cursor);
+            last = &bytes[cursor..cursor + size];
+            cursor += size;
+        }
+        assert_eq!(cursor, end);
+        let mut first = 0;
+        let groups = read_leb(last, &mut first);
+        for _ in 0..groups {
+            read_leb(last, &mut first);
+            first += 1; // scalar valtype
+        }
+        return &last[first..];
+    }
+    panic!("missing code section")
+}
+
+#[test]
+fn scalar_leaf_stripping_removes_scope_and_function_unwind_instructions() {
+    let wrapped = r#"
+pub fnc main(): int {
+  using telemetry.span("outer") as parent {
+    using telemetry.span("inner") as child { return 42; }
+  }
+  return 0;
+}
+"#;
+    let plain = "pub fnc main(): int { { { return 42; } } return 0; }";
+    let stripped = atto_compiler::compile_scoped_telemetry_stripped(wrapped).unwrap();
+    let ordinary = compile(plain).unwrap();
+    assert_eq!(last_body_instructions(&stripped), last_body_instructions(&ordinary),
+        "main instructions must match source without scopes; locals/data are excluded");
+    execute_profile(wrapped, r#"
+assert.equal(WebAssembly.Module.imports(module).length, 0);
+assert.equal(new WebAssembly.Instance(module, {}).exports.main(), 42n);
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
+
+#[test]
+fn scalar_leaf_stripping_preserves_ordinary_cleanup() {
+    let source = r#"
+pub fnc main(): int {
+  using telemetry.span("outer") as scope {
+    try { return 42; } finally { stdio.println(7); }
+  }
+  return 0;
+}
+"#;
+    execute_profile(source, r#"
+let printed = [];
+const plain = new WebAssembly.Instance(module, {atto: {
+  print_i64: n => printed.push(n), print_newline: () => {},
+}});
+assert.equal(plain.exports.main(), 42n);
+assert.deepEqual(printed, [7n]);
+assert.ok(WebAssembly.Module.imports(module).every(i => !i.name.startsWith('trace_span_')));
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
