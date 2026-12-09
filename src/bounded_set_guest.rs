@@ -165,15 +165,15 @@ fn map_args(args: &[Expr], locals: &BTreeSet<String>) -> Option<Vec<Expr>> {
     Some(flat)
 }
 
-fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owner: Option<&str>, queried: &mut bool) -> bool {
+fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owners: &BTreeSet<String>, queried: &mut bool) -> bool {
     match &e.kind {
-        ExprKind::Unary(_, a) => map_scalar(a, locals, owner, queried),
-        ExprKind::Binary(_, a, b) => map_scalar(a, locals, owner, queried)
-            && map_scalar(b, locals, owner, queried),
-        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, owner, queried)
-            && map_scalar(a, locals, owner, queried) && map_scalar(b, locals, owner, queried),
+        ExprKind::Unary(_, a) => map_scalar(a, locals, owners, queried),
+        ExprKind::Binary(_, a, b) => map_scalar(a, locals, owners, queried)
+            && map_scalar(b, locals, owners, queried),
+        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, owners, queried)
+            && map_scalar(a, locals, owners, queried) && map_scalar(b, locals, owners, queried),
         ExprKind::MethodCall(base, name, args)
-            if matches!(&base.kind, ExprKind::Var(n) if Some(n.as_str()) == owner) =>
+            if matches!(&base.kind, ExprKind::Var(n) if owners.contains(n)) =>
         {
             let valid = match name.as_str() {
                 "len" => args.is_empty(),
@@ -223,30 +223,93 @@ pub(crate) fn lower_map(p: &mut Program) {
     let Some((last, prefix)) = f.body.split_last() else { return; };
     let Stmt::Return(Some(result), _) = last else { return; };
     let mut locals = BTreeSet::new();
-    let mut factory: Option<(usize, &str, Vec<Expr>, Pos)> = None;
+    let mut factory: Option<(usize, Vec<Expr>, Pos)> = None;
+    let mut owners = BTreeSet::new();
+    const MAX_MAP_OWNERS: usize = 8;
     let mut queried = false;
     for (index, s) in prefix.iter().enumerate() {
         let Stmt::Bind { kind, name, ty, init, pos } = s else { return; };
         if matches!(name.as_str(), "Map" | "Entry" | MAP_CLASS | CLASS)
             || locals.contains(name)
-            || factory.as_ref().is_some_and(|(_, owner, _, _)| *owner == name) { return; }
+            || owners.contains(name) { return; }
         if let ExprKind::MethodCall(base, method, args) = &init.kind {
             if factory.is_none() && method == "of" && matches!(&base.kind, ExprKind::Var(n) if n == "Map")
                 && *kind != BindKind::Const && ty.is_none()
             {
                 let Some(flat) = map_args(args, &locals) else { return; };
-                factory = Some((index, name.as_str(), flat, *pos));
+                factory = Some((index, flat, *pos));
+                owners.insert(name.clone());
+                continue;
+            }
+        }
+        // Keep explicit ownership operators in the AST. The production
+        // checker must authenticate and emit the mode-specific AOT copier.
+        // No ordinary alias, mutating method, rebind or escaping Map is admitted.
+        if let ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, source) = &init.kind {
+            if *kind != BindKind::Const && ty.is_none() && owners.len() < MAX_MAP_OWNERS
+                && matches!(&source.kind, ExprKind::Var(n) if owners.contains(n)) {
+                owners.insert(name.clone());
                 continue;
             }
         }
         if ty.is_some_and(|t| t != Type::Int && t != Type::Bool)
-            || !map_scalar(init, &locals, factory.as_ref().map(|(_, owner, _, _)| *owner), &mut queried) { return; }
+            || !map_scalar(init, &locals, &owners, &mut queried) { return; }
         locals.insert(name.clone());
     }
-    let Some((index, owner, args, pos)) = factory else { return; };
-    if !map_scalar(result, &locals, Some(owner), &mut queried) || !queried { return; }
+    let Some((index, args, pos)) = factory else { return; };
+    if !map_scalar(result, &locals, &owners, &mut queried) || !queried { return; }
     let n = args.len()/2;
     let Stmt::Bind { init, .. } = &mut f.body[index] else { return; };
     init.kind = ExprKind::New(MAP_CLASS.into(), args);
     p.classes.push(map_storage(n, pos));
+}
+
+#[cfg(test)]
+mod map_copy_guest_tests {
+    use crate::compile;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn execute(source: &str, expected: i64) {
+        let bytes=compile(source).unwrap_or_else(|d|panic!("{source}: {d}"));
+        assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
+        assert_eq!(compile(source).unwrap(),bytes);
+        let mut child=Command::new("node")
+            .args(["-e", "const fs=require('node:fs'),a=require('node:assert/strict'); const m=new WebAssembly.Module(fs.readFileSync(0));a.deepEqual(WebAssembly.Module.imports(m),[]);const g=new WebAssembly.Instance(m,{});a.equal(g.exports.main(),BigInt(process.argv[1]));a.equal(g.exports.panic_code.value,0);", &expected.to_string()])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let r=child.wait_with_output().unwrap();
+        assert!(r.status.success(),"{source}: {}",String::from_utf8_lossy(&r.stderr));
+    }
+    #[test]
+    fn map_copy_guest_reads_all_copied_roots() {
+        for op in ["copy!","copy!!"] {
+            execute(&format!("pub fnc main(): int {{ val n=19; val m=Map.of(Entry.of(-1,n+1),Entry.of(2,22)); val c={op} m; return m.get_or(-1,0)+c.get_or(2,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ val m=Map.of(Entry.of(1,20)); val c={op} m; val d={op} c; return d.get_or(1,0)+c.get_or(2,21)+m.len(); }}"),42);
+        }
+    }
+    #[test]
+    fn map_copy_guest_bounded_owner_budget() {
+        let mut source="pub fnc main(): int { val m=Map.of(Entry.of(1,42));".to_string();
+        for i in 0..7 {source+=&format!("val c{i}=copy!! m;");}
+        let valid=format!("{source} return c6.get_or(1,0); }}");
+        execute(&valid,42);
+        source+="val c7=copy!! m; return c7.get_or(1,0); }";
+        assert!(compile(&source).is_err());
+    }
+    #[test]
+    fn map_copy_guest_rejects_escape_mutation_and_spoofing() {
+        for body in [
+            "val c=m; return c.get_or(1,0);",
+            "val c=copy! m; c.insert(1,0); return c.get_or(1,0);",
+            "val c=copy!! m; return c;",
+            "val c=copy! m; val c=copy!! m; return c.get_or(1,0);",
+            "val c=copy! m; val Map=1; return c.get_or(1,0);",
+            "val c=copy! mut m; return c.get_or(1,0);",
+            "val c=copy!! m; return c.get_or(1,0)+missing;",
+        ] {
+            let source=format!("pub fnc main(): int {{ val m=Map.of(Entry.of(1,42)); {body} }}");
+            assert!(compile(&source).is_err(),"unexpected admission: {source}");
+        }
+    }
 }
