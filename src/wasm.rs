@@ -148,6 +148,7 @@ const STRING_HELPERS: u32 = 8;
 struct Layout {
     imports: Vec<Import>,
     telemetry_gate: Option<u32>,
+    telemetry_stripped: bool,
     helpers: u32,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
@@ -814,6 +815,10 @@ impl Emit<'_> {
             }
             TExpr::StrConst(offset, len) => self.i64c(((*offset as i64) << 32) | *len as i64),
             TExpr::TraceSpanBegin { offset, len } => {
+                if self.l.telemetry_stripped {
+                    self.i64c(0); // preserve typed token assignment, no host call
+                    return;
+                }
                 // Opt-in instance-local host-controlled gate. Disabled begin
                 // returns the ABI's zero sentinel without any host crossing.
                 if let Some(gate) = self.l.telemetry_gate {
@@ -830,6 +835,7 @@ impl Emit<'_> {
                 }
             }
             TExpr::TraceSpanEnd { token } => {
+                if self.l.telemetry_stripped { return; } // void, stack-neutral
                 // The synchronous scoped-telemetry ABI reserves zero for
                 // disabled/rejected admission. Do not cross the guest/host
                 // boundary for this sentinel. A nonzero token must close
@@ -1651,12 +1657,26 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
     emit_inner(p,false,false,None,true)
 }
 fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool) -> Vec<u8> {
-    emit_profile(p, quantity_division, function_coverage, sequence_runner, host_task, false)
+    emit_profile(p, quantity_division, function_coverage, sequence_runner, host_task, ScopedTelemetryProfile::Standard)
 }
 
 /// Explicit synchronous profile, not the default browser ABI. No actor,
 /// task, generator, state-hook or heap profile is admitted by this API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScopedTelemetryProfile { Standard, Gated, Stripped }
+
 pub(crate) fn emit_scoped_telemetry_gated(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Gated)
+}
+
+/// Strip the optional trace ABI only, after all source/ownership/effect
+/// checks. Preserve the checked cleanup regions, locals and data even
+/// when redundant; this is not a claim of zero residual instructions.
+pub(crate) fn emit_scoped_telemetry_stripped(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Stripped)
+}
+
+fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) -> Result<Vec<u8>, &'static str> {
     if p.heap || !p.globals.is_empty() || !p.actors.is_empty()
         || !p.generators.is_empty() || !p.tasks.is_empty() || p.task_main
         || !p.imports.contains(&Import::TraceSpanBegin)
@@ -1666,11 +1686,13 @@ pub(crate) fn emit_scoped_telemetry_gated(p: &TProgram) -> Result<Vec<u8>, &'sta
             | Import::PrintNewline | Import::PrintF64)) {
         return Err("requires checked synchronous scoped telemetry without heap or actor/task state");
     }
-    Ok(emit_profile(p, false, false, None, false, true))
+    Ok(emit_profile(p, false, false, None, false, profile))
 }
 
 fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
-                sequence_runner: Option<u32>, host_task:bool, gated_telemetry: bool) -> Vec<u8> {
+                sequence_runner: Option<u32>, host_task:bool, telemetry: ScopedTelemetryProfile) -> Vec<u8> {
+    let gated_telemetry = telemetry == ScopedTelemetryProfile::Gated;
+    let telemetry_stripped = telemetry == ScopedTelemetryProfile::Stripped;
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1686,8 +1708,11 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
             + if p.tasks.is_empty() { 0 } else { 3 } + coverage_count
     );
     let layout = Layout {
-        imports: p.imports.clone(),
+        imports: p.imports.iter().copied().filter(|i|
+            !telemetry_stripped || !matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd)
+        ).collect(),
         telemetry_gate,
+        telemetry_stripped,
         helpers: base_helpers + 2 * u32::from(quantity_division),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
@@ -1714,8 +1739,8 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
     let mut types = Types(Vec::new());
 
     let mut import_sec = Vec::new();
-    uleb(&mut import_sec, p.imports.len() as u64 + u64::from(host_task));
-    for imp in &p.imports {
+    uleb(&mut import_sec, layout.imports.len() as u64 + u64::from(host_task));
+    for imp in &layout.imports {
         let sig = match imp {
             Import::PrintI64 => Sig(vec![I64], vec![]),
             Import::PrintBool => Sig(vec![I32], vec![]),
@@ -1765,7 +1790,7 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
     for (i, f) in p.funcs.iter().enumerate() {
         let task = p.tasks.iter().find(|t| t.function == i as u32);
         let is_void_main = i as u32 == p.main && main_void && !p.task_main;
-        let state_hooks = p.imports.contains(&Import::StateEnter);
+        let state_hooks = layout.imports.contains(&Import::StateEnter);
         if let Some(task) = task {
             // resume_k() -> i32: params and locals all live in frame slots.
             func_types.push(types.idx(Sig(vec![], vec![I32])));
@@ -1965,7 +1990,7 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
 
     // Export getters, never writable coverage globals. All original function
     // indices remain unchanged; the added getters cannot call source code.
-    let coverage_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    let coverage_getter_base = layout.imports.len() as u32 + func_types.len() as u32;
     for i in 0..coverage_count {
         func_types.push(types.idx(Sig(vec![], vec![I32])));
         let mut code=vec![0,0x23]; // no locals; global.get
@@ -1990,7 +2015,7 @@ fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
         type_sec.extend(rs);
     }
     section(&mut out, 1, type_sec);
-    if host_task || !p.imports.is_empty() {
+    if host_task || !layout.imports.is_empty() {
         section(&mut out, 2, import_sec);
     }
 

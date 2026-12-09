@@ -267,3 +267,80 @@ fn opt_in_gate_rejects_uninstrumented_program_and_preserves_legacy_profile() {
         r#"assert.equal(instance.exports.__atto_telemetry_enabled_v1, undefined);
 assert.equal(run(), 42n);"#);
 }
+
+#[test]
+fn stripped_profile_removes_trace_imports_and_preserves_return_and_stdio() {
+    execute_profile(r#"
+fnc inner(int input): int {
+  using telemetry.span("inner") as scope {
+    stdio.println(input);
+    return input + 1;
+  }
+  return 0;
+}
+pub fnc main(): int {
+  using telemetry.span("outer") as scope { return inner(41); }
+  return 0;
+}
+"#, r#"
+const imports = WebAssembly.Module.imports(module);
+assert.ok(imports.some(i => i.name === 'print_i64'));
+assert.ok(imports.some(i => i.name === 'print_newline'));
+assert.ok(imports.every(i => !i.name.startsWith('trace_span_')));
+assert.equal(instance.exports.__atto_telemetry_enabled_v1, undefined);
+telemetry.setEnabled(true);
+assert.equal(run(), 42n);
+assert.equal(beginCalls, 0);
+assert.equal(endCalls, 0);
+assert.deepEqual(telemetry.drain(), {completed: [], active: 0, dropped: 0});
+let printed = [];
+const plain = new WebAssembly.Instance(module, {atto: {
+  print_i64: value => printed.push(value), print_newline: () => {},
+}});
+assert.equal(plain.exports.main(), 42n);
+assert.deepEqual(printed, [41n]);
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
+
+#[test]
+fn stripped_profile_keeps_exception_and_trap_semantics() {
+    execute_profile(r#"
+fnc fail(): int {
+  using telemetry.span("failure") as scope { throw Error("ordinary"); }
+  return 1;
+}
+pub fnc main(): int {
+  try { return fail(); } catch (Error e) { return 42; }
+}
+"#, r#"
+assert.ok(WebAssembly.Module.imports(module).every(i => !i.name.startsWith('trace_span_')));
+const plain = new WebAssembly.Instance(module, {});
+assert.equal(plain.exports.main(), 42n);
+assert.equal(plain.exports.panic_code.value, 0);
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+    execute_profile(r#"
+fnc overflow(int input): int {
+  using telemetry.span("overflow") as scope { return input + 1; }
+  return 0;
+}
+pub fnc main(): int { return overflow(9223372036854775807); }
+"#, r#"
+const plain = new WebAssembly.Instance(module, {});
+assert.throws(() => plain.exports.main(), WebAssembly.RuntimeError);
+assert.equal(plain.exports.panic_code.value, 1);
+"#, atto_compiler::compile_scoped_telemetry_stripped);
+}
+
+#[test]
+fn stripped_profile_does_not_bypass_scope_checks() {
+    for body in [
+        r#"using telemetry.span("x") as scope { return scope; } return 0;"#,
+        r#"using telemetry.span("x") as scope { val scope = 1; } return 0;"#,
+    ] {
+        let source = format!("pub fnc main(): int {{ {body} }}");
+        let error = atto_compiler::compile_scoped_telemetry_stripped(&source).unwrap_err();
+        assert_eq!(error.code, "E_TELEMETRY_ALIAS");
+    }
+    assert!(atto_compiler::compile_scoped_telemetry_stripped(
+        "pub fnc main(): int { return 42; }").is_err());
+}
