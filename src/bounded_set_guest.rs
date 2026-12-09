@@ -275,7 +275,7 @@ mod map_copy_guest_tests {
         assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
         assert_eq!(compile(source).unwrap(),bytes);
         let mut child=Command::new("node")
-            .args(["-e", "const fs=require('node:fs'),a=require('node:assert/strict'); const m=new WebAssembly.Module(fs.readFileSync(0));a.deepEqual(WebAssembly.Module.imports(m),[]);const g=new WebAssembly.Instance(m,{});a.equal(g.exports.main(),BigInt(process.argv[1]));a.equal(g.exports.panic_code.value,0);", &expected.to_string()])
+            .args(["-e", "const fs=require('node:fs'),a=require('node:assert/strict'); const m=new WebAssembly.Module(fs.readFileSync(0));a.deepEqual(WebAssembly.Module.imports(m),[]);const g=new WebAssembly.Instance(m,{});a.equal(g.exports.main(),BigInt(process.argv[1]));a.equal(g.exports.panic_code.value,0);", "--", &expected.to_string()])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(&bytes).unwrap();
         let r=child.wait_with_output().unwrap();
