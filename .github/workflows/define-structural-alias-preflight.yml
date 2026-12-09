@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/type_declarations.rs'
       - 'src/type_declarations/ssa_liveness.rs'
+      - 'src/type_declarations/ssa_allocation.rs'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -30,13 +31,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 7c366bd323c038eb9fc243b3ba6cab1be96f4c23
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = c50969169e4a19ddf7b9474e0965ceed088fc66d
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
+          test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 48191a242975e82d8a6e2d38d5bd75644b55643c
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
           cargo test --locked --offline --lib ssa_liveness -- --nocapture
+          cargo test --locked --offline --lib ssa_allocation -- --nocapture
+          echo 'SSA_ALLOCATION_TESTS_PASS abstract cells only'
           echo 'SSA_LIVENESS_TESTS_PASS candidate metadata only'
           echo 'STRUCTURAL_DEFINE_PREFLIGHT_PASS no new guest emission'
