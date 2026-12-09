@@ -254,22 +254,22 @@ for (const reversed of [false,true]) {
     for (const {a,b,marker} of signatures) {
         for (const explicit of [false,true]) {
             const id = 'exact-pair-'+(reversed?'reverse':'forward')+'-'+a+'-'+b+'-'+(explicit?'make':'bare');
-            const source = owner + '\\npub fnc main(): int { let p = ' +
+            const source = owner + '\npub fnc main(): int { let p = ' +
                 (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+'); stdio.println(p.value()); return 0; }';
-            positives.push([id,source,String(marker)+'\\n']);
+            positives.push([id,source,String(marker)+'\n']);
         }
     }
 }
 const oneSignature = 'define struct Exact { int marker; } with { constructor(int x, bool b) { self.marker = x; } mtd value(): int { return self.marker; } }';
 for (const [a,b] of [['int','int'],['bool','int'],['bool','bool']]) {
     for (const explicit of [false,true]) {
-        const source = oneSignature+'\\npub fnc main(): int { let p = '+(explicit?'make ':'')+'Exact('+pairArgs[a]+','+pairArgs[b]+'); return p.value(); }';
+        const source = oneSignature+'\npub fnc main(): int { let p = '+(explicit?'make ':'')+'Exact('+pairArgs[a]+','+pairArgs[b]+'); return p.value(); }';
         negatives.push(['exact-pair-reject-'+a+'-'+b+'-'+(explicit?'make':'bare'),source,/E_TYPE/]);
     }
 }
 // The spelling must not turn into an ordinary function or class fallback.
-negatives.push(['explicit-make-nested-call-not-admitted', decl+'\\n'+main.replace('Point(10, 20)','Point(make Point(1, 2), 20)')]);
-negatives.push(['explicit-make-unknown-owner-even-with-local', decl+'\\n'+main.replace('let p = Point(10, 20);','let Missing = 1; let p = make Missing(10, 20);'),/E_TYPE/]);
+negatives.push(['explicit-make-nested-call-not-admitted', decl+'\n'+main.replace('Point(10, 20)','Point(make Point(1, 2), 20)')]);
+negatives.push(['explicit-make-unknown-owner-even-with-local', decl+'\n'+main.replace('let p = Point(10, 20);','let Missing = 1; let p = make Missing(10, 20);'),/E_TYPE/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
