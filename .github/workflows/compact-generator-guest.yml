@@ -9,6 +9,7 @@ on:
       - 'src/generator_frame.rs'
       - 'tests/generator-execution.mjs'
       - 'tests/generator_arena_noalloc.rs'
+      - 'tests/generator_stable_arena_model.mjs'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -59,6 +60,8 @@ jobs:
             grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
             grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
           done
+          node tests/generator_stable_arena_model.mjs | tee /tmp/stable-arena-model.txt
+          grep -Fx '{"scope":"finite class arithmetic; no Rust implementation refinement","splitCases":85724,"closeCases":1079568,"splitMerge":6675,"closeMerge":254964,"retained":17480,"mutantSplit":6675,"mutantClose":254243}' /tmp/stable-arena-model.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
