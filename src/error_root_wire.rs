@@ -123,8 +123,8 @@ fn validate_transfer(nodes:&[error_path_census::Node],event:Option<usize>)->R<()
     let mut edges=0usize;
     let mut actual_event=None;
     for (id,n) in nodes.iter().enumerate(){
-        if matches!(n.kind,Kind::Throw|Kind::Raise){
-            if actual_event.replace(id).is_some(){return Err(denied("multiple issue nodes"));}
+        if matches!(n.kind,Kind::Throw|Kind::Raise) && actual_event.replace(id).is_some(){
+            return Err(denied("multiple issue nodes"));
         }
         let step=matches!(n.kind,Kind::Step|Kind::Throw|Kind::Raise);
         if step==n.targets.is_empty(){return Err(denied("invalid path terminal or step"));}
