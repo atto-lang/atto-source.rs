@@ -5,7 +5,7 @@ use crate::runtime_parking_effects::{infer_parking, CallableParking, ParkingEffe
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fact { Unknown, Refuted, Proven }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub complete_cfg: Fact,
     pub complete_calls: Fact,
@@ -24,7 +24,7 @@ impl Evidence {
 }
 /// Per-call direct memory effects, independently authenticated by the typed
 /// producer. Nonparking does not imply memory preservation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallMemory {
     pub preserves_allocation: Fact,
     pub preserves_exclusivity: Fact,
@@ -39,7 +39,7 @@ impl CallMemory {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op { Pure, Access, Call(usize), Exit, UnwindExit, Suspend, Escape, Invalidate, Unknown }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node { pub op:Op, pub successors:Vec<usize> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision { RetainChecks, Candidate }
@@ -94,6 +94,57 @@ pub fn plan(evidence:Evidence,nodes:&[Node],calls:&[CallableParking],memory:&[Ca
     Ok(if access&&exit{Decision::Candidate}else{Decision::RetainChecks})
 }
 
+
+/// All identities are supplied by the trusted compiler snapshot owner.
+/// Digests are opaque bindings, not proof of their authenticity. Zero denotes
+/// missing identity; no serialized or external receipt is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub source:[u8;32],
+    pub compiler:[u8;32],
+    pub dependencies:[u8;32],
+    pub target:[u8;32],
+    pub runtime_abi:[u8;32],
+    pub scope:[u8;32],
+}
+impl Snapshot {
+    fn complete(self)->bool{
+        [self.source,self.compiler,self.dependencies,self.target,self.runtime_abi,self.scope]
+            .iter().all(|d|*d!=[0;32])
+    }
+}
+
+/// In-process candidate receipt. Full bounded input equality (including
+/// unreachable rows) is deliberately conservative. No digest-only cache
+/// acceptance; a matching receipt is still not executable lowering authority.
+pub struct CandidateReceipt {
+    snapshot:Snapshot,
+    evidence:Evidence,
+    nodes:Vec<Node>,
+    calls:Vec<(ParkingEffects,Vec<Option<usize>>)>,
+    memory:Vec<CallMemory>,
+}
+impl CandidateReceipt {
+    pub fn issue(snapshot:Snapshot,evidence:Evidence,nodes:&[Node],
+        calls:&[CallableParking],memory:&[CallMemory])->Result<Option<Self>,Error>{
+        if !snapshot.complete() || plan(evidence,nodes,calls,memory)?!=Decision::Candidate {
+            return Ok(None);
+        }
+        // plan validated the bounds before these copies.
+        Ok(Some(Self{snapshot,evidence,nodes:nodes.to_vec(),
+            calls:calls.iter().map(|c|(c.direct,c.calls.clone())).collect(),
+            memory:memory.to_vec()}))
+    }
+    pub fn matches(&self,snapshot:Snapshot,evidence:Evidence,nodes:&[Node],
+        calls:&[CallableParking],memory:&[CallMemory])->bool{
+        snapshot.complete() && self.snapshot==snapshot && self.evidence==evidence
+            && self.nodes.as_slice()==nodes && self.memory.as_slice()==memory
+            && self.calls.len()==calls.len()
+            && self.calls.iter().zip(calls).all(|((direct,edges),current)|
+                *direct==current.direct && edges==&current.calls)
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -103,6 +154,44 @@ mod tests{
         cleanup_complete:Proven,requested_extent:Proven}}
     fn memory()->CallMemory{CallMemory{preserves_allocation:Proven,preserves_exclusivity:Proven,nonescaping:Proven,cleanup_complete:Proven}}
     fn node(op:Op,successors:&[usize])->Node{Node{op,successors:successors.to_vec()}}
+    #[test]
+    fn exclusive_receipt_snapshot_and_input_invalidation(){
+        let stamp=Snapshot{source:[1;32],compiler:[2;32],dependencies:[3;32],
+            target:[4;32],runtime_abi:[5;32],scope:[6;32]};
+        let nodes=[node(Op::Access,&[1]),node(Op::Call(0),&[2]),node(Op::Exit,&[])];
+        let mut calls=[CallableParking{direct:Default::default(),calls:vec![Some(1)]},
+            CallableParking{direct:Default::default(),calls:vec![Some(0)]}];
+        let mem=[memory(),memory()];
+        let receipt=CandidateReceipt::issue(stamp,evidence(),&nodes,&calls,&mem).unwrap().unwrap();
+        assert!(receipt.matches(stamp,evidence(),&nodes,&calls,&mem));
+        for field in 0..6{
+            for value in [[0;32],[9;32]]{
+                let mut current=stamp;
+                match field{0=>current.source=value,1=>current.compiler=value,
+                    2=>current.dependencies=value,3=>current.target=value,
+                    4=>current.runtime_abi=value,_=>current.scope=value}
+                assert!(!receipt.matches(current,evidence(),&nodes,&calls,&mem));
+                if value==[0;32]{assert!(CandidateReceipt::issue(current,evidence(),&nodes,&calls,&mem).unwrap().is_none());}
+            }
+        }
+        let mut e=evidence();e.cleanup_complete=Unknown;
+        assert!(!receipt.matches(stamp,e,&nodes,&calls,&mem));
+        let mut altered=nodes.clone();altered[0].successors.push(2);
+        assert!(!receipt.matches(stamp,evidence(),&altered,&calls,&mem));
+        altered=nodes.clone();altered[0].op=Op::Pure;
+        assert!(!receipt.matches(stamp,evidence(),&altered,&calls,&mem));
+        let mut altered_mem=mem;altered_mem[1].preserves_allocation=Refuted;
+        assert!(!receipt.matches(stamp,evidence(),&nodes,&calls,&altered_mem));
+        assert!(CandidateReceipt::issue(stamp,evidence(),&nodes,&calls,&altered_mem).unwrap().is_none());
+        calls[1].direct.runtime_park=true;
+        assert!(!receipt.matches(stamp,evidence(),&nodes,&calls,&mem));
+        assert!(CandidateReceipt::issue(stamp,evidence(),&nodes,&calls,&mem).unwrap().is_none());
+        calls[1].direct.runtime_park=false;calls[1].calls.clear();
+        assert!(!receipt.matches(stamp,evidence(),&nodes,&calls,&mem));
+        assert!(!receipt.matches(stamp,evidence(),&nodes,&calls[..1],&mem));
+        assert!(!receipt.matches(stamp,evidence(),&nodes,&calls,&mem[..1]));
+        println!("EXCLUSIVE_RECEIPT_INVALIDATION_PASS");
+    }
     #[test]
     fn exclusive_lexical_plan_controls(){
         let good=[node(Op::Access,&[1,2]),node(Op::Exit,&[]),node(Op::UnwindExit,&[])];
