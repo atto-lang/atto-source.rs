@@ -413,7 +413,143 @@ fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Restricted compiler-host macro fragment admission. This is not a
+/// general program AST, macro engine, namespace resolver or guest UUID ABI.
+/// The fragment admits one explicit compiler-owned core.trace namespace
+/// import and exactly one invocation; no declarations can shadow it.
+#[derive(Debug)]
+pub struct ParsedTraceMacro {
+    site: crate::lexer::source_snapshot::DirectMacroSite,
+    args: TraceMacroArguments,
+}
+
+#[derive(Debug)]
+enum TraceMacroArguments {
+    Coordinate,
+    RoutineLabel(String),
+    ExplicitLabel(String, String),
+}
+
+impl ParsedTraceMacro {
+    /// Bind the parser-owned invocation to the SAME lexer snapshot and to
+    /// metadata supplied by the trusted caller. The caller still must
+    /// authenticate the package, logical path, routine and declaration key.
+    /// No source or identity is emitted as an executable guest value.
+    pub fn register(
+        &self,
+        snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
+        package: &str,
+        path: &str,
+        routine: Option<&str>,
+        declaration: Option<&str>,
+        registry: &mut crate::trace_source_identity::TraceIdentityRegistry,
+    ) -> R<crate::trace_source_identity::Admission> {
+        use crate::trace_source_identity::{TraceOrigin, TraceIdentityRequest};
+        let pos = snapshot.invocation_position(&self.site).map_err(|_|
+            Diagnostic::new(Pos::default(), "E_MACRO_ORIGIN",
+                "macro invocation belongs to a different source snapshot"))?;
+        let origin = || -> R<TraceOrigin> {
+            let routine = routine.ok_or_else(|| Diagnostic::new(pos,
+                "E_MACRO_SCOPE", "this trace macro requires a resolved routine"))?;
+            TraceOrigin::from_direct_site(snapshot, &self.site, package, path, routine)
+                .map_err(|e| Diagnostic::new(pos, "E_MACRO_IDENTITY", format!("{e:?}")))
+        };
+        let label_key = || declaration.ok_or_else(|| Diagnostic::new(pos,
+            "E_MACRO_IDENTITY", "labeled trace requires a resolved declaration key"));
+        let result = match &self.args {
+            TraceMacroArguments::Coordinate => {
+                if declaration.is_some() {
+                    return Err(Diagnostic::new(pos, "E_MACRO_IDENTITY",
+                        "coordinate identity does not take a label declaration key"));
+                }
+                registry.register(TraceIdentityRequest::Coordinate(&origin()?))
+            }
+            TraceMacroArguments::RoutineLabel(label) => {
+                registry.register(TraceIdentityRequest::Label {
+                    origin: &origin()?, label, declaration: label_key()?,
+                })
+            }
+            TraceMacroArguments::ExplicitLabel(key, label) => {
+                registry.register(TraceIdentityRequest::ExplicitLabel {
+                    package, key, label, declaration: label_key()?,
+                })
+            }
+        };
+        result.map_err(|e| Diagnostic::new(pos, "E_MACRO_IDENTITY", format!("{e:?}")))
+    }
+}
+
 impl Parser {
+    /// Parse only a complete snapshot-owned fragment:
+    /// import namespace alias from "core.trace";
+    /// expand! alias.gen_trace_id([const "literal" [, const "literal"]])
+    /// The optional trailing semicolon is consumed. Dot and double-colon
+    /// qualification use the same static alias. General program parsing
+    /// remains unchanged; callers cannot pass a reconstructed token list.
+    pub fn parse_trace_macro_fragment(
+        snapshot: &crate::lexer::source_snapshot::SourceSnapshot,
+    ) -> R<ParsedTraceMacro> {
+        let mut p = Self::new(snapshot.tokens().to_vec());
+        p.expect_word("import")?;
+        p.expect_word("namespace")?;
+        let (alias, alias_pos) = p.ident("a macro namespace alias")?;
+        if alias == "_" {
+            return Err(Diagnostic::new(alias_pos, "E_MACRO_BINDING",
+                "macro namespace alias must be named"));
+        }
+        p.expect_word("from")?;
+        let module_pos = p.pos();
+        match p.advance().tok {
+            Tok::Str(module) if module == "core.trace" => {}
+            _ => return Err(Diagnostic::new(module_pos, "E_MACRO_BINDING",
+                "only the compiler-owned core.trace binding is admitted in this fragment")),
+        }
+        p.expect(Tok::Semi, "';'")?;
+        let pos = p.pos();
+        let site = snapshot.direct_macro_site(p.i).map_err(|_|
+            Diagnostic::new(pos, "E_MACRO_ORIGIN",
+                "expected direct contiguous expand! invocation with ASCII separator"))?;
+        p.expect_word("expand")?;
+        p.expect(Tok::Bang, "'!'")?;
+        let (qualifier, qualifier_pos) = p.ident("a macro namespace")?;
+        if qualifier != alias {
+            return Err(Diagnostic::new(qualifier_pos, "E_MACRO_BINDING",
+                "macro namespace does not match the fragment import"));
+        }
+        if !p.eat(&Tok::Dot) && !p.eat(&Tok::ColonColon) {
+            return Err(p.expected("'.' or '::'"));
+        }
+        p.expect_word("gen_trace_id")?;
+        p.expect(Tok::LParen, "'('")?;
+        let mut strings = Vec::new();
+        if !p.eat(&Tok::RParen) {
+            loop {
+                if strings.len() == 2 {
+                    return Err(Diagnostic::new(p.pos(), "E_MACRO_ARGUMENT",
+                        "only zero, one or two const string literals are admitted"));
+                }
+                p.expect_word("const")?;
+                let arg_pos = p.pos();
+                match p.advance().tok {
+                    Tok::Str(s) if !s.is_empty() && !s.contains('\0') => strings.push(s),
+                    _ => return Err(Diagnostic::new(arg_pos, "E_MACRO_ARGUMENT",
+                        "expected nonempty const string literal")),
+                }
+                if p.eat(&Tok::RParen) { break; }
+                p.expect(Tok::Comma, "','")?;
+            }
+        }
+        p.eat(&Tok::Semi);
+        p.expect(Tok::Eof, "end of macro fragment")?;
+        let args = match strings.len() {
+            0 => TraceMacroArguments::Coordinate,
+            1 => TraceMacroArguments::RoutineLabel(strings.remove(0)),
+            2 => TraceMacroArguments::ExplicitLabel(strings.remove(0), strings.remove(0)),
+            _ => unreachable!("bounded argument parser"),
+        };
+        Ok(ParsedTraceMacro { site, args })
+    }
+
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
             toks,
@@ -6893,5 +7029,82 @@ fn describe(t: &Tok) -> String {
             };
             format!("'{s}'")
         }
+    }
+}
+
+
+#[cfg(test)]
+mod trace_macro_fragment_tests {
+    use super::*;
+    use crate::lexer::source_snapshot::SourceSnapshot;
+    use crate::trace_source_identity::{Admission, TraceIdentityRegistry, TraceOrigin, uuid_v8};
+
+    fn snapshot(invocation: &str) -> SourceSnapshot {
+        SourceSnapshot::lex(&format!("import namespace trace from \"core.trace\";\n{invocation}")).unwrap()
+    }
+
+    #[test]
+    fn parse_and_register_three_static_trace_macro_forms() {
+        let mut registry = TraceIdentityRegistry::new(8, 4096).unwrap();
+        let c = snapshot("expand! trace.gen_trace_id()");
+        let invocation = Parser::parse_trace_macro_fragment(&c).unwrap();
+        let origin = TraceOrigin::new("pkg", "main.atto", "main()", 2, 1).unwrap();
+        let expected = uuid_v8(&origin.coordinate_preimage().unwrap());
+        assert_eq!(invocation.register(&c, "pkg", "main.atto", Some("main()"), None, &mut registry),
+                   Ok(Admission::Inserted(expected)));
+        let before = registry.clone();
+        let foreign = snapshot("expand! trace.gen_trace_id()");
+        assert_eq!(invocation.register(&foreign, "pkg", "main.atto", Some("main()"), None,
+            &mut registry).unwrap_err().code, "E_MACRO_ORIGIN");
+        assert_eq!(invocation.register(&c, "pkg", "main.atto", None, None,
+            &mut registry).unwrap_err().code, "E_MACRO_SCOPE");
+        assert_eq!(registry, before);
+        let l = snapshot("expand! trace::gen_trace_id(const \"failed\");");
+        let invocation = Parser::parse_trace_macro_fragment(&l).unwrap();
+        let id = uuid_v8(&origin.label_preimage("failed").unwrap());
+        assert_eq!(invocation.register(&l,"pkg","main.atto",Some("main()"),Some("decl-a"),&mut registry),
+            Ok(Admission::Inserted(id)));
+        let before = registry.clone();
+        assert_eq!(invocation.register(&l,"pkg","main.atto",Some("main()"),Some("decl-a"),&mut registry),
+            Ok(Admission::Replay(id)));
+        assert!(invocation.register(&l,"pkg","main.atto",Some("main()"),Some("decl-b"),&mut registry).is_err());
+        assert!(invocation.register(&l,"pkg","main.atto",Some("main()"),None,&mut registry).is_err());
+        assert_eq!(registry,before);
+        let e = snapshot("expand! trace.gen_trace_id(const \"stable\", const \"failed\")");
+        let invocation = Parser::parse_trace_macro_fragment(&e).unwrap();
+        let id = uuid_v8(&origin.explicit_label_preimage("stable","failed").unwrap());
+        assert_eq!(invocation.register(&e,"pkg","main.atto",None,Some("decl-c"),&mut registry),
+            Ok(Admission::Inserted(id)));
+    }
+
+    #[test]
+    fn reject_unbound_ambiguous_and_unsupported_macro_fragments() {
+        for bad in [
+            "expand ! trace.gen_trace_id()",
+            "expand!trace.gen_trace_id()",
+            "expand!/*c*/trace.gen_trace_id()",
+            "expand! other.gen_trace_id()",
+            "expand! trace.unknown()",
+            "expand! trace.gen_trace_id(\"x\")",
+            "expand! trace.gen_trace_id(const value)",
+            "expand! trace.gen_trace_id(const 42)",
+            "expand! trace.gen_trace_id(const \"\")",
+            "expand! trace.gen_trace_id(const \"a\",)",
+            "expand! trace.gen_trace_id(const \"a\", const \"b\", const \"c\")",
+            "expand! trace.gen_trace_id() + 1",
+            "expand! trace.gen_trace_id(); expand! trace.gen_trace_id()",
+            "trace.gen_trace_id()",
+        ] {
+            assert!(Parser::parse_trace_macro_fragment(&snapshot(bad)).is_err(), "{bad}");
+        }
+        for bad in [
+            "expand! trace.gen_trace_id()",
+            "import namespace trace from \"other.trace\"; expand! trace.gen_trace_id()",
+            "import namespace trace from \"core.trace\"; import namespace trace from \"core.trace\"; expand! trace.gen_trace_id()",
+        ] {
+            assert!(Parser::parse_trace_macro_fragment(&SourceSnapshot::lex(bad).unwrap()).is_err(), "{bad}");
+        }
+        let aliased = SourceSnapshot::lex("import namespace t from \"core.trace\"; expand! t.gen_trace_id()").unwrap();
+        assert!(Parser::parse_trace_macro_fragment(&aliased).is_ok());
     }
 }

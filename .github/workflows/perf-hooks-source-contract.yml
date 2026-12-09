@@ -13,6 +13,7 @@ on:
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
       - 'src/lexer.rs'
+      - 'src/parser.rs'
       - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
@@ -38,6 +39,7 @@ on:
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
       - 'src/lexer.rs'
+      - 'src/parser.rs'
       - 'src/scalar_generic.rs'
       - 'src/lib.rs'
       - 'src/check.rs'
@@ -113,6 +115,8 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Check parser-owned trace macro fragment admission
+        run: cargo test --locked --lib trace_macro_fragment_tests
       - name: Test immutable lexical source snapshot membership
         run: cargo test --locked --lib source_snapshot
       - name: Test canonical trace UUID projection and child lineage
