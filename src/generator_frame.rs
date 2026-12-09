@@ -176,3 +176,80 @@ impl GeneratorState {
         else { Err(self.state_error("complete cleanup of", pos)) }
     }
 }
+
+/// Current guest header (including immutable parameter, legacy counter and child).
+pub const GUEST_HEADER_BYTES: u32 = 56;
+pub const GUEST_SLOT_CLASSES: usize = 17;
+
+/// Bounded compiler-owned inventory of the exact frame class needed by each
+/// generator. This is a layout plan, not an allocator or handle authenticator.
+/// The active emitter still uses one module-wide maximum class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestClassPlan {
+    classes: Vec<u8>,
+    used: u32,
+    max: u8,
+}
+impl GuestClassPlan {
+    /// Input is one maximum yield-live slot count per generator type.
+    pub fn new(counts: &[usize]) -> Option<Self> {
+        if counts.len() > 4096 || counts.iter().any(|&n| n >= GUEST_SLOT_CLASSES) {
+            return None;
+        }
+        let mut classes=Vec::new();
+        classes.try_reserve_exact(counts.len()).ok()?;
+        let mut used=0u32;
+        let mut max=0u8;
+        for &n in counts {
+            let class=n as u8;
+            classes.push(class);
+            used|=1u32<<class;
+            max=max.max(class);
+        }
+        Some(Self{classes,used,max})
+    }
+    pub fn max_slots(&self)->usize { self.max as usize }
+    pub fn class_of(&self, generator:usize)->Option<u8> { self.classes.get(generator).copied() }
+    pub fn used_mask(&self)->u32 { self.used }
+    pub fn frame_bytes(class:u8)->Option<u32> {
+        if class as usize>=GUEST_SLOT_CLASSES {return None;}
+        Some(GUEST_HEADER_BYTES+8*u32::from(class))
+    }
+    /// Dense global index relative to the start of a future class-head table.
+    /// Unused classes have no head. No dynamic allocation or free-list access.
+    pub fn head_index(&self,class:u8)->Option<u32> {
+        if class as usize>=GUEST_SLOT_CLASSES || self.used&(1u32<<class)==0 {return None;}
+        Some((self.used&((1u32<<class)-1)).count_ones())
+    }
+    pub fn head_count(&self)->u32 { self.used.count_ones() }
+}
+
+#[cfg(test)]
+mod guest_class_plan_tests {
+    use super::*;
+    #[test]
+    fn exact_classes_and_dense_heads() {
+        // All possible subsets of the seventeen exact size classes.
+        for mask in 0u32..(1u32<<GUEST_SLOT_CLASSES) {
+            let counts:Vec<usize>=(0..GUEST_SLOT_CLASSES).filter(|&i|mask&(1u32<<i)!=0).collect();
+            let p=GuestClassPlan::new(&counts).unwrap();
+            assert_eq!(p.used_mask(),mask);
+            assert_eq!(p.max_slots(),counts.last().copied().unwrap_or(0));
+            assert_eq!(p.head_count(),counts.len() as u32);
+            for i in 0..GUEST_SLOT_CLASSES {
+                assert_eq!(p.head_index(i as u8),counts.iter().position(|&j|j==i).map(|j|j as u32));
+                assert_eq!(GuestClassPlan::frame_bytes(i as u8),Some(56+8*i as u32));
+            }
+            for (i,&c) in counts.iter().enumerate(){assert_eq!(p.class_of(i),Some(c as u8));}
+            assert_eq!(p.class_of(counts.len()),None);
+        }
+        let p=GuestClassPlan::new(&[16,0,16,2]).unwrap();
+        assert_eq!(p.head_count(),3);
+        assert_eq!(p.class_of(2),Some(16));
+        assert_eq!(p.head_index(16),Some(2));
+        assert!(GuestClassPlan::new(&[17]).is_none());
+        assert!(GuestClassPlan::new(&vec![0;4097]).is_none());
+        assert_eq!(p.head_index(255),None);
+        assert_eq!(GuestClassPlan::frame_bytes(255),None);
+    }
+}
