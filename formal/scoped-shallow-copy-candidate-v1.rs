@@ -145,6 +145,9 @@ fn validate_typed(before: &TypedSnapshot) -> Result<(), Denial> {
         return Err(Denial::Layout);
     }
     let mut group_types = BTreeMap::new();
+    // An alias of the same physical parent must name the same child for
+    // each field. Otherwise a nested group may appear falsely unique.
+    let mut group_edges = BTreeMap::new();
     let mut covered = 0usize;
     for (&root, &ty) in &before.root_types {
         let expected = descriptor_inventory(&before.descriptors, ty)?;
@@ -158,6 +161,14 @@ fn validate_typed(before: &TypedSnapshot) -> Result<(), Denial> {
             let group = actual[&path];
             if group == 0 || group_types.insert(group, child).is_some_and(|old| old != child) {
                 return Err(Denial::Layout);
+            }
+            if path.len() > 1 {
+                let prefix = &path[..path.len()-1];
+                let parent = *actual.get(prefix).ok_or(Denial::Coverage)?;
+                let field = path[path.len()-1];
+                if group_edges.insert((parent, field), group).is_some_and(|old| old != group) {
+                    return Err(Denial::Layout);
+                }
             }
         }
     }
@@ -465,6 +476,30 @@ mod tests {
         install(&mut s,c).unwrap();
         assert_eq!(s.roots.len(),64);
         assert_eq!(plan(&s,1,65,&paths(),false).unwrap_err(),Denial::Budget);
+    }
+
+    #[test]
+    fn aliases_of_same_parent_must_agree_on_child_identity() {
+        let mut s = typed_snapshot();
+        let c = plan_typed(&s,1,2,false).unwrap();
+        install_typed(&mut s,c).unwrap();
+        assert!(validate_typed(&s).is_ok());
+        // Both paths to parent group 1 must agree on field 2.
+        s.state.cells.insert((2,vec![1,2]),4);
+        assert_eq!(validate_typed(&s),Err(Denial::Layout));
+        let before=s.clone();
+        assert_eq!(plan_typed(&s,1,4,false).unwrap_err(),Denial::Layout);
+        assert_eq!(s,before);
+    }
+    #[test]
+    fn repeated_parent_occurrences_within_root_must_agree() {
+        let mut s=typed_snapshot();
+        s.descriptors[0].fields.push(canonical::Field { id:3, kind:FieldKind::SharedMutable(2) });
+        s.state.cells.insert((1,vec![3]),1);
+        s.state.cells.insert((1,vec![3,2]),2);
+        assert!(validate_typed(&s).is_ok());
+        s.state.cells.insert((1,vec![3,2]),4);
+        assert_eq!(validate_typed(&s),Err(Denial::Layout));
     }
 
 }
