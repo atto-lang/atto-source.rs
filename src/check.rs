@@ -437,7 +437,7 @@ struct Globals<'a> {
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     names: BTreeMap<String, Vec<usize>>,
     // Proven synchronous exclusive mutators; no escaping or recursive effects.
-    exclusive_mutators: BTreeSet<(String, usize)>,
+    exclusive_mutators: BTreeSet<u32>,
     classes: Vec<ClassInfo>,
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
@@ -1323,7 +1323,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
     // Preserve the legacy suffix-mut consuming ABI; prefix mut never falls
     // back to it. Broader effects/profile migration remain in #347.
     let mut exclusive_mutators = BTreeSet::new();
-    for f in &p.funcs {
+    for (declaration_id, f) in p.funcs.iter().enumerate() {
         if !f.params.iter().any(|q| q.exclusive) { continue; }
         let valid = f.params.len() == 1 && f.params[0].exclusive && !f.is_generator && !f.is_pure
             && f.declared_effects.is_none() && res(f.ret)? == Type::Void
@@ -1335,7 +1335,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         if !valid {
             return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN", "exclusive formal requires a closed single-leaf synchronous scalar mutator"));
         }
-        exclusive_mutators.insert((f.name.clone(), f.params.len()));
+        exclusive_mutators.insert(declaration_id as u32);
     }
     for c in &p.classes {
         if c.ctor.as_ref().is_some_and(|k| k.params.iter().any(|q| q.exclusive)) ||
@@ -1458,7 +1458,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let body = body_check(
             &g,
             BodyCheckInput {
-                owner: Owner::TopLevel, named: &named, mail: None,
+                declaration_id: Some(i as u32), owner: Owner::TopLevel, named: &named, mail: None,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
             &mut imports, &mut data,
@@ -1503,7 +1503,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: Type::Void,
+                    declaration_id: None, owner, named: &named, mail: None, ret: Type::Void,
                     body: &k.body, label: "constructor", pos: k.pos,
                 },
                 &mut imports, &mut data,
@@ -1619,7 +1619,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: mi.ret,
+                    declaration_id: None, owner, named: &named, mail: None, ret: mi.ret,
                     body: &m.body, label: &label, pos: m.pos,
                 },
                 &mut imports, &mut data,
@@ -1650,7 +1650,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: Some((r.mail.as_str(), info.payload)),
+                    declaration_id: None, owner, named: &named, mail: Some((r.mail.as_str(), info.payload)),
                     ret: Type::Void, body: &r.body, label: &label, pos: r.pos,
                 },
                 &mut imports, &mut data,
@@ -1686,7 +1686,7 @@ fn check_lowered(p: &Program) -> R<TProgram> {
             let body = body_check(
                 &g,
                 BodyCheckInput {
-                    owner, named: &named, mail: None, ret: mi.ret,
+                    declaration_id: None, owner, named: &named, mail: None, ret: mi.ret,
                     body: &m.body, label: &label, pos: m.pos,
                 },
                 &mut imports, &mut data,
@@ -2420,6 +2420,7 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
 struct BodyCheckInput<'a> {
+    declaration_id: Option<u32>,
     owner: Owner,
     named: &'a [(&'a str, Type, bool)],
     mail: Option<(&'a str, Type)>,
@@ -2435,7 +2436,7 @@ fn body_check(
     imports: &mut Vec<Import>,
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
-    let BodyCheckInput { owner, named, mail, ret, body, label, pos } = input;
+    let BodyCheckInput { declaration_id, owner, named, mail, ret, body, label, pos } = input;
     // This is shared by inline class constructors and out-of-line headers
     // after they are lowered to the same production ClassDecl AST.
     if matches!(owner, Owner::Class { ctor: true, .. }) {
@@ -2464,7 +2465,7 @@ fn body_check(
             });
         }
     }
-    let exclusive = owner == Owner::TopLevel && g.exclusive_mutators.contains(&(label.to_string(), named.len()));
+    let exclusive = owner == Owner::TopLevel && declaration_id.is_some_and(|id| g.exclusive_mutators.contains(&id));
     if exclusive { cx.fresh_class_roots.insert(0); }
     // Opt-in L3 conformance export (borrow_export): top-level fnc only.
     let traced = crate::borrow_export::enabled() && matches!(owner, Owner::TopLevel) && mail.is_none();
@@ -5872,7 +5873,7 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = if self.g.exclusive_mutators.contains(&(name.to_string(), args.len())) {
+        let targs = if self.g.exclusive_mutators.contains(&idx) {
             vec![self.exclusive_nested_arg(&args[0], params[0])?]
         } else { self.args(name, args, &params)? };
         Ok(TE {
