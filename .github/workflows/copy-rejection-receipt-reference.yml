@@ -1,7 +1,7 @@
 name: Copy rejection receipt reference
 on:
   pull_request:
-    paths: ['verification/copy_rejection_receipt_reference.mjs', 'verification/copy_authority/**', '.github/workflows/copy-rejection-receipt-reference.yml']
+    paths: ['tests/copy_guest_receipt*.mjs', 'verification/copy_rejection_receipt_reference.mjs', 'verification/copy_authority/**', '.github/workflows/copy-rejection-receipt-reference.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +25,8 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           git hash-object verification/copy_rejection_receipt_reference.mjs
           node verification/copy_rejection_receipt_reference.mjs
+          git hash-object tests/copy_guest_receipt.mjs
+          node --test tests/copy_guest_receipt.test.mjs
           z3 -version
           p=verification/copy_authority
           test "$(git hash-object "$p/copy-root-group-authority-v1.smt2")" = beb75e0ca22279ead3fc3b63ca74b5e8ccc53a40
