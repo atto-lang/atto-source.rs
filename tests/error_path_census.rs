@@ -65,7 +65,7 @@ fn checked_nested_rethrow_retains_operand_provenance(){
     assert_eq!(h.catches[1].outer_catch,Some(h.catches[0].ordinal));
     assert_eq!(h.events[0].operand,OperandOrigin::FreshBuiltinError);
     assert_eq!(h.events[0].route,LexicalRoute::CatchCandidate(h.catches[1].ordinal));
-    assert!(matches!(h.events[1].operand,OperandOrigin::CaughtBuiltinError{..}));
+    assert_eq!(h.events[1].operand,OperandOrigin::CaughtBuiltinError{handle_slot:h.catches[1].snapshot_slot});
     assert_eq!(h.events[1].route,LexicalRoute::CatchCandidate(h.catches[0].ordinal));
     assert!(!census.proof_available());
 }
@@ -84,4 +84,28 @@ fn checked_raise_bypasses_ordinary_catch_candidate(){
     assert_eq!(h.events[0].kind,Kind::Raise);
     assert_eq!(h.events[0].operand,OperandOrigin::FreshBuiltinError);
     assert_eq!(h.events[0].route,LexicalRoute::OutsideLocalCatch);
+}
+
+
+#[test]
+fn nested_active_catch_can_rethrow_older_lexical_snapshot(){
+    use atto_compiler::error_path_census::{LexicalRoute,OperandOrigin};
+    let source=r#"pub fnc main(): int {
+        try {
+            try { throw Error("original"); }
+            catch (Error original) {
+                try { throw Error("inner"); }
+                catch (Error inner) { throw original; }
+            }
+        } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }"#;
+    let (guest,census)=compile_with_error_path_census(source).unwrap();
+    assert_eq!(guest,compile(source).unwrap());
+    let h=&census.lexical_handlers;
+    assert_eq!(h.catches.len(),3);
+    assert_eq!(h.events.len(),3);
+    assert_ne!(h.catches[1].snapshot_slot,h.catches[2].snapshot_slot);
+    assert_eq!(h.events[2].operand,OperandOrigin::CaughtBuiltinError{handle_slot:h.catches[1].snapshot_slot});
+    assert_eq!(h.events[2].route,LexicalRoute::CatchCandidate(h.catches[0].ordinal));
+    assert!(!census.proof_available());
 }
