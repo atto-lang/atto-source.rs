@@ -573,9 +573,31 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         if p.ident()? != owner {
             return Err(error(pos, "E_UNSUPPORTED", "scalar Array mutation requires its exact local owner"));
         }
-        let target = scalar_cell(p,len,index_name.as_deref())?;
-        p.expect(Tok::Assign, "'=' in scalar cell write")?;
-        let replacement = scalar_literal(p)?;
+        // A member setter is only an alias for the checked owner-local
+        // scalar write. No arbitrary method calls or aliasing are admitted.
+        let (target,replacement) = if p.eat(Tok::Dot) {
+            p.word("set")?;
+            p.expect(Tok::LParen,"'(' after set")?;
+            let target = if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
+                p.word(index_name.as_deref().expect("matched selector"))?;
+                ScalarCell::Dynamic
+            } else {
+                let pos=p.pos();
+                let n=scalar_literal(p)?;
+                if n<0 || n as u64>=len as u64 {
+                    return Err(error(pos,"E_LAYOUT_BOUNDS","array index outside logical length"));
+                }
+                ScalarCell::Static(((n as u32)+1)*8)
+            };
+            p.expect(Tok::Comma,"',' after set index")?;
+            let replacement=scalar_literal(p)?;
+            p.expect(Tok::RParen,"')' after set value")?;
+            (target,replacement)
+        } else {
+            let target=scalar_cell(p,len,index_name.as_deref())?;
+            p.expect(Tok::Assign,"'=' in scalar cell write")?;
+            (target,scalar_literal(p)?)
+        };
         p.expect(Tok::Semi, "';'")?;
         match target {
             ScalarCell::Static(offset) => body.push(write(offset,i64_const(replacement))),
