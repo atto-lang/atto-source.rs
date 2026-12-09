@@ -1,7 +1,7 @@
 //! Compiler-host projection of already resolved macro source context.
 //! Follows proposed atto-spec language/core-source-identity-macros-v1.md.
 //! No parser/expander admission, declaration resolver, guest UUID ABI,
-//! runtime trace identity, or collision-inventory qualification is implied.
+//! runtime trace identity, or complete collision-inventory qualification is implied.
 const PREFIX: &[u8] = b"atto.source-id.v1\0";
 const MAX_PREIMAGE: usize = 1024 * 1024;
 const MAX_CHILD_DEPTH: usize = 128;
@@ -138,6 +138,109 @@ pub fn file_label_preimage(package: &str, file: &str, routine_id: [u8; 16], labe
     frame("trace-label-file", package, &[file.as_bytes(), &routine_id, label.as_bytes()])
 }
 
+/// Build-local compiler-host registry. Its caller must be the trusted
+/// resolver and must enroll the complete relevant declaration inventory.
+/// The registry authenticates neither source nor resolver-issued site keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdmissionError {
+    Projection(IdentityError), MissingDeclaration, InvalidDeclaration,
+    Collision, DuplicateLabel, Budget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission { Inserted([u8; 16]), Replay([u8; 16]) }
+
+const MAX_ENTRIES: usize = 65_536;
+const MAX_RETAINED_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    preimage: Vec<u8>,
+    declaration: Option<String>,
+}
+
+/// Payload budgets count exact preimage and declaration bytes, not allocator
+/// metadata. No silent eviction. Not a runtime recorder or durable store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceIdentityRegistry {
+    entries: std::collections::BTreeMap<[u8; 16], Entry>,
+    retained: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+/// Typed requests cannot supply a UUID or arbitrary framed bytes. All
+/// labeled variants require a resolver-issued declaration key; ordinary
+/// coordinate sites deliberately do not use a declaration key.
+pub enum TraceIdentityRequest<'a> {
+    Coordinate(&'a TraceOrigin),
+    ExplicitCoordinate { origin: &'a TraceOrigin, file: &'a str, routine_id: [u8; 16] },
+    Label { origin: &'a TraceOrigin, label: &'a str, declaration: &'a str },
+    ExplicitLabel { package: &'a str, key: &'a str, label: &'a str, declaration: &'a str },
+    FileLabel { package: &'a str, file: &'a str, routine_id: [u8; 16], label: &'a str, declaration: &'a str },
+}
+
+impl TraceIdentityRegistry {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Result<Self, AdmissionError> {
+        if max_entries > MAX_ENTRIES || max_bytes > MAX_RETAINED_BYTES {
+            return Err(AdmissionError::Budget);
+        }
+        Ok(Self { entries: std::collections::BTreeMap::new(), retained: 0,
+            max_entries, max_bytes })
+    }
+
+    pub fn len(&self) -> usize { self.entries.len() }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub fn retained_bytes(&self) -> usize { self.retained }
+
+    pub fn register(&mut self, request: TraceIdentityRequest<'_>) -> Result<Admission, AdmissionError> {
+        use TraceIdentityRequest::*;
+        let (projection, declaration, labeled) = match request {
+            Coordinate(origin) => (origin.coordinate_preimage(), None, false),
+            ExplicitCoordinate { origin, file, routine_id } =>
+                (origin.explicit_coordinate_preimage(file, routine_id), None, false),
+            Label { origin, label, declaration } =>
+                (origin.label_preimage(label), Some(declaration), true),
+            ExplicitLabel { package, key, label, declaration } =>
+                (explicit_label_preimage(package, key, label), Some(declaration), true),
+            FileLabel { package, file, routine_id, label, declaration } =>
+                (file_label_preimage(package, file, routine_id, label), Some(declaration), true),
+        };
+        let bytes = projection.map_err(AdmissionError::Projection)?;
+        let id = uuid_v8(&bytes);
+        self.admit(id, bytes, declaration, labeled)
+    }
+
+    // Private transition: synthetic collision witnesses in unit tests can
+    // exercise this without implying discovered SHA collisions or exposing
+    // a production API that accepts a caller-chosen UUID.
+    fn admit(&mut self, id: [u8; 16], preimage: Vec<u8>,
+             declaration: Option<&str>, labeled: bool) -> Result<Admission, AdmissionError> {
+        if labeled != declaration.is_some() {
+            return Err(AdmissionError::MissingDeclaration);
+        }
+        if let Some(key) = declaration {
+            valid_text(key).map_err(|_| AdmissionError::InvalidDeclaration)?;
+        }
+        if let Some(old) = self.entries.get(&id) {
+            if old.preimage != preimage { return Err(AdmissionError::Collision); }
+            if old.declaration.as_deref() != declaration { return Err(AdmissionError::DuplicateLabel); }
+            return Ok(Admission::Replay(id));
+        }
+        let charge = preimage.len().checked_add(declaration.map_or(0, str::len))
+            .ok_or(AdmissionError::Budget)?;
+        let next = self.retained.checked_add(charge).ok_or(AdmissionError::Budget)?;
+        if self.entries.len() >= self.max_entries || next > self.max_bytes {
+            return Err(AdmissionError::Budget);
+        }
+        // All logical rejection checks precede mutation. Rust allocation
+        // failure is not modeled as a recoverable registry rejection.
+        self.entries.insert(id, Entry { preimage, declaration: declaration.map(str::to_owned) });
+        self.retained = next;
+        Ok(Admission::Inserted(id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,4 +318,94 @@ mod tests {
         assert_ne!(context(42,16).child(0).unwrap().coordinate_preimage().unwrap(),
                    context(42,16).child(1).unwrap().coordinate_preimage().unwrap());
     }
+
+    #[test]
+    fn registry_typed_admission_replay_and_label_collision_policy() {
+        use TraceIdentityRequest::*;
+        let c = context(42,16);
+        let moved = context(43,17);
+        let mut r = TraceIdentityRegistry::new(2, MAX_RETAINED_BYTES).unwrap();
+        let request = |origin, declaration| Label { origin, label: "failed", declaration };
+        let id = uuid_v8(&c.label_preimage("failed").unwrap());
+        assert_eq!(r.register(request(&c,"decl-a")),Ok(Admission::Inserted(id)));
+        let before = r.clone();
+        assert_eq!(r.register(request(&moved,"decl-a")),Ok(Admission::Replay(id)));
+        assert_eq!(r, before);
+        assert_eq!(r.register(request(&moved,"decl-b")),Err(AdmissionError::DuplicateLabel));
+        assert_eq!(r.register(request(&c,"")),Err(AdmissionError::InvalidDeclaration));
+        assert_eq!(r.register(Label { origin: &c, label: "", declaration: "decl-a" }),
+                   Err(AdmissionError::Projection(IdentityError::InvalidText)));
+        assert_eq!(r, before);
+        assert_eq!(r.admit(id,b"synthetic-conflicting-preimage".to_vec(),Some("decl-a"),true),
+                   Err(AdmissionError::Collision));
+        assert_eq!(r, before);
+        assert!(matches!(r.register(Coordinate(&c)),Ok(Admission::Inserted(_))));
+        let full = r.clone();
+        assert!(matches!(r.register(Coordinate(&c)),Ok(Admission::Replay(_))));
+        assert_eq!(r.register(Coordinate(&moved)),Err(AdmissionError::Budget));
+        assert_eq!(r,full);
+    }
+
+    #[test]
+    fn registry_exact_byte_budget_and_all_typed_label_forms() {
+        use TraceIdentityRequest::*;
+        let c = context(42,16);
+        let bytes = explicit_label_preimage(PKG,"key","label").unwrap();
+        let charge = bytes.len()+4;
+        let mut r = TraceIdentityRegistry::new(2,charge).unwrap();
+        let req = || ExplicitLabel { package: PKG, key: "key", label: "label", declaration: "decl" };
+        assert!(matches!(r.register(req()),Ok(Admission::Inserted(_))));
+        assert_eq!(r.retained_bytes(),charge);
+        let before = r.clone();
+        assert!(matches!(r.register(req()),Ok(Admission::Replay(_))));
+        assert_eq!(r.register(FileLabel { package: PKG, file: PATH, routine_id: RAW,
+            label: "label", declaration: "other" }),Err(AdmissionError::Budget));
+        assert_eq!(r,before);
+        let mut short = TraceIdentityRegistry::new(2,charge-1).unwrap();
+        assert_eq!(short.register(req()),Err(AdmissionError::Budget));
+        assert!(short.is_empty()); assert_eq!(short.retained_bytes(),0);
+        let mut all = TraceIdentityRegistry::new(5,MAX_RETAINED_BYTES).unwrap();
+        assert!(all.register(Coordinate(&c)).is_ok());
+        assert!(all.register(ExplicitCoordinate { origin: &c, file: PATH, routine_id: RAW }).is_ok());
+        assert!(all.register(Label { origin: &c, label: "label", declaration: "a" }).is_ok());
+        assert!(all.register(req()).is_ok());
+        assert!(all.register(FileLabel { package: PKG, file: PATH, routine_id: RAW,
+            label: "label", declaration: "b" }).is_ok());
+        assert_eq!(all.len(),5);
+        assert!(TraceIdentityRegistry::new(MAX_ENTRIES+1,1).is_err());
+        assert!(TraceIdentityRegistry::new(1,MAX_RETAINED_BYTES+1).is_err());
+    }
+
+    #[test]
+    fn shared_registry_histories_and_failure_atomicity() {
+        let actions: [(u8, &[u8], Option<&str>, bool); 6] = [
+            (1,b"label-a",Some("site1"),true),
+            (1,b"label-a",Some("site2"),true),
+            (2,b"named-b",None,false),
+            (2,b"named-c",None,false),
+            (3,b"named-d",None,false),
+            (1,b"label-a",None,true),
+        ];
+        let mut admitted = 0;
+        let mut rejected = 0;
+        for h in 0..6usize.pow(5) {
+            let mut h = h;
+            let mut r = TraceIdentityRegistry::new(2,1024).unwrap();
+            for _ in 0..5 {
+                let (id, preimage, site, labeled) = actions[h%6]; h /= 6;
+                let before = r.clone();
+                let result = r.admit([id;16],preimage.to_vec(),site,labeled);
+                if result.is_ok() { admitted+=1; } else {
+                    rejected+=1;
+                    assert_eq!(r,before);
+                }
+                assert!(r.len()<=2);
+                assert_eq!(r.retained_bytes(),r.entries.values().map(|e|
+                    e.preimage.len()+e.declaration.as_deref().map_or(0,str::len)).sum::<usize>());
+                for (id,old) in &before.entries { assert_eq!(r.entries.get(id),Some(old)); }
+            }
+        }
+        assert_eq!((admitted,rejected),(22592,16288));
+    }
+
 }
