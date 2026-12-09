@@ -73,12 +73,24 @@ fn corpus()->Vec<(Vec<CandidateSsaBlock>,CandidateScalarKind)>{
     // Full 128-slot cap, and sparse ID / single-block return.
     cases.push((vec![block(vec![],(0..128).map(|i|d(i,E::Int(i as i64-63))).collect(),Return(127))],Int));
     cases.push((vec![block(vec![],vec![d(u32::MAX,E::Bool(true))],Return(u32::MAX))],Bool));
+    // Two successors use a copied Bool phi as their branch condition.
+    // Equal and unequal incoming facts, both dynamically selected predecessors.
+    for selector in [false,true]{for a in [false,true]{for b in [false,true]{
+        cases.push((vec![
+            block(vec![],vec![d(1,E::Bool(selector))],Branch{condition:1,yes:1,no:2}),
+            block(vec![],vec![d(2,E::Bool(a))],Goto(3)),
+            block(vec![],vec![d(3,E::Bool(b))],Goto(3)),
+            block(vec![phi(4,Bool,vec![(1,2),(2,3)])],vec![d(5,E::Copy{source:4,kind:Bool})],Branch{condition:5,yes:4,no:5}),
+            block(vec![],vec![d(6,E::Int(11))],Return(6)),
+            block(vec![],vec![d(7,E::Int(-17))],Return(7)),
+        ],Int));
+    }}}
     cases
 }
 #[test]
 fn ssa_leaf_differential_interpreter_census(){
     let c=corpus();
-    assert_eq!(c.len(),142);
+    assert_eq!(c.len(),150);
     let observed=c.iter().map(|(b,_)|interpret(b)).collect::<Vec<_>>();
     assert_eq!(observed[0],0);
     assert_eq!(observed[1],1);
@@ -137,7 +149,7 @@ fn ssa_leaf_differential_native_actual_output(){
     }
     harness.push_str("int main(void){\n");
     harness.push_str(&calls);
-    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=6 calls=13632\");return 0;}\n");
+    harness.push_str("puts(\"ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400\");return 0;}\n");
     fs::write(dir.0.join("x86.s"),x86).unwrap();
     fs::write(dir.0.join("arm.s"),arm).unwrap();
     fs::write(dir.0.join("harness.c"),harness).unwrap();
@@ -145,7 +157,7 @@ fn ssa_leaf_differential_native_actual_output(){
     run(Command::new("clang").current_dir(&dir.0).args(["-std=c11","-O2","-Wall","-Wextra","-Werror","harness.c","x86.s","abi.s","-o","leaf"]));
     let output=Command::new("timeout").current_dir(&dir.0).args(["30s","./leaf"]).output().unwrap();
     assert!(output.status.success(),"native: {}",String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=6 calls=13632");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),"ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400");
     run(Command::new("clang").current_dir(&dir.0).args(["--target=aarch64-linux-gnu","-c","arm.s","-o","arm.o"]));
-    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 modes=6 calls=13632 ARM64 assembled=852 ABI_checked=13632");
+    println!("ACTUAL_RUST_LEAF_NATIVE_PASS cases=150 modes=6 calls=14400 ARM64 assembled=900 ABI_checked=14400");
 }
