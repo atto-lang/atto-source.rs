@@ -66,6 +66,8 @@ impl Queue {
         if !self.exact(t, x) || x.phase != Phase::Writing { return false; }
         if let Some(v) = value.filter(|_| !x.pending) { x.value = v; x.phase = Phase::Ready; }
         else { x.phase = Phase::Cancelled; }
+        // Deferred revocation is meaningful only while the writer is active.
+        x.pending = false;
         true
     }
     pub fn close(&self) { self.state.lock().unwrap().closed = true; }
@@ -143,6 +145,24 @@ mod tests {
         drop(other.begin().unwrap()); assert_eq!(b.drain(), Drain::Cancelled(0));
     }
     #[test]
+    fn empty_writer_and_revocation_metadata_settle() {
+        let q = Queue::new();
+        for pending in [false, true] {
+            let reservation = q.reserve(7).unwrap();
+            let ticket = reservation.ticket();
+            let writer = reservation.begin().unwrap();
+            if pending { assert_eq!(q.revoke(ticket), Revoke::Pending); }
+            assert!(writer.finish());
+            {
+                let state = q.state.lock().unwrap();
+                let slot = &state.slots[Queue::slot(ticket.sequence)];
+                assert_eq!(slot.phase, Phase::Cancelled);
+                assert!(!slot.pending);
+            }
+            assert_eq!(q.drain(), Drain::Cancelled(ticket.sequence));
+        }
+    }
+    #[test]
     fn capacity_and_exhaustion() {
         let q = Queue::at(END - 17);
         for _ in 0..2 {
@@ -189,6 +209,10 @@ mod tests {
                 assert_eq!(q.drain(), Drain::Blocked);
                 assert_eq!(q.revoke(tickets[1]), Revoke::Denied);
                 assert!(head.finish());
+                {
+                    let state = q.state.lock().unwrap();
+                    assert!(state.slots.iter().all(|slot| !slot.pending));
+                }
                 for i in 0..CAP {
                     let ticket = start + i as u64;
                     let expected = if i == 0 && cancel_head { Drain::Cancelled(ticket) }
