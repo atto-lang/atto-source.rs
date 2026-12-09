@@ -126,6 +126,11 @@ const boxOwner = `define struct BoxValue {
 }`;
 const threeLevelMain = nestedMain.replace('    p.shift(10);', '    let b = BoxValue(r);\n    p.shift(10);').replace('stdio.println(copy.area());','stdio.println(b.area());').replace('stdio.println(snapshot.area());','stdio.println(b.area());');
 const positives = [
+    ['explicit-make-grouped', direct(decl) + '\n' + main.replace('Point(10, 20)', 'make Point(10, 20)'), '30\n200\nfalse\n'],
+    ['explicit-make-same-arity-overloads', overloaded + '\n' + overloadMain.replaceAll('Point(', 'make Point('), '21\n10\n31\n'],
+    ['explicit-make-nested-owner', nestedOwners + '\n' + nestedMain.replace('Rectangle(p, q)', 'make Rectangle(p, q)'), '12\n8\n12\n'],
+    ['explicit-make-zero-arity', decl.replace('constructor(int x, int y)', 'constructor() { self.x = 10; self.y = 20; } constructor(int x, int y)') + '\n' + main.replace('Point(10, 20)', 'make Point()'), '30\n200\nfalse\n'],
+    ['make-ordinary-nominal-name', decl.replaceAll('Point','make') + '\n' + main.replace('Point(10, 20)', 'make(10, 20)'), '30\n200\nfalse\n'],
     ['nested-nominal-value-copy', nestedOwners + '\n' + nestedMain, '12\n8\n12\n'],
     ['nested-three-level', nestedOwners + '\n' + boxOwner + '\n' + threeLevelMain, '12\n8\n12\n'],
     ['nested-forward-owner', rectangle + '\n' + direct(mutating) + '\n' + nestedMain, '12\n8\n12\n'],
@@ -158,6 +163,14 @@ const positives = [
     ['origin', decl + '\n' + main.replace('10, 20', '0, 0'), '0\n0\ntrue\n'],
 ];
 const negatives = [
+    ['explicit-make-wrong-type', decl + '\n' + main.replace('Point(10, 20)', 'make Point(true, 20)'), /E_TYPE/],
+    ['explicit-make-wrong-arity', decl + '\n' + main.replace('Point(10, 20)', 'make Point(10)'), /E_ARITY/],
+    ['explicit-make-unknown-owner', decl + '\n' + main.replace('Point(10, 20)', 'make Missing(10, 20)'), /E_TYPE/],
+    ['explicit-make-wrong-nominal-argument', nestedOwners + '\n' + secondOwner + '\n' + nestedMain.replace('let q = Point', 'let q = Offset').replace('Rectangle(p, q)', 'make Rectangle(p, q)'), /E_TYPE/],
+    ['explicit-make-literal-bypass', decl + '\n' + main.replace('Point(10, 20)', 'make Point{x: 10, y: 20}')],
+    ['explicit-make-owner-shadow', decl + '\n' + main.replace('let p =', 'let Point =')],
+    ['explicit-make-no-instance-call', decl + '\n' + main.replace('Point(10, 20)', 'make Point(10, 20).sum()')],
+    ['explicit-make-const', decl + '\n' + main.replace('let p = Point', 'const p = make Point')],
     ['nested-mutual-cycle', direct(decl).replace('int x;', 'Rectangle x;') + '\n' + rectangle + '\n' + nestedMain, /E_STRUCT_LAYOUT_CYCLE/],
     ['nested-slot-budget', nestedOwners + '\n' + Array.from({length:4}, (_,i)=>'define struct Wide'+i+' { '+Array.from({length:3},(_,j)=>(i===0?'Rectangle':'Wide'+(i-1))+' f'+j+';').join(' ')+' } with { constructor() {} }').join('\n') + '\n' + nestedMain, /E_SOURCE_LIMIT/],
     ['nested-parameter-snapshot-budget', nestedOwners + '\n' + 'define struct TooWide { int x; } with { constructor('+Array.from({length:9},(_,i)=>'Rectangle a'+i).join(', ')+') { self.x = 1; } }' + '\n' + nestedMain],
