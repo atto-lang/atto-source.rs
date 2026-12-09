@@ -72,6 +72,7 @@ pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8],unit:&str,origin:
         (Some(k),[(id,n)]) if k==n.kind=>Some((*id,k)),
         _=>return Err(denied("source/IR event correspondence unavailable")),
     };
+    validate_transfer(&c.nodes,event.map(|(id,_)|id))?;
     // Deliberately incomplete lexical inventory: source terminal event plus
     // a GAP for omitted lexical/operand facts. No call target is claimed.
     let mut sites=format!("atto-error-sites-v1\t{unit}\t{}\tCOMPATIBILITY\tPARTIAL\nF\t0\t0\t0\t6d61696e\nN\t-1\tROOT\nN\t0\tGAP\n",c.source_sha256);
@@ -109,4 +110,51 @@ pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8],unit:&str,origin:
 fn label(k:Kind)->&'static str{
     match k{Kind::Step=>"STEP",Kind::Throw=>"THROW",Kind::Raise=>"RAISE",
         Kind::Return=>"RETURN",Kind::Propagate=>"PROPAGATE",Kind::Gap=>"GAP"}
+}
+
+/// Independently check every reachable transfer's history, not just the
+/// presence of an event somewhere in the graph. No inferred disposition.
+fn validate_transfer(nodes:&[error_path_census::Node],event:Option<usize>)->R<()>{
+    if nodes.is_empty()||nodes.len()>256{return Err(denied("root graph budget"));}
+    let mut seen=vec![[false;2];nodes.len()];
+    let mut queue=std::collections::VecDeque::from([(0usize,false)]);
+    seen[0][0]=true;
+    while let Some((i,issued))=queue.pop_front(){
+        let n=&nodes[i];
+        let issued=issued||event==Some(i);
+        if n.kind==Kind::Propagate&&!issued{return Err(denied("transfer has no issued error"));}
+        for &target in &n.targets{
+            let v=seen.get_mut(target).ok_or_else(||denied("invalid path endpoint"))?;
+            let b=usize::from(issued);
+            if !v[b]{v[b]=true;queue.push_back((target,issued));}
+        }
+    }
+    if seen.iter().any(|s|!s[0]&&!s[1]){return Err(denied("unreachable path node"));}
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::error_path_census::Node;
+    fn n(kind:Kind,targets:&[usize])->Node{Node{kind,targets:targets.to_vec()}}
+    #[test]
+    fn transfer_must_be_dominated_by_issue(){
+        let valid=[n(Kind::Step,&[1]),n(Kind::Throw,&[2]),n(Kind::Propagate,&[])];
+        assert!(validate_transfer(&valid,Some(1)).is_ok());
+        let bypass=[n(Kind::Step,&[1,2]),n(Kind::Throw,&[2]),n(Kind::Propagate,&[])];
+        assert!(validate_transfer(&bypass,Some(1)).is_err());
+        assert!(validate_transfer(&valid,None).is_err());
+        let unreachable=[n(Kind::Return,&[]),n(Kind::Gap,&[])];
+        assert!(validate_transfer(&unreachable,None).is_err());
+    }
+    #[test]
+    fn source_root_rejects_ambiguous_declarations(){
+        for source in [
+            "fnc helper(): int { return 1; } fnc main(): int { return 42; }",
+            "fnc main(): int { return 42; } fnc other(): int { return 1; }",
+            "fnc main(): int { let x = 42; return x; }",
+            "fnc main(int x): int { return x; }",
+        ]{assert!(source_root(source).is_err(),"{source}");}
+        assert_eq!(source_root("fnc main(): int { return 42; }").unwrap(),None);
+    }
 }
