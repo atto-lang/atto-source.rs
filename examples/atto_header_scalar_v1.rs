@@ -107,6 +107,21 @@ mod tests {
         assert!(generate(&A.replace("export pub fnc add;", "export pub[pkg] fnc add;")).is_err());
     }
     #[test]
+    fn canonical_export_order_and_parameter_order() {
+        let a = "export pub fnc zebra; export pub fnc alpha; fnc zebra(int x, bool y): int { return x; } fnc alpha(): int { return 42; } pub fnc main(): int { return alpha(); }";
+        let b = a.replace("export pub fnc zebra; export pub fnc alpha;", "export pub fnc alpha; export pub fnc zebra;");
+        let c = a.replace("int x, bool y", "bool y, int x");
+        let report = generate(a).unwrap();
+        assert_eq!(report, generate(&b).unwrap());
+        assert_ne!(report, generate(&c).unwrap());
+        assert!(report.find("pub fnc alpha(").unwrap() < report.find("pub fnc zebra(").unwrap());
+    }
+    #[test]
+    fn comment_changes_and_oversize() {
+        assert_eq!(generate(A).unwrap(), generate(&format!("// unrelated comment\n{A}")).unwrap());
+        assert!(generate(&" ".repeat(atto_compiler::SOURCE_CAP + 1)).is_err());
+    }
+    #[test]
     fn bounded_identity_and_types() {
         assert!(ident("a_1"));
         assert!(!ident("1a"));
