@@ -1,0 +1,10 @@
+// expect-exit: 42
+// Positive control: a scalar return after the write block is allowed.
+define state container Counter as
+  state { let int count: 0; }
+  pub update(): int {
+    handle_state(critical-write |current| -> { current.count = 42; });
+    return handle_state(critical-read |view| -> view.count);
+  }
+end
+pub fnc main(): int { val c = new Counter(); return c.update(); }
