@@ -45,12 +45,12 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
     let n=l.values.len();
     let a=if reuse {candidate_allocate_ssa_reusing_spills(blocks,ret,integer_cap,0,n)?}
         else {CandidateAllocation{values:l.values,cells:(0..n).map(|i|CandidateCell::Spill(i as u8)).collect()}};
-    let e=candidate_schedule_assigned_edges(blocks,ret,0,0,n,&a,reuse)?;
-    let f=candidate_stack_frame(blocks,ret,0,0,n,&a,reuse,&e,1040)?;
-    let t=candidate_lower_typed_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,true,false)?;
+    let e=candidate_schedule_assigned_edges(blocks,ret,integer_cap,0,n,&a,reuse)?;
+    let f=candidate_stack_frame(blocks,ret,integer_cap,0,n,&a,reuse,&e,1040)?;
+    let t=candidate_lower_typed_edges(blocks,ret,integer_cap,0,n,&a,reuse,&e,1040,&f,true,false)?;
     let x=target==CandidateTarget::X86_64SysV;
     let p=CandidateRegisterProfile{target,integer:if integer_cap==2{vec![8,9]}else{vec![]},float:vec![],integer_temp:Some(if x{11}else{17}),float_temp:None};
-    let edge_code=candidate_assembly_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,&p,&t)?;
+    let edge_code=candidate_assembly_edges(blocks,ret,integer_cap,0,n,&a,reuse,&e,1040,&f,&p,&t)?;
     let cell=|id:u32|->R<CandidateCell>{
         let i=a.values.binary_search(&id).map_err(|_|reject())?;
         Ok(a.cells[i])
