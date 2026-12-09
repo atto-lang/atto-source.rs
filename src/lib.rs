@@ -251,6 +251,9 @@ pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit)
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
+        return Err(index_scalar_cfg::denied("receipt byte budget"));
+    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
@@ -268,6 +271,9 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
 /// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
+        return Err(index_scalar_cfg::denied("receipt byte budget"));
+    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
