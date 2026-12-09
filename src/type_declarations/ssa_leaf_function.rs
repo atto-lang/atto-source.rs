@@ -11,6 +11,15 @@ fn reject()->Diagnostic {Diagnostic::new(Pos::default(),"E_UNSUPPORTED","candida
 /// A fixed symbol, one function per assembly object. All SSA values are
 /// stored in distinct frame slots; one volatile GPR is reserved for copies.
 pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,false)
+}
+
+/// Opt-in verified spill reuse. The legacy unique-slot emitter remains available.
+pub fn candidate_leaf_function_reusing_spills(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,true)
+}
+
+fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
     use CandidateSsaExpr as E;
@@ -28,16 +37,18 @@ pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKi
         }
     }
     let n=l.values.len();
-    let a=CandidateAllocation{values:l.values,cells:(0..n).map(|i|CandidateCell::Spill(i as u8)).collect()};
-    let e=candidate_schedule_assigned_edges(blocks,ret,0,0,n,&a,false)?;
-    let f=candidate_stack_frame(blocks,ret,0,0,n,&a,false,&e,1040)?;
-    let t=candidate_lower_typed_edges(blocks,ret,0,0,n,&a,false,&e,1040,&f,true,false)?;
+    let a=if reuse {candidate_allocate_ssa_reusing_spills(blocks,ret,0,0,n)?}
+        else {CandidateAllocation{values:l.values,cells:(0..n).map(|i|CandidateCell::Spill(i as u8)).collect()}};
+    let e=candidate_schedule_assigned_edges(blocks,ret,0,0,n,&a,reuse)?;
+    let f=candidate_stack_frame(blocks,ret,0,0,n,&a,reuse,&e,1040)?;
+    let t=candidate_lower_typed_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,true,false)?;
     let x=target==CandidateTarget::X86_64SysV;
     let p=CandidateRegisterProfile{target,integer:vec![],float:vec![],integer_temp:Some(if x{11}else{17}),float_temp:None};
-    let edge_code=candidate_assembly_edges(blocks,ret,0,0,n,&a,false,&e,1040,&f,&p,&t)?;
+    let edge_code=candidate_assembly_edges(blocks,ret,0,0,n,&a,reuse,&e,1040,&f,&p,&t)?;
     let slot=|id:u32|->R<CandidateSpillSlot>{
         let i=a.values.binary_search(&id).map_err(|_|reject())?;
-        f.slots.get(i).copied().filter(|s|s.id as usize==i).ok_or_else(reject)
+        let id=match a.cells[i]{CandidateCell::Spill(id)=>id,_=>return Err(reject())};
+        f.slots.iter().find(|s|s.id==id).copied().ok_or_else(reject)
     };
     let mut lines=vec![".text".to_owned(),".globl atto_candidate_leaf".to_owned(),"atto_candidate_leaf:".to_owned()];
     if f.size!=0{lines.push(if x{format!("subq ${}, %rsp",f.size)}else{format!("sub sp, sp, #{}",f.size)});}
@@ -120,6 +131,17 @@ mod tests{
         let arm=candidate_leaf_function(&b,k,CandidateTarget::Aarch64).unwrap();
         assert!(arm.assembly.contains("movk x17, #32768, lsl #48"));
         assert!(arm.assembly.contains("cbnz w17, .Ledge0_1"));
+    }
+    #[test]
+    fn reused_leaf_frame_and_copy_chain(){
+        let k=CandidateScalarKind::Int;
+        let b=vec![CandidateSsaBlock{phis:vec![],defs:(0..128u32).map(|i|
+            CandidateSsaDef{result:i,expr:if i==0{E::Int(42)}else{E::Copy{source:i-1,kind:k}}}
+        ).collect(),exit:Return(127)}];
+        for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
+            assert_eq!(candidate_leaf_function(&b,k,target).unwrap().frame_size,1024);
+            assert_eq!(candidate_leaf_function_reusing_spills(&b,k,target).unwrap().frame_size,16);
+        }
     }
     #[test]
     fn reject_back_edge_and_float(){
