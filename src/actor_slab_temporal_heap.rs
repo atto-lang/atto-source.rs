@@ -240,6 +240,26 @@ impl TemporalHeap {
         let mut lease=self.acquire(h,mode)?;
         Ok(body(LoanView{lease:&mut lease}))
     }
+    /// Exclusive lexical host access. Requires unique ownership of the entire
+    /// temporal state (not just an unborrowed slot). No mutex lock, Arc clone,
+    /// dynamic loan admission or per-byte handle resolution inside the body.
+    /// Arc::get_mut may perform atomic reference-count checks at admission.
+    /// The higher-ranked view cannot escape as a safe reference or owned lease.
+    /// The callback can change bytes before unwinding, but no loan is published.
+    pub fn with_exclusive_loan<R>(&mut self,h:&ScopedHandle32,mode:Mode,body:impl for<'a> FnOnce(ExclusiveLoanView<'a>)->R)->Result<R,Error>{
+        let mutex=Arc::get_mut(&mut self.state).ok_or(Error::Conflict)?;
+        let s=mutex.get_mut().map_err(|_|Error::Poisoned)?;
+        if !s.open{return Err(Error::Closed)}
+        if s.active!=0{return Err(Error::Conflict)}
+        let i=s.index(h)?;
+        let slot=s.slots[i].as_ref().ok_or(Error::Authority)?;
+        if slot.draining{return Err(Error::Draining)}
+        if slot.writer||slot.readers!=0{return Err(Error::Conflict)}
+        let extent=slot.extent;
+        let r=s.slab.resolve_scoped_handle(h)?;
+        let bytes=s.slab.bytes_mut(r,extent)?;
+        Ok(body(ExclusiveLoanView{bytes,mode}))
+    }
     pub fn destroy(&self,h:&ScopedHandle32)->Result<(),Error>{
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
@@ -288,6 +308,17 @@ impl Lease {
         s.slab.bytes_mut(r,extent)?[offset]=value;Ok(())
     }
 }
+/// Exclusive byte view: no address or owned loan is exposed.
+pub struct ExclusiveLoanView<'a>{bytes:&'a mut [u8],mode:Mode}
+impl ExclusiveLoanView<'_>{
+    pub fn read(&self,offset:usize)->Result<u8,Error>{
+        self.bytes.get(offset).copied().ok_or(Error::Bounds)
+    }
+    pub fn write(&mut self,offset:usize,value:u8)->Result<(),Error>{
+        if self.mode!=Mode::Write{return Err(Error::Authority)}
+        *self.bytes.get_mut(offset).ok_or(Error::Bounds)?=value;Ok(())
+    }
+}
 /// Restricted lexical view, deliberately not an owned Lease or raw pointer.
 pub struct LoanView<'a>{lease:&'a mut Lease}
 impl LoanView<'_>{
@@ -323,6 +354,43 @@ mod tests {
         drop(r);a.destroy(&z).unwrap();let n=a.allocate(1).unwrap();assert!(a.acquire(&x,Mode::Read).is_err());
         let r=a.acquire(&n,Mode::Read).unwrap();assert_eq!(r.read(0).unwrap(),0);
         drop(a);assert_eq!(r.read(0).unwrap(),0);
+    }
+    #[test] fn exclusive_lexical_admission_and_unwind(){
+        use std::panic::{catch_unwind,AssertUnwindSafe};
+        for i in 0..128u8{
+            let mut h=heap();let a=h.allocate(3).unwrap();let b=h.allocate(1).unwrap();
+            let foreign=heap();let f=foreign.allocate(3).unwrap();
+            assert!(h.with_exclusive_loan(&f,Mode::Read,|_|panic!("foreign admitted")).is_err());
+            let before=h.memory_usage().unwrap();
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                v.write(2,i).unwrap();
+                assert_eq!(v.write(3,1),Err(Error::Bounds));
+                assert_eq!(v.read(usize::MAX),Err(Error::Bounds));v.read(2)
+            }).unwrap(),Ok(i));
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Read,|mut v|{
+                assert_eq!(v.write(0,1),Err(Error::Authority));v.read(2)
+            }).unwrap(),Ok(i));
+            assert_eq!(h.memory_usage().unwrap(),before);
+            let hold=h.acquire(&b,Mode::Read).unwrap();
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Write,|_|()),Err(Error::Conflict));
+            drop(hold);
+            let panic=catch_unwind(AssertUnwindSafe(||{
+                h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                    v.write(0,73).unwrap();std::panic::panic_any(i)
+                }).unwrap();
+            }));
+            assert_eq!(*panic.unwrap_err().downcast::<u8>().unwrap(),i);
+            assert_eq!(h.counts().unwrap(),(true,2,0));
+            assert_eq!(h.with_loan(&a,Mode::Read,|v|v.read(0)).unwrap(),Ok(73));
+            h.destroy(&a).unwrap();
+            let fresh=h.allocate(3).unwrap();
+            assert!(h.with_exclusive_loan(&a,Mode::Read,|_|panic!("stale admitted")).is_err());
+            assert_eq!(h.with_exclusive_loan(&fresh,Mode::Read,|v|v.read(0)).unwrap(),Ok(0));
+            h.stop().unwrap();
+            assert_eq!(h.with_exclusive_loan(&fresh,Mode::Read,|_|()),Err(Error::Closed));
+            assert_eq!(h.counts().unwrap(),(false,0,0));
+        }
+        println!("EXCLUSIVE_LEXICAL_PASS cases=128");
     }
     #[test] fn lexical_cleanup_normal_and_unwind(){
         use std::panic::{catch_unwind,AssertUnwindSafe};
