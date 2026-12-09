@@ -637,6 +637,32 @@ pub fnc main(): int {
     stdout: 'raised through trap\nlater\n', value: 42n,
   },
   {
+    name: 'rethrow keeps outer caught payload across nested catches',
+    src: `pub fnc main(): int {
+      try {
+        try { throw Error("original"); }
+        catch (Error original) {
+          stdio.println(original.message);
+          try { throw Error("inner"); }
+          catch (Error inner) { stdio.println(inner.message); }
+          throw original;
+        }
+      } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }`,
+    stdout: 'original\ninner\noriginal\n', value: 42n,
+  },
+  {
+    name: 'caught rethrow runs finally before outer ordinary handler',
+    src: `pub fnc main(): int {
+      try {
+        try { throw Error("original"); }
+        catch (Error original) { throw original; }
+        finally { stdio.println("cleanup"); }
+      } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }`,
+    stdout: 'cleanup\noriginal\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }
