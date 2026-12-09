@@ -347,11 +347,24 @@ pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::
 
 /// Diagnostic provenance for actual checked straight-line main loan bindings.
 /// Normal compile semantics and guest bytes are unchanged.
+/// Compatibility diagnostic: closed generic loan specializations may use
+/// a separately parsed lowered witness. For original-source qualification,
+/// use compile_with_original_source_loan_binding_census instead.
 pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    compile_loan_binding_census_mode(source,false)
+}
+
+/// Strict original-source diagnostic: no specialization witness fallback.
+/// Still a narrow diagnostic, not a production source-to-emission proof.
+pub fn compile_with_original_source_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    compile_loan_binding_census_mode(source,true)
+}
+fn compile_loan_binding_census_mode(source:&str,original_only:bool)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
     if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
     if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
-    let witness=loan_binding_census::source_witness(source)?;
+    let witness=if original_only{loan_binding_census::source_witness(source)?}
+        else{loan_binding_census::compatibility_witness(source)?};
     let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;

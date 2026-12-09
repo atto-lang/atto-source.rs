@@ -83,8 +83,26 @@ fn source_expr(e:&crate::ast::Expr,depth:usize,fuel:&mut usize)->R<()>{
  Ok(())
 }
 pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
- use crate::ast::{ExprKind,OwnershipOp,Stmt};
  let program=crate::parser::Parser::new(crate::lexer::lex(source)?).parse_program()?;
+ witness_from_program(&program)
+}
+// Compatibility only: the two existing closed generic loan lowerers may
+// supply a lowered AST. This is not independent original-source evidence
+// for the specialization. Never use this path for strict original-source
+// qualification or the shared-class wire certificate.
+pub(crate) fn compatibility_witness(source:&str)->R<SourceWitness>{
+ let tokens=crate::lexer::lex(source)?;
+ match crate::parser::Parser::new(tokens.clone()).parse_program(){
+  Ok(program)=>witness_from_program(&program),
+  Err(original)=>{
+   let lowered=crate::scalar_generic::closed_loan_witness_tokens(&tokens).ok_or(original)?;
+   let program=crate::parser::Parser::new(lowered).parse_program()?;
+   witness_from_program(&program)
+  }
+ }
+}
+fn witness_from_program(program:&crate::ast::Program)->R<SourceWitness>{
+ use crate::ast::{ExprKind,OwnershipOp,Stmt};
  let mut mains=program.funcs.iter().filter(|f|f.name=="main");
  let f=mains.next().ok_or_else(||deny("source main missing"))?;
  if mains.next().is_some()||!f.params.is_empty()||f.is_generator||f.is_suspending||f.body.len()>4096{
