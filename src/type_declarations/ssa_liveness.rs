@@ -195,4 +195,70 @@ mod tests {
         malformed[3].phis[0].incoming.pop();
         assert!(candidate_ssa_liveness(&malformed,CandidateScalarKind::Int).is_err());
     }
+
+    #[test]
+    fn loop_phi_copies_and_terminator_liveness() {
+        use CandidateSsaExit::*;
+        use CandidateSsaExpr::*;
+        let blocks=vec![
+            CandidateSsaBlock {phis:vec![],defs:vec![
+                CandidateSsaDef{result:10,expr:Bool(true)},
+                CandidateSsaDef{result:20,expr:Int(1)},
+                CandidateSsaDef{result:30,expr:Int(2)},
+            ],exit:Goto(1)},
+            CandidateSsaBlock {phis:vec![
+                CandidateSsaPhi{result:40,kind:CandidateScalarKind::Bool,incoming:vec![(0,10),(1,50)]},
+                CandidateSsaPhi{result:60,kind:CandidateScalarKind::Int,incoming:vec![(0,20),(1,70)]},
+                CandidateSsaPhi{result:70,kind:CandidateScalarKind::Int,incoming:vec![(0,30),(1,60)]},
+            ],defs:vec![CandidateSsaDef{result:50,expr:Bool(false)}],exit:Branch{condition:40,yes:1,no:2}},
+            CandidateSsaBlock {phis:vec![],defs:vec![],exit:Return(60)},
+        ];
+        let plan=candidate_ssa_liveness(&blocks,CandidateScalarKind::Int).unwrap();
+        assert_eq!(plan.values,vec![10,20,30,40,50,60,70]);
+        assert_eq!(plan.live_in,vec![0,0,32]);
+        assert_eq!(plan.live_out,vec![7,112,0]);
+        assert_eq!(plan.before,vec![vec![0,1,3,7],vec![104,120],vec![32]]);
+        assert_eq!(plan.edges[&(0,1)],7);
+        assert_eq!(plan.edges[&(1,1)],112);
+        assert_eq!(plan.edges[&(1,2)],32);
+    }
+
+    #[test]
+    fn dead_phi_sources_remain_live_until_copy_elimination() {
+        use CandidateSsaExit::*;
+        use CandidateSsaExpr::*;
+        let blocks=vec![
+            CandidateSsaBlock {phis:vec![],defs:vec![
+                CandidateSsaDef{result:1,expr:Bool(false)},
+                CandidateSsaDef{result:2,expr:Int(17)},
+                CandidateSsaDef{result:3,expr:Int(23)},
+                CandidateSsaDef{result:4,expr:Int(99)},
+            ],exit:Branch{condition:1,yes:1,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:5,kind:CandidateScalarKind::Int,incoming:vec![(1,2),(2,3)]}],defs:vec![],exit:Return(4)},
+        ];
+        let plan=candidate_ssa_liveness(&blocks,CandidateScalarKind::Int).unwrap();
+        assert_eq!(plan.live_in,vec![0,10,12,8]);
+        assert_eq!(plan.live_out,vec![14,10,12,0]);
+        assert_eq!(plan.before,vec![vec![0,1,3,7,15],vec![10],vec![12],vec![8]]);
+        assert_eq!(plan.edges[&(0,1)],10);
+        assert_eq!(plan.edges[&(0,2)],12);
+        assert_eq!(plan.edges[&(1,3)],10);
+        assert_eq!(plan.edges[&(2,3)],12);
+    }
+
+    #[test]
+    fn sparse_ids_capacity_and_copy_use() {
+        let mut defs=(0..127u32).map(|i| CandidateSsaDef{result:i*1000,expr:CandidateSsaExpr::Int(i as i64)}).collect::<Vec<_>>();
+        defs.push(CandidateSsaDef{result:u32::MAX,expr:CandidateSsaExpr::Copy{source:0,kind:CandidateScalarKind::Int}});
+        let mut blocks=vec![CandidateSsaBlock{phis:vec![],defs,exit:CandidateSsaExit::Return(u32::MAX)}];
+        let p=candidate_ssa_liveness(&blocks,CandidateScalarKind::Int).unwrap();
+        assert_eq!(p.values.len(),128);
+        assert_eq!(p.values[127],u32::MAX);
+        assert_eq!(p.before[0][127],1);
+        assert_eq!(p.before[0][128],1u128<<127);
+        blocks[0].defs.push(CandidateSsaDef{result:1,expr:CandidateSsaExpr::Int(0)});
+        assert!(candidate_ssa_liveness(&blocks,CandidateScalarKind::Int).is_err());
+    }
 }
