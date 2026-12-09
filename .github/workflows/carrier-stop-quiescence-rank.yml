@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,9 +35,9 @@ jobs:
           node --version
           node verification/carrier_stop_rank_mutations.mjs
           node --jitless verification/carrier_stop_rank_mutations.mjs
-          test "$(git hash-object verification/bounded_stop.py)" = e295d419bd3f5064af0afca9f3f5d09fbf07d2ce
-          python3 -I verification/bounded_stop.py
-          python3 -I -O verification/bounded_stop.py
+          test "$(git hash-object verification/bounded_stop.mjs)" = 64fc5897aaf2b021cfc43948755525f6aff425a0
+          node verification/bounded_stop.mjs
+          node --jitless verification/bounded_stop.mjs
           test "$(git hash-object formal/CarrierStopExactLength.smt2)" = 02084952b8f2c4ab2fb78623ccaa054f929b5147
           timeout 60s z3 -smt2 formal/CarrierStopExactLength.smt2 > "$RUNNER_TEMP/stop-length.log" 2> "$RUNNER_TEMP/stop-length.err"
           test ! -s "$RUNNER_TEMP/stop-length.err"
