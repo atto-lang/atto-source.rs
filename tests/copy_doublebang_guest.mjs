@@ -17,6 +17,7 @@ const positives = [
   '996-copy-doublebang-constructor-state.atto',
   '997-copy-doublebang-private-state.atto',
   '998-copy-shallow-flat-class.atto',
+  'copy-flat-exclusive-loan-roundtrip.atto',
   '999-copy-immutable-leaf.atto',
   '1002-copy-mutable-detachment.atto',
   '1003-copy-mutable-deep.atto',
