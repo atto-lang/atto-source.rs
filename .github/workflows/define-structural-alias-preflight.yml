@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_join_reuse_reference.py'
       - 'tests/ssa_spill_reuse_reference.py'
       - 'tests/ssa_compact_frame_reference.py'
       - 'tests/ssa_gpr_views.py'
@@ -46,6 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_join_reuse_reference.py)" = 9bdbf48e144d7bdc56a5e98d2bb4b22a6a757b08
+          test "$(python3 tests/ssa_join_reuse_reference.py)" = '{"accepted": 144, "configurations": 4096, "cyclic_edges": 48, "identity_edges": 48, "native_calls": 576, "rejected": 3952, "wrong_edge_detected": 576}'
           test "$(git hash-object --no-filters tests/ssa_spill_reuse_reference.py)" = 90bb00ce749041978ea72968558cf80b7d06b431
           test "$(python3 tests/ssa_spill_reuse_reference.py)" = '{"invalid_aliases_rejected": 1320, "native_calls": 960, "new_bytes": 9280, "old_bytes": 12288, "programs": 480, "slot_reductions": 480, "smaller_frames": 188}'
           test "$(git hash-object --no-filters tests/ssa_compact_frame_reference.py)" = 9a4abfe3adcae02c5e71091dd9f8cc4d6d5fdfea
@@ -66,7 +69,7 @@ jobs:
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
           test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 36e3f801afe3fb61517b8aeac22a33ca0e46842b
-          test "$(git hash-object --no-filters src/type_declarations/ssa_assigned_copy.rs)" = 4a515882bd8902c14e8b70ea1918e2b708f462bd
+          test "$(git hash-object --no-filters src/type_declarations/ssa_assigned_copy.rs)" = 39ccbc25e4185e155a13597bbca26df090ad0dcb
           test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 7460a738aded138a34ca8230a2849adb348b6cfa
           test "$(git hash-object --no-filters src/type_declarations/ssa_typed_transfer.rs)" = 7aa47596dab084f4716bffbd7424b88e3812c498
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
