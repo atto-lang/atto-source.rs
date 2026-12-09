@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validRejection } from './copy_guest_receipt.mjs';
 
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 const positives = [
@@ -19,6 +20,7 @@ const positives = [
   '998-copy-shallow-flat-class.atto',
   'copy-flat-exclusive-loan-roundtrip.atto',
   '999-copy-immutable-leaf.atto',
+  'copy-immutable-nested-root.atto',
   '1002-copy-mutable-detachment.atto',
   '1003-copy-mutable-deep.atto',
   '1004-copy-mutable-third.atto',
@@ -85,6 +87,7 @@ function run(source, output) {
   });
 }
 
+assert.equal(new Set([...positives, ...negatives]).size, positives.length + negatives.length, 'duplicate copy fixture');
 const dir = await mkdtemp(join(tmpdir(), 'atto-copy-doublebang-'));
 try {
   for (const filename of positives) {
@@ -118,8 +121,8 @@ try {
     assert.equal(result.error, undefined, filename + ': compiler process failed');
     assert.equal(result.status, 1, filename + ': compiler must reject normally');
     assert.equal(result.signal, null, filename + ': compiler signal');
-    assert.ok(result.stderr.includes(expected), filename + ': expected ' + expected + ', got: ' + result.stderr);
     await assert.rejects(stat(output), { code: 'ENOENT' }, filename + ': rejected compiler produced output');
+    assert.ok(validRejection(source, expected, result, false), filename + ': expected exact diagnostic ' + expected + ', got: ' + result.stderr);
     console.log('PASS rejected guest', filename, expected);
   }
   console.log('COPY_DEEP_GUEST_RESULT pass=' + positives.length + ' reject=' + negatives.length);
