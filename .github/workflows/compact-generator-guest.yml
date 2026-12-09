@@ -62,6 +62,7 @@ jobs:
             cargo test --locked "${args[@]}" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
             grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
             grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
+            grep -F 'actual_helper_work_is_bounded_across_capacity_profiles ... ok' /tmp/stable-arena.txt
             grep -F 'split_remainder_merges_and_trim_reuses_slot_without_authority ... ok' /tmp/stable-arena.txt
             grep -F 'independent_audit_detects_duplicate_live_generation_and_index_corruption ... ok' /tmp/stable-arena.txt
           done
