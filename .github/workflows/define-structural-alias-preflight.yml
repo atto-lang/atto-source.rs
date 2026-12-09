@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_xmm_root_reference.py'
       - 'tests/ssa_mixed_transfer.py'
       - 'tests/ssa_backedge_native_reference.py'
       - 'src/type_declarations.rs'
@@ -42,6 +43,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_xmm_root_reference.py)" = 783e747f5a0bcacb22494d48459d0348b5cd5409
+          test "$(python3 tests/ssa_xmm_root_reference.py)" = '{"baseline": 1920, "detected": {"load": 192, "move": 1440, "store": 192}, "equivalent": {"load": 0, "move": 96, "store": 0}, "mutants": 1920}'
           test "$(git hash-object --no-filters tests/ssa_mixed_transfer.py)" = 91773e7f6d6880ac35f214973999f69230634320
           test "$(python3 tests/ssa_mixed_transfer.py)" = '{"accepted": 180, "calls": 1080, "configurations": 216, "detected": {"narrow_float": 214, "partial_load": 16, "wide_store": 40}, "equivalent": {"narrow_float": 26}, "mutant_functions": 58, "rejected": 36}'
           test "$(uname -m)" = x86_64
