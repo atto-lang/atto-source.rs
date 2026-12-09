@@ -25,11 +25,14 @@ pub struct StdioScheduler {
     channel: BufferedStdio,
     slots: Vec<Option<Wait>>,
     ready: VecDeque<usize>,
+    // Consecutive non-head dispatches; never grows beyond LOCALITY_BYPASS_LIMIT.
+    locality_bypasses: u8,
 }
+const LOCALITY_BYPASS_LIMIT: u8 = 3;
 impl StdioScheduler {
     pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
         let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
-        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters) })
+        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality_bypasses: 0 })
     }
     pub fn accounting(&self) -> Accounting { self.channel.accounting() }
     pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
@@ -139,7 +142,29 @@ impl StdioScheduler {
     /// Trusted scheduler consumes exactly once. Slot credit returns when
     /// dispatch is claimed, not when the channel admits the record.
     pub fn dispatch(&mut self) -> Option<Resume> {
-        let idx = self.ready.pop_front()?;
+        self.dispatch_preferred(None)
+    }
+
+    /// Optional caller-supplied locality preference, never execution authority.
+    /// A head receives service after at most three younger dispatches while
+    /// continuously queued and dispatch calls continue. No wall-clock bound.
+    /// Serialized owner lane: removal and credit return are one operation.
+    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
+        if self.ready.is_empty() {
+            self.locality_bypasses = 0;
+            return None;
+        }
+        let pos = if self.locality_bypasses < LOCALITY_BYPASS_LIMIT {
+            preferred.and_then(|owner| self.ready.iter().position(|&idx| {
+                self.slots[idx].is_some_and(|w| w.owner == owner)
+            })).unwrap_or(0)
+        } else { 0 };
+        let idx = self.ready.remove(pos).expect("selected queue entry");
+        if pos == 0 {
+            self.locality_bypasses = 0;
+        } else {
+            self.locality_bypasses += 1;
+        }
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
         Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
@@ -230,7 +255,11 @@ impl AuthorizedStdio {
         self.live(owner) && self.scheduler.cancel(owner, ticket)
     }
     pub fn dispatch(&mut self) -> Option<Resume> {
-        let r = self.scheduler.dispatch()?;
+        self.dispatch_preferred(None)
+    }
+    pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
+        let preferred = preferred.filter(|owner| self.live(*owner));
+        let r = self.scheduler.dispatch_preferred(preferred)?;
         assert!(self.live(r.owner), "revoked continuation reached dispatch");
         Some(r)
     }
@@ -439,6 +468,42 @@ mod tests {
         assert_eq!(text, "b");
         a.finish_sink(sink, true).unwrap();
         assert!(a.drained());
+    }
+
+    #[test]
+    fn locality_preference_is_bounded_under_repeated_younger_work() {
+        let mut s = StdioScheduler::new(1, 8, 2, 8).unwrap();
+        s.write(A, "a").unwrap();
+        let b = pending(s.write(B, "b").unwrap());
+        assert!(s.cancel(B, b));
+        assert!(s.retire_carrier(B, b));
+        for i in 0..=LOCALITY_BYPASS_LIMIT {
+            let c = pending(s.write(C, "c").unwrap());
+            assert!(s.cancel(C, c));
+            assert!(s.retire_carrier(C, c));
+            let expected = if i == LOCALITY_BYPASS_LIMIT { B } else { C };
+            assert_eq!(s.dispatch_preferred(Some(C)).unwrap().owner, expected);
+        }
+        assert_eq!(s.dispatch().unwrap().owner, C);
+        assert_eq!(s.dispatch_preferred(Some(C)), None);
+        assert_eq!(s.live_waits(), 0);
+    }
+
+    #[test]
+    fn stale_preference_is_fifo_and_unretired_work_is_ineligible() {
+        let mut s = StdioScheduler::new(1, 8, 2, 8).unwrap();
+        s.write(A, "a").unwrap();
+        let b = pending(s.write(B, "b").unwrap());
+        let c = pending(s.write(C, "c").unwrap());
+        assert!(s.cancel(B, b));
+        assert!(s.retire_carrier(B, b));
+        assert!(s.cancel(C, c));
+        assert_eq!(s.dispatch_preferred(Some(C)).unwrap().owner, B);
+        assert_eq!(s.dispatch_preferred(Some(C)), None);
+        assert!(s.retire_carrier(C, c));
+        let stale = Owner { generation: C.generation + 1, ..C };
+        assert_eq!(s.dispatch_preferred(Some(stale)).unwrap().owner, C);
+        assert_eq!(s.dispatch(), None);
     }
 
     #[test]
