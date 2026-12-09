@@ -5,6 +5,7 @@ on:
       - 'formal/scoped-shallow-copy-*'
       - 'src/copy_graph_v1.rs'
       - 'src/check.rs'
+      - 'src/wasm.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/scoped-shallow-copy-witness.yml'
@@ -43,6 +44,16 @@ jobs:
           set -euo pipefail
           git hash-object src/check.rs
           cargo test --locked --lib compiler_copy_descriptor_tests -- --nocapture
+      - name: Verify actual emitted Wasm copy and execute fixture
+        run: |
+          set -euo pipefail
+          git hash-object src/wasm.rs
+          export ATTO_COPY_WASM_FIXTURE="$RUNNER_TEMP/copy-fixture.wasm"
+          rm -f "$ATTO_COPY_WASM_FIXTURE"
+          cargo test --locked --lib generated_copy_wasm_tests -- --nocapture
+          test -s "$ATTO_COPY_WASM_FIXTURE"
+          sha256sum "$ATTO_COPY_WASM_FIXTURE"
+          node formal/scoped-shallow-copy-wasm-probe-v1.mjs "$ATTO_COPY_WASM_FIXTURE"
       - name: Replay bounded models and 64-bit identity proof
         run: |
           set -euo pipefail
