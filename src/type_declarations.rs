@@ -1398,3 +1398,6 @@ pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};
 
 mod ssa_leaf_function;
 pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function};
+
+#[cfg(test)]
+mod ssa_leaf_differential;
