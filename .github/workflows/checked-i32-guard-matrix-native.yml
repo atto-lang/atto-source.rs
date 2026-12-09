@@ -19,6 +19,16 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+      - name: Replay common abstract predicate witness proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object native/tests/fixtures/checked-i32-predicate-witness-composition.smt2)" = b32ecf0dd18167a526f4df49d056a45b842db69b
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 native/tests/fixtures/checked-i32-predicate-witness-composition.smt2 > "$RUNNER_TEMP/predicate-witness.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-witness.log"
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
