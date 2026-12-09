@@ -13,6 +13,8 @@ on:
       - 'tests/generator_stable_slot_state_model.mjs'
       - 'tests/generator_stable_slot_induction.smt2'
       - 'tests/generator_stable_slot_bv.smt2'
+      - 'tests/generator_stable_arena_trace.mjs'
+      - 'tests/generator_stable_arena_differential.rs'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -80,6 +82,16 @@ jobs:
           z3 -smt2 tests/generator_stable_slot_bv.smt2 | tee /tmp/stable-slot-bv.txt
           printf '%s\n' 'fresh-tail-no-wrap' 'unsat' 'reuse-census-no-wrap' 'unsat' 'close-census-no-underflow' 'unsat' 'split-representable' 'unsat' 'payload-interval-contained' 'unsat' 'generation-no-wrap' 'unsat' 'mutant-generation-wrap' 'sat' 'mutant-padding-access' 'sat' 'mutant-early-refund' 'sat' > /tmp/stable-slot-bv-expected.txt
           diff -u /tmp/stable-slot-bv-expected.txt /tmp/stable-slot-bv.txt
+          test "$(git hash-object tests/generator_stable_arena_trace.mjs)" = 'a9249c6dcf1338b2dd23fd4b4472367d0d59ee09'
+          test "$(git hash-object tests/fixtures/stable-generator-arena-v1.trace)" = 'f59348632f48e36802783638763d5ccd4047c3c2'
+          node tests/generator_stable_arena_trace.mjs > /tmp/stable-arena-trace.txt
+          cmp tests/fixtures/stable-generator-arena-v1.trace /tmp/stable-arena-trace.txt
+          for mode in debug release; do
+            args=()
+            if [ "$mode" = release ]; then args+=(--release); fi
+            cargo test --locked "${args[@]}" --test generator_stable_arena_differential | tee /tmp/stable-arena-differential.txt
+            grep -F 'stable_arena_replays_independent_scan_oracle ... ok' /tmp/stable-arena-differential.txt
+          done
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
