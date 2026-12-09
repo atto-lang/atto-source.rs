@@ -151,6 +151,19 @@ pub struct CheckedErrorOperand(TE);
 
 impl CheckedErrorOperand {
     pub(crate) fn as_expr(&self) -> &TE { &self.0 }
+
+    /// Narrow trusted producer for the fixed scalar Array bounds lowering.
+    /// The caller reserves distinct Str and Error scratch locals in its frame.
+    pub(crate) fn literal_message(offset: u32, len: u32, message_tmp: u32, handle_tmp: u32) -> Self {
+        Self(TE {
+            e: TExpr::ErrorNew {
+                message: Box::new(TE { e: TExpr::StrConst(offset, len), ty: Type::Str }),
+                message_tmp,
+                handle_tmp: ErrorHandleSlot(handle_tmp),
+            },
+            ty: Type::Error,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -699,6 +712,9 @@ impl Globals<'_> {
 /// Resolve parser type names against the declaration tables.
 fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> R<Type> {
     Ok(match t {
+        // Internal Error identities are not yet an admitted source value type.
+        Type::Error => return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED_TYPE",
+            "first-class Error values require validated ownership and escape analysis")),
         Type::Named(i) => {
             let (n, pos) = &type_names[i as usize];
             if let Some(c) = classes.iter().position(|c| c == n) {
@@ -1913,7 +1929,7 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
         (Some(slot), ty) if ty != Type::Void => reserve(slot, ty, frame_pos)?,
         _ => return Err(fail(frame_pos, "invalid snapshotted return slot")),
     }
-    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Int),
+    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Error),
                        (*kind, Type::Bool), (*pending, Type::Bool)] {
         reserve(slot, ty, frame_pos)?;
     }
@@ -2017,7 +2033,7 @@ mod cleanup_slot_integrity_tests {
             name: "cleanup_slot_fixture".into(),
             params: vec![Type::Int],
             ret: Type::Int,
-            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+            locals: vec![Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool,
                          Type::Bool, Type::Int, Type::Bool],
             body: vec![
                 TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
@@ -2031,6 +2047,21 @@ mod cleanup_slot_integrity_tests {
 
     #[test]
     fn valid_distinct_typed_local_slots() { assert!(audit_cleanup_slots(&valid()).is_ok()); }
+
+    #[test]
+    fn pending_failure_requires_nominal_error_slot() {
+        let mut f = valid();
+        for wrong in [Type::Int, Type::Str, Type::Bool, Type::Float] {
+            f.locals[2] = wrong;
+            rejected(&f);
+        }
+        f.locals[2] = Type::Error;
+        assert!(audit_cleanup_slots(&f).is_ok());
+        let operand = CheckedErrorOperand::literal_message(0, 3, 9, 10);
+        assert_eq!(operand.as_expr().ty, Type::Error);
+        assert_ne!(Type::Error, Type::Int);
+        assert_eq!(Type::Error.name(), "Error");
+    }
 
     #[test]
     fn reject_parameter_bounds_type_and_alias_mutations() {
@@ -2075,7 +2106,7 @@ mod cleanup_slot_integrity_tests {
         rejected(&f);
         let mut f = valid();
         if let TStmt::Recover { body, .. } = &mut f.body[2] {
-            body.push(TStmt::Expr(local(3, Type::Str)));
+            body.push(TStmt::Expr(TE { e: TExpr::ErrorMessage(ErrorHandleSlot(3)), ty: Type::Str }));
             body.push(TStmt::Expr(local(4, Type::Bool)));
         }
         assert!(audit_cleanup_slots(&f).is_ok()); // compiler-issued ErrorView
@@ -3174,7 +3205,7 @@ impl<'a> FnCx<'a> {
         if self.unwind.is_none() {
             let ret = if self.ret == Type::Void { None } else { Some(self.temp(self.ret, pos)?) };
             let saved = self.temp(Type::Bool, pos)?;
-            let msg = self.temp(Type::Int, pos)?;
+            let msg = self.temp(Type::Error, pos)?;
             let kind = self.temp(Type::Bool, pos)?;
             let pending = self.temp(Type::Bool, pos)?;
             self.unwind = Some((ret, saved, msg, kind, pending));
@@ -3273,7 +3304,7 @@ impl<'a> FnCx<'a> {
                 if let Some((_, slot)) = self.catch_views.iter().rev()
                     .find(|(binder, _)| binder == name)
                 {
-                    return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Int }));
+                    return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Error }));
                 }
             }
         }
@@ -3298,12 +3329,10 @@ impl<'a> FnCx<'a> {
             return Err(type_err(args[0].pos, "Error(message) requires a string message"));
         }
         let message_tmp = self.temp(Type::Str, pos)?;
-        let handle_tmp = ErrorHandleSlot(self.temp(Type::Int, pos)?);
-        // Type::Int here is the physical i64 ABI carrier only; the dedicated
-        // IR node and slot wrapper distinguish Error provenance.
+        let handle_tmp = ErrorHandleSlot(self.temp(Type::Error, pos)?);
         Ok(CheckedErrorOperand(TE {
             e: TExpr::ErrorNew { message: Box::new(msg), message_tmp, handle_tmp },
-            ty: Type::Int,
+            ty: Type::Error,
         }))
     }
 
@@ -3778,12 +3807,12 @@ impl<'a> FnCx<'a> {
                             {
                                 return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
                             }
-                            let slot = ErrorHandleSlot(self.temp(Type::Int, *pos)?);
+                            let slot = ErrorHandleSlot(self.temp(Type::Error, *pos)?);
                             let msg = ErrorHandleSlot(self.unwind.expect("try needs unwind slots").2);
                             self.catch_views.push((binder.clone(), slot));
                             let checked = self.scoped(handler);
                             self.catch_views.pop();
-                            let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Int })];
+                            let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
                             Some(handler)
                         },
