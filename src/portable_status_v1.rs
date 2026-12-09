@@ -119,6 +119,18 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
         expression.contains("//") || expression.contains("/*") || expression.contains("*/") {
         return Err(denied("restricted scalar expression required"));
     }
+    // Bound lexical parentheses as well as AST depth: redundant grouping
+    // can disappear from the AST after the ordinary parser runs.
+    let mut nesting = 0u32;
+    for b in expression.bytes() {
+        if b == b'(' {
+            nesting += 1;
+            if nesting > 32 { return Err(denied("parentheses budget")); }
+        } else if b == b')' {
+            nesting = nesting.checked_sub(1).ok_or_else(|| denied("unmatched parenthesis"))?;
+        }
+    }
+    if nesting != 0 { return Err(denied("unmatched parenthesis")); }
     let program = Parser::new(lexer::lex(source)?).parse_program()?;
     if program.funcs.len() != 1 || !program.classes.is_empty() || !program.enums.is_empty() ||
         !program.actors.is_empty() || program.actor_interface.is_some() ||
