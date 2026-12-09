@@ -2,7 +2,7 @@
 //! scalar fields and parameters, readonly returns and bounded mutable methods,
 //! straight-line main. Values live in independent typed scalar locals.
 //! Never use the identity-bearing class ABI or an interpreter.
-use crate::{ast::*, parser::{Parser, StructWithTarget, MAX_PARAMS}, lexer::Token, Diagnostic, Pos};
+use crate::{ast::*, parser::{Parser, StructWithTarget, MAX_PARAMS, STRUCT_MAKE_PREFIX}, lexer::Token, Diagnostic, Pos};
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, Diagnostic>;
@@ -603,11 +603,17 @@ impl MainLower<'_> {
                     if self.decls.iter().any(|decl| &decl.name == name) || !self.names.insert(name.clone()) {
                         return Err(Diagnostic::new(*pos, "E_DUPLICATE", "duplicate local or nominal owner shadow"));
                     }
-                    if let ExprKind::Call(owner, args) = &init.kind {
-                        if let Some(owner) = self.decls.iter().position(|decl| &decl.name == owner) {
+                    if let ExprKind::Call(callee, args) = &init.kind {
+                        let explicit = callee.strip_prefix(STRUCT_MAKE_PREFIX);
+                        let owner_name = explicit.unwrap_or(callee.as_str());
+                        if let Some(owner) = self.decls.iter().position(|decl| decl.name == owner_name) {
                             self.validate_value_binding(owner, *ty, *kind, *pos)?;
                             self.construct(owner, name, args, *pos, &mut out)?;
                             continue;
+                        }
+                        if explicit.is_some() {
+                            return Err(Diagnostic::new(init.pos, "E_TYPE",
+                                "explicit make requires a resolved file-local nominal struct owner"));
                         }
                     }
                     let copy_source = match &init.kind {
