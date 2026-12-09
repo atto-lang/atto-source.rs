@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 
 const cli = resolve(process.argv[2] || "target/debug/attoc");
@@ -16,6 +18,19 @@ assert.deepEqual(lines.slice(0, 3), [
 const dir = mkdtempSync(join(tmpdir(), "atto-status-"));
 const source = join(dir, "guest.atto");
 let serial = 0;
+const crossEngine = process.env.ATTO_WASMTIME_PYTHON;
+const modules = new Map();
+function observe(guest, args, expected, label) {
+  const actual = guest.invoke(...args);
+  assert.deepEqual(actual, expected, label);
+  if (crossEngine) {
+    if (!modules.has(guest.output)) modules.set(guest.output, {
+      file: guest.output, sha256: createHash('sha256').update(guest.bytes).digest('hex'), cases: [],
+    });
+    modules.get(guest.output).cases.push({ args: args.map(String), expected: [expected[0], String(expected[1])] });
+  }
+  return actual;
+}
 function compile(text, reject = false) {
   writeFileSync(source, text);
   const output = join(dir, "guest-" + serial++ + ".wasm");
@@ -52,7 +67,7 @@ function compile(text, reject = false) {
   }
   assert.equal(offset, bytes.length);
   assert.deepEqual(sections, [1, 3, 7, 10]);
-  return { bytes, invoke: new WebAssembly.Instance(module).exports.atto_portable_status_v1 };
+  return { bytes, output, invoke: new WebAssembly.Instance(module).exports.atto_portable_status_v1 };
 }
 const LO = -(1n << 63n), HI = (1n << 63n) - 1n;
 const check = (v) => v < LO || v > HI ? [1, 0n] : [0, v];
@@ -76,8 +91,7 @@ try {
     const a = compile(closed(expression)), b = compile(closed(expression));
     assert.deepEqual(a.bytes, b.bytes, id + " deterministic bytes");
     for (const prior of [0n, LO, HI]) {
-      const actual = a.invoke();
-      assert.deepEqual(actual, expected, id);
+      const actual = observe(a, [], expected, id);
       const committed = actual[0] === 0 ? actual[1] : prior;
       assert.equal(committed, expected[0] === 0 ? expected[1] : prior);
       canonical++;
@@ -92,13 +106,13 @@ try {
   ]) {
     const guest = compile(dynamic(expr));
     for (const a of values) for (const b of values) {
-      assert.deepEqual(guest.invoke(a,b), oracle(a,b), expr + " " + a + " " + b);
+      observe(guest, [a,b], oracle(a,b), expr + " " + a + " " + b);
       dynamicCount++;
     }
   }
   const neg = compile(dynamic("-a"));
   for (const a of values) {
-    assert.deepEqual(neg.invoke(a,0n), check(-a));
+    observe(neg, [a,0n], check(-a), 'negation');
     dynamicCount++;
   }
   const invalid = [
@@ -110,6 +124,16 @@ try {
   for (const bad of invalid) compile(bad, true);
   assert.equal(canonical, 48);
   assert.equal(dynamicCount, 1196);
+  if (crossEngine) {
+    const manifest = join(dir, "wasmtime-observations.json");
+    writeFileSync(manifest, JSON.stringify([...modules.values()]));
+    const runner = fileURLToPath(new URL("./portable-status-wasmtime-v1.py", import.meta.url));
+    const replay = spawnSync(crossEngine, [runner, manifest], { encoding: "utf8", timeout: 120000 });
+    assert.ifError(replay.error);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.ok(replay.stdout.split("\n").includes("RUST_PORTABLE_STATUS_WASMTIME_PASS modules=24 observations=1244"));
+    process.stdout.write(replay.stdout);
+  }
   console.log("RUST_PORTABLE_STATUS_WASM_PASS canonical=48 dynamic=1196 negatives=11");
 } finally {
   rmSync(dir, { recursive: true, force: true });
