@@ -500,9 +500,13 @@ mod tests {
         assert!(s.cancel(C, c));
         assert_eq!(s.dispatch_preferred(Some(C)).unwrap().owner, B);
         assert_eq!(s.dispatch_preferred(Some(C)), None);
+        let b2 = pending(s.write(B, "b2").unwrap());
+        assert!(s.cancel(B, b2));
+        assert!(s.retire_carrier(B, b2));
         assert!(s.retire_carrier(C, c));
         let stale = Owner { generation: C.generation + 1, ..C };
-        assert_eq!(s.dispatch_preferred(Some(stale)).unwrap().owner, C);
+        assert_eq!(s.dispatch_preferred(Some(stale)).unwrap().owner, B);
+        assert_eq!(s.dispatch().unwrap().owner, C);
         assert_eq!(s.dispatch(), None);
     }
 
