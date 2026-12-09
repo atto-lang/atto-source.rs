@@ -8,6 +8,7 @@ on:
       - 'src/wasm.rs'
       - 'src/generator_frame.rs'
       - 'tests/generator-execution.mjs'
+      - 'tests/generator_arena_noalloc.rs'
       - 'tests/fixtures/**'
       - '.github/workflows/compact-generator-guest.yml'
 permissions:
@@ -36,6 +37,17 @@ jobs:
           grep -F 'retired_backing_and_tail_are_never_refunded_by_choice ... ok' /tmp/backing-census.txt
           cargo test --locked --lib guest_tail_plan_tests | tee /tmp/tail-plan.txt
           grep -F 'tail_plan_exhaustive_four_extent_states ... ok' /tmp/tail-plan.txt
+          cargo test --locked --lib guest_arena_reference_tests | tee /tmp/arena-reference.txt
+          grep -F 'exact_start_best_fit_trim_and_generation_fence ... ok' /tmp/arena-reference.txt
+          grep -F 'coalesce_split_and_foreign_arena_denial ... ok' /tmp/arena-reference.txt
+          grep -F 'cached_usage_and_linear_compaction_match_inventory ... ok' /tmp/arena-reference.txt
+          grep -F 'concurrent_arena_issuance_is_unique ... ok' /tmp/arena-reference.txt
+          for mode in debug release; do
+            args=()
+            if [ "$mode" = release ]; then args+=(--release); fi
+            cargo test --locked "${args[@]}" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
+            grep -F 'arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
+          done
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
