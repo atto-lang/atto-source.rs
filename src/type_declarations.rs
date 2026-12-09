@@ -1395,3 +1395,6 @@ pub use ssa_target_register::{CandidateTarget, CandidateRegRoot, CandidateRegVie
 
 mod ssa_target_assembly;
 pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};
+
+mod ssa_leaf_function;
+pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function};
