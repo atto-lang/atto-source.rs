@@ -1,7 +1,7 @@
 name: Actual buffered stdio owner-lane adapter
 on:
   pull_request:
-    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
+    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +26,7 @@ jobs:
           git hash-object src/stdio_scheduler.rs src/buffered_stdio.rs
           node verification/stdio_owner_lane_model.mjs
           node verification/stdio_abandonment_model.mjs
+          node verification/stdio_generation_authority_model.mjs
           cargo test --locked --lib stdio_scheduler::tests -- --nocapture
           cargo clippy --locked --lib --tests -- -D warnings
           test -z "$(git status --porcelain --untracked-files=all)"
