@@ -50,9 +50,10 @@ impl StdioScheduler {
         self.slots.iter().position(|w| w.is_some_and(|w| w.owner == owner && w.ticket == ticket))
     }
     fn publish(&mut self, idx: usize) {
+        let capacity = self.slots.len();
         let w = self.slots[idx].as_mut().expect("live reservation");
         if w.retired && w.outcome.is_some() && !w.queued {
-            assert!(self.ready.len() < self.slots.len());
+            assert!(self.ready.len() < capacity);
             self.ready.push_back(idx);
             w.queued = true;
         }
