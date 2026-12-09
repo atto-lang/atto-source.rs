@@ -152,13 +152,13 @@ impl StdioScheduler {
     /// continuously queued and dispatch calls continue. No wall-clock bound.
     /// Serialized owner lane: removal and credit return are one operation.
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
-        let preference = match preferred {
-            None => Preference::None,
-            Some(owner) => self.ready.iter().position(|&idx| {
-                self.slots[idx].is_some_and(|w| w.owner == owner)
-            }).map_or(Preference::Missing, Preference::Ready),
-        };
-        let pos = self.locality.select(self.ready.len(), preference)?;
+        let ready = &self.ready;
+        let slots = &self.slots;
+        let pos = self.locality.select_lazy(ready.len(), preferred.is_some(), || {
+            preferred.and_then(|owner| ready.iter().position(|&idx| {
+                slots[idx].is_some_and(|w| w.owner == owner)
+            })).map_or(Preference::Missing, Preference::Ready)
+        })?;
         let idx = self.ready.remove(pos).expect("selected queue entry");
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
@@ -484,7 +484,8 @@ mod tests {
         assert_eq!(s.dispatch_preferred(Some(C)), None);
         assert_eq!(s.live_waits(), 0);
         assert_eq!(s.locality_stats(), LocalityStats {
-            fifo: 1, preference_hits: 3, preference_misses: 0, forced_fifo: 1,
+            fifo: 1, preference_hits: 3, preference_misses: 0, forced_fifo: 0,
+            budget_fifo_unclassified: 1,
         });
     }
 
