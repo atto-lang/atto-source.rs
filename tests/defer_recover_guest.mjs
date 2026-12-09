@@ -681,6 +681,18 @@ pub fnc main(): int {
     stdout: 'true\nfalse\ntrue\nsame\n', value: 42n,
   },
   {
+    name: 'error message evaluated exactly once before construction',
+    src: `fnc message(): string {
+      stdio.println("once");
+      return "constructed";
+    }
+    pub fnc main(): int {
+      try { throw Error(message()); }
+      catch (Error caught) { stdio.println(caught.message); return 42; }
+    }`,
+    stdout: 'once\nconstructed\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }

@@ -801,3 +801,34 @@ fn caught_error_identity_is_nominal_and_lexically_scoped() {
         catch (Error first) { val x = first; return 0; }
     }"#);
 }
+
+
+#[test]
+fn checked_exception_operands_reject_non_error_carriers() {
+    for source in [
+        r#"pub fnc main(): int { throw 16; }"#,
+        r#"pub fnc main(): int { raise 16; }"#,
+        r#"pub fnc main(): int { throw "message"; }"#,
+        r#"pub fnc main(): int { raise "message"; }"#,
+        r#"pub fnc main(): int { val int n = 16; throw n; }"#,
+        r#"pub fnc main(): int { val int n = 16; raise n; }"#,
+    ] {
+        reject("E_TYPE", source);
+    }
+    reject("E_RESERVED", r#"pub fnc main(): int {
+        val int Error = 16;
+        throw Error("shadowed");
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("message"); }
+        catch (Error caught) { raise caught; }
+    }"#);
+    pass(r#"fnc message(): string {
+        stdio.println("once");
+        return "constructed";
+    }
+    pub fnc main(): int {
+        try { throw Error(message()); }
+        catch (Error caught) { stdio.println(caught.message); return 42; }
+    }"#);
+}

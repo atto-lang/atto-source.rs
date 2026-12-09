@@ -136,7 +136,22 @@ pub enum StrOp {
 /// identity. Not a source integer, and never admitted as a general value.
 /// The physical i64 representation deliberately retains the existing EH tag ABI.
 #[derive(Clone, Copy, Debug)]
-pub struct ErrorHandleSlot(pub(crate) u32);
+pub struct ErrorHandleSlot(u32);
+
+impl ErrorHandleSlot {
+    pub(crate) fn index(self) -> u32 { self.0 }
+}
+
+/// Checked nominal exception operand. Only the checker can wrap an
+/// ErrorNew or a lexically witnessed ErrorHandle. The Wasm i64 carrier is
+/// not a source-language integer and is not an arbitrary typed expression
+/// accepted by Throw/Raise.
+#[derive(Clone, Debug)]
+pub struct CheckedErrorOperand(TE);
+
+impl CheckedErrorOperand {
+    pub(crate) fn as_expr(&self) -> &TE { &self.0 }
+}
 
 #[derive(Clone, Debug)]
 pub enum TExpr {
@@ -282,11 +297,11 @@ pub enum TStmt {
     /// assign an actor-state global
     GlobalSet(u32, TE),
     Expr(TE),
-    /// A guest Error(message) carried by a private Wasm exception tag.
-    Throw(TE),
+    /// A checked guest Error identity carried by a private Wasm tag.
+    Throw(CheckedErrorOperand),
     /// Escalated failure on the separate module-private raise tag. It is
     /// never matched by `catch`/`trap`; only `recover` or the root sees it.
-    Raise(TE),
+    Raise(CheckedErrorOperand),
     /// First statement of a top-level body that uses try/defer/recover:
     /// compiler-owned unwind slots (defer-recover-unwind-v1). `ret` holds
     /// the snapshotted return value, `msg`/`kind` the pending failure.
@@ -2190,9 +2205,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
             | TStmt::Unreachable => EscapeEffects::default(),
             TStmt::Suspend { op, .. } => suspend_operands(op).into_iter()
                 .fold(EscapeEffects::default(), |acc, v| acc.union(expr_escape_effects(v, effects))),
-            TStmt::Throw(value) => expr_escape_effects(value, effects)
+            TStmt::Throw(value) => expr_escape_effects(value.as_expr(), effects)
                 .union(EscapeEffects { throws: true, raises: false }),
-            TStmt::Raise(value) => expr_escape_effects(value, effects)
+            TStmt::Raise(value) => expr_escape_effects(value.as_expr(), effects)
                 .union(EscapeEffects { throws: false, raises: true }),
             TStmt::CollectionStore { array: obj, value, .. } |
             TStmt::FieldSet { obj, value, .. } |
@@ -3027,7 +3042,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     body.iter().any(|s| match s {
         TStmt::Suspend { op, .. } => suspend_operands(op).into_iter().any(|e| any_in(e, f)),
         TStmt::Set(_, e) | TStmt::GlobalSet(_, e) | TStmt::Expr(e) |
-        TStmt::StateRegister(e) | TStmt::Throw(e) | TStmt::Return(Some(e)) => any_in(e, f),
+        TStmt::StateRegister(e) | TStmt::Return(Some(e)) => any_in(e, f),
         TStmt::FieldSet { obj, value, .. } | TStmt::StateFieldWrite { obj, value, .. } =>
             any_in(obj, f) || any_in(value, f),
         TStmt::CollectionStore { array, value, .. } =>
@@ -3039,7 +3054,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
             cond.as_ref().is_some_and(|c| any_in(c, f)) || any_in_stmts(body, f) || any_in_stmts(update, f)
         }
         TStmt::ForIn { source, body, .. } => any_in(source, f) || any_in_stmts(body, f),
-        TStmt::Raise(e) => any_in(e, f),
+        TStmt::Throw(e) | TStmt::Raise(e) => any_in(e.as_expr(), f),
         TStmt::Try { body, catch, finally, .. } => any_in_stmts(body, f)
             || catch.as_ref().is_some_and(|b| any_in_stmts(b, f))
             || finally.as_ref().is_some_and(|b| any_in_stmts(b, f)),
@@ -3241,7 +3256,7 @@ impl<'a> FnCx<'a> {
     /// Lower a checked Error operand into a private immutable identity.
     /// Source-level Error values remain gated; only construction in a
     /// throw/raise operand and lexically caught rethrows are admitted.
-    fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<TE> {
+    fn guest_error_handle(&mut self, error: &Expr, what: &str, pos: Pos) -> R<CheckedErrorOperand> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 format!("ordinary {what} in class and actor methods needs supervisor/cleanup integration")));
@@ -3258,7 +3273,7 @@ impl<'a> FnCx<'a> {
                 if let Some((_, slot)) = self.catch_views.iter().rev()
                     .find(|(binder, _)| binder == name)
                 {
-                    return Ok(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Int });
+                    return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(*slot), ty: Type::Int }));
                 }
             }
         }
@@ -3271,7 +3286,10 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(error.pos, "E_ARITY",
                 "Error(message) requires exactly one string argument"));
         }
-        if self.g.names.contains_key("Error") || self.g.class("Error").is_some() {
+        if self.lookup("Error").is_some() || self.g.names.contains_key("Error")
+            || self.g.class("Error").is_some() || self.g.enum_("Error").is_some()
+            || self.g.actor("Error").is_some()
+        {
             return Err(Diagnostic::new(error.pos, "E_RESERVED",
                 "the guest Error constructor cannot be shadowed"));
         }
@@ -3283,7 +3301,10 @@ impl<'a> FnCx<'a> {
         let handle_tmp = ErrorHandleSlot(self.temp(Type::Int, pos)?);
         // Type::Int here is the physical i64 ABI carrier only; the dedicated
         // IR node and slot wrapper distinguish Error provenance.
-        Ok(TE { e: TExpr::ErrorNew { message: Box::new(msg), message_tmp, handle_tmp }, ty: Type::Int })
+        Ok(CheckedErrorOperand(TE {
+            e: TExpr::ErrorNew { message: Box::new(msg), message_tmp, handle_tmp },
+            ty: Type::Int,
+        }))
     }
 
     fn tn(&self, t: Type) -> String {

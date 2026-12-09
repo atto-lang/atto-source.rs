@@ -28,9 +28,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 3098be28a9d71f3530c3cd591d3b6df901a1cbc4
-          test "$(git hash-object tests/preview_defer_recover.rs)" = 2b4799c5a58f56a14dca6b65dbd756f03facadfa
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = 99c047d5f270b64f0a89761753dcea5d610c7337
+          test "$(git hash-object src/check.rs)" = be5a2fe39434b0bd87b0f298717586b88aeb5d2d
+          test "$(git hash-object tests/preview_defer_recover.rs)" = 772777503fe3615662bf26ea80c40fb6536950b0
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = a7de0efd15ca3b1d811877c2db9b8790796159b4
           rustup toolchain install 1.85.1 --profile minimal
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-rethrow-build"
           cargo +1.85.1 test --locked --offline --test preview_defer_recover lexical_caught_error_can_be_rethrown_without_becoming_a_string_value -- --nocapture | tee "$RUNNER_TEMP/rethrow-test.log"

@@ -606,7 +606,7 @@ impl Emit<'_> {
             TStmt::Throw(error) => {
                 // Ordinary guest exception: private tag carries the immutable
                 // Error identity, not its packed message or a panic code.
-                self.expr(error);
+                self.expr(error.as_expr());
                 self.op(0x08); // throw tag 0
                 uleb(&mut self.code, 0);
             }
@@ -624,7 +624,7 @@ impl Emit<'_> {
                 self.return_path();
             }
             TStmt::Raise(error) => {
-                self.expr(error);
+                self.expr(error.as_expr());
                 self.op(0x08); // throw escalated tag 1: never matched by catch/trap
                 uleb(&mut self.code, 1);
             }
@@ -829,27 +829,27 @@ impl Emit<'_> {
                 self.i32c(16);
                 self.call(self.l.helper(H_ALLOC));
                 self.op(0xAD); // i64.extend_i32_u: private EH identity
-                self.set(handle_tmp.0);
+                self.set(handle_tmp.index());
                 // Immutable record: kind 0, reserved 0, packed string +8.
-                self.get(handle_tmp.0);
+                self.get(handle_tmp.index());
                 self.op(0xA7); // i32.wrap_i64
                 self.i64c(0);
                 field_op(&mut self.code, Type::Int, 0, true);
-                self.get(handle_tmp.0);
+                self.get(handle_tmp.index());
                 self.op(0xA7);
                 self.get(*message_tmp);
                 field_op(&mut self.code, Type::Str, 8, true);
-                self.get(handle_tmp.0);
+                self.get(handle_tmp.index());
             }
-            TExpr::ErrorHandle(slot) => self.get(slot.0),
+            TExpr::ErrorHandle(slot) => self.get(slot.index()),
             TExpr::ErrorMessage(slot) => {
-                self.get(slot.0);
+                self.get(slot.index());
                 self.op(0xA7);
                 field_op(&mut self.code, Type::Str, 8, false);
             }
             TExpr::ErrorSameIdentity(a, b) => {
-                self.get(a.0);
-                self.get(b.0);
+                self.get(a.index());
+                self.get(b.index());
                 self.op(0x51); // i64.eq on identity, never message equality
             }
             TExpr::TraceSpanBegin { offset, len } => {
