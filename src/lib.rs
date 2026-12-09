@@ -9,6 +9,12 @@
 pub mod ast;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
+/// Compilation-local inventory of checked synchronous diagnostic scope sites.
+pub mod scoped_trace_inventory;
+/// Compiler-host trace source-identity projection, not macro expansion admission.
+pub mod trace_source_identity;
+/// Experimental standalone SIMD trace UUID constant artifact.
+pub mod trace_uuid_literal;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
@@ -381,6 +387,60 @@ pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(&source, None, false, true, None)
 }
 
+/// Opt-in synchronous guest profile with a default-off, instance-local
+/// telemetry gate. Ordinary compile() output and legacy hosts are unchanged.
+/// The trusted host sets the exported i32 global to enable begin calls.
+/// No export or guest bytes are returned for specialized unsupported lanes.
+pub fn compile_scoped_telemetry_gated(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    let mut checked = None;
+    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Gated, None)?;
+    if checked.is_none() { return Err(telemetry_gate_unsupported()); }
+    Ok(bytes)
+}
+
+/// Compile a gated synchronous artifact and return its pre-optimization
+/// scope inventory from the same successful checked compilation. The
+/// inventory does not add guest imports, counters or metadata sections.
+pub fn compile_scoped_telemetry_inventory(source: &str)
+    -> Result<scoped_trace_inventory::ScopedTraceCompilation, Diagnostic>
+{
+    let source = library::expand(source)?;
+    let mut checked = None;
+    let mut origins = Vec::new();
+    let artifact = compile_inner_profile(&source, None, false, false,
+        Some(&mut checked), wasm::ScopedTelemetryProfile::Gated, Some(&mut origins))?;
+    let checked = checked.ok_or_else(telemetry_gate_unsupported)?;
+    let sites = scoped_trace_inventory::inventory(&checked).map_err(|_| Diagnostic::new(
+        Pos { line: 1, col: 1 }, "E_TELEMETRY_INVENTORY",
+        "checked scoped telemetry inventory is inconsistent or exceeds its bound"))?;
+    let generic_instances = scoped_trace_inventory::bind_generic_origins(&checked, origins)
+        .map_err(|_| Diagnostic::new(Pos { line: 1, col: 1 },
+            "E_TELEMETRY_INVENTORY", "generic origin does not bind uniquely to checked function"))?;
+    Ok(scoped_trace_inventory::ScopedTraceCompilation { artifact, sites, generic_instances })
+}
+
+/// Opt-in synchronous AOT profile without optional trace host imports.
+/// Full source checking still runs; checked cleanup and other imports are
+/// preserved. Unsupported specialized lanes fail closed, not silently AOT.
+pub fn compile_scoped_telemetry_stripped(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    let mut checked = None;
+    let bytes = compile_inner_profile(&source, None, false, false, Some(&mut checked), wasm::ScopedTelemetryProfile::Stripped, None)?;
+    if checked.is_none() { return Err(telemetry_strip_unsupported()); }
+    Ok(bytes)
+}
+
+fn telemetry_strip_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos { line: 1, col: 1 }, "E_TELEMETRY_STRIP_UNSUPPORTED",
+        "stripped telemetry requires the checked synchronous scoped guest profile")
+}
+
+fn telemetry_gate_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos { line: 1, col: 1 }, "E_TELEMETRY_GATE_UNSUPPORTED",
+        "gated telemetry requires the checked synchronous scoped guest profile")
+}
+
 fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
         "function coverage is limited to the checked synchronous scalar Wasm profile")
@@ -593,6 +653,11 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_profile(source, logical_path, javascript, coverage, capture, wasm::ScopedTelemetryProfile::Standard, None)
+}
+
+fn compile_inner_profile(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, telemetry_profile: wasm::ScopedTelemetryProfile, origins: Option<&mut Vec<scalar_generic::ScalarInstanceOrigin>>)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -638,7 +703,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, None, telemetry_profile, origins)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -750,6 +815,11 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+    -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_profile(tokens, logical_path, javascript, coverage, capture, return_origin, wasm::ScopedTelemetryProfile::Standard, None)
+}
+
+fn compile_prelexed_profile(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, telemetry_profile: wasm::ScopedTelemetryProfile, origins: Option<&mut Vec<scalar_generic::ScalarInstanceOrigin>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
     if contextual_specialization::present(&tokens) {
@@ -985,7 +1055,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     value_class_admission::preflight(&source_tokens)?;
     // Generic instantiation must precede visibility/export discovery: generated
     // functions are private checked specializations, never ambient exports.
-    let source_tokens = scalar_generic::lower(source_tokens)?;
+    let source_tokens = scalar_generic::lower_recording(source_tokens, origins)?;
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
@@ -1123,7 +1193,11 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = if coverage {
+    let mut bytes = if telemetry_profile == wasm::ScopedTelemetryProfile::Stripped {
+        wasm::emit_scoped_telemetry_stripped(&typed).map_err(|_| telemetry_strip_unsupported())?
+    } else if telemetry_profile == wasm::ScopedTelemetryProfile::Gated {
+        wasm::emit_scoped_telemetry_gated(&typed).map_err(|_| telemetry_gate_unsupported())?
+    } else if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
     } else {

@@ -893,7 +893,23 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
+/// Actual producer provenance for the bounded scalar instantiation lane.
+/// The template ordinal is compilation-local, not a canonical declaration ID.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScalarInstanceOrigin {
+    pub template_ordinal: u32,
+    pub template_name: String,
+    pub type_arguments: Vec<String>,
+    pub generated_name: String,
+}
+
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+    lower_recording(tokens, None)
+}
+
+pub(crate) fn lower_recording(tokens: Vec<Token>, mut origins: Option<&mut Vec<ScalarInstanceOrigin>>)
+    -> Result<Vec<Token>, Diagnostic>
+{
     if let Some(lowered)=lower_shared_identity_guest(&tokens){return Ok(lowered);}
     if let Some(lowered)=lower_readonly_forwarding_guest(&tokens){return Ok(lowered);}
     let mut templates = Vec::<Template>::new();
@@ -1119,6 +1135,14 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     }
     for ((tid, to), generated) in &requested {
         out.extend(specialize(&templates[*tid], to, generated)?);
+        if let Some(records) = origins.as_deref_mut() {
+            records.push(ScalarInstanceOrigin {
+                template_ordinal: *tid as u32,
+                template_name: templates[*tid].name.clone(),
+                type_arguments: to.clone(),
+                generated_name: generated.clone(),
+            });
+        }
     }
     out.push(eof);
     if out.len() > MAX_TOKENS {
@@ -1152,6 +1176,23 @@ mod tests {
         let words: Vec<_> = lowered.iter().filter_map(word).collect();
         assert!(words.contains(&"__atto_generic_0_int"));
         assert!(words.contains(&"__atto_generic_0_float"));
+    }
+
+    #[test]
+    fn recorded_instances_are_distinct_ordered_and_producer_issued() {
+        let src = format!("{GENERIC} pub fnc main(): int {{ val x = calculate<int>(5); val y = calculate<float>(5); val z = calculate<int>(6); return x; }}");
+        let mut origins = Vec::new();
+        let tokens = lex(&src).unwrap();
+        let expected = lower(tokens.clone()).unwrap();
+        let actual = lower_recording(tokens, Some(&mut origins)).unwrap();
+        assert_eq!(actual.iter().map(|t| &t.tok).collect::<Vec<_>>(),
+                   expected.iter().map(|t| &t.tok).collect::<Vec<_>>());
+        assert_eq!(origins.len(), 2);
+        assert_eq!(origins[0].template_ordinal, 0);
+        assert_eq!(origins[0].template_name, "calculate");
+        assert_eq!(origins[0].type_arguments, vec!["float".to_owned()]);
+        assert_eq!(origins[1].type_arguments, vec!["int".to_owned()]);
+        assert_ne!(origins[0].generated_name, origins[1].generated_name);
     }
 
     #[test]

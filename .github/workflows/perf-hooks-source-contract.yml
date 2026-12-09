@@ -8,6 +8,20 @@ on:
       - 'src/lib.rs'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
+      - 'tests/perf_linked_guest.rs'
+      - 'src/wasm.rs'
+      - 'src/scoped_trace_inventory.rs'
+      - 'src/trace_source_identity.rs'
+      - 'src/trace_uuid_literal.rs'
+      - 'src/lexer.rs'
+      - 'src/parser.rs'
+      - 'src/scalar_generic.rs'
+      - 'src/lib.rs'
+      - 'src/check.rs'
+      - 'runtime/scoped-telemetry.mjs'
+      - 'tests/scoped_telemetry_guest.rs'
+      - 'src/linker.rs'
+      - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
       - 'stdlib/alloc/perf_trace_slots.atto'
@@ -16,10 +30,25 @@ on:
       - '.github/workflows/perf-hooks-source-contract.yml'
   push:
     paths:
+      - 'src/perf_probe_registry.rs'
       - 'stdlib/perf.atto'
       - 'core/perf_policy.atto'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
+      - 'tests/perf_linked_guest.rs'
+      - 'src/wasm.rs'
+      - 'src/scoped_trace_inventory.rs'
+      - 'src/trace_source_identity.rs'
+      - 'src/trace_uuid_literal.rs'
+      - 'src/lexer.rs'
+      - 'src/parser.rs'
+      - 'src/scalar_generic.rs'
+      - 'src/lib.rs'
+      - 'src/check.rs'
+      - 'runtime/scoped-telemetry.mjs'
+      - 'tests/scoped_telemetry_guest.rs'
+      - 'src/linker.rs'
+      - 'src/module_lower.rs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
       - 'stdlib/alloc/perf_trace_slots.atto'
@@ -37,7 +66,15 @@ jobs:
       - name: Checkout exact PR source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify exact original head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
       - name: Use supported Node 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -57,7 +94,15 @@ jobs:
       - name: Checkout exact PR source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify exact original head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
       - name: Use supported Node 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -70,3 +115,19 @@ jobs:
         env:
           ATTO_REQUIRE_PERF_GUEST: '1'
         run: node --test tests/perf_policy_guest.test.mjs
+      - name: Compile and execute original registry via typed cross-file linker
+        run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Execute Rust-emitted SIMD UUID literal artifacts
+        run: cargo test --locked --lib trace_uuid_literal -- --nocapture
+      - name: Check parser-owned trace macro fragment admission
+        run: cargo test --locked --lib trace_macro_fragment_tests
+      - name: Test immutable lexical source snapshot membership
+        run: cargo test --locked --lib source_snapshot
+      - name: Test canonical trace UUID projection and child lineage
+        run: cargo test --locked --lib trace_source_identity
+      - name: Check producer-issued generic specialization lineage
+        run: cargo test --locked --lib recorded_instances_are_distinct_ordered_and_producer_issued
+      - name: Check typed scalar leaf telemetry rewrite controls
+        run: cargo test --locked --lib stripped_scalar_leaf_tests
+      - name: Execute actual compiler-generated scoped span guests
+        run: cargo test --locked --test scoped_telemetry_guest -- --nocapture

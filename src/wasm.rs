@@ -147,6 +147,8 @@ const STRING_HELPERS: u32 = 8;
 
 struct Layout {
     imports: Vec<Import>,
+    telemetry_gate: Option<u32>,
+    telemetry_stripped: bool,
     helpers: u32,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
@@ -813,13 +815,39 @@ impl Emit<'_> {
             }
             TExpr::StrConst(offset, len) => self.i64c(((*offset as i64) << 32) | *len as i64),
             TExpr::TraceSpanBegin { offset, len } => {
+                if self.l.telemetry_stripped {
+                    self.i64c(0); // preserve typed token assignment, no host call
+                    return;
+                }
+                // Opt-in instance-local host-controlled gate. Disabled begin
+                // returns the ABI's zero sentinel without any host crossing.
+                if let Some(gate) = self.l.telemetry_gate {
+                    self.global_get(gate);
+                    self.op(0x04); self.op(I64); // if (result i64)
+                }
                 self.i32c(*offset as i32);
                 self.i32c(*len as i32);
                 self.call(self.l.import(Import::TraceSpanBegin));
+                if self.l.telemetry_gate.is_some() {
+                    self.op(0x05); // else
+                    self.i64c(0);
+                    self.op(0x0b); // end
+                }
             }
             TExpr::TraceSpanEnd { token } => {
+                if self.l.telemetry_stripped { return; } // void, stack-neutral
+                // The synchronous scoped-telemetry ABI reserves zero for
+                // disabled/rejected admission. Do not cross the guest/host
+                // boundary for this sentinel. A nonzero token must close
+                // even if the runtime mask has changed since admission.
+                self.get(*token);
+                self.op(0x50); // i64.eqz
+                self.op(0x45); // i32.eqz
+                self.op(0x04); // if
+                self.op(0x40); // empty block type
                 self.get(*token);
                 self.call(self.l.import(Import::TraceSpanEnd));
+                self.op(0x0b); // end; no branch targets or result values
             }
             TExpr::IntToFloat(a) => {
                 self.expr(a);
@@ -1629,6 +1657,255 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
     emit_inner(p,false,false,None,true)
 }
 fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool) -> Vec<u8> {
+    emit_profile(p, quantity_division, function_coverage, sequence_runner, host_task, ScopedTelemetryProfile::Standard)
+}
+
+/// Explicit synchronous profile, not the default browser ABI. No actor,
+/// task, generator, state-hook or heap profile is admitted by this API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScopedTelemetryProfile { Standard, Gated, Stripped }
+
+pub(crate) fn emit_scoped_telemetry_gated(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Gated)
+}
+
+/// Strip the optional trace ABI after all source/ownership/effect checks.
+/// Elide diagnostic-only cleanup for a closed scalar-leaf subset, retaining
+/// ordinary cleanup, locals and literal data. Not general zero overhead.
+pub(crate) fn emit_scoped_telemetry_stripped(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    emit_scoped_telemetry_profile(p, ScopedTelemetryProfile::Stripped)
+}
+
+// Closed scalar-leaf proof domain. Unknown expressions fail closed. In
+// particular, guest calls, host I/O, ADT propagation, allocation and trap
+// handlers cannot enter the cleanup-elision path. Arithmetic traps bypass
+// Wasm EH with or without the diagnostic wrapper.
+fn strip_leaf_expr(e: &TE) -> bool {
+    if !matches!(e.ty, Type::Int | Type::Bool | Type::Float) { return false; }
+    match &e.e {
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) =>
+            strip_leaf_expr(a),
+        TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) =>
+            strip_leaf_expr(a) && strip_leaf_expr(b),
+        TExpr::Ternary(c, a, b) =>
+            strip_leaf_expr(c) && strip_leaf_expr(a) && strip_leaf_expr(b),
+        _ => false,
+    }
+}
+
+// Recognize only the exact compiler-generated opaque token and matching
+// singleton finally; never remove an ordinary try/catch/finally. The
+// checker allocates these temporaries privately, so source cannot refer to
+// them. All other statements must be in the closed scalar-leaf domain.
+fn strip_leaf_stmts(stmts: &[TStmt], removed: &mut usize) -> Option<Vec<TStmt>> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        let rewritten = match stmt {
+            TStmt::Block(block) => {
+                if let [
+                    TStmt::Set(slot, TE { e: TExpr::TraceSpanBegin { .. }, ty: Type::Int }),
+                    TStmt::Try { body, catch: None, finally: Some(cleanup), .. },
+                ] = block.as_slice() {
+                    if let [TStmt::Expr(TE {
+                        e: TExpr::TraceSpanEnd { token }, ty: Type::Void,
+                    })] = cleanup.as_slice() {
+                        if slot == token {
+                            let body = strip_leaf_stmts(body, removed)?;
+                            *removed += 1;
+                            out.push(TStmt::Block(body));
+                            continue;
+                        }
+                    }
+                }
+                TStmt::Block(strip_leaf_stmts(block, removed)?)
+            }
+            TStmt::Set(_, value) | TStmt::Expr(value) if strip_leaf_expr(value) =>
+                stmt.clone(),
+            TStmt::Return(value) if value.as_ref().is_none_or(strip_leaf_expr) =>
+                stmt.clone(),
+            TStmt::If(arms, otherwise) => {
+                let mut checked = Vec::with_capacity(arms.len());
+                for (cond, body) in arms {
+                    if !strip_leaf_expr(cond) { return None; }
+                    checked.push((cond.clone(), strip_leaf_stmts(body, removed)?));
+                }
+                let otherwise = match otherwise {
+                    Some(body) => Some(strip_leaf_stmts(body, removed)?),
+                    None => None,
+                };
+                TStmt::If(checked, otherwise)
+            }
+            TStmt::Loop { cond, body, update } => {
+                if !cond.as_ref().is_none_or(strip_leaf_expr) { return None; }
+                TStmt::Loop {
+                    cond: cond.clone(),
+                    body: strip_leaf_stmts(body, removed)?,
+                    update: strip_leaf_stmts(update, removed)?,
+                }
+            }
+            TStmt::Break | TStmt::Continue | TStmt::Unreachable => stmt.clone(),
+            _ => return None,
+        };
+        out.push(rewritten);
+    }
+    Some(out)
+}
+
+// Rewrite a complete checked function, or leave it completely unchanged.
+// Leaf admission excludes recoverable exception/call-depth edges, ordinary
+// cleanup, and all operations using function unwind slots. The original
+// locals and data are deliberately retained; no general liveness/DCE claim.
+fn stripped_scalar_leaf(f: &crate::check::TFunc) -> Option<Vec<TStmt>> {
+    if !matches!(f.ret, Type::Int | Type::Bool | Type::Float | Type::Void)
+        || !f.params.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float))
+        || !matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })) {
+        return None;
+    }
+    let mut removed = 0;
+    let body = strip_leaf_stmts(&f.body[1..], &mut removed)?;
+    (removed != 0).then_some(body)
+}
+
+// Closed-domain slot walker. Visit both reads and writes, preserving even
+// write-only locals and their RHS effects/traps. Parameters never move.
+// Unknown IR fails closed, including new nodes with implicit scratch slots.
+fn leaf_slots_expr(e: &mut TE, visit: &mut impl FnMut(&mut u32, Type) -> Option<()>) -> Option<()> {
+    if !matches!(e.ty, Type::Int | Type::Bool | Type::Float) { return None; }
+    match &mut e.e {
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) => {},
+        TExpr::Local(slot) => visit(slot, e.ty)?,
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) =>
+            leaf_slots_expr(a, visit)?,
+        TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
+            leaf_slots_expr(a, visit)?;
+            leaf_slots_expr(b, visit)?;
+        }
+        TExpr::Ternary(c, a, b) => {
+            leaf_slots_expr(c, visit)?;
+            leaf_slots_expr(a, visit)?;
+            leaf_slots_expr(b, visit)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn leaf_slots(stmts: &mut [TStmt], visit: &mut impl FnMut(&mut u32, Type) -> Option<()>) -> Option<()> {
+    for stmt in stmts {
+        match stmt {
+            TStmt::Set(slot, value) => {
+                leaf_slots_expr(value, visit)?;
+                visit(slot, value.ty)?;
+            }
+            TStmt::Expr(value) => leaf_slots_expr(value, visit)?,
+            TStmt::Return(value) => {
+                if let Some(value) = value { leaf_slots_expr(value, visit)?; }
+            }
+            TStmt::Block(body) => leaf_slots(body, visit)?,
+            TStmt::If(arms, otherwise) => {
+                for (cond, body) in arms {
+                    leaf_slots_expr(cond, visit)?;
+                    leaf_slots(body, visit)?;
+                }
+                if let Some(body) = otherwise { leaf_slots(body, visit)?; }
+            }
+            TStmt::Loop { cond, body, update } => {
+                if let Some(cond) = cond { leaf_slots_expr(cond, visit)?; }
+                leaf_slots(body, visit)?;
+                leaf_slots(update, visit)?;
+            }
+            TStmt::Break | TStmt::Continue | TStmt::Unreachable => {},
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+// Two-pass, monotone compaction on an owned candidate, not the checked
+// source IR. Every retained reference must have a declared matching type.
+fn compact_leaf_slots(f: &crate::check::TFunc, mut body: Vec<TStmt>)
+    -> Option<(Vec<TStmt>, Vec<Type>)>
+{
+    let types: Vec<Type> = f.params.iter().chain(&f.locals).copied().collect();
+    let mut used = vec![false; types.len()];
+    used[..f.params.len()].fill(true);
+    leaf_slots(&mut body, &mut |slot, ty| {
+        let i = usize::try_from(*slot).ok()?;
+        if types.get(i) != Some(&ty) { return None; }
+        *used.get_mut(i)? = true;
+        Some(())
+    })?;
+    let mut map = vec![None; types.len()];
+    let mut locals = Vec::new();
+    for (i, &ty) in types.iter().enumerate() {
+        if !used[i] { continue; }
+        if i < f.params.len() {
+            map[i] = Some(u32::try_from(i).ok()?);
+        } else {
+            map[i] = Some(u32::try_from(f.params.len().checked_add(locals.len())?).ok()?);
+            locals.push(ty);
+        }
+    }
+    leaf_slots(&mut body, &mut |slot, _| {
+        *slot = map.get(usize::try_from(*slot).ok()?).copied().flatten()?;
+        Some(())
+    })?;
+    Some((body, locals))
+}
+
+// Full module data/EH removal is deliberately narrower than per-function
+// compaction. All functions (even uncalled ones) must be closed scalar
+// leaves, and the module must have no other imports or memory features.
+// The opt-in stripped ABI then exports no trace-only memory.
+fn module_has_only_scalar_leaves(p: &TProgram) -> bool {
+    !p.heap && !p.strings && !p.raise_tag && !p.catch_depth
+        && p.globals.is_empty() && p.actors.is_empty() && p.generators.is_empty()
+        && p.tasks.is_empty() && !p.task_main
+        && p.imports.iter().all(|i| matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd))
+        && p.funcs.iter().all(|f| {
+            matches!(f.ret, Type::Int | Type::Bool | Type::Float | Type::Void)
+                && f.params.iter().chain(&f.locals).all(|t|
+                    matches!(t, Type::Int | Type::Bool | Type::Float))
+                && leaf_slots(&mut f.body.clone(), &mut |_, _| Some(())).is_some()
+        })
+}
+
+fn emit_scoped_telemetry_profile(p: &TProgram, profile: ScopedTelemetryProfile) -> Result<Vec<u8>, &'static str> {
+    if p.heap || !p.globals.is_empty() || !p.actors.is_empty()
+        || !p.generators.is_empty() || !p.tasks.is_empty() || p.task_main
+        || !p.imports.contains(&Import::TraceSpanBegin)
+        || !p.imports.contains(&Import::TraceSpanEnd)
+        || p.imports.iter().any(|i| !matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd
+            | Import::PrintI64 | Import::PrintBool | Import::PrintStr
+            | Import::PrintNewline | Import::PrintF64)) {
+        return Err("requires checked synchronous scoped telemetry without heap or actor/task state");
+    }
+    if profile == ScopedTelemetryProfile::Stripped && !p.catch_depth {
+        // Do not optimize through the catch-depth/recover authority domain.
+        // Work on a clone of the checked IR; original capture and checks stay
+        // intact. Non-admitted functions still get trace-ABI stripping only.
+        let mut lowered = p.clone();
+        for f in &mut lowered.funcs {
+            if let Some((body, locals)) = stripped_scalar_leaf(f)
+                .and_then(|body| compact_leaf_slots(f, body)) {
+                f.body = body;
+                f.locals = locals;
+            }
+        }
+        if module_has_only_scalar_leaves(&lowered) {
+            lowered.data.clear();
+            lowered.guest_eh = false;
+        }
+        return Ok(emit_profile(&lowered, false, false, None, false, profile));
+    }
+    Ok(emit_profile(p, false, false, None, false, profile))
+}
+
+fn emit_profile(p: &TProgram, quantity_division: bool, function_coverage: bool,
+                sequence_runner: Option<u32>, host_task:bool, telemetry: ScopedTelemetryProfile) -> Vec<u8> {
+    let gated_telemetry = telemetry == ScopedTelemetryProfile::Gated;
+    let telemetry_stripped = telemetry == ScopedTelemetryProfile::Stripped;
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1636,8 +1913,19 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
+    // Append the optional gate after ordinary runtime and coverage globals,
+    // before the optional recursive-depth counter. Never renumber older globals.
+    let telemetry_gate = gated_telemetry.then_some(
+        1 + u32::from(p.heap) + p.globals.len() as u32
+            + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
+            + if p.tasks.is_empty() { 0 } else { 3 } + coverage_count
+    );
     let layout = Layout {
-        imports: p.imports.clone(),
+        imports: p.imports.iter().copied().filter(|i|
+            !telemetry_stripped || !matches!(i, Import::TraceSpanBegin | Import::TraceSpanEnd)
+        ).collect(),
+        telemetry_gate,
+        telemetry_stripped,
         helpers: base_helpers + 2 * u32::from(quantity_division),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
@@ -1664,8 +1952,8 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let mut types = Types(Vec::new());
 
     let mut import_sec = Vec::new();
-    uleb(&mut import_sec, p.imports.len() as u64 + u64::from(host_task));
-    for imp in &p.imports {
+    uleb(&mut import_sec, layout.imports.len() as u64 + u64::from(host_task));
+    for imp in &layout.imports {
         let sig = match imp {
             Import::PrintI64 => Sig(vec![I64], vec![]),
             Import::PrintBool => Sig(vec![I32], vec![]),
@@ -1715,7 +2003,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     for (i, f) in p.funcs.iter().enumerate() {
         let task = p.tasks.iter().find(|t| t.function == i as u32);
         let is_void_main = i as u32 == p.main && main_void && !p.task_main;
-        let state_hooks = p.imports.contains(&Import::StateEnter);
+        let state_hooks = layout.imports.contains(&Import::StateEnter);
         if let Some(task) = task {
             // resume_k() -> i32: params and locals all live in frame slots.
             func_types.push(types.idx(Sig(vec![], vec![I32])));
@@ -1819,7 +2107,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + if has_tasks { 3 } else { 0 } + coverage_count + u32::from(gated_telemetry);
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1915,7 +2203,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
 
     // Export getters, never writable coverage globals. All original function
     // indices remain unchanged; the added getters cannot call source code.
-    let coverage_getter_base = p.imports.len() as u32 + func_types.len() as u32;
+    let coverage_getter_base = layout.imports.len() as u32 + func_types.len() as u32;
     for i in 0..coverage_count {
         func_types.push(types.idx(Sig(vec![], vec![I32])));
         let mut code=vec![0,0x23]; // no locals; global.get
@@ -1940,7 +2228,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         type_sec.extend(rs);
     }
     section(&mut out, 1, type_sec);
-    if host_task || !p.imports.is_empty() {
+    if host_task || !layout.imports.is_empty() {
         section(&mut out, 2, import_sec);
     }
 
@@ -1981,7 +2269,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
         + if has_tasks { 3 } else { 0 }
-        + u64::from(depth_used) + u64::from(coverage_count));
+        + u64::from(depth_used) + u64::from(coverage_count) + u64::from(gated_telemetry));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -2008,13 +2296,16 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
     }
+    if gated_telemetry {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // default disabled
+    }
     if depth_used {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // live recursive call depth
     }
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(gated_telemetry));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2053,6 +2344,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp,(coverage_getter_base+i) as u64);
     }
+    if let Some(gate) = telemetry_gate {
+        name(&mut exp, "__atto_telemetry_enabled_v1");
+        exp.push(0x03); // global, host-owned control; any nonzero enables
+        uleb(&mut exp, gate as u64);
+    }
     section(&mut out, 7, exp);
 
     let mut code_sec = Vec::new();
@@ -2088,7 +2384,8 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             "atto.str_cmp",
         ]);
     }
-    let mut all: Vec<String> = p
+    // Name indices must use the emitted imports, never the pre-strip list.
+    let mut all: Vec<String> = layout
         .imports
         .iter()
         .map(|i| format!("atto.{}", i.name()))
@@ -2201,6 +2498,96 @@ mod allocator_safety_tests {
         assert!(!admitted(limit + 1, 0));
         assert!(!admitted(256, u32::MAX)); // i32(-1) interpreted unsigned
         assert!(!admitted(256, u32::MAX - 255)); // wrapped p + size
+    }
+}
+
+#[cfg(test)]
+mod stripped_scalar_leaf_tests {
+    use super::*;
+    use crate::{check::TFunc, diag::Pos};
+
+    fn scalar(n: i64) -> TE { TE { e: TExpr::I64(n), ty: Type::Int } }
+    fn span(slot: u32, token: u32, body: Vec<TStmt>, extra: bool) -> TStmt {
+        let mut cleanup = vec![TStmt::Expr(TE {
+            e: TExpr::TraceSpanEnd { token }, ty: Type::Void,
+        })];
+        if extra { cleanup.push(TStmt::Expr(scalar(9))); }
+        TStmt::Block(vec![
+            TStmt::Set(slot, TE {
+                e: TExpr::TraceSpanBegin { offset: 0, len: 1 }, ty: Type::Int,
+            }),
+            TStmt::Try { saved: 5, body, catch: None, finally: Some(cleanup),
+                pos: Pos::default() },
+        ])
+    }
+    fn function(body: Vec<TStmt>) -> TFunc {
+        let mut stmts = vec![TStmt::UnwindFrame {
+            ret: Some(0), saved: 1, msg: 2, kind: 3, pending: 4,
+        }];
+        stmts.extend(body);
+        TFunc { name: "main".into(), params: vec![], ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                Type::Bool, Type::Int, Type::Int], body: stmts }
+    }
+
+    #[test]
+    fn matching_nested_scopes_lose_only_private_scaffolding() {
+        let f = function(vec![span(6, 6, vec![
+            span(7, 7, vec![TStmt::Return(Some(scalar(42)))], false),
+        ], false)]);
+        let body = stripped_scalar_leaf(&f).expect("closed scalar leaf");
+        let [TStmt::Block(outer)] = body.as_slice() else { panic!("outer block") };
+        let [TStmt::Block(inner)] = outer.as_slice() else { panic!("inner block") };
+        assert!(matches!(inner.as_slice(), [TStmt::Return(Some(TE {
+            e: TExpr::I64(42), ty: Type::Int,
+        }))]));
+        assert!(matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })));
+    }
+
+    #[test]
+    fn slot_compaction_preserves_parameters_types_and_write_only_slots() {
+        let mut f = function(vec![]);
+        f.params = vec![Type::Int, Type::Bool];
+        f.locals = vec![Type::Int, Type::Float, Type::Bool, Type::Int, Type::Int];
+        let body = vec![
+            TStmt::Set(6, scalar(7)),
+            TStmt::Set(5, scalar(42)),
+            TStmt::Return(Some(TE { e: TExpr::Local(5), ty: Type::Int })),
+        ];
+        let (rewritten, locals) = compact_leaf_slots(&f, body).unwrap();
+        assert_eq!(locals, vec![Type::Int, Type::Int]);
+        assert!(matches!(rewritten.as_slice(), [
+            TStmt::Set(3, _), TStmt::Set(2, _),
+            TStmt::Return(Some(TE { e: TExpr::Local(2), .. })),
+        ]));
+        for (slot, ty) in [(99, Type::Int), (1, Type::Int), (3, Type::Int)] {
+            assert!(compact_leaf_slots(&f, vec![TStmt::Expr(TE {
+                e: TExpr::Local(slot), ty,
+            })]).is_none());
+        }
+    }
+
+    #[test]
+    fn mismatched_token_extra_cleanup_and_effectful_body_reject_whole_rewrite() {
+        let ret = || TStmt::Return(Some(scalar(42)));
+        let candidates = [
+            vec![span(6, 7, vec![ret()], false)],
+            vec![span(6, 6, vec![ret()], true)],
+            vec![span(6, 6, vec![TStmt::Return(Some(TE {
+                e: TExpr::Call(0, vec![]), ty: Type::Int,
+            }))], false)],
+            vec![span(6, 6, vec![TStmt::Expr(TE {
+                e: TExpr::Print { value: Box::new(scalar(7)), newline: true },
+                ty: Type::Void,
+            }), ret()], false)],
+            vec![span(6, 6, vec![ret()], false), TStmt::Try {
+                saved: 5, body: vec![ret()], catch: None,
+                finally: Some(vec![]), pos: Pos::default(),
+            }],
+        ];
+        for body in candidates {
+            assert!(stripped_scalar_leaf(&function(body)).is_none());
+        }
     }
 }
 
