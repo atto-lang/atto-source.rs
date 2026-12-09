@@ -314,7 +314,7 @@ end"#;
         assert!(binary.len()<=128*1024*1024);
         let compiler=hex_digest(&binary);
         let toolchain=hex_digest(b"fixture: same executable includes complete compiler");
-        crate::compiler_cache_witness::prepare(crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:lock,pin:pin,inputs:inputs},target,&compiler,&toolchain)
+        crate::compiler_cache_witness::prepare(crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock,pin,inputs},target,&compiler,&toolchain)
     }
     fn prepare_package(inputs:&[crate::package_resolver::SnapshotSource<'_>],lock:&str,pin:&str)
         -> Result<crate::compiler_cache_witness::Prepared,crate::Diagnostic>{
@@ -437,7 +437,7 @@ end"#;
         let session=Session{store:&store,scope:"tenant/a",compiler_digest:&compiler,toolchain_digest:&toolchain,target:TargetOs::Posix};
         let inputs=package_inputs(MATH);let lock=package_lock(&inputs);let source_pin=hex_digest(lock.as_bytes());
         let build=|mode,pin:&[u8;32],master,inputs:&[crate::package_resolver::SnapshotSource<'_>]|
-            session.build(mode,&authority,pin,master,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&source_pin,inputs:inputs});
+            session.build(mode,&authority,pin,master,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:&lock,pin:&source_pin,inputs});
         let cold=build(Mode::Cold,&pin,SECRET,&inputs).unwrap();
         assert_eq!(cold.outcome,Outcome::Compiled);
         let warm=build(Mode::Incremental,&pin,SECRET,&inputs).unwrap();
@@ -580,7 +580,7 @@ end"#;
         ];
         let lock=package_lock(&inputs);let source_pin=hex_digest(lock.as_bytes());
         let mut memo=crate::package_resolver::SnapshotMemo::default();
-        let mut build=|mode,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>]|session.build_memoized(mode,&authority,&pin,SECRET,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock:lock,pin:source_pin,inputs:inputs},&mut memo);
+        let mut build=|mode,lock:&str,source_pin:&str,inputs:&[SnapshotSource<'_>]|session.build_memoized(mode,&authority,&pin,SECRET,crate::compiler_cache_witness::SnapshotInput{entry:"src/main.atto",manifest:MANIFEST,lock,pin:source_pin,inputs},&mut memo);
         let cold=build(Mode::Cold,&lock,&source_pin,&inputs).unwrap();
         assert_eq!(cold.outcome,Outcome::Compiled);
         assert_eq!((cold.source_work.rewritten,cold.source_work.reused),(12,0));

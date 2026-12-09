@@ -65,9 +65,11 @@ fn signature(parsed:&Program,checked:&TProgram,names:&BTreeMap<String,bool>)->Op
     }
     Some(crate::sha256::hex_digest(&out))
 }
+#[cfg(any(test, all(feature = "experimental-incremental-cache", target_os = "linux", target_arch = "x86_64")))]
 impl<'a> Pass<'a>{
-    #[cfg(any(test, all(feature = "experimental-incremental-cache", target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn new(prior:&'a Memo)->Self{Self{prior,next:Memo::default(),work:Work::default()}}
+}
+impl Pass<'_>{
     pub(crate) fn admit(&mut self,pkg:&str,ns:&str,funcs:&[Token],names:&BTreeMap<String,bool>)->R<()>{
         let key=(pkg.to_owned(),ns.to_owned());
         let old=self.prior.units.get(&key);
