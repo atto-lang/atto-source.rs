@@ -868,6 +868,19 @@ pub fn check(p: &Program) -> R<TProgram> {
 }
 
 fn check_lowered(p: &Program) -> R<TProgram> {
+    // Exclusive-call proof keys must identify a single declaration.
+    // Preserve this guard when importing typed overload resolution.
+    let mut arity_counts = BTreeMap::new();
+    for f in &p.funcs {
+        *arity_counts.entry((f.name.as_str(), f.params.len())).or_insert(0usize) += 1;
+    }
+    for f in &p.funcs {
+        if f.params.iter().any(|q| q.exclusive)
+            && arity_counts[&(f.name.as_str(), f.params.len())] != 1 {
+            return Err(Diagnostic::new(f.pos, "E_COPY_UNPROVEN",
+                "exclusive call authority requires an unambiguous declaration"));
+        }
+    }
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
