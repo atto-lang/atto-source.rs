@@ -12,6 +12,7 @@ on:
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
+      - 'src/trace_uuid_literal.rs'
       - 'src/lexer.rs'
       - 'src/parser.rs'
       - 'src/scalar_generic.rs'
@@ -38,6 +39,7 @@ on:
       - 'src/wasm.rs'
       - 'src/scoped_trace_inventory.rs'
       - 'src/trace_source_identity.rs'
+      - 'src/trace_uuid_literal.rs'
       - 'src/lexer.rs'
       - 'src/parser.rs'
       - 'src/scalar_generic.rs'
@@ -115,6 +117,8 @@ jobs:
         run: node --test tests/perf_policy_guest.test.mjs
       - name: Compile and execute original registry via typed cross-file linker
         run: cargo test --locked --test perf_linked_guest -- --include-ignored --nocapture
+      - name: Execute Rust-emitted SIMD UUID literal artifacts
+        run: cargo test --locked --lib trace_uuid_literal -- --nocapture
       - name: Check parser-owned trace macro fragment admission
         run: cargo test --locked --lib trace_macro_fragment_tests
       - name: Test immutable lexical source snapshot membership
