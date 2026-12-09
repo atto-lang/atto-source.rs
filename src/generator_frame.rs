@@ -1050,7 +1050,16 @@ impl GuestStableArenaReference {
             let rid = self.insert_after(Some(id), StableArenaExtent {
                 offset: e.offset + size, capacity: c, requested: None,
                 generation: 0, prev: None, next: None });
-            self.free.insert(rid, c).expect("new remainder");
+            // Splitting can make a previously too-large neighbor pair fit.
+            if let Some(n) = self.extent(rid).next {
+                let right = self.extent(n);
+                if right.requested.is_none() && Self::size(c) + Self::size(right.capacity) <= 184 {
+                    self.free.remove(n).expect("indexed successor");
+                    self.merge_pair(rid, n);
+                }
+            }
+            let remainder_capacity = self.extent(rid).capacity;
+            self.free.insert(rid, remainder_capacity).expect("new remainder");
         }
         let e = self.slots[id].as_mut().unwrap();
         e.requested = Some(requested);
@@ -1088,7 +1097,7 @@ impl GuestStableArenaReference {
         let bytes = Self::size(e.capacity);
         self.bytes[e.offset as usize..(e.offset + bytes) as usize].fill(0);
         self.live -= bytes;
-        self.requested -= Self::size(e.requested?);
+        self.requested -= Self::size(e.requested.expect("resolved live extent"));
         let mut id = r.slot;
         self.slots[id].as_mut().unwrap().requested = None;
         self.slots[id].as_mut().unwrap().generation = 0;
@@ -1108,7 +1117,8 @@ impl GuestStableArenaReference {
                 self.merge_pair(id, n);
             }
         }
-        self.free.insert(id, self.extent(id).capacity).expect("closed extent");
+        let capacity = self.extent(id).capacity;
+        self.free.insert(id, capacity).expect("closed extent");
         Some(())
     }
     /// Incremental suffix retirement; one extent at most, no OS release.
@@ -1145,6 +1155,10 @@ impl GuestStableArenaReference {
                 requested += n;
                 live += size;
             } else {
+                if let Some(p) = prev {
+                    let left = self.extent(p);
+                    if left.requested.is_none() && Self::size(left.capacity) + size <= 184 { return false; }
+                }
                 if e.generation != 0 || self.free.nodes[id].map(|n| n.class) != Some(e.capacity)
                     || self.bytes[cursor as usize..end as usize].iter().any(|&b| b != 0) {
                     return false;
@@ -1159,7 +1173,7 @@ impl GuestStableArenaReference {
             || count + self.vacant.len() != self.slots.len() { return false; }
         // No allocation in audit; quadratic vacancy census is diagnostic-only.
         self.slots.iter().enumerate().all(|(id, s)| {
-            self.vacant.iter().filter(|&&v| v == id).count() == usize::from(s.is_none())
+            self.vacant.iter().filter(|&&v| v == id).count() == (if s.is_none() { 1 } else { 0 })
                 && (s.is_some() || self.free.nodes[id].is_none())
         })
     }
