@@ -601,6 +601,42 @@ pub fnc main(): int {
     stdout: 'cleanup\ndeclined\n', escapes: true,
   },
   {
+    name: 'catch-only raise bypass followed by independent ordinary recovery',
+    src: `fnc escalate(): int raises(Error) {
+      try { raise Error("escalated"); }
+      catch (Error e) { stdio.println("UNEXPECTED catch"); return 0; }
+    }
+    fnc recover_raise(): int {
+      recover |err, c| -> { stdio.println(err.message); return 22; };
+      return escalate();
+    }
+    fnc recover_throw(): int {
+      recover |err, c| -> { stdio.println(err.message); return 32; };
+      throw Error("later");
+    }
+    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
+    stdout: 'escalated\nlater\n', value: 54n,
+  },
+  {
+    name: 'legacy trap raise bypass followed by independent ordinary recovery',
+    src: `fnc escalate(): int raises(Error) { raise Error("raised through trap"); }
+    fnc trapped(): int raises(Error) {
+      val Option<int> r = trap escalate();
+      stdio.println("UNEXPECTED trap returned");
+      return 0;
+    }
+    fnc recover_raise(): int {
+      recover |err, c| -> { stdio.println(err.message); return 20; };
+      return trapped();
+    }
+    fnc recover_throw(): int {
+      recover |err, c| -> { stdio.println(err.message); return 22; };
+      throw Error("later");
+    }
+    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
+    stdout: 'raised through trap\nlater\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }
