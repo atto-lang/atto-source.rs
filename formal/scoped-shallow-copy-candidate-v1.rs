@@ -68,52 +68,13 @@ fn plan(before: &Snapshot, source: u32, dest: u32,
 mod canonical;
 use canonical::{FieldKind, TypeDescriptor, TypeId};
 
+#[path = "../src/scoped_copy_inventory.rs"]
+mod scoped_copy_inventory;
 fn descriptor_inventory(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeMap<Path, (TypeId, FieldKind)>, Denial> {
-    if descriptors.is_empty() || descriptors.len() > MAX_CELLS { return Err(Denial::Budget); }
-    let mut all = BTreeMap::new();
-    let mut fields = 0usize;
-    for d in descriptors {
-        if d.id == 0 || d.parent.is_some() || all.insert(d.id, d).is_some() {
-            return Err(Denial::Layout);
-        }
-        fields = fields.checked_add(d.fields.len()).ok_or(Denial::Budget)?;
-        if fields > MAX_CELLS { return Err(Denial::Budget); }
-        let mut ids = BTreeSet::new();
-        for f in &d.fields {
-            if f.id == 0 || !ids.insert(f.id) { return Err(Denial::Layout); }
-        }
-    }
-    fn walk(id: TypeId, all: &BTreeMap<TypeId, &TypeDescriptor>, path: &mut Path,
-            pending: &mut BTreeSet<TypeId>, result: &mut BTreeMap<Path, (TypeId, FieldKind)>,
-            work: &mut usize) -> Result<(), Denial> {
-        if !pending.insert(id) { return Err(Denial::Layout); }
-        let ty = all.get(&id).ok_or(Denial::Layout)?;
-        if !ty.shallow_copy_witness { return Err(Denial::Layout); }
-        for f in &ty.fields {
-            *work = work.checked_add(1).ok_or(Denial::Budget)?;
-            if *work > MAX_CELLS { return Err(Denial::Budget); }
-            match f.kind {
-                FieldKind::Scalar | FieldKind::ImmutableShared => {}
-                FieldKind::OwnedMutable(child) | FieldKind::SharedMutable(child) => {
-                    if path.len() >= MAX_DEPTH || result.len() >= MAX_CELLS {
-                        return Err(Denial::Budget);
-                    }
-                    path.push(f.id);
-                    if result.insert(path.clone(), (child, f.kind)).is_some() { return Err(Denial::Layout); }
-                    walk(child, all, path, pending, result, work)?;
-                    path.pop();
-                }
-                FieldKind::Borrowed | FieldKind::Resource | FieldKind::Unresolved => {
-                    return Err(Denial::Layout);
-                }
-            }
-        }
-        pending.remove(&id);
-        Ok(())
-    }
-    let mut result = BTreeMap::new();
-    walk(root, &all, &mut Vec::new(), &mut BTreeSet::new(), &mut result, &mut 0)?;
-    Ok(result)
+    scoped_copy_inventory::descriptor_inventory(descriptors, root).map_err(|err| match err {
+        scoped_copy_inventory::InventoryError::Budget => Denial::Budget,
+        scoped_copy_inventory::InventoryError::Layout => Denial::Layout,
+    })
 }
 
 fn descriptor_paths(descriptors: &[TypeDescriptor], root: TypeId) -> Result<BTreeSet<Path>, Denial> {
