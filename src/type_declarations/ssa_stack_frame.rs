@@ -53,7 +53,9 @@ fn spill_kinds(blocks: &[CandidateSsaBlock], a: &CandidateAllocation) -> R<BTree
     for (&id,&c) in a.values.iter().zip(&a.cells) {
         if let CandidateCell::Spill(s)=c {
             let k=*kinds.get(&id).ok_or_else(||reject("E_UNSUPPORTED"))?;
-            if expected.insert(s,k).is_some() {return Err(reject("E_UNSUPPORTED"));}
+            if let Some(old)=expected.insert(s,k) {
+                if old!=k {return Err(reject("E_UNSUPPORTED"));}
+            }
         }
     }
     Ok(expected)
