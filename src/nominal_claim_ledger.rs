@@ -1,0 +1,201 @@
+//! Bounded, single-threaded structural ledger; not proof of compiler-selected
+//! handlers, actual recovery, source correspondence, or runtime ownership.
+use crate::nominal_snapshot_reference::{Evidence, Key, Payload, Snapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel { Throw, Raise, Err }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State { Fresh, Pending, Claimed, Discharged }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition { Recovered, ErrorResponse, Dismissed }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub channel: Channel,
+    pub payload: Key,
+    pub mode: Payload,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Claim {
+    handler: Key,
+    site: usize,
+}
+struct Slot {
+    origin: Origin,
+    state: State,
+    claim: Option<Claim>,
+    disposition: Option<Disposition>,
+}
+pub struct Ledger<'a> {
+    snapshot: &'a Snapshot,
+    path: String,
+    slots: Vec<Slot>,
+}
+impl<'a> Ledger<'a> {
+    pub fn new(snapshot: &'a Snapshot, path: &str, origins: Vec<Origin>) -> Result<Self, String> {
+        if path.len() != 64 || !path.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || origins.len() > 4 {
+            return Err("invalid ledger binding or budget".into());
+        }
+        let mut slots = Vec::with_capacity(origins.len());
+        for origin in origins {
+            if snapshot.key(origin.payload.ordinal).as_ref() != Some(&origin.payload) {
+                return Err("foreign origin".into());
+            }
+            slots.push(Slot { origin, state: State::Fresh, claim: None, disposition: None });
+        }
+        Ok(Self { snapshot, path: path.to_owned(), slots })
+    }
+    pub fn state(&self, slot: usize) -> Option<State> {
+        self.slots.get(slot).map(|s| s.state)
+    }
+    pub fn disposition(&self, slot: usize) -> Option<Disposition> {
+        self.slots.get(slot).and_then(|s| s.disposition)
+    }
+    pub fn outstanding(&self) -> usize {
+        self.slots.iter().filter(|s| matches!(s.state, State::Pending | State::Claimed)).count()
+    }
+    pub fn issue(&mut self, expected_path: &str, slot: usize) -> bool {
+        if expected_path != self.path { return false; }
+        let Some(s) = self.slots.get_mut(slot) else { return false; };
+        if s.state != State::Fresh { return false; }
+        s.state = State::Pending;
+        true
+    }
+    pub fn claim(&mut self, expected_path: &str, slot: usize, channel: Channel, handler: &Key, site: usize) -> bool {
+        if expected_path != self.path || site >= 4096 { return false; }
+        let Some(s) = self.slots.get_mut(slot) else { return false; };
+        if s.state != State::Pending || channel != s.origin.channel
+            || self.snapshot.match_keys(self.snapshot.digest(), &s.origin.payload, s.origin.mode, handler) != Evidence::Yes {
+            return false;
+        }
+        s.claim = Some(Claim { handler: handler.clone(), site });
+        s.state = State::Claimed;
+        true
+    }
+    /// A separate modeled disposition, never inferred from a successful claim.
+    pub fn discharge(&mut self, expected_path: &str, slot: usize, handler: &Key, site: usize, disposition: Disposition) -> bool {
+        if expected_path != self.path { return false; }
+        let Some(s) = self.slots.get_mut(slot) else { return false; };
+        if s.state != State::Claimed
+            || !s.claim.as_ref().is_some_and(|c| &c.handler == handler && c.site == site) {
+            return false;
+        }
+        s.disposition = Some(disposition);
+        s.state = State::Discharged;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nominal_snapshot_reference::{validate, Type};
+
+    #[test]
+    fn java_reference_claim_cases() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let stale = "c".repeat(64);
+        let mut counts = [0usize; 3];
+        let modes = [Payload::Exact, Payload::UpperBoundOpen, Payload::UpperBoundClosed];
+        let channels = [Channel::Throw, Channel::Raise, Channel::Err];
+        for mask in 0..1024u32 {
+            let mut bit = 0;
+            let mut reach = [[false; 5]; 5];
+            let mut types = Vec::new();
+            for (i,row) in reach.iter_mut().enumerate() {
+                row[i] = true;
+                let mut parents = Vec::new();
+                for (j,edge) in row.iter_mut().enumerate().take(i) {
+                    if mask & (1 << bit) != 0 { parents.push(j); *edge = true; }
+                    bit += 1;
+                }
+                types.push(Type { id: i, parents });
+            }
+            for k in 0..5 {
+                let via = reach[k];
+                for row in &mut reach {
+                    if row[k] { for (cell, known) in row.iter_mut().zip(via) { *cell |= known; } }
+                }
+            }
+            if !reach.iter().all(|row| row[0]) { continue; }
+            let s = validate(&scope, &types, true).unwrap();
+            let foreign = validate(&stale, &types, true).unwrap();
+            let partial = validate(&scope, &types, false).unwrap();
+            for p in 0..5 {
+                for h in 0..5 {
+                    for mode in modes {
+                        for (ci, channel) in channels.iter().copied().enumerate() {
+                            let compatible = reach.iter().enumerate()
+                                .filter(|(t,row)| if mode == Payload::Exact { *t == p } else { row[p] })
+                                .all(|(_,row)| row[h]);
+                            let origin = Origin { channel, payload: s.key(p).unwrap(), mode };
+                            let key = s.key(h).unwrap();
+                            let mut l = Ledger::new(&s,&path,vec![origin.clone(),origin]).unwrap();
+                            counts[0] += 1;
+                            assert!(!l.claim(&path,0,channel,&key,4));
+                            assert!(!l.issue(&stale,0));
+                            assert!(l.issue(&path,0) && l.issue(&path,1));
+                            assert!(!l.issue(&path,0));
+                            assert!(!l.discharge(&path,0,&key,4,Disposition::Recovered));
+                            assert!(!l.claim(&stale,0,channel,&key,4));
+                            assert!(!l.claim(&path,0,channel,&foreign.key(h).unwrap(),4));
+                            assert!(!l.claim(&path,0,channel,&key,4096));
+                            assert!(!l.claim(&path,0,channels[(ci+1)%3],&key,4));
+                            assert_eq!((l.outstanding(),l.state(0),l.state(1)),(2,Some(State::Pending),Some(State::Pending)));
+                            assert_eq!(l.claim(&path,0,channel,&key,4),compatible);
+                            assert_eq!((l.outstanding(),l.state(1),l.disposition(0)),(2,Some(State::Pending),None));
+                            if compatible {
+                                counts[1] += 1;
+                                assert_eq!(l.state(0),Some(State::Claimed));
+                                assert!(!l.claim(&path,0,channel,&key,4));
+                                assert!(!l.discharge(&stale,0,&key,4,Disposition::Recovered));
+                                assert!(!l.discharge(&path,0,&key,5,Disposition::Recovered));
+                                assert!(!l.discharge(&path,0,&s.key((h+1)%5).unwrap(),4,Disposition::Recovered));
+                                assert!(!l.discharge(&path,1,&key,4,Disposition::Recovered));
+                                assert!(!l.discharge(&path,0,&foreign.key(h).unwrap(),4,Disposition::Recovered));
+                                assert!(l.discharge(&path,0,&key,4,Disposition::Recovered));
+                                assert!(!l.discharge(&path,0,&key,4,Disposition::Recovered));
+                                assert!(!l.issue(&path,0));
+                                assert_eq!((l.state(0),l.disposition(0),l.outstanding()),(Some(State::Discharged),Some(Disposition::Recovered),1));
+                            } else {
+                                counts[2] += 1;
+                                assert_eq!((l.state(0),l.outstanding()),(Some(State::Pending),2));
+                            }
+                            let mut incomplete = Ledger::new(&partial,&path,vec![Origin {channel,payload:partial.key(p).unwrap(),mode}]).unwrap();
+                            assert!(incomplete.issue(&path,0));
+                            assert!(!incomplete.claim(&path,0,channel,&partial.key(h).unwrap(),4));
+                            assert_eq!((incomplete.state(0),incomplete.outstanding()),(Some(State::Pending),1));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(counts,[70875,37017,33858]);
+    }
+
+    #[test]
+    fn invalid_origins_slots_and_explicit_dispositions() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let s = validate(&scope,&[Type{id:0,parents:vec![]}],true).unwrap();
+        let key = s.key(0).unwrap();
+        let origin = Origin {channel:Channel::Throw,payload:key.clone(),mode:Payload::Exact};
+        let bad = Origin {payload:Key{snapshot:scope,ordinal:0},..origin.clone()};
+        assert!(Ledger::new(&s,&path,vec![bad]).is_err());
+        assert!(Ledger::new(&s,&path,vec![origin.clone();5]).is_err());
+        assert!(Ledger::new(&s,"bad",vec![]).is_err());
+        let mut l = Ledger::new(&s,&path,vec![origin;3]).unwrap();
+        assert!(!l.issue(&path,usize::MAX));
+        assert!(!l.claim(&path,3,Channel::Throw,&key,0));
+        assert!(!l.discharge(&path,3,&key,0,Disposition::Recovered));
+        for (slot,d) in [Disposition::Recovered,Disposition::ErrorResponse,Disposition::Dismissed].into_iter().enumerate() {
+            assert!(l.issue(&path,slot));
+            assert!(l.claim(&path,slot,Channel::Throw,&key,0));
+            assert_eq!(l.outstanding(),1);
+            assert!(l.discharge(&path,slot,&key,0,d));
+            assert_eq!(l.disposition(slot),Some(d));
+            assert_eq!(l.outstanding(),0);
+        }
+    }
+}
