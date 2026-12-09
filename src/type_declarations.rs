@@ -1299,3 +1299,78 @@ pub fn candidate_parallel_copy_optimized(
     }
     Ok(steps)
 }
+
+#[derive(Clone, Debug)]
+pub struct CandidatePhiLoweredBlock {
+    pub defs: Vec<CandidateSsaDef>,
+    pub copies: Vec<CandidateCopyStep>,
+    pub exit: CandidateSsaExit,
+    /// Original edge for a synthetic block; None for original blocks.
+    pub split_edge: Option<(usize,usize)>,
+}
+
+/// Connect verified pure scalar SSA to edge-specific abstract copy schedules.
+/// Original SSA IDs become distinct virtual locations. Only actual sources
+/// must be initialized; the SSA verifier establishes their availability.
+/// Destinations may be fresh. Never run copies before a conditional branch:
+/// its condition may be a loop-carried value overwritten by that edge.
+/// No register coalescing, physical allocation, aggregate authority or guest
+/// emission is performed. Original block IDs are retained.
+pub fn candidate_lower_phi_edges(
+    blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind, scratch_cap: usize
+) -> R<Vec<CandidatePhiLoweredBlock>> {
+    let bad=|code: &'static str|Diagnostic::new(Pos::default(),code,"candidate phi edge lowering rejected");
+    if scratch_cap>65_536 {return Err(bad("E_SOURCE_LIMIT"));}
+    verify_candidate_ssa(blocks,return_kind)?;
+    let mut locations=BTreeMap::new();
+    let mut bundles=BTreeMap::<(usize,usize),Vec<CandidateParallelCopy>>::new();
+    for (target,b) in blocks.iter().enumerate() {
+        for phi in &b.phis {
+            locations.insert(phi.result,phi.kind);
+            for &(pred,source) in &phi.incoming {
+                bundles.entry((pred,target)).or_default().push(
+                    CandidateParallelCopy{destination:phi.result,source});
+            }
+        }
+        for d in &b.defs {
+            let kind=match d.expr {
+                CandidateSsaExpr::Bool(_)=>CandidateScalarKind::Bool,
+                CandidateSsaExpr::Int(_)=>CandidateScalarKind::Int,
+                CandidateSsaExpr::FloatBits(_)=>CandidateScalarKind::Float,
+                CandidateSsaExpr::Copy{kind,..}=>kind,
+            };
+            locations.insert(d.result,kind);
+        }
+    }
+    let n=blocks.len();
+    let mut output=blocks.iter().map(|b|CandidatePhiLoweredBlock{
+        defs:b.defs.clone(),copies:vec![],exit:b.exit,split_edge:None
+    }).collect::<Vec<_>>();
+    let mut step_credit=131_072usize;
+    for ((pred,target),bundle) in bundles {
+        let steps=candidate_parallel_copy_optimized(&locations,&bundle,scratch_cap)?;
+        step_credit=step_credit.checked_sub(steps.len()).ok_or_else(||bad("E_SOURCE_LIMIT"))?;
+        if steps.is_empty() {continue;}
+        match blocks[pred].exit {
+            CandidateSsaExit::Goto(t) if t==target => {
+                output[pred].copies=steps;
+            }
+            CandidateSsaExit::Branch{yes,no,..} if yes==target || no==target => {
+                // Split all nonempty conditional-edge bundles, including
+                // noncritical edges. Never execute copies on an untaken edge.
+                let id=output.len();
+                if id>=3*n {return Err(bad("E_SOURCE_LIMIT"));}
+                let new_exit=match output[pred].exit {
+                    CandidateSsaExit::Branch{condition,yes,no} => CandidateSsaExit::Branch{
+                        condition,yes:if yes==target{id}else{yes},no:if no==target{id}else{no}},
+                    _=>return Err(bad("E_UNSUPPORTED")),
+                };
+                output[pred].exit=new_exit;
+                output.push(CandidatePhiLoweredBlock{defs:vec![],copies:steps,
+                    exit:CandidateSsaExit::Goto(target),split_edge:Some((pred,target))});
+            }
+            _=>return Err(bad("E_UNSUPPORTED")),
+        }
+    }
+    Ok(output)
+}

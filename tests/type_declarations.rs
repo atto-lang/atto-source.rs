@@ -848,3 +848,70 @@ fn optimized_parallel_copy_drains_chain_and_reuses_scratch_across_kinds() {
     assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(0,0),c(0,1)],1).unwrap_err().code,"E_DUPLICATE");
     assert_eq!(candidate_parallel_copy_optimized(&kinds,&[c(99,99)],1).unwrap_err().code,"E_NO_FIELD");
 }
+
+#[test]
+fn phi_edge_lowering_splits_critical_edge_and_keeps_other_successor() {
+    use atto_compiler::type_declarations::{candidate_lower_phi_edges,CandidateScalarKind::*,
+        CandidateSsaBlock as B,CandidateSsaDef as D,CandidateSsaExpr as E,CandidateSsaExit as X,
+        CandidateSsaPhi as P,CandidateCopyStep as S,CandidateCopySource as C};
+    for condition in [false,true] {
+        let blocks=[
+            B{phis:vec![],defs:vec![D{result:0,expr:E::Bool(condition)},D{result:1,expr:E::Int(10)}],
+                exit:X::Branch{condition:0,yes:2,no:1}},
+            B{phis:vec![],defs:vec![D{result:2,expr:E::Int(20)}],exit:X::Goto(2)},
+            B{phis:vec![P{result:3,kind:Int,incoming:vec![(0,1),(1,2)]}],defs:vec![],exit:X::Return(3)},
+        ];
+        let out=candidate_lower_phi_edges(&blocks,Int,0).unwrap();
+        assert_eq!(out.len(),4);
+        assert!(out[0].copies.is_empty());
+        assert!(matches!(out[0].exit,X::Branch{condition:0,yes:3,no:1}));
+        assert_eq!(out[3].split_edge,Some((0,2)));
+        assert!(matches!(out[3].exit,X::Goto(2)));
+        assert_eq!(out[3].copies,vec![S::Write{destination:3,source:C::Location(1),kind:Int}]);
+        assert_eq!(out[1].copies,vec![S::Write{destination:3,source:C::Location(2),kind:Int}]);
+        // Tiny independent interpreter for this acyclic fixture.
+        let mut values=std::collections::BTreeMap::<u32,i64>::new();
+        let mut pc=0;let mut result=None;
+        for _ in 0..4 {
+            for d in &out[pc].defs {
+                let v=match d.expr {E::Int(v)=>v,E::Bool(v)=>if v{1}else{0},_=>panic!("fixture")};
+                values.insert(d.result,v);
+            }
+            for s in &out[pc].copies {
+                match *s {S::Write{destination,source:C::Location(src),..}=>{
+                    let v=values[&src];values.insert(destination,v);
+                },_=>panic!("unexpected scratch")}
+            }
+            match out[pc].exit {
+                X::Goto(t)=>pc=t,
+                X::Branch{condition,yes,no}=>pc=if values[&condition]!=0{yes}else{no},
+                X::Return(v)=>{result=Some(values[&v]);break;}
+            }
+        }
+        assert_eq!(result,Some(if condition{10}else{20}));
+    }
+}
+
+#[test]
+fn phi_edge_lowering_conditional_self_loop_preserves_branch_and_cycle() {
+    use atto_compiler::type_declarations::{candidate_lower_phi_edges,CandidateScalarKind::*,
+        CandidateSsaBlock as B,CandidateSsaDef as D,CandidateSsaExpr as E,CandidateSsaExit as X,
+        CandidateSsaPhi as P,CandidateCopyStep as S};
+    let mut blocks=[
+        B{phis:vec![],defs:vec![D{result:0,expr:E::Bool(true)},D{result:1,expr:E::Bool(false)}],exit:X::Goto(1)},
+        B{phis:vec![P{result:2,kind:Bool,incoming:vec![(0,0),(1,3)]},
+                    P{result:3,kind:Bool,incoming:vec![(0,1),(1,2)]}],
+            defs:vec![],exit:X::Branch{condition:2,yes:1,no:2}},
+        B{phis:vec![],defs:vec![],exit:X::Return(3)},
+    ];
+    let out=candidate_lower_phi_edges(&blocks,Bool,1).unwrap();
+    assert_eq!(out.len(),4);
+    assert!(out[1].copies.is_empty());
+    assert!(matches!(out[1].exit,X::Branch{condition:2,yes:3,no:2}));
+    assert_eq!(out[3].split_edge,Some((1,1)));
+    assert!(matches!(out[3].exit,X::Goto(1)));
+    assert_eq!(out[3].copies.iter().filter(|p|matches!(p,S::Save{scratch:0,..})).count(),1);
+    assert_eq!(candidate_lower_phi_edges(&blocks,Bool,0).unwrap_err().code,"E_SOURCE_LIMIT");
+    blocks[1].phis[0].incoming[0].1=2;
+    assert_eq!(candidate_lower_phi_edges(&blocks,Bool,1).unwrap_err().code,"E_UNINITIALIZED");
+}
