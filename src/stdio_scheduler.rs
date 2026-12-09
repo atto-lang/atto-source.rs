@@ -3,7 +3,7 @@
 //! or authority to authenticate an execution. Trusted caller serializes all
 //! methods, supplies live owners and retires only after physical frame access ends.
 use crate::buffered_stdio::{Accounting, Admission, BufferedStdio, Error, Owner, SinkTicket, Ticket};
-use std::collections::VecDeque;
+use crate::ready_slots::ReadySlots;
 use crate::locality_budget::{LocalityBudget, LocalityStats, Preference};
 #[cfg(test)]
 use crate::locality_budget::LOCALITY_BYPASS_LIMIT;
@@ -27,13 +27,13 @@ struct Wait {
 pub struct StdioScheduler {
     channel: BufferedStdio,
     slots: Vec<Option<Wait>>,
-    ready: VecDeque<usize>,
+    ready: ReadySlots,
     locality: LocalityBudget,
 }
 impl StdioScheduler {
     pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
         let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
-        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality: LocalityBudget::default() })
+        Ok(Self { channel, slots: vec![None; waiters], ready: ReadySlots::new(waiters), locality: LocalityBudget::default() })
     }
     pub fn accounting(&self) -> Accounting { self.channel.accounting() }
     pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
@@ -69,7 +69,7 @@ impl StdioScheduler {
         let w = self.slots[idx].as_mut().expect("live reservation");
         if w.retired && w.outcome.is_some() && !w.queued && !w.abandoned {
             assert!(self.ready.len() < capacity);
-            self.ready.push_back(idx);
+            assert!(self.ready.push_back(idx));
             w.queued = true;
         }
     }
@@ -129,7 +129,7 @@ impl StdioScheduler {
         if w.abandoned { return false; }
         self.channel.retire(owner);
         if w.queued {
-            self.ready.retain(|&i| i != idx);
+            assert!(self.ready.remove(idx));
         }
         if w.retired {
             self.slots[idx] = None;
@@ -154,12 +154,20 @@ impl StdioScheduler {
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
         let ready = &self.ready;
         let slots = &self.slots;
+        let head = ready.head();
+        let mut preferred_slot = None;
+        // LocalityBudget distinguishes head (0) from non-head (>0); no
+        // ordinal is needed for indexed unlinking. Exact owner is unique.
         let pos = self.locality.select_lazy(ready.len(), preferred.is_some(), || {
-            preferred.and_then(|owner| ready.iter().position(|&idx| {
+            preferred_slot = preferred.and_then(|owner| ready.find(|idx| {
                 slots[idx].is_some_and(|w| w.owner == owner)
-            })).map_or(Preference::Missing, Preference::Ready)
+            }));
+            preferred_slot.map_or(Preference::Missing, |idx| {
+                Preference::Ready(usize::from(Some(idx) != head))
+            })
         })?;
-        let idx = self.ready.remove(pos).expect("selected queue entry");
+        let idx = if pos == 0 { head } else { preferred_slot }.expect("selected queue entry");
+        assert!(self.ready.remove(idx));
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
         Some(Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") })
