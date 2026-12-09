@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_copy_elimination.py'
       - 'tests/ssa_mixed_allocation.py'
       - 'tests/ssa_join_reuse_reference.py'
       - 'tests/ssa_spill_reuse_reference.py'
@@ -48,6 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_copy_elimination.py)" = 27017e71c013497198aa8525024ebcdfd6078dba
+          test "$(python3 tests/ssa_copy_elimination.py)" = '{"baseline_calls": 360, "copy_instructions_after": 84, "copy_instructions_before": 144, "mutant_calls": 300, "mutants_detected": 300, "mutants_equivalent": 0, "optimized_calls": 360, "pair_configurations": 72}'
           test "$(git hash-object --no-filters tests/ssa_mixed_allocation.py)" = 69511b5b9383f41a2f57a75e80c0644183778778
           test "$(python3 tests/ssa_mixed_allocation.py)" = '{"modes": {"0": {"frames": 9280, "mixed": 0, "rejected_aliases": 1320, "zero_frames": 0}, "1": {"frames": 6816, "mixed": 426, "rejected_aliases": 1320, "zero_frames": 54}, "2": {"frames": 768, "mixed": 48, "rejected_aliases": 1320, "zero_frames": 432}}, "native_calls": 1440, "programs": 480}'
           test "$(git hash-object --no-filters tests/ssa_join_reuse_reference.py)" = 9bdbf48e144d7bdc56a5e98d2bb4b22a6a757b08
