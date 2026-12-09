@@ -11,6 +11,7 @@ on:
       - 'src/type_declarations/ssa_target_register.rs'
       - 'src/type_declarations/ssa_target_assembly.rs'
       - 'src/type_declarations/ssa_leaf_function.rs'
+      - 'src/type_declarations/ssa_leaf_differential.rs'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -37,7 +38,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 2b54cee00324cfb76db6f76ebe2d65225535f3c5
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = 6841a27ccdd8baf821c5046a9800d6a054180321
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
@@ -48,19 +49,31 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
           test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = c3bacded3d97f2b2166ee6db56d7bacdd40cddac
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
-          cargo test --locked --offline --lib ssa_liveness -- --nocapture
-          cargo test --locked --offline --lib ssa_allocation -- --nocapture
-          cargo test --locked --offline --lib ssa_assigned_copy -- --nocapture
-          cargo test --locked --offline --lib ssa_stack_frame -- --nocapture
-          cargo test --locked --offline --lib ssa_typed_transfer -- --nocapture
-          cargo test --locked --offline --lib ssa_target_register -- --nocapture
+          cargo test --locked --offline --lib ssa_liveness -- --nocapture | tee /tmp/ssa_liveness.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_liveness.log
+          cargo test --locked --offline --lib ssa_allocation -- --nocapture | tee /tmp/ssa_allocation.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_allocation.log
+          cargo test --locked --offline --lib ssa_assigned_copy -- --nocapture | tee /tmp/ssa_assigned_copy.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_assigned_copy.log
+          cargo test --locked --offline --lib ssa_stack_frame -- --nocapture | tee /tmp/ssa_stack_frame.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_stack_frame.log
+          cargo test --locked --offline --lib ssa_typed_transfer -- --nocapture | tee /tmp/ssa_typed_transfer.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_typed_transfer.log
+          cargo test --locked --offline --lib ssa_target_register -- --nocapture | tee /tmp/ssa_target_register.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_target_register.log
           cargo test --locked --offline --lib ssa_target_assembly -- --nocapture | tee /tmp/ssa-target-assembly-tests.log
           grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa-target-assembly-tests.log
           cargo test --locked --offline --lib ssa_leaf_function -- --nocapture | tee /tmp/ssa-leaf-tests.log
           grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa-leaf-tests.log
+          cargo test --locked --offline --lib ssa_leaf_differential_interpreter_census -- --nocapture | tee /tmp/ssa-interpreter.log
+          grep -E 'test result: ok\. 1 passed' /tmp/ssa-interpreter.log
+          cargo test --locked --offline --lib ssa_leaf_differential_native_actual_output -- --ignored --nocapture | tee /tmp/ssa-native-output.log
+          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=142 calls=2272 ARM64 assembled=142' /tmp/ssa-native-output.log
+          grep -E 'test result: ok\. 1 passed' /tmp/ssa-native-output.log
           echo 'SSA_LEAF_FUNCTION_PASS candidate leaf assembly only'
           echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
           echo 'SSA_TARGET_PROFILE_PASS restricted register roots only'
