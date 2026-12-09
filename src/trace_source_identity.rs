@@ -325,7 +325,9 @@ mod tests {
         let c = context(42,16);
         let moved = context(43,17);
         let mut r = TraceIdentityRegistry::new(2, MAX_RETAINED_BYTES).unwrap();
-        let request = |origin, declaration| Label { origin, label: "failed", declaration };
+        fn request<'a>(origin: &'a TraceOrigin, declaration: &'a str) -> TraceIdentityRequest<'a> {
+            TraceIdentityRequest::Label { origin, label: "failed", declaration }
+        }
         let id = uuid_v8(&c.label_preimage("failed").unwrap());
         assert_eq!(r.register(request(&c,"decl-a")),Ok(Admission::Inserted(id)));
         let before = r.clone();
@@ -386,26 +388,35 @@ mod tests {
             (3,b"named-d",None,false),
             (1,b"label-a",None,true),
         ];
-        let mut admitted = 0;
-        let mut rejected = 0;
-        for h in 0..6usize.pow(5) {
-            let mut h = h;
-            let mut r = TraceIdentityRegistry::new(2,1024).unwrap();
-            for _ in 0..5 {
-                let (id, preimage, site, labeled) = actions[h%6]; h /= 6;
-                let before = r.clone();
-                let result = r.admit([id;16],preimage.to_vec(),site,labeled);
-                if result.is_ok() { admitted+=1; } else {
-                    rejected+=1;
-                    assert_eq!(r,before);
+        // Independent source-free oracle counts, including exact byte
+        // admission and zero-capacity configurations.
+        for (limit, budget, expected) in [
+            (2,1024,(22592,16288)), (0,0,(0,38880)),
+            (1,7,(11502,27378)), (2,12,(12700,26180)),
+            (2,19,(22592,16288)), (3,33,(26192,12688)),
+        ] {
+            let mut admitted = 0;
+            let mut rejected = 0;
+            for h in 0..6usize.pow(5) {
+                let mut h = h;
+                let mut r = TraceIdentityRegistry::new(limit,budget).unwrap();
+                for _ in 0..5 {
+                    let (id, preimage, site, labeled) = actions[h%6]; h /= 6;
+                    let before = r.clone();
+                    let result = r.admit([id;16],preimage.to_vec(),site,labeled);
+                    if result.is_ok() { admitted+=1; } else {
+                        rejected+=1;
+                        assert_eq!(r,before);
+                    }
+                    assert!(r.len()<=limit);
+                    assert!(r.retained_bytes()<=budget);
+                    assert_eq!(r.retained_bytes(),r.entries.values().map(|e|
+                        e.preimage.len()+e.declaration.as_deref().map_or(0,str::len)).sum::<usize>());
+                    for (id,old) in &before.entries { assert_eq!(r.entries.get(id),Some(old)); }
                 }
-                assert!(r.len()<=2);
-                assert_eq!(r.retained_bytes(),r.entries.values().map(|e|
-                    e.preimage.len()+e.declaration.as_deref().map_or(0,str::len)).sum::<usize>());
-                for (id,old) in &before.entries { assert_eq!(r.entries.get(id),Some(old)); }
             }
+            assert_eq!((admitted,rejected),expected);
         }
-        assert_eq!((admitted,rejected),(22592,16288));
     }
 
 }
