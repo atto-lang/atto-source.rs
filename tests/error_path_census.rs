@@ -27,3 +27,24 @@ fn invalid_source_never_gets_a_census(){
         assert!(compile_with_error_path_census(source).is_err());
     }
 }
+
+
+#[test]
+fn checked_source_catch_candidate_preserves_guest_bytes(){
+    use atto_compiler::error_path_census::LexicalRoute;
+    let source=r#"fnc main(): int {
+        try { throw Error("bad"); }
+        catch (Error e) { return 7; }
+        return 9;
+    }"#;
+    let ordinary=compile(source).unwrap();
+    let (guest,census)=compile_with_error_path_census(source).unwrap();
+    assert_eq!(guest,ordinary);
+    let handlers=&census.lexical_handlers;
+    assert_eq!(handlers.catches.len(),1);
+    assert_eq!(handlers.events.len(),1);
+    assert_eq!(handlers.events[0].kind,Kind::Throw);
+    assert_eq!(handlers.events[0].route,LexicalRoute::CatchCandidate(handlers.catches[0].ordinal));
+    assert!(handlers.opaque_regions>0);
+    assert!(!census.complete()&&!census.proof_available());
+}
