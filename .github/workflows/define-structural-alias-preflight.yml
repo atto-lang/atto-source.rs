@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_dead_defs_reference.py'
       - 'tests/ssa_cfg_pruning_reference.py'
       - 'tests/ssa_phi_constants_reference.py'
       - 'tests/ssa_constant_materialization.py'
@@ -52,6 +53,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_dead_defs_reference.py)" = 2181145e29840a61a7836de95b681242288c1bbb
+          python3 tests/ssa_dead_defs_reference.py | tee /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O0", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O2", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "Wasm", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"configurations": 256, "missing_dependency_rejected": 896, "removed_definitions": 1152, "removed_phis": 256, "subsets_checked": 65536}' /tmp/dead-defs.log
           test "$(git hash-object --no-filters tests/ssa_cfg_pruning_reference.py)" = 114ac7df743954877698c44a7c8924d9f6259130
           python3 tests/ssa_cfg_pruning_reference.py | tee /tmp/cfg-pruning.log
           grep -Fx '{"baseline": 1296, "mode": "LLVM-O0", "optimized": 1296}' /tmp/cfg-pruning.log
