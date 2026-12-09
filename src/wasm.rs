@@ -2391,6 +2391,73 @@ mod allocator_safety_tests {
 }
 
 #[cfg(test)]
+mod stripped_scalar_leaf_tests {
+    use super::*;
+    use crate::{check::TFunc, diag::Pos};
+
+    fn scalar(n: i64) -> TE { TE { e: TExpr::I64(n), ty: Type::Int } }
+    fn span(slot: u32, token: u32, body: Vec<TStmt>, extra: bool) -> TStmt {
+        let mut cleanup = vec![TStmt::Expr(TE {
+            e: TExpr::TraceSpanEnd { token }, ty: Type::Void,
+        })];
+        if extra { cleanup.push(TStmt::Expr(scalar(9))); }
+        TStmt::Block(vec![
+            TStmt::Set(slot, TE {
+                e: TExpr::TraceSpanBegin { offset: 0, len: 1 }, ty: Type::Int,
+            }),
+            TStmt::Try { saved: 5, body, catch: None, finally: Some(cleanup),
+                pos: Pos::default() },
+        ])
+    }
+    fn function(body: Vec<TStmt>) -> TFunc {
+        let mut stmts = vec![TStmt::UnwindFrame {
+            ret: Some(0), saved: 1, msg: 2, kind: 3, pending: 4,
+        }];
+        stmts.extend(body);
+        TFunc { name: "main".into(), params: vec![], ret: Type::Int,
+            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+                Type::Bool, Type::Int, Type::Int], body: stmts }
+    }
+
+    #[test]
+    fn matching_nested_scopes_lose_only_private_scaffolding() {
+        let f = function(vec![span(6, 6, vec![
+            span(7, 7, vec![TStmt::Return(Some(scalar(42)))], false),
+        ], false)]);
+        let body = stripped_scalar_leaf(&f).expect("closed scalar leaf");
+        let [TStmt::Block(outer)] = body.as_slice() else { panic!("outer block") };
+        let [TStmt::Block(inner)] = outer.as_slice() else { panic!("inner block") };
+        assert!(matches!(inner.as_slice(), [TStmt::Return(Some(TE {
+            e: TExpr::I64(42), ty: Type::Int,
+        }))]));
+        assert!(matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })));
+    }
+
+    #[test]
+    fn mismatched_token_extra_cleanup_and_effectful_body_reject_whole_rewrite() {
+        let ret = || TStmt::Return(Some(scalar(42)));
+        let candidates = [
+            vec![span(6, 7, vec![ret()], false)],
+            vec![span(6, 6, vec![ret()], true)],
+            vec![span(6, 6, vec![TStmt::Return(Some(TE {
+                e: TExpr::Call(0, vec![]), ty: Type::Int,
+            }))], false)],
+            vec![span(6, 6, vec![TStmt::Expr(TE {
+                e: TExpr::Print { value: Box::new(scalar(7)), newline: true },
+                ty: Type::Void,
+            }), ret()], false)],
+            vec![span(6, 6, vec![ret()], false), TStmt::Try {
+                saved: 5, body: vec![ret()], catch: None,
+                finally: Some(vec![]), pos: Pos::default(),
+            }],
+        ];
+        for body in candidates {
+            assert!(stripped_scalar_leaf(&function(body)).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
 mod cleanup_activation_tests {
     use super::uleb;
 
