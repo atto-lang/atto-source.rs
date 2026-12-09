@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_cfg_pruning_reference.py'
       - 'tests/ssa_phi_constants_reference.py'
       - 'tests/ssa_constant_materialization.py'
       - 'tests/ssa_copy_elimination.py'
@@ -51,6 +52,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_cfg_pruning_reference.py)" = 114ac7df743954877698c44a7c8924d9f6259130
+          python3 tests/ssa_cfg_pruning_reference.py | tee /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O0", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O2", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "Wasm", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"configurations": 81, "first_known_disagreements": 104, "predecessor_only_mutants": 18, "removed_blocks": 78, "removed_edges": 195, "removed_phi_inputs": 54}' /tmp/cfg-pruning.log
           test "$(git hash-object --no-filters tests/ssa_phi_constants_reference.py)" = 3d3f3a22f6ef0d4c481293d49ed7355b266ae9ab
           python3 tests/ssa_phi_constants_reference.py | tee /tmp/phi-constants.log
           grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O0", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
