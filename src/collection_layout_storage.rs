@@ -729,6 +729,47 @@ mod array_slot_authority_regression {
     }
 
     #[test]
+    fn array_slot_live_projection_survives_other_alias_detach() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            let mut original = I64RecordArray::with_initialized_length(layout, 2, 5, 2).unwrap();
+            original.set(0, 0, 11).unwrap();
+            original.set(1, 1, 31).unwrap();
+            let mut a = I64ArraySlot::new(original, true);
+            let mut b = a.shallow_copy();
+            let mut c = b.shallow_copy();
+            {
+                let row = a.row(1).unwrap();
+                let col = a.column(0).unwrap();
+                assert_eq!(b.replace(I64RecordArray::new(layout, 1, 2).unwrap()), Err(ArraySlotError::Shape));
+                assert!(matches!(c.row_mut(1), Err(ArraySlotError::ReadOnly)));
+                b.replace(I64RecordArray::with_initialized_length(layout, 2, 5, 0).unwrap()).unwrap();
+                assert_eq!(b.append_zeroed_row(), Ok(0));
+                assert_eq!(b.get(0, 0), Ok(0));
+                b.row_mut(0).unwrap().set(0, 99).unwrap();
+                assert_eq!(row.get(1), Ok(31));
+                assert_eq!(col.get(0), Ok(11));
+                assert!(matches!(c.column_mut(0), Err(ArraySlotError::ReadOnly)));
+                drop(c);
+                assert_eq!(row.get(1), Ok(31));
+                assert_eq!(col.get(0), Ok(11));
+            }
+            a.column_mut(0).unwrap().set(0, 22).unwrap();
+            assert_eq!(a.get(0, 0), Ok(22));
+            assert_eq!(b.get(0, 0), Ok(99));
+            assert_eq!(a.get(1, 1), Ok(31));
+            let mut deep = a.deep_copy().unwrap();
+            assert_eq!((deep.len(), deep.capacity()), (2, 5));
+            assert_eq!(deep.append_zeroed_row(), Ok(2));
+            assert_eq!(deep.get(2, 0), Ok(0));
+            assert_eq!(deep.get(2, 1), Ok(0));
+            assert_eq!(a.get(2, 0), Err(ArraySlotError::Storage(StorageError::Bounds)));
+            deep.row_mut(1).unwrap().set(1, 42).unwrap();
+            assert_eq!(a.get(1, 1), Ok(31));
+            assert_eq!(deep.get(1, 1), Ok(42));
+        }
+    }
+
+    #[test]
     fn array_authority_differential_includes_initialized_length() {
         // Independent value oracle: slot indices, one scalar cell, initialized prefix.
         for layout in [Storage::Aos,Storage::Soa,Storage::Aosoa(4)] {
