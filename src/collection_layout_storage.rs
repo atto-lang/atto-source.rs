@@ -143,6 +143,7 @@ impl I64RecordArray {
 pub struct I64ArraySlot {
     storage: std::rc::Rc<I64RecordArray>,
     replaceable: bool,
+    referent_mutable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,13 +159,18 @@ impl From<StorageError> for ArraySlotError {
 
 impl I64ArraySlot {
     pub fn new(storage: I64RecordArray, replaceable: bool) -> Self {
-        Self { storage: std::rc::Rc::new(storage), replaceable }
+        Self::with_authority(storage, replaceable, true)
+    }
+
+    /// Slot replacement and mutation of its backing are independent authorities.
+    pub fn with_authority(storage: I64RecordArray, replaceable: bool, referent_mutable: bool) -> Self {
+        Self { storage: std::rc::Rc::new(storage), replaceable, referent_mutable }
     }
 
     /// Explicit independent outer slot, retaining exactly one backing identity.
     /// Rust's Rc is deliberately local (not Send/Sync); no Weak or Rc escapes.
     pub fn shallow_copy(&self) -> Self {
-        Self { storage: std::rc::Rc::clone(&self.storage), replaceable: self.replaceable }
+        Self { storage: std::rc::Rc::clone(&self.storage), replaceable: self.replaceable, referent_mutable: self.referent_mutable }
     }
 
     /// Explicit deep allocation: construct independent bounded storage first,
@@ -173,15 +179,19 @@ impl I64ArraySlot {
         let source = &*self.storage;
         let mut owned = I64RecordArray::with_initialized_length(source.plan.layout(), source.plan.fields().len(), source.capacity(), source.len())?;
         owned.words.copy_from_slice(&source.words);
-        Ok(Self::new(owned, self.replaceable))
+        Ok(Self::with_authority(owned, self.replaceable, self.referent_mutable))
+    }
+
+    fn unique_mut(&mut self) -> Result<&mut I64RecordArray, ArraySlotError> {
+        if !self.referent_mutable { return Err(ArraySlotError::ReadOnly); }
+        std::rc::Rc::get_mut(&mut self.storage).ok_or(ArraySlotError::ReadOnly)
     }
 
     pub fn len(&self) -> u64 { self.storage.len() }
     pub fn is_empty(&self) -> bool { self.storage.is_empty() }
     pub fn capacity(&self) -> u64 { self.storage.capacity() }
     pub fn append_zeroed_row(&mut self) -> Result<u64, ArraySlotError> {
-        std::rc::Rc::get_mut(&mut self.storage)
-            .ok_or(ArraySlotError::ReadOnly)?.append_zeroed_row().map_err(Into::into)
+        self.unique_mut()?.append_zeroed_row().map_err(Into::into)
     }
     pub fn get(&self, row: u64, field: usize) -> Result<i64, ArraySlotError> {
         self.storage.get(row, field).map_err(Into::into)
@@ -201,14 +211,12 @@ impl I64ArraySlot {
     }
 
     pub fn set(&mut self, row: u64, field: usize, value: i64) -> Result<(), ArraySlotError> {
-        std::rc::Rc::get_mut(&mut self.storage)
-            .ok_or(ArraySlotError::ReadOnly)?.set(row, field, value)?;
+        self.unique_mut()?.set(row, field, value)?;
         Ok(())
     }
 
     pub fn add_checked(&mut self, row: u64, field: usize, delta: i64) -> Result<(), ArraySlotError> {
-        std::rc::Rc::get_mut(&mut self.storage)
-            .ok_or(ArraySlotError::ReadOnly)?.add_checked(row, field, delta)?;
+        self.unique_mut()?.add_checked(row, field, delta)?;
         Ok(())
     }
 
@@ -220,12 +228,10 @@ impl I64ArraySlot {
         self.storage.column(field).map_err(Into::into)
     }
     pub fn row_mut(&mut self, row: u64) -> Result<RowMut<'_>, ArraySlotError> {
-        std::rc::Rc::get_mut(&mut self.storage)
-            .ok_or(ArraySlotError::ReadOnly)?.row_mut(row).map_err(Into::into)
+        self.unique_mut()?.row_mut(row).map_err(Into::into)
     }
     pub fn column_mut(&mut self, field: usize) -> Result<ColumnMut<'_>, ArraySlotError> {
-        std::rc::Rc::get_mut(&mut self.storage)
-            .ok_or(ArraySlotError::ReadOnly)?.column_mut(field).map_err(Into::into)
+        self.unique_mut()?.column_mut(field).map_err(Into::into)
     }
 }
 
@@ -689,6 +695,84 @@ pub mod scalar_map_ownership {
             assert_eq!(a.remove("1"), Some(1));
             assert_eq!(a.insert("new", 22), Ok(None));
             assert_eq!(a.len(), MAX_ENTRIES);
+        }
+    }
+}
+
+#[cfg(test)]
+mod array_slot_authority_regression {
+    use super::*;
+    fn backing(layout: Storage) -> I64RecordArray {
+        I64RecordArray::with_initialized_length(layout,1,3,1).unwrap()
+    }
+
+    #[test]
+    fn array_authority_never_amplifies_through_copy_or_replacement() {
+        for layout in [Storage::Aos,Storage::Soa,Storage::Aosoa(4)] {
+            for replaceable in [false,true] { for mutable in [false,true] {
+                let mut a=I64ArraySlot::with_authority(backing(layout),replaceable,mutable);
+                let mut b=a.shallow_copy();
+                let mut deep=b.deep_copy().unwrap();
+                assert_eq!(deep.set(0,0,7),if mutable {Ok(())}else{Err(ArraySlotError::ReadOnly)});
+                assert_eq!(a.get(0,0),Ok(0));
+                assert_eq!(b.append_zeroed_row(),Err(ArraySlotError::ReadOnly));
+                assert_eq!(b.replace(backing(layout)),if replaceable {Ok(())}else{Err(ArraySlotError::FixedSlot)});
+                drop(b);
+                assert_eq!(a.add_checked(0,0,1),if mutable {Ok(())}else{Err(ArraySlotError::ReadOnly)});
+                assert_eq!(a.row_mut(0).is_ok(),mutable);
+                assert_eq!(a.column_mut(0).is_ok(),mutable);
+                assert_eq!(a.append_zeroed_row(),if mutable {Ok(1)}else{Err(ArraySlotError::ReadOnly)});
+                assert_eq!(a.get(0,0),Ok(if mutable {1}else{0}));
+                assert_eq!(deep.get(0,0),Ok(if mutable {7}else{0}));
+            }}
+        }
+    }
+
+    #[test]
+    fn array_authority_differential_includes_initialized_length() {
+        // Independent value oracle: slot indices, one scalar cell, initialized prefix.
+        for layout in [Storage::Aos,Storage::Soa,Storage::Aosoa(4)] {
+            for replaceable in [false,true] { for mutable in [false,true] {
+                for trace in 0..4096usize {
+                    let mut a=I64ArraySlot::with_authority(backing(layout),replaceable,mutable);
+                    let mut b=a.shallow_copy();
+                    let mut values=[0,0];let mut lengths=[1u64,1];
+                    let mut bi=0usize;let mut code=trace;
+                    for _ in 0..4 {
+                        let op=code%8;code/=8;
+                        let (target,i)=if op%2==0 {(&mut a,0)}else{(&mut b,bi)};
+                        let writable=mutable&&bi!=0;
+                        match op/2 {
+                            0=>{
+                                let expected=if writable {values[i]=42;Ok(())}else{Err(ArraySlotError::ReadOnly)};
+                                assert_eq!(target.set(0,0,42),expected);
+                            }
+                            1=>{
+                                let expected=if !writable {Err(ArraySlotError::ReadOnly)}
+                                    else if lengths[i]==3 {Err(ArraySlotError::Storage(StorageError::Capacity))}
+                                    else {let old=lengths[i];lengths[i]+=1;Ok(old)};
+                                assert_eq!(target.append_zeroed_row(),expected);
+                            }
+                            2=>{
+                                if op%2==1 {
+                                    let expected=if replaceable {bi=1;values[1]=0;lengths[1]=1;Ok(())}else{Err(ArraySlotError::FixedSlot)};
+                                    assert_eq!(target.replace(backing(layout)),expected);
+                                }else{assert_eq!(target.get(0,0),Ok(values[0]));}
+                            }
+                            _=>{
+                                let mut deep=target.deep_copy().unwrap();
+                                assert_eq!(deep.len(),lengths[i]);assert_eq!(deep.capacity(),3);
+                                assert_eq!(deep.get(0,0),Ok(values[i]));
+                                assert_eq!(deep.set(0,0,-1),if mutable {Ok(())}else{Err(ArraySlotError::ReadOnly)});
+                            }
+                        }
+                        assert_eq!(a.get(0,0),Ok(values[0]));assert_eq!(b.get(0,0),Ok(values[bi]));
+                        assert_eq!(a.len(),lengths[0]);assert_eq!(b.len(),lengths[bi]);
+                        assert_eq!(a.get(a.len(),0),Err(ArraySlotError::Storage(StorageError::Bounds)));
+                        assert_eq!(b.get(b.len(),0),Err(ArraySlotError::Storage(StorageError::Bounds)));
+                    }
+                }
+            }}
         }
     }
 }
