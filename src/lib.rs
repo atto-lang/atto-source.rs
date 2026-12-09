@@ -55,6 +55,8 @@ pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 /// Partial diagnostic graph of checked IR, never a proof receipt.
 pub mod error_path_census;
+/// Bounded single-root partial AttoIndex interchange.
+pub mod error_root_wire;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
@@ -282,6 +284,20 @@ pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_c
     let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
     let census=error_path_census::from_checked(&program,source,&bytes)?;
     Ok((bytes,census))
+}
+
+/// Emit four partial AttoIndex wires only for the narrow original-source
+/// main identity that can be reconciled to the actual checked guest IR.
+/// This does not establish error accountability or change admission.
+pub fn compile_with_error_root_wire(source:&str,unit:&str)->Result<(Vec<u8>,error_root_wire::Bundle),Diagnostic>{
+    let origin=error_root_wire::source_root(source)?;
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(error_path_census::denied("library-expanded units require dependency manifests"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let program=typed.ok_or_else(||error_path_census::denied("specialized lowering has no checked IR capture"))?;
+    let bundle=error_root_wire::from_checked(&program,source,&bytes,unit,origin)?;
+    Ok((bytes,bundle))
 }
 
 /// Opt-in diagnostic only. Uses the same checked guest capture and SSA
