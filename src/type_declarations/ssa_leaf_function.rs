@@ -11,21 +11,27 @@ fn reject()->Diagnostic {Diagnostic::new(Pos::default(),"E_UNSUPPORTED","candida
 /// A fixed symbol, one function per assembly object. All SSA values are
 /// stored in distinct frame slots; one volatile GPR is reserved for copies.
 pub fn candidate_leaf_function(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,false,0)
+    leaf(blocks,ret,target,false,0,false)
 }
 
 /// Opt-in verified spill reuse. The legacy unique-slot emitter remains available.
 pub fn candidate_leaf_function_reusing_spills(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,0)
+    leaf(blocks,ret,target,true,0,false)
 }
 
 /// Opt-in two volatile GPRs plus verified same-kind spill reuse.
 /// No calls; R8/R9 or X8/X9 are disjoint from the transfer temporary and return register.
 pub fn candidate_leaf_function_mixed(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
-    leaf(blocks,ret,target,true,2)
+    leaf(blocks,ret,target,true,2,false)
 }
 
-fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize)->R<CandidateLeafFunction>{
+/// Opt-in direct scalar copies using the verified mixed allocation.
+/// Preserve the staged mixed mode for differential comparison.
+pub fn candidate_leaf_function_mixed_direct(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    leaf(blocks,ret,target,true,2,true)
+}
+
+fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
     use CandidateSsaExpr as E;
@@ -109,6 +115,37 @@ fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarg
                     lines.push(store(d.result,Int)?);
                 }
                 E::Copy{source,kind}=>{
+                    // This is an ordinary SSA copy, not a parallel phi bundle.
+                    // The allocation certificate has already checked all live/write
+                    // sets. Same-cell copies preserve a canonical Bool or i64.
+                    if direct {
+                        let s=cell(source)?;
+                        let dst=cell(d.result)?;
+                        if s==dst {continue;}
+                        let root=|r:u8|p.integer.get(r as usize).copied().ok_or_else(reject);
+                        let instruction=match (s,dst) {
+                            (CandidateCell::Integer(r),CandidateCell::Integer(q))=>{
+                                let (r,q)=(root(r)?,root(q)?);
+                                Some(if x{format!("movq %r{r}, %r{q}")}else{format!("mov x{q}, x{r}")})
+                            }
+                            (CandidateCell::Integer(r),CandidateCell::Spill(q))=>{
+                                let r=root(r)?;let off=offset(q,kind)?;
+                                Some(if x{if kind==Bool{format!("movb %r{r}b, {off}(%rsp)")}else{format!("movq %r{r}, {off}(%rsp)")}}
+                                    else if kind==Bool{format!("strb w{r}, [sp, #{off}]")}else{format!("str x{r}, [sp, #{off}]")})
+                            }
+                            (CandidateCell::Spill(r),CandidateCell::Integer(q))=>{
+                                let off=offset(r,kind)?;let q=root(q)?;
+                                Some(if x{if kind==Bool{format!("movzbq {off}(%rsp), %r{q}")}else{format!("movq {off}(%rsp), %r{q}")}}
+                                    else if kind==Bool{format!("ldrb w{q}, [sp, #{off}]")}else{format!("ldr x{q}, [sp, #{off}]")})
+                            }
+                            (CandidateCell::Spill(_),CandidateCell::Spill(_))=>None,
+                            _=>return Err(reject()),
+                        };
+                        if let Some(instruction)=instruction {
+                            lines.push(instruction);
+                            continue;
+                        }
+                    }
                     lines.push(load(source,kind)?);
                     lines.push(store(d.result,kind)?);
                 }
@@ -173,7 +210,11 @@ mod tests{
         for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
             assert_eq!(candidate_leaf_function(&b,k,target).unwrap().frame_size,1024);
             assert_eq!(candidate_leaf_function_reusing_spills(&b,k,target).unwrap().frame_size,16);
-            assert_eq!(candidate_leaf_function_mixed(&b,k,target).unwrap().frame_size,0);
+            let mixed=candidate_leaf_function_mixed(&b,k,target).unwrap();
+            let direct=candidate_leaf_function_mixed_direct(&b,k,target).unwrap();
+            assert_eq!(mixed.frame_size,0);
+            assert_eq!(direct.frame_size,0);
+            assert_eq!(mixed.assembly.lines().count()-direct.assembly.lines().count(),254);
         }
     }
     #[test]
