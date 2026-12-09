@@ -85,7 +85,8 @@ pub fn candidate_ssa_interference(
 
 /// Recompute liveness from the original admitted SSA. Check point sets and
 /// writes directly, without trusting an interference graph or allocator.
-/// Register banks are disjoint by definition; spills are unique abstract cells.
+/// Register banks are disjoint. A shared spill must have one scalar kind,
+/// and the independently recomputed live/write sets must never overlap.
 pub fn verify_candidate_allocation(
     blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind,
     integer_cap: usize, float_cap: usize, spill_cap: usize,
@@ -98,12 +99,16 @@ pub fn verify_candidate_allocation(
     if a.values != l.values || a.cells.len() != l.values.len() {
         return Err(reject("E_UNSUPPORTED"));
     }
-    let mut spills = BTreeSet::new();
+    let mut spills = BTreeMap::new();
     for (&c,k) in a.cells.iter().zip(kinds(blocks,&l.values)) {
         match c {
             CandidateCell::Integer(r) if k != CandidateScalarKind::Float && (r as usize) < integer_cap => {},
             CandidateCell::Float(r) if k == CandidateScalarKind::Float && (r as usize) < float_cap => {},
-            CandidateCell::Spill(s) if (s as usize) < spill_cap && spills.insert(s) => {},
+            CandidateCell::Spill(s) if (s as usize) < spill_cap => {
+                if let Some(old)=spills.insert(s,k) {
+                    if old!=k {return Err(reject("E_UNSUPPORTED"));}
+                }
+            },
             _ => return Err(reject("E_UNSUPPORTED")),
         }
     }
@@ -144,6 +149,21 @@ pub fn candidate_allocate_ssa(
     blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind,
     integer_cap: usize, float_cap: usize, spill_cap: usize,
 ) -> R<CandidateAllocation> {
+    allocate_ssa(blocks,return_kind,integer_cap,float_cap,spill_cap,false)
+}
+
+/// Opt-in same-kind spill reuse. No cross-kind aliasing or lifetime splitting.
+pub fn candidate_allocate_ssa_reusing_spills(
+    blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind,
+    integer_cap: usize, float_cap: usize, spill_cap: usize,
+) -> R<CandidateAllocation> {
+    allocate_ssa(blocks,return_kind,integer_cap,float_cap,spill_cap,true)
+}
+
+fn allocate_ssa(
+    blocks: &[CandidateSsaBlock], return_kind: CandidateScalarKind,
+    integer_cap: usize, float_cap: usize, spill_cap: usize, reuse:bool,
+) -> R<CandidateAllocation> {
     if integer_cap > 128 || float_cap > 128 || spill_cap > 128 {
         return Err(reject("E_SOURCE_LIMIT"));
     }
@@ -152,7 +172,7 @@ pub fn candidate_allocate_ssa(
     let mut order=(0..g.values.len()).collect::<Vec<_>>();
     order.sort_by_key(|&i| (std::cmp::Reverse(g.neighbors[i].count_ones()),i));
     let mut assigned=vec![None;g.values.len()];
-    let mut spills=0usize;
+    let mut spills:Vec<CandidateScalarKind>=Vec::new();
     for i in order {
         let float=ks[i]==CandidateScalarKind::Float;
         let cap=if float {float_cap} else {integer_cap};
@@ -161,10 +181,17 @@ pub fn candidate_allocate_ssa(
         let cell=match free {
             Some(c)=>c,
             None=>{
-                if spills>=spill_cap {return Err(reject("E_SOURCE_LIMIT"));}
-                let c=CandidateCell::Spill(spills as u8);
-                spills+=1;
-                c
+                let reused=if reuse {
+                    (0..spills.len()).find(|&s|spills[s]==ks[i] &&
+                        indices(g.neighbors[i]).all(|j|assigned[j]!=Some(CandidateCell::Spill(s as u8))))
+                } else {None};
+                if let Some(s)=reused {CandidateCell::Spill(s as u8)}
+                else {
+                    if spills.len()>=spill_cap {return Err(reject("E_SOURCE_LIMIT"));}
+                    let c=CandidateCell::Spill(spills.len() as u8);
+                    spills.push(ks[i]);
+                    c
+                }
             }
         };
         assigned[i]=Some(cell);
@@ -211,6 +238,30 @@ mod tests {
         let mut a=candidate_allocate_ssa(&b,CandidateScalarKind::Int,5,0,0).unwrap();
         a.cells[4]=a.cells[3];
         assert!(verify_candidate_allocation(&b,CandidateScalarKind::Int,5,0,0,&a).is_err());
+    }
+
+    #[test]
+    fn same_kind_spill_reuse_and_live_conflicts() {
+        let k=CandidateScalarKind::Int;
+        let blocks=vec![CandidateSsaBlock{phis:vec![],defs:vec![
+            CandidateSsaDef{result:1,expr:Int(17)},
+            CandidateSsaDef{result:2,expr:Copy{source:1,kind:k}},
+            CandidateSsaDef{result:3,expr:Copy{source:2,kind:k}},
+        ],exit:Return(3)}];
+        assert!(candidate_allocate_ssa(&blocks,k,0,0,1).is_err());
+        let a=candidate_allocate_ssa_reusing_spills(&blocks,k,0,0,1).unwrap();
+        assert_eq!(a.cells,vec![CandidateCell::Spill(0);3]);
+        let mut bad=blocks.clone();
+        bad[0].exit=Return(1);
+        assert!(verify_candidate_allocation(&bad,k,0,0,1,&a).is_err());
+        let mut mixed=blocks.clone();
+        mixed[0].defs[2].expr=Bool(true);
+        mixed[0].exit=Return(2);
+        assert!(verify_candidate_allocation(&mixed,k,0,0,1,&a).is_err());
+        let b=dead_phi();
+        let mut a=candidate_allocate_ssa_reusing_spills(&b,k,0,0,5).unwrap();
+        a.cells[4]=a.cells[3];
+        assert!(verify_candidate_allocation(&b,k,0,0,5,&a).is_err());
     }
 
     #[test]
