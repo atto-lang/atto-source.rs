@@ -4,6 +4,9 @@ on:
     paths:
       - 'formal/scoped-shallow-copy-*'
       - 'src/copy_graph_v1.rs'
+      - 'src/check.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/scoped-shallow-copy-witness.yml'
   workflow_dispatch:
 permissions:
@@ -11,7 +14,7 @@ permissions:
 jobs:
   reference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,6 +38,11 @@ jobs:
             rustc --edition=2021 --test "${opts[@]}" formal/scoped-shallow-copy-candidate-v1.rs -o "$RUNNER_TEMP/witness"
             timeout 30 "$RUNNER_TEMP/witness" --nocapture
           done
+      - name: Execute actual frontend descriptor producer regressions
+        run: |
+          set -euo pipefail
+          git hash-object src/check.rs
+          cargo test --locked --lib compiler_copy_descriptor_tests -- --nocapture
       - name: Replay bounded models and 64-bit identity proof
         run: |
           set -euo pipefail
