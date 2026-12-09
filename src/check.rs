@@ -899,17 +899,20 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 fn compiler_copy_descriptors(classes: &[ClassInfo], pos: Pos) -> R<Vec<crate::copy_graph_v1::TypeDescriptor>> {
     use crate::copy_graph_v1::{Field as CopyField, FieldKind as CopyFieldKind,
         TypeDescriptor, MAX_COPY_TYPES, MAX_COPY_FIELDS};
-    if classes.len() > MAX_COPY_TYPES {
+    if classes.is_empty() || classes.len() > MAX_COPY_TYPES {
         return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "class descriptor budget exceeded"));
     }
+    // Preflight the complete inventory before any descriptor allocation.
     let mut total_fields = 0usize;
-    let mut layouts = Vec::with_capacity(classes.len());
-    for (id, class) in classes.iter().enumerate() {
+    for class in classes {
         total_fields = total_fields.checked_add(class.fields.len()).ok_or_else(||
             Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"))?;
         if total_fields > MAX_COPY_FIELDS {
             return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"));
         }
+    }
+    let mut layouts = Vec::with_capacity(classes.len());
+    for (id, class) in classes.iter().enumerate() {
         let mut fields = Vec::with_capacity(class.fields.len());
         for (i, f) in class.fields.iter().enumerate() {
             let kind = match f.ty {
@@ -996,6 +999,25 @@ mod compiler_copy_descriptor_tests {
         let d=compiler_copy_descriptors(&classes,pos).unwrap();
         assert!(!d[0].shallow_copy_witness && !d[0].deep_copy_witness);
     }
+    #[test]
+    fn complete_inventory_budget_is_checked_before_field_translation() {
+        use crate::copy_graph_v1::{MAX_COPY_TYPES, MAX_COPY_FIELDS};
+        let pos=Pos::default();
+        assert_eq!(compiler_copy_descriptors(&[],pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        let classes: Vec<_> = (0..=MAX_COPY_TYPES).map(|_| class("C",vec![],true)).collect();
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        let fields = (0..MAX_COPY_FIELDS).map(|_| field(Type::Int,false)).collect();
+        let mut classes = [class("Root",fields,true),class("Other",vec![],true)];
+        assert!(compiler_copy_descriptors(&classes,pos).is_ok());
+        // Invalid first descriptor, over-budget entire inventory: budget
+        // must win before the translation loop touches the invalid target.
+        classes[0].fields[0].ty=Type::Class(u32::MAX);
+        classes[1].fields.push(field(Type::Int,false));
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        classes[1].fields.clear();
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_AOT_WITNESS");
+    }
+
     #[test]
     fn typed_producer_rejects_missing_class_instead_of_indexing_out_of_bounds() {
         let classes=vec![class("Root",vec![field(Type::Class(u32::MAX),false)],false)];
