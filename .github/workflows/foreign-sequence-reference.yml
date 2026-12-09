@@ -1,0 +1,39 @@
+name: Foreign sequence Rust reference
+on:
+  pull_request:
+    paths:
+      - 'verification/foreign_sequence_reference.rs'
+      - '.github/workflows/foreign-sequence-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact source and Rust optimization parity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version --verbose
+          for opt in 0 2; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/foreign_sequence_reference.rs -o "$RUNNER_TEMP/seq$opt"
+            "$RUNNER_TEMP/seq$opt" > "$RUNNER_TEMP/seq$opt.csv"
+            test "$(wc -l < "$RUNNER_TEMP/seq$opt.csv")" -eq 363
+            printf '%s  %s\n' '616ae9840c1e1970f21f1937b75a5a31ebcb5798b9da2071ce56021e7ce13b46' "$RUNNER_TEMP/seq$opt.csv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/seq0.csv" "$RUNNER_TEMP/seq2.csv"
+          rustc --edition=2021 -D warnings -C opt-level=2 -C overflow-checks=yes verification/foreign_checked_i64_reference.rs -o "$RUNNER_TEMP/arithmetic"
+          "$RUNNER_TEMP/arithmetic" > "$RUNNER_TEMP/arithmetic.txt"
+          printf '%s\n' 'SHARED_BOUNDARY_PASS valid=82 overflow=62' 'NATIVE_REFERENCE_PASS total=786576 valid=720979 overflow=65597 result=42' > "$RUNNER_TEMP/expected.txt"
+          diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/arithmetic.txt"
+          cat "$RUNNER_TEMP/arithmetic.txt"
