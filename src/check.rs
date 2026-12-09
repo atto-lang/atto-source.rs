@@ -1010,6 +1010,12 @@ fn audit_generated_flat_copy(info: &ClassInfo, me: Type, function: &TFunc, pos: 
 }
 
 #[cfg(test)]
+use crate::copy_graph_v1 as canonical;
+#[cfg(test)]
+#[path = "scoped_copy_inventory.rs"]
+mod scoped_copy_inventory;
+
+#[cfg(test)]
 mod compiler_copy_descriptor_tests {
     use super::*;
     use crate::copy_graph_v1::{CopyMode, FieldKind};
@@ -1022,6 +1028,43 @@ mod compiler_copy_descriptor_tests {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
             deferred_final: false, referent_mutable, slot: 0 }
+    }
+    #[test]
+    fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {
+        let classes = vec![
+            class("Root",vec![field(Type::Class(1),true),field(Type::Class(1),true)],false),
+            class("Branch",vec![field(Type::Class(2),true)],false),
+            class("Leaf",vec![field(Type::Int,false)],false),
+        ];
+        let pos=Pos::default();
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        let paths=super::scoped_copy_inventory::descriptor_inventory(&d,1).unwrap();
+        let expected:BTreeMap<_,_>=[
+            (vec![1],(2,FieldKind::OwnedMutable(2))),
+            (vec![1,1],(3,FieldKind::OwnedMutable(3))),
+            (vec![2],(2,FieldKind::OwnedMutable(2))),
+            (vec![2,1],(3,FieldKind::OwnedMutable(3))),
+        ].into_iter().collect();
+        assert_eq!(paths,expected);
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).unwrap_err().code,
+                   "E_COPY_SHALLOW_ALIAS");
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Deep).unwrap_err().code,
+                   "E_COPY_DEEP_UNSUPPORTED");
+    }
+    #[test]
+    fn compiler_inventory_rejects_missing_witness_and_recursive_layout() {
+        let mut classes=vec![class("Root",vec![field(Type::Class(1),true)],false),
+                             class("Leaf",vec![field(Type::Int,false)],false)];
+        let pos=Pos::default();
+        classes[1].shallow_copy_idx=None;
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(super::scoped_copy_inventory::descriptor_inventory(&d,1),
+                   Err(super::scoped_copy_inventory::InventoryError::Layout));
+        classes[1].shallow_copy_idx=Some(2);
+        classes[1].fields[0].ty=Type::Class(0);
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(super::scoped_copy_inventory::descriptor_inventory(&d,1),
+                   Err(super::scoped_copy_inventory::InventoryError::Layout));
     }
     #[test]
     fn actual_typed_producer_preserves_nominal_ids_and_fail_closed_modes() {
