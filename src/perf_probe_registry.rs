@@ -117,3 +117,245 @@ mod tests {
         assert_eq!(b.count(23), Some(u64::MAX));
     }
 }
+
+
+/// Fixed-capacity owner-lane diagnostic span storage. This is a Rust
+/// substrate, not compiler insertion, a distributed context or a Wasm ABI.
+/// No heap, locks, waiting, export or user payloads in the recording path.
+pub mod span_buffer {
+    use super::{should_sample, slot_for_probe};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Token {
+        owner_epoch: u64,
+        slot: usize,
+        serial: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Begin {
+        Disabled, Unsampled, UnknownProbe, Full, Exhausted, Started(Token),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Outcome { Returned, Cancelled, Error }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Record {
+        pub serial: u64,
+        pub probe: u32,
+        pub elapsed_ns: Option<u64>,
+        pub outcome: Outcome,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Finish { Recorded, Dropped, Stale }
+
+    #[derive(Clone, Copy)]
+    struct Live { serial: u64, probe: u32, started: u64 }
+
+    /// Trusted runtime supplies an epoch unique across buffer lifetimes
+    /// within the token's authority domain. Never reuse an epoch on reset.
+    /// Caller serializes access and supplies a non-panicking monotonic clock.
+    /// L and Q are independent hard bounds on live spans and queued records.
+    pub struct SpanBuffer<const L: usize, const Q: usize> {
+        owner_epoch: u64,
+        enabled: bool,
+        last: u64,
+        live: [Option<Live>; L],
+        queue: [Option<Record>; Q],
+        head: usize,
+        count: usize,
+        dropped: u64,
+        drop_saturated: bool,
+    }
+
+    impl<const L: usize, const Q: usize> SpanBuffer<L, Q> {
+        pub fn new(owner_epoch: u64, enabled: bool) -> Option<Self> {
+            if owner_epoch == 0 || !(1..=64).contains(&L)
+                || !(1..=1024).contains(&Q) { return None; }
+            Some(Self {
+                owner_epoch, enabled, last: 0, live: [None; L],
+                queue: [None; Q], head: 0, count: 0,
+                dropped: 0, drop_saturated: false,
+            })
+        }
+        pub fn set_enabled(&mut self, enabled: bool) { self.enabled = enabled; }
+        pub fn queued(&self) -> usize { self.count }
+        pub fn drops(&self) -> (u64, bool) { (self.dropped, self.drop_saturated) }
+        fn lose(&mut self) {
+            match self.dropped.checked_add(1) {
+                Some(n) => self.dropped = n,
+                None => self.drop_saturated = true,
+            }
+        }
+        /// No clock evaluation on disabled, unsampled, invalid or full paths.
+        /// At most L inspected slots; bounded, not claimed constant-time.
+        pub fn begin(&mut self, probe: u32, key: i64, every_n: i64,
+                     clock: impl FnOnce() -> u64) -> Begin {
+            if !self.enabled { return Begin::Disabled; }
+            if !should_sample(key, every_n) { return Begin::Unsampled; }
+            if slot_for_probe(probe).is_none() { return Begin::UnknownProbe; }
+            let Some(serial) = self.last.checked_add(1) else {
+                self.lose(); return Begin::Exhausted;
+            };
+            let Some(slot) = self.live.iter().position(Option::is_none) else {
+                self.lose(); return Begin::Full;
+            };
+            let started = clock();
+            self.last = serial;
+            self.live[slot] = Some(Live { serial, probe, started });
+            Begin::Started(Token { owner_epoch: self.owner_epoch, slot, serial })
+        }
+        /// Admission is latched at begin, never rechecked at finish.
+        /// A full diagnostic queue retires the span and counts a drop.
+        /// This is deliberately NOT the durable exporter retry contract.
+        pub fn finish(&mut self, token: Token, outcome: Outcome,
+                      clock: impl FnOnce() -> u64) -> Finish {
+            if token.owner_epoch != self.owner_epoch { return Finish::Stale; }
+            let Some(Some(live)) = self.live.get(token.slot).copied() else {
+                return Finish::Stale;
+            };
+            if live.serial != token.serial { return Finish::Stale; }
+            self.live[token.slot] = None;
+            if self.count == Q {
+                self.lose(); return Finish::Dropped;
+            }
+            let elapsed_ns = clock().checked_sub(live.started);
+            let tail = (self.head + self.count) % Q;
+            self.queue[tail] = Some(Record {
+                serial: live.serial, probe: live.probe, elapsed_ns, outcome,
+            });
+            self.count += 1;
+            Finish::Recorded
+        }
+        /// Transfer only a bounded FIFO prefix into caller-owned memory.
+        /// No delivery guarantee: the independent sink owns transferred data.
+        pub fn drain(&mut self, output: &mut [Option<Record>]) -> usize {
+            let n = self.count.min(output.len());
+            for item in &mut output[..n] {
+                *item = self.queue[self.head].take();
+                self.head = (self.head + 1) % Q;
+            }
+            self.count -= n;
+            n
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn token(b: Begin) -> Token {
+            match b { Begin::Started(t) => t, _ => panic!("expected live token") }
+        }
+        fn no_clock() -> u64 { panic!("unexpected clock evaluation") }
+
+        #[test]
+        fn disabled_and_rejected_paths_skip_clock() {
+            assert!(SpanBuffer::<0, 2>::new(1, true).is_none());
+            assert!(SpanBuffer::<65, 2>::new(1, true).is_none());
+            assert!(SpanBuffer::<2, 0>::new(1, true).is_none());
+            assert!(SpanBuffer::<2, 1025>::new(1, true).is_none());
+            assert!(SpanBuffer::<2, 2>::new(0, true).is_none());
+            let mut b = SpanBuffer::<1, 2>::new(1, false).unwrap();
+            assert_eq!(b.begin(23, 1, 1, no_clock), Begin::Disabled);
+            b.set_enabled(true);
+            assert_eq!(b.begin(23, 1, 2, no_clock), Begin::Unsampled);
+            assert_eq!(b.begin(0, 1, 1, no_clock), Begin::UnknownProbe);
+            let t = token(b.begin(23, 1, 1, || 10));
+            assert_eq!(b.begin(23, 1, 1, no_clock), Begin::Full);
+            b.set_enabled(false);
+            assert_eq!(b.finish(t, Outcome::Cancelled, || 20), Finish::Recorded);
+            assert_eq!(b.finish(t, Outcome::Returned, no_clock), Finish::Stale);
+            let mut out = [None; 1];
+            assert_eq!(b.drain(&mut out), 1);
+            assert_eq!(out[0].unwrap().elapsed_ns, Some(10));
+            assert_eq!(out[0].unwrap().outcome, Outcome::Cancelled);
+            assert_eq!(b.drops(), (1, false));
+        }
+
+        #[test]
+        fn fifo_wrap_full_drop_and_stale_slot() {
+            let mut b = SpanBuffer::<1, 2>::new(1, true).unwrap();
+            let first = token(b.begin(23, 0, 1, || 10));
+            assert_eq!(b.finish(first, Outcome::Returned, || 9), Finish::Recorded);
+            let second = token(b.begin(24, 0, 1, || 0));
+            assert_eq!(b.finish(first, Outcome::Error, no_clock), Finish::Stale);
+            assert_eq!(b.finish(second, Outcome::Error, || 5), Finish::Recorded);
+            let third = token(b.begin(25, 0, 1, || 0));
+            assert_eq!(b.finish(third, Outcome::Returned, no_clock), Finish::Dropped);
+            assert_eq!(b.finish(third, Outcome::Returned, no_clock), Finish::Stale);
+            let mut out = [None; 1];
+            assert_eq!(b.drain(&mut []), 0);
+            assert_eq!(b.drain(&mut out), 1);
+            assert_eq!(out[0].unwrap().serial, first.serial);
+            assert_eq!(out[0].unwrap().elapsed_ns, None);
+            let fourth = token(b.begin(26, 0, 1, || 0));
+            assert_eq!(b.finish(fourth, Outcome::Returned, || 1), Finish::Recorded);
+            let mut batch = [None; 3];
+            assert_eq!(b.drain(&mut batch), 2);
+            assert_eq!(batch[0].unwrap().serial, second.serial);
+            assert_eq!(batch[1].unwrap().serial, fourth.serial);
+            assert!(batch[2].is_none());
+            assert_eq!(b.queued(), 0);
+            assert_eq!(b.drops(), (1, false));
+        }
+
+        #[test]
+        fn foreign_epoch_and_counter_exhaustion() {
+            let mut a = SpanBuffer::<1, 1>::new(10, true).unwrap();
+            let mut b = SpanBuffer::<1, 1>::new(11, true).unwrap();
+            let x = token(a.begin(23, 0, 1, || 0));
+            let y = token(b.begin(23, 0, 1, || 0));
+            assert_eq!(b.finish(x, Outcome::Returned, no_clock), Finish::Stale);
+            assert_eq!(b.finish(y, Outcome::Returned, || 1), Finish::Recorded);
+            a.last = u64::MAX - 1;
+            assert_eq!(a.finish(x, Outcome::Returned, || 1), Finish::Recorded);
+            let last = token(a.begin(23, 0, 1, || 0));
+            assert_eq!(last.serial, u64::MAX);
+            assert_eq!(a.finish(last, Outcome::Returned, no_clock), Finish::Dropped);
+            a.dropped = u64::MAX - 1;
+            assert_eq!(a.begin(23, 0, 1, no_clock), Begin::Exhausted);
+            assert_eq!(a.drops(), (u64::MAX, false));
+            assert_eq!(a.begin(23, 0, 1, no_clock), Begin::Exhausted);
+            assert_eq!(a.drops(), (u64::MAX, true));
+        }
+
+        #[test]
+        fn long_wraparound_against_fifo_oracle() {
+            use std::collections::VecDeque;
+            let mut b = SpanBuffer::<4, 7>::new(9, true).unwrap();
+            let mut expected = VecDeque::new();
+            let mut drops = 0;
+            for i in 0..4096u64 {
+                let t = token(b.begin(23, 0, 1, || i));
+                let result = b.finish(t, Outcome::Returned, || i + 1);
+                if expected.len() == 7 {
+                    assert_eq!(result, Finish::Dropped);
+                    drops += 1;
+                } else {
+                    assert_eq!(result, Finish::Recorded);
+                    expected.push_back(t.serial);
+                }
+                if i % 3 == 0 {
+                    let mut out = [None; 2];
+                    let n = b.drain(&mut out);
+                    for record in &out[..n] {
+                        let record = record.unwrap();
+                        assert_eq!(Some(record.serial), expected.pop_front());
+                        assert_eq!(record.elapsed_ns, Some(1));
+                    }
+                }
+                assert_eq!(b.queued(), expected.len());
+                assert_eq!(b.drops(), (drops, false));
+            }
+            let mut out = [None; 7];
+            let n = b.drain(&mut out);
+            assert_eq!(n, expected.len());
+            for record in &out[..n] {
+                assert_eq!(Some(record.unwrap().serial), expected.pop_front());
+            }
+            assert!(expected.is_empty());
+        }
+    }
+}
