@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2']
 permissions:
   contents: read
 jobs:
@@ -52,3 +52,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/checked-i64-wide-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-wide-expected.txt" "$RUNNER_TEMP/checked-i64-wide-product.txt"
           cat "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          test "$(git hash-object verification/checked_i64_mul_magnitude.smt2)" = 8b8efee066f33fc72a2a03b71445eb607b9953ac
+          z3 verification/checked_i64_mul_magnitude.smt2 > "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/checked-i64-magnitude-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-magnitude-expected.txt" "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          cat "$RUNNER_TEMP/checked-i64-magnitude.txt"
