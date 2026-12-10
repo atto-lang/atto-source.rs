@@ -2,7 +2,7 @@
 //! scalar fields and parameters, readonly returns and bounded mutable methods,
 //! straight-line main. Values live in independent typed scalar locals.
 //! Never use the identity-bearing class ABI or an interpreter.
-use crate::{ast::*, parser::{Parser, StructWithTarget, MAX_PARAMS}, lexer::Token, Diagnostic, Pos};
+use crate::{ast::*, parser::{Parser, StructWithTarget, MAX_PARAMS, STRUCT_MAKE_PREFIX}, lexer::Token, Diagnostic, Pos};
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, Diagnostic>;
@@ -444,7 +444,8 @@ impl MainLower<'_> {
             let same_arity = original.constructors.iter().any(|(_, c)| c.params.len() == args.len());
             return Err(Diagnostic::new(pos, if same_arity { "E_TYPE" } else { "E_ARITY" }, "no unique matching nominal constructor signature"));
         };
-        let ctor = &decl.constructors[*selected].1;
+        let delegation = decl.delegation_plan()?;
+        let mut ctor = &decl.constructors[*selected].1;
         let lowered: Vec<_> = actual.into_iter().flat_map(|(_, _, leaves)| leaves).collect();
         if lowered.len() != ctor.params.len() { return Err(denied(pos, "invalid flattened constructor argument plan")); }
         charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body)
@@ -464,6 +465,43 @@ impl MainLower<'_> {
             let at = arg.pos;
             out.push(binding(local.clone(), param.ty, arg, at));
             params.insert(param.name.clone(), local);
+        }
+        // Independent pre-emission graph check. All delegated arguments are
+        // materialized into private typed locals before the next frame.
+        if let Some((edges, ranks)) = delegation {
+            crate::constructor_delegation_rank::validate(&edges, &ranks)
+                .map_err(|_| denied(pos, "invalid delegation rank certificate"))?;
+            let mut index = *selected;
+            while let Some(target) = edges[index] {
+                if usize::from(ranks[index]) != usize::from(ranks[target]) + 1 {
+                    return Err(denied(pos, "invalid delegation rank edge"));
+                }
+                let args = decl.delegations[index].as_ref()
+                    .ok_or_else(|| denied(pos, "missing delegation arguments"))?;
+                let next = &decl.constructors[target].1;
+                if args.len() != next.params.len() { return Err(denied(pos, "invalid delegation arity")); }
+                charge_expansion(&mut self.expansion_nodes,
+                    args.iter().fold(0usize, |n, a| n.saturating_add(expression_cost(a)).saturating_add(4)), pos)?;
+                let frame = self.next;
+                self.next += 1;
+                let mut next_params = Slots::new();
+                for (i, (arg, formal)) in args.iter().zip(&next.params).enumerate() {
+                    let value = member_expr(arg, &params, &Slots::new())?;
+                    let local = internal("delegate", frame, i);
+                    out.push(binding(local.clone(), formal.ty, value, arg.pos));
+                    next_params.insert(formal.name.clone(), local);
+                }
+                params = next_params;
+                index = target;
+                ctor = next;
+            }
+            if ranks[index] != 0 || decl.delegations[index].is_some() {
+                return Err(denied(pos, "invalid delegation terminal"));
+            }
+            // A directly selected terminal was already charged above.
+            if index != *selected {
+                charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body), pos)?;
+            }
         }
         if ctor.body.iter().any(|stmt| matches!(stmt, Stmt::If { .. })) {
             let mut slots = Slots::new();
@@ -608,7 +646,8 @@ impl MainLower<'_> {
             return Err(Diagnostic::new(pos, "E_IMMUTABLE", "cannot replace a fixed attached value binding"));
         }
         if let ExprKind::Call(callee, args) = &rhs.kind {
-            let actual = self.decls.iter().position(|d| &d.name == callee);
+            let owner_name = callee.strip_prefix(STRUCT_MAKE_PREFIX).unwrap_or(callee.as_str());
+            let actual = self.decls.iter().position(|d| d.name == owner_name);
             if actual != Some(owner) {
                 return Err(Diagnostic::new(pos, "E_TYPE", "replacement requires the same nominal constructor owner"));
             }
@@ -636,12 +675,18 @@ impl MainLower<'_> {
                     if self.decls.iter().any(|decl| &decl.name == name) || !self.names.insert(name.clone()) {
                         return Err(Diagnostic::new(*pos, "E_DUPLICATE", "duplicate local or nominal owner shadow"));
                     }
-                    if let ExprKind::Call(owner, args) = &init.kind {
-                        if let Some(owner) = self.decls.iter().position(|decl| &decl.name == owner) {
+                    if let ExprKind::Call(callee, args) = &init.kind {
+                        let explicit = callee.strip_prefix(STRUCT_MAKE_PREFIX);
+                        let owner_name = explicit.unwrap_or(callee.as_str());
+                        if let Some(owner) = self.decls.iter().position(|decl| decl.name == owner_name) {
                             self.validate_value_binding(owner, *ty, *kind, *pos)?;
                             self.construct(owner, name, args, *pos,
                                 self.writable_bindings.contains(pos), *kind == BindKind::Let, &mut out)?;
                             continue;
+                        }
+                        if explicit.is_some() {
+                            return Err(Diagnostic::new(init.pos, "E_TYPE",
+                                "explicit make requires a resolved file-local nominal struct owner"));
                         }
                     }
                     let copy_source = match &init.kind {

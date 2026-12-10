@@ -52,10 +52,11 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build native attoc host
         run: cargo build --locked --release --bin attoc
-      - name: Execute attached value binding permissions in Wasm and ESM
+      - name: Execute attached value permissions and explicit make in Wasm and ESM
         env:
           ATTOC: target/release/attoc
         run: |
+          node --check tests/struct_with_value_guest.mjs
           node tests/struct_with_value_guest.mjs
           ATTO_STRUCT_TARGET=js node tests/struct_with_value_guest.mjs
       - name: Execute constructor aliases through real Wasm and ESM guests
