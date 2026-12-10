@@ -41,6 +41,7 @@ jobs:
           check verification/decl-id-bitvector-bounds.smt2 f3a7c8d603670fda35c6f6b8ebb212742f5c2bbe "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
           check verification/decl-id-utf8-refinement.smt2 6ff69ea804fb69885abf89e12343dbfbd6787515 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\n')"
           check verification/decl-id-utf16-refinement.smt2 c36e043eb8dfb205fbe878139195f84995c1f6e5 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
+          check verification/decl-id-length-refinement.smt2 0c6545d3f6edede8adaf07bef8be595e1d2afaf5 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          echo 'DECL_ID_ABSTRACT_PROOFS_PASS obligations=22 mutants=12 consistency=2'
+          echo 'DECL_ID_ABSTRACT_PROOFS_PASS obligations=27 mutants=15 consistency=3'
