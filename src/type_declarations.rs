@@ -1035,14 +1035,14 @@ impl ClosedShapes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateSsaPhi {
     pub result: u32,
     pub kind: CandidateScalarKind,
     pub incoming: Vec<(usize,u32)>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSsaExpr {
     Bool(bool),
     Int(i64),
@@ -1050,20 +1050,20 @@ pub enum CandidateSsaExpr {
     Copy { source: u32, kind: CandidateScalarKind },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CandidateSsaDef {
     pub result: u32,
     pub expr: CandidateSsaExpr,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSsaExit {
     Return(u32),
     Goto(usize),
     Branch { condition: u32, yes: usize, no: usize },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateSsaBlock {
     pub phis: Vec<CandidateSsaPhi>,
     pub defs: Vec<CandidateSsaDef>,
@@ -1397,7 +1397,7 @@ mod ssa_target_assembly;
 pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};
 
 mod ssa_leaf_function;
-pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function, candidate_leaf_function_reusing_spills, candidate_leaf_function_mixed, candidate_leaf_function_mixed_direct, candidate_leaf_function_mixed_constants, candidate_leaf_function_mixed_phi_constants, candidate_prune_scalar_cfg, candidate_leaf_function_mixed_pruned, candidate_eliminate_dead_scalar_defs, candidate_leaf_function_mixed_dead_defs, candidate_propagate_scalar_copies, candidate_leaf_function_mixed_copy_propagation};
+pub use ssa_leaf_function::{CandidateLeafFunction, candidate_leaf_function, candidate_leaf_function_reusing_spills, candidate_leaf_function_mixed, candidate_leaf_function_mixed_direct, candidate_leaf_function_mixed_constants, candidate_leaf_function_mixed_phi_constants, candidate_prune_scalar_cfg, candidate_leaf_function_mixed_pruned, candidate_eliminate_dead_scalar_defs, candidate_leaf_function_mixed_dead_defs, candidate_propagate_scalar_copies, candidate_leaf_function_mixed_copy_propagation, candidate_optimize_scalar_fixed_point, candidate_leaf_function_mixed_fixed_point};
 
 #[cfg(test)]
 mod ssa_leaf_differential;
