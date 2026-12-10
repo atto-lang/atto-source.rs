@@ -4714,13 +4714,19 @@ impl Parser {
                     } else {
                         // Do not admit a Pattern constant or a nominal variant
                         // through the general pattern parser.
-                        if !matches!(self.peek(), Tok::Int(_))
+                        let nominal = self.word_at(0).is_some()
+                            && *self.peek_at(1) == Tok::Dot;
+                        if !nominal && !matches!(self.peek(), Tok::Int(_))
                             && !matches!(self.word_at(0), Some("true" | "false")) {
-                            return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                            return Err(unsupported(apos, "typed switch requires scalar literal or nominal variant cases or default"));
                         }
-                        self.parse_pattern()?
+                        let parsed = self.parse_pattern()?;
+                        if nominal && !matches!(parsed, Pattern::Variant(_, _)) {
+                            return Err(unsupported(apos, "qualified switch case must be a nominal enum variant"));
+                        }
+                        parsed
                     };
-                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_)) {
+                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_) | Pattern::Variant(_, _)) {
                         return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
                     }
                     pat
