@@ -19,7 +19,10 @@ fn ownership_bangs_fail_closed_before_native_ir() {
     ] {
         let source = format!("pub fnc main(): int {{ return {expression}; }}");
         let error = parse(&source).expect_err(&source);
-        assert_eq!(error.class, "ownership_bang_unsupported", "{source}: {error}");
+        assert_eq!(
+            error.class, "ownership_bang_unsupported",
+            "{source}: {error}"
+        );
         assert!(error.message.contains("OWNERSHIP_BANG_BACKEND_UNSUPPORTED"));
     }
 }
