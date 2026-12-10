@@ -456,6 +456,18 @@ fn editable_manifest_selects_one_public_local_class_constructor() {
             assert_eq!(expected, build(root, PROVIDER, reverse).unwrap());
         }
     }
+    // Explicit annotations may produce different guest bytes from inference,
+    // but alias spelling and input-record order must not alter either form.
+    for (a, b) in [
+        (direct.replace("let p =", "let Point p ="), alias.replace("let p =", "let P p =")),
+        (direct.replace("let p =", "let p: Point ="), alias.replace("let p =", "let p: P =")),
+    ] {
+        let typed = build(&a, PROVIDER, false).unwrap();
+        for reverse in [false, true] {
+            assert_eq!(typed, build(&a, PROVIDER, reverse).unwrap());
+            assert_eq!(typed, build(&b, PROVIDER, reverse).unwrap());
+        }
+    }
     for (root, provider) in [
         (direct, "define class Point as pub int x: 42; end"),
         (direct, "pub define class Other as pub int x: 42; end"),
@@ -464,7 +476,10 @@ fn editable_manifest_selects_one_public_local_class_constructor() {
         (direct, "pub define class Point as int x: 42; end"),
         ("import class Point from './missing.atto'; pub fnc main(): int { return 0; }", PROVIDER),
         ("import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
-        ("import class Point from './point.atto'; pub fnc main(): int { let Point p = new Point(); return p.x; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let Point p = 42; return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let Point = 42; return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.Point; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc helper(Point p): int { return 0; } pub fnc main(): int { return 0; }", PROVIDER),
         ("import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }", PROVIDER),
         ("import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
     ] {

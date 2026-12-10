@@ -709,7 +709,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
 }
 
 /// Closed editable-local class selection lane. One explicitly public,
-/// class-only provider; constructor positions only. Keep the existing typed
+/// class-only provider; constructor and closed local let annotations. Keep the existing typed
 /// module lowering responsible for class layouts, allocation and type checks.
 /// No generated bridge name is available in the original user source.
 pub(crate) fn local_class_snapshot(
@@ -771,20 +771,32 @@ pub(crate) fn local_class_snapshot(
     let mut edits: Vec<(usize, usize, String)> = vec![
         (start, end, format!("import module {BRIDGE} from \"+{target}\";"))
     ];
-    // Refuse every non-constructor occurrence instead of guessing whether
-    // a lexical occurrence is a type, value, declaration or member.
+    // Admit only constructor references and the two closed local let
+    // annotation spellings. The ordinary typed checker still verifies the
+    // complete binding and initializer; no substitution of value/member
+    // occurrences, parameters, return types or generic arguments.
+    let binding_name = |j: usize| matches!(raw.get(j).map(|t| &t.tok),
+        Some(Tok::Ident(n)) if !parser::is_reserved(n) && n != &alias && !n.starts_with("__"));
     for j in at + 3..raw.len() {
         if word(&raw, j, "import") {
             return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile cannot mix import declarations"));
         }
         if word(&raw, j, &alias) {
-            if j == 0 || !word(&raw, j - 1, "new") ||
-                raw.get(j + 1).map(|t| &t.tok) != Some(&Tok::LParen) {
-                return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile permits imported names in constructor positions only"));
+            let constructor = j > 0 && word(&raw, j - 1, "new")
+                && raw.get(j + 1).map(|t| &t.tok) == Some(&Tok::LParen);
+            let type_first = j > 0 && word(&raw, j - 1, "let")
+                && binding_name(j + 1)
+                && raw.get(j + 2).map(|t| &t.tok) == Some(&Tok::Assign);
+            let name_first = j >= 3 && word(&raw, j - 3, "let")
+                && binding_name(j - 2)
+                && raw.get(j - 1).map(|t| &t.tok) == Some(&Tok::Colon)
+                && raw.get(j + 1).map(|t| &t.tok) == Some(&Tok::Assign);
+            if !(constructor || type_first || name_first) {
+                return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile permits constructor and closed let annotation positions only"));
             }
             let offset = byte_at(source, raw[j].pos)?;
             if source.get(offset..offset + alias.len()) != Some(alias.as_str()) {
-                return Err(err(raw[j].pos, "E_SYNTAX", "invalid class constructor source span"));
+                return Err(err(raw[j].pos, "E_SYNTAX", "invalid class reference source span"));
             }
             edits.push((offset, offset + alias.len(), format!("{BRIDGE}.{name}")));
         }

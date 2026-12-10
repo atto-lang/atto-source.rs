@@ -401,6 +401,20 @@ test('editable manifest standalone class constructor selection executes and fail
     assert.equal(instance.exports.panic_code.value,0);guests++;
   };
   for(const root of [direct,alias])for(const reverse of [false,true])await execute(build(root,provider,reverse));
+  for(const [typed,aliased] of [
+    [direct.replace('let p =','let Point p ='),alias.replace('let p =','let P p =')],
+    [direct.replace('let p =','let p: Point ='),alias.replace('let p =','let p: P =')]
+  ]){
+    const canonical=build(typed,provider);assert.ok(canonical);
+    for(const root of [typed,aliased])for(const reverse of [false,true]){
+      const bytes=build(root,provider,reverse);
+      assert.deepEqual(bytes,canonical);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);guests++;
+    }
+  }
   for(const [root,dep] of [
     [direct,'define class Point as pub int x: 42; end'],
     [direct,'pub define class Other as pub int x: 42; end'],
@@ -409,12 +423,15 @@ test('editable manifest standalone class constructor selection executes and fail
     [direct,'pub define class Point as int x: 42; end'],
     ["import class Point from './missing.atto'; pub fnc main(): int { return 0; }",provider],
     ["import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }",provider],
-    ["import class Point from './point.atto'; pub fnc main(): int { let Point p = new Point(); return p.x; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let Point p = 42; return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let Point = 42; return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.Point; }",provider],
+    ["import class Point from './point.atto'; pub fnc helper(Point p): int { return 0; } pub fnc main(): int { return 0; }",provider],
     ["import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }",provider],
     ["import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }",provider]
   ])for(const reverse of [false,true]){
     assert.equal(build(root,dep,reverse),null);assert.equal(api.result_length(),0);denials++;
     await execute(build(alias,provider));
   }
-  assert.deepEqual([guests,denials],[24,20]);
+  assert.deepEqual([guests,denials],[38,26]);
 });
