@@ -1360,3 +1360,15 @@ pub mod virtual_timer_host;
 
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
+
+/// Fixed-capacity trusted native host ready queues; not guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ready_lanes_host;
+
+/// Trusted host pending index; caller owns synchronization and admission.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pending_index_host;
+
+/// Trusted native wake admission; not guest lowering or scheduler integration.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wake_lanes_host;
