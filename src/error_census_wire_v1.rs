@@ -82,3 +82,14 @@ pub fn compile_with_checked_census_wire(source: &str, ctx: &IndexContext<'_>) ->
     let wire = encode(&census,ctx)?;
     Ok((guest,wire))
 }
+
+/// Select distinct checked IR ordinals from one capture; no partial wire
+/// batch is returned if one projection fails. These are diagnostic facts,
+/// not a source mapping or a proof of actual runtime dispatch.
+pub fn compile_with_checked_census_wires(source:&str,ctx:&IndexContext<'_>,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<String>),Diagnostic>{
+    if !valid_context(ctx){return Err(denied("invalid index context"));}
+    let (guest,censuses)=crate::compile_with_error_path_censuses(source,selected)?;
+    let wires=censuses.iter().map(|c|encode(c,ctx)).collect::<Result<Vec<_>,_>>()?;
+    Ok((guest,wires))
+}

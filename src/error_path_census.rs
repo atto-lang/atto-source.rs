@@ -280,14 +280,41 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
     walk(body, None, 0, &mut ordinal, &mut out, params, locals, pending, &mut vec![], &mut vec![])?;
     Ok(out)
 }
-pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8])->R<Census>{
+fn ensure_supported(p:&TProgram)->R<()>{
     if p.task_main||!p.tasks.is_empty()||!p.generators.is_empty()||!p.actors.is_empty(){
         return Err(denied("task, generator and actor entry unsupported"));
     }
-    let f=p.funcs.get(p.main as usize).ok_or_else(||denied("missing checked main"))?;
-    Ok(Census{source_sha256:hex_digest(source.as_bytes()),guest_sha256:hex_digest(guest),
-        function_index:p.main,function_name:f.name.clone(),nodes:project(&f.body)?,
+    Ok(())
+}
+fn project_function(p:&TProgram,index:u32,source_sha256:&str,guest_sha256:&str)->R<Census>{
+    let f=p.funcs.get(index as usize).ok_or_else(||denied("missing checked function"))?;
+    Ok(Census{source_sha256:source_sha256.to_owned(),guest_sha256:guest_sha256.to_owned(),
+        function_index:index,function_name:f.name.clone(),nodes:project(&f.body)?,
         lexical_handlers:lexical_handlers(&f.body,&f.params,&f.locals)?})
+}
+pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8])->R<Census>{
+    ensure_supported(p)?;
+    project_function(p,p.main,&hex_digest(source.as_bytes()),&hex_digest(guest))
+}
+/// Explicit checked-IR selection, not a declaration resolver. Fail the entire
+/// batch if any selected ordinal or projection is unsupported.
+pub(crate) fn from_checked_selected(p:&TProgram,source:&str,guest:&[u8],selected:&[u32])->R<Vec<Census>>{
+    ensure_supported(p)?;
+    validate_selection(selected)?;
+    if selected.iter().any(|&i|p.funcs.get(i as usize).is_none()){
+        return Err(denied("missing checked function"));
+    }
+    let source_digest=hex_digest(source.as_bytes());
+    let guest_digest=hex_digest(guest);
+    selected.iter().map(|&i|project_function(p,i,&source_digest,&guest_digest)).collect()
+}
+pub(crate) fn validate_selection(selected:&[u32])->R<()>{
+    if selected.is_empty()||selected.len()>64{
+        return Err(denied("checked function selection budget"));
+    }
+    let unique:std::collections::BTreeSet<_>=selected.iter().copied().collect();
+    if unique.len()!=selected.len(){return Err(denied("duplicate checked function ordinal"));}
+    Ok(())
 }
 
 #[cfg(test)]

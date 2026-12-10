@@ -273,6 +273,21 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 /// This is not an AttoIndex lexical path wire: the IR ordinal must not be
 /// mistaken for a checked source declaration identity.
 pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
+    let (bytes,program)=capture_error_census(source)?;
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
+}
+/// Opt-in batch of 1..=64 distinct checked-function ordinals from one capture.
+/// Output order follows selection. No source declaration correspondence,
+/// interprocedural reachability, runtime occurrence or proof is asserted.
+pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<error_path_census::Census>),Diagnostic>{
+    error_path_census::validate_selection(selected)?;
+    let (bytes,program)=capture_error_census(source)?;
+    let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
+    Ok((bytes,censuses))
+}
+fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
     let deny=error_path_census::denied;
     if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
         return Err(deny("invalid source"));
@@ -282,9 +297,9 @@ pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_c
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
-    let census=error_path_census::from_checked(&program,source,&bytes)?;
-    Ok((bytes,census))
+    Ok((bytes,program))
 }
+
 
 /// Opt-in diagnostic only. Uses the same checked guest capture and SSA
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;

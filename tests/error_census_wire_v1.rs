@@ -33,3 +33,35 @@ fn reject_invalid_external_context() {
     let ctx=IndexContext{compiler_sha:&compiler,graph_sha256:&graph,generation:u64::MAX,unit:"main.atto",profile:"STRICT"};
     assert!(compile_with_checked_census_wire("fnc main(): int { return 42; }",&ctx).is_err());
 }
+
+#[test]
+fn selected_checked_functions_have_independent_ordinals_and_common_guest(){
+    use atto_compiler::{compile_with_error_path_censuses,error_census_wire_v1::compile_with_checked_census_wires};
+    let source=r#"fnc helper(): int { try { throw Error("bad"); } catch (Error e) { return 7; } }
+fnc main(): int { return helper(); }"#;
+    let compiler="a".repeat(40);let graph="b".repeat(64);
+    let ctx=IndexContext{compiler_sha:&compiler,graph_sha256:&graph,generation:7,unit:"src/main.atto",profile:"STRICT"};
+    let (guest,main)=compile_with_error_path_census(source).unwrap();
+    assert!(main.function_index<2);
+    let helper=1-main.function_index;
+    let selection=[main.function_index,helper];
+    let (batch_guest,censuses)=compile_with_error_path_censuses(source,&selection).unwrap();
+    assert_eq!(batch_guest,guest);
+    assert_eq!(censuses[0],main);
+    assert_eq!(censuses[1].function_name,"helper");
+    assert_eq!(censuses[1].function_index,helper);
+    assert_eq!(censuses[1].lexical_handlers.events.len(),1);
+    assert_eq!(censuses[1].source_sha256,main.source_sha256);
+    assert_eq!(censuses[1].guest_sha256,main.guest_sha256);
+    let (wire_guest,wires)=compile_with_checked_census_wires(source,&ctx,&selection).unwrap();
+    assert_eq!(wire_guest,compile(source).unwrap());
+    assert_eq!(wires.len(),2);
+    assert!(wires[0].contains(&format!("\"function_index\":{}",selection[0])));
+    assert!(wires[1].contains(&format!("\"function_index\":{}",selection[1])));
+    let (_,reversed)=compile_with_checked_census_wires(source,&ctx,&[helper,selection[0]]).unwrap();
+    assert_eq!(reversed,vec![wires[1].clone(),wires[0].clone()]);
+    assert!(compile_with_checked_census_wires(source,&ctx,&[]).is_err());
+    assert!(compile_with_checked_census_wires(source,&ctx,&[helper,helper]).is_err());
+    assert!(compile_with_checked_census_wires(source,&ctx,&[helper,u32::MAX]).is_err());
+    assert!(compile_with_checked_census_wires(source,&ctx,&(0..65).collect::<Vec<u32>>()).is_err());
+}
