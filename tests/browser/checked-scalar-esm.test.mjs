@@ -40,6 +40,16 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.equal(guest.exports.main(),expected);
     assert.equal(e.panic_code.value,0);
   }
+  // Forward-port the historical Rust #452 line-comment shielding cases to
+  // both current browser code generators, including actual guest execution.
+  for (const newline of ['\n','\r','\r\n']) {
+    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; x=x+2; return x; }';
+    const js=await run(source);
+    const wasm=compile(source,'compile');
+    assert.equal(wasm.status,0,wasm.diagnostic+' '+JSON.stringify(source));
+    assert.equal(js.main(),42n);
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n);
+  }
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
     ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],
