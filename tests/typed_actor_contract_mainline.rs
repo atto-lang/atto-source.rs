@@ -65,3 +65,30 @@ fn ordinary_helpers_are_checked_transitively() {
     let unused = format!("{helpers}{BASE}");
     assert!(compile(&unused).unwrap().starts_with(b"\0asm"));
 }
+
+#[test]
+fn nominal_actor_inbox_does_not_fall_back_to_scalar_mail() {
+    // Same closed local nominal receiver shape as the JS compiler profile.
+    // This frontend is still scalar-only; neither known tags nor a host
+    // codec qualify nominal transport. No artifact may be emitted.
+    let source = "define enum Work as Ready = 1 Run: int = 2 end\n\
+define actor Worker receives Work sends never as\n\
+receive(ActorMail<Work> mail): void {\n\
+match mail.value over\n\
+on Work.Ready -> { stdio.println(-7); }\n\
+on Work.Run(number) -> { stdio.println(number); }\n\
+end return; } end\n\
+pub fnc main(): int { val worker = spawn Worker(); return 0; }";
+    for candidate in [
+        source.to_owned(),
+        source.replace("receives Work", "receives int"),
+        source.replace("ActorMail<Work>", "ActorMail<int>"),
+        source.replace("Run: int = 2", "Run: int = 1"),
+        source.replace("on Work.Run(number)", "on Other.Run(number)"),
+        source.replace("on Work.Run(number) -> { stdio.println(number); }", ""),
+    ] {
+        assert!(compile(&candidate).is_err(), "unlowered nominal mailbox emitted Wasm");
+    }
+    let positive = "define actor Worker receives int sends never as receive(ActorMail<int> mail): void { return; } end\npub fnc main(): int { val worker = spawn Worker(); worker.send(42); return 0; }";
+    assert!(compile(positive).unwrap().starts_with(b"\0asm"), "scalar positive control");
+}
