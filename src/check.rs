@@ -1054,17 +1054,29 @@ pub fn check(p: &Program) -> R<TProgram> {
 /// may carry original project provenance.
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    check_with_return_origin_impl(p,bodies,origin,None)
+}
+pub(crate) fn check_with_direct_declarations(p:&Program,expected:&[crate::direct_census_identity::DirectDecl])->R<TProgram>{
+    check_with_return_origin_impl(p,&BTreeMap::new(),&mut None,Some(expected))
+}
+fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
+    origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
         if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
-            if inline_factory_certificate::derive(&candidate).is_some() { return Ok(candidate); }
+            if inline_factory_certificate::derive(&candidate).is_some() {
+                if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&inline,&candidate)?;}
+                return Ok(candidate);
+            }
         }
     }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered, bodies, origin)
+    let checked=check_lowered(&lowered,bodies,origin)?;
+    if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
+    Ok(checked)
 }
 
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
