@@ -3969,7 +3969,7 @@ impl<'a> FnCx<'a> {
                         return Err(type_err(
                             e.pos,
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
-                        ));
+                        ).type_mismatch(self.tn(t), self.tn(v.ty)));
                     }
                     if let Some(tr) = self.trace.as_mut() { tr.returned(*pos); }
                     TStmt::Return(Some(v))
@@ -4754,6 +4754,12 @@ impl<'a> FnCx<'a> {
                 if self.moved.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
+                }
+                // A live whole-owner loan independently denies every field write.
+                // Keep specific borrow diagnostics ahead of write authority checks.
+                if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "cannot write a field overlapping an active whole-owner loan"));
                 }
                 if !mutable_binding || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
@@ -5829,7 +5835,7 @@ impl<'a> FnCx<'a> {
                             return Err(Diagnostic::new(pos, "E_MOVED", format!(
                                 "Future '{name}' is affine and was already awaited")));
                         }
-                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")));
+                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")).moved_value_access());
                     }
                     if l.ty == Type::FutureInt && !self.consuming_future {
                         return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
