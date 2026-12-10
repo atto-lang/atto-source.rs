@@ -70,3 +70,32 @@ fn explicit_set_native_guest_executes() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(Command::new(&guest).status().unwrap().code(), Some(42));
 }
+
+#[test]
+fn shared_checked_lowering_preserves_profile_admission_and_diagnostics() {
+    // Common syntax must reach exactly the same checked emitter via both
+    // parser entry points, while static admission remains opt-in.
+    for body in [
+        "return 42;",
+        "const x: int = 40; return x + 2;",
+        "return inc(41);",
+        "return 9223372036854775807 - 1;",
+    ] {
+        let src = format!("pub fnc main(): int {{ {body} }} fnc inc(int x): int {{ return x + 1; }}");
+        let expected = compile_checked_i64(&src).unwrap();
+        assert_eq!(compile_static_admitted_i64(&src).unwrap(), expected, "{body}");
+        assert_eq!(compile_explicit_ssa_i64(&src).unwrap(), expected, "{body}");
+    }
+    for body in [
+        "return 9223372036854775807 + 1;",
+        "const unused: int = 9223372036854775807 + 1; return 42;",
+        "return inc(9223372036854775807 + 1);",
+    ] {
+        let src = format!("pub fnc main(): int {{ {body} }} fnc inc(int x): int {{ return x + 1; }}");
+        assert!(compile_checked_i64(&src).is_ok(), "{body}");
+        let a = compile_static_admitted_i64(&src).unwrap_err();
+        let b = compile_explicit_ssa_i64(&src).unwrap_err();
+        assert!(a.starts_with("checked_overflow:"), "{body}: {a}");
+        assert_eq!(a, b, "{body}");
+    }
+}
