@@ -557,3 +557,89 @@ mod line_ending_parity_tests {
         ]);
     }
 }
+
+#[cfg(test)]
+mod lexical_refinement_tests {
+    use super::*;
+
+    // Independent prefix normalization: intentionally does not reuse
+    // advance_source_position, its previous-CR flag or its counters.
+    fn oracle(prefix: &str) -> Pos {
+        let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n");
+        Pos {
+            line: normalized.chars().filter(|&c| c == '\n').count() as u32 + 1,
+            col: normalized.rsplit('\n').next().unwrap().chars().count() as u32 + 1,
+        }
+    }
+
+    #[test]
+    fn production_positions_refine_normalized_prefixes() {
+        let alphabet = ['x', ' ', '\r', '\n', 'π', '🚀'];
+        let mut cases = 0usize;
+        let mut boundaries = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                let mut source = String::new();
+                let mut line = 1u32;
+                let mut col = 1u32;
+                let mut prior = false;
+                assert_eq!(Pos { line, col }, oracle(&source));
+                boundaries += 1;
+                for _ in 0..len {
+                    let c = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                    source.push(c);
+                    advance_source_position(c, &mut prior, &mut line, &mut col);
+                    assert_eq!(Pos { line, col }, oracle(&source), "{source:?}");
+                    boundaries += 1;
+                }
+                // Raw preflight sees the exact same prefix even inside a comment.
+                let input = format!("/*{source}\0");
+                let error = lex(&input).unwrap_err();
+                assert_eq!(error.code, "E_NUL");
+                assert_eq!(error.pos, oracle(&format!("/*{source}")), "{source:?}");
+                // Token-path positions use the same transition but a separate loop.
+                let prefix = format!("/*{source}*/ ");
+                let tokens = lex(&format!("{prefix}next")).unwrap();
+                assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                assert_eq!(tokens[0].pos, oracle(&prefix), "{source:?}");
+                assert_eq!(tokens[1].tok, Tok::Eof);
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 55_987);
+        assert_eq!(boundaries, 380713);
+        println!("LEXICAL_REFINEMENT cases={cases} boundaries={boundaries}");
+    }
+
+    #[test]
+    fn production_nested_comment_depth_and_quote_shielding() {
+        for newline in ["\n", "\r", "\r\n"] {
+            for depth in 1..=65usize {
+                let prefix = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth));
+                let input = format!("{prefix} next");
+                if depth <= 64 {
+                    let tokens = lex(&input).unwrap();
+                    assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                    assert_eq!(tokens[0].pos, oracle(&format!("{prefix} ")));
+                    assert_eq!(tokens[1].tok, Tok::Eof);
+                    let unfinished = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth - 1));
+                    let error = lex(&unfinished).unwrap_err();
+                    assert_eq!(error.code, "E_COMMENT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                } else {
+                    let error = lex(&input).unwrap_err();
+                    assert_eq!(error.code, "E_SOURCE_LIMIT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                }
+            }
+            let quoted = format!("\"/* // */\" '/* // */' // fake /*{newline}next");
+            let tokens = lex(&quoted).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[1].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[2].tok, Tok::Ident("next".into()));
+            assert_eq!(tokens[2].pos, Pos { line: 2, col: 1 });
+            assert_eq!(tokens[3].tok, Tok::Eof);
+        }
+    }
+}
