@@ -1,0 +1,50 @@
+name: Native signed i64 preflight admission
+on:
+  pull_request:
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2']
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Execute active native crate preflight and existing runtime trap tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          ulimit -c 0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i64_preflight --test checked_i64_native --test checked_i64_interprocedural
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind exact head and execute independent host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang default-jdk-headless z3
+          python3 verification/checked_i64_reference.py
+          z3 verification/checked_i64_bounds.smt2 > "$RUNNER_TEMP/checked-i64-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/checked-i64-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-expected.txt" "$RUNNER_TEMP/checked-i64-proof.txt"
+          cat "$RUNNER_TEMP/checked-i64-proof.txt"
