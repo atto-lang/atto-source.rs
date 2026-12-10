@@ -1,4 +1,7 @@
-use atto_compiler::{browser_project_v1::compile_request, compile_with_imports, SOURCE_CAP};
+use atto_compiler::{
+    browser_project_v1::{compile_package_request, compile_request},
+    compile_with_imports, SOURCE_CAP,
+};
 use std::{io, path::Path};
 
 fn pack(files: &[(&str, &str)], entry: u16) -> Vec<u8> {
@@ -15,6 +18,32 @@ fn pack(files: &[(&str, &str)], entry: u16) -> Vec<u8> {
 }
 const MAIN: &str = "use namespace demo; import * as math from \"./math.atto\"; pub fnc main(): int { return math.double(21); }";
 const MATH: &str = "use namespace helpers; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }";
+
+#[test]
+fn package_request_resolves_the_current_manifest_without_ambient_dependencies() {
+    let main = MAIN.replace(r#"import * as math from "./math.atto";"#,
+        "import namespace helpers from pkg 'demo';")
+        .replace("math.double", "helpers.double");
+    let math = "use namespace helpers; pub fnc double(int x): int { return x+x; }";
+    let project = pack(&[("main.atto", &main), ("math.atto", math)], 0);
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[namespaces]\nhelpers = \"math.atto\"\n";
+    let request = |manifest: &str| {
+        let mut bytes = b"ATM1".to_vec();
+        bytes.extend_from_slice(&(manifest.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(manifest.as_bytes());
+        bytes.extend_from_slice(&project);
+        bytes
+    };
+    let valid = request(manifest);
+    assert!(compile_package_request(&valid).unwrap().starts_with(b"\0asm\x01\0\0\0"));
+    for end in 0..valid.len() {
+        assert!(compile_package_request(&valid[..end]).is_err(), "accepted prefix {end}");
+    }
+    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "missing.atto"))).unwrap_err().code, "E_IMPORT_PATH");
+    assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "../math.atto"))).unwrap_err().code, "E_MANIFEST");
+    assert_eq!(compile_package_request(&request(&" ".repeat(8193))).unwrap_err().code, "E_MANIFEST");
+}
 
 #[test]
 fn project_transport_reuses_checked_linker_and_is_order_independent() {
