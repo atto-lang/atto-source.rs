@@ -76,8 +76,13 @@ pub fn report_v2(source: &str, unit: &str, git: &str) -> Result<(bool, String), 
     report(source, unit, git, true)
 }
 
+// Match the diagnostic CLI's transport preflight, including direct library callers.
+fn valid_report_source(source: &str) -> bool {
+    source.len() <= crate::SOURCE_CAP && !source.starts_with('\u{feff}') && !source.contains('\0')
+}
+
 fn report(source: &str, unit: &str, git: &str, typed: bool) -> Result<(bool, String), &'static str> {
-    if source.len() > crate::SOURCE_CAP || unit.is_empty() || unit.len() > 512
+    if !valid_report_source(source) || unit.is_empty() || unit.len() > 512
         || unit.contains(':') || unit.contains('\\') || unit.chars().any(char::is_control)
         || unit.split('/').any(|p| p.is_empty() || p == "." || p == "..")
         || !matches!(git.len(), 40 | 64)
@@ -138,7 +143,7 @@ fn report(source: &str, unit: &str, git: &str, typed: bool) -> Result<(bool, Str
 pub fn recheck_v1(original: &str, candidate: &str, unit: &str, git: &str, plan: &str)
     -> Result<(bool, String), &'static str>
 {
-    if original.len() > crate::SOURCE_CAP || candidate.len() > crate::SOURCE_CAP
+    if !valid_report_source(original) || !valid_report_source(candidate)
         || original == candidate || plan.len() != 64
         || !plan.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || plan.bytes().all(|b| b == b'0')
