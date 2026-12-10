@@ -142,6 +142,31 @@ mod tests {
     }
 
     #[test]
+    fn poison_after_offer_retains_owned_value_in_cell() {
+        let (mut p, r) = channel::<String>();
+        let value = String::from("already offered");
+        let ptr = value.as_ptr();
+        p.offer(value).unwrap();
+        let poison = r.clone();
+        assert!(thread::spawn(move || {
+            let _guard = poison.cell.lock().unwrap();
+            panic!("deliberate poison after publication");
+        }).join().is_err());
+        assert!(matches!(r.claim(), Claim::Poisoned));
+        let refused = p.offer(String::from("second")).unwrap_err();
+        assert_eq!(refused.reason, Refusal::Poisoned);
+        assert_eq!(refused.value, "second");
+        // White-box evidence only. Production API does not clear poison or claim.
+        let guard = match r.cell.lock() {
+            Err(poisoned) => poisoned.into_inner(),
+            Ok(_) => panic!("missing poison"),
+        };
+        let State::Offered(retained) = &*guard else { panic!("offered value lost"); };
+        assert_eq!(retained.as_ptr(), ptr);
+        assert_eq!(retained, "already offered");
+    }
+
+    #[test]
     fn exactly_one_winner_four_contenders() {
         for round in 0..2000u64 {
             let (mut p, r) = channel::<(u64, String)>();
