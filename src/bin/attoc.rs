@@ -51,7 +51,7 @@ fn json_check(args: &[String]) -> ExitCode {
     if !portable_identifier(stem)||!std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return io();}
     let mut source=String::new();
     if std::fs::File::open(path).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err()
-        ||source.len()>atto_compiler::SOURCE_CAP{return io();}
+        ||source.len()>atto_compiler::SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return io();}
     let Ok(tokens)=atto_compiler::lexer::lex(&source) else{return unsupported();};
     let t:Vec<&Tok>=tokens.iter().map(|t|&t.tok).collect();
     // Admit exactly the initial common-source profile; no claims for transformed positions.
