@@ -211,6 +211,53 @@ test('single explicit fnc selector executes; class selector remains unsupported'
 });
 
 
+test('explicit local namespace imports execute identically to star aliases and retire rejected artifacts',async()=>{
+  const dep='use namespace helpers; fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
+  const make=(clause,body='math.double(21)')=>clause+' pub fnc main(): int { return '+body+'; }';
+  const roots=[
+    make("import * as math from './math.atto';"),
+    make("import namespace math from './math.atto';"),
+    make("import namespace helpers as math from './math.atto';")
+  ];
+  let guests=0,denials=0;
+  for(const invoke of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    assert.equal(typeof invoke,'function');
+    const records=root=>[['main.atto',root],['math.atto',dep]];
+    const expected=compile(pack(records(roots[0])),invoke);
+    assert.ok(expected);
+    for(const root of roots)for(const reverse of [false,true]){
+      const files=records(root);if(reverse)files.reverse();
+      const wasm=compile(pack(files,reverse?1:0),invoke);
+      assert.deepEqual(wasm,expected);
+      const {instance,module}=await WebAssembly.instantiate(wasm,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);
+      guests++;
+    }
+    for(const [root,code] of [
+      [make("import namespace math from './math.atto';",'math.hidden(42)'),'E_PRIVATE'],
+      [make("import namespace math from './math.atto';",'math.absent(42)'),'E_UNBOUND'],
+      [make("import namespace math from '../math.atto';",'42'),'E_IMPORT_PATH'],
+      [make("import namespace math from './missing.atto';",'42'),'E_IMPORT'],
+      [make("import namespace helpers as math from './math.atto'; import * as math from './math.atto';",'42'),'E_DUPLICATE']
+    ])for(const reverse of [false,true]){
+      const files=records(root);if(reverse)files.reverse();
+      assert.equal(compile(pack(files,reverse?1:0),invoke),null);
+      assert.equal(api.result_length(),0);
+      const message=new TextDecoder().decode(new Uint8Array(api.memory.buffer,api.error_ptr(),512)).split('\0')[0];
+      assert.ok(message.includes(code),message);denials++;
+      const recovered=compile(pack(records(roots[1])),invoke);
+      assert.deepEqual(recovered,expected);
+      assert.equal(api.project_error_file_v1(),0);
+      assert.equal((await WebAssembly.instantiate(recovered,{})).instance.exports.main(),42n);
+      guests++;
+    }
+  }
+  assert.deepEqual([guests,denials],[32,20]);
+});
+
+
 test('manifest browser compiler executes real module imports and module-owned nominal types', async()=>{
   const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 42; end pub fnc twice(int x): int { return x+x; } fnc hidden(): int { return 7; } end';
   const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');

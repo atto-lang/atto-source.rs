@@ -328,6 +328,33 @@ fn single_typed_function_imports_reuse_checked_project_linker() {
     }
 }
 
+#[test]
+fn explicit_local_namespace_is_the_checked_public_file_view() {
+    use atto_compiler::browser_project_v1::{compile_request_located as direct, compile_request_transitive_located as transitive};
+    let dep = "use namespace helpers; fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }";
+    let star = "import * as math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    let explicit = "import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    let alias = "import namespace helpers as math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    for compile in [direct as fn(&[u8]) -> _, transitive] {
+        let expected = compile(&pack(&[("main.atto",star),("math.atto",dep)],0)).unwrap();
+        for main in [explicit, alias] {
+            assert_eq!(expected, compile(&pack(&[("main.atto",main),("math.atto",dep)],0)).unwrap());
+            assert_eq!(expected, compile(&pack(&[("math.atto",dep),("main.atto",main)],1)).unwrap());
+        }
+        for (main, code) in [
+            ("import namespace math from './math.atto'; pub fnc main(): int { return math.hidden(42); }", "E_PRIVATE"),
+            ("import namespace math from './math.atto'; pub fnc main(): int { return math.absent(42); }", "E_UNBOUND"),
+            ("import namespace math from '../math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_PATH"),
+            ("import namespace math from './missing.atto'; pub fnc main(): int { return 42; }", "E_IMPORT"),
+            ("import namespace helpers as math from './math.atto'; import * as math from './math.atto'; pub fnc main(): int { return 42; }", "E_DUPLICATE"),
+            ("import namespace math from pkg 'demo'; pub fnc main(): int { return 42; }", "E_UNSUPPORTED"),
+        ] {
+            let d = compile(&pack(&[("main.atto",main),("math.atto",dep)],0)).unwrap_err();
+            assert_eq!(d.diagnostic.code,code,"{main}: {d:?}");
+        }
+    }
+}
+
 
 #[test]
 fn package_browser_links_real_module_and_qualified_class() {
