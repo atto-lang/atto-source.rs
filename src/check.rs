@@ -575,6 +575,42 @@ struct Local {
 #[derive(Clone, Copy)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
+// Test-only observation of the actual checker state at a copy expression.
+// These are lexical slot facts, not a complete alias/descendant inventory.
+// No production decision may consume this diagnostic record.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+struct CopyLocalObservation {
+    slot: u32,
+    concrete_class: u32,
+    fresh_root_marker: bool,
+    moved: bool,
+    borrowed_binder: bool,
+    shared_loans: usize,
+    exclusive_loans: usize,
+}
+#[cfg(test)]
+std::thread_local! {
+    static COPY_LOCAL_OBSERVATIONS: std::cell::RefCell<Option<Vec<CopyLocalObservation>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Restricted straight-line test replay. Object IDs are abstract creation
+// events, not runtime addresses. Never use this test ledger for admission.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootEvent {
+    New { dest:u32, class:u32 },
+    Move { source:u32, dest:u32, class:u32 },
+    Copy { source:u32, dest:u32, class:u32 },
+    Unknown,
+}
+#[cfg(test)]
+std::thread_local! {
+    static ROOT_EVENTS: std::cell::RefCell<Option<Vec<RootEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -896,34 +932,57 @@ fn generator_arg(f: &Func, target: &Func, args: &[Expr]) -> Option<TGenArg> {
 /// AOT descriptor checker, vendored byte-identically from the independently
 /// tested atto-borrow-checker.rs copy_graph_v1 module. No user annotations or
 /// method names can mint a witness, and this does not admit actor sends.
-fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: crate::copy_graph_v1::CopyMode) -> R<()> {
-    use crate::copy_graph_v1::{
-        admit_copy, CopyRequest, Field as CopyField,
-        FieldKind as CopyFieldKind, TypeDescriptor,
-    };
-
+fn compiler_copy_descriptors(classes: &[ClassInfo], pos: Pos) -> R<Vec<crate::copy_graph_v1::TypeDescriptor>> {
+    use crate::copy_graph_v1::{Field as CopyField, FieldKind as CopyFieldKind,
+        TypeDescriptor, MAX_COPY_TYPES, MAX_COPY_FIELDS};
+    if classes.is_empty() || classes.len() > MAX_COPY_TYPES {
+        return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "class descriptor budget exceeded"));
+    }
+    // Preflight the complete inventory before any descriptor allocation.
+    let mut total_fields = 0usize;
+    for class in classes {
+        total_fields = total_fields.checked_add(class.fields.len()).ok_or_else(||
+            Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"))?;
+        if total_fields > MAX_COPY_FIELDS {
+            return Err(Diagnostic::new(pos, "E_COPY_GRAPH_BUDGET", "field descriptor budget exceeded"));
+        }
+    }
     let mut layouts = Vec::with_capacity(classes.len());
     for (id, class) in classes.iter().enumerate() {
-        let fields = class.fields.iter().enumerate().map(|(i, f)| CopyField {
-            id: (i as u32) + 1,
-            kind: match f.ty {
+        let mut fields = Vec::with_capacity(class.fields.len());
+        for (i, f) in class.fields.iter().enumerate() {
+            let kind = match f.ty {
                 Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) =>
                     CopyFieldKind::Scalar,
-                Type::Class(child) if !f.referent_mutable && classes[child as usize].immutable_copy_leaf =>
-                    CopyFieldKind::ImmutableShared,
-                Type::Class(child) => CopyFieldKind::OwnedMutable(child + 1),
+                Type::Class(child) => {
+                    let target = classes.get(child as usize).ok_or_else(||
+                        Diagnostic::new(pos, "E_COPY_AOT_WITNESS", "invalid typed class field target"))?;
+                    if !f.referent_mutable && target.immutable_copy_leaf {
+                        CopyFieldKind::ImmutableShared
+                    } else {
+                        CopyFieldKind::OwnedMutable(child + 1)
+                    }
+                }
                 _ => CopyFieldKind::Unresolved,
-            },
-        }).collect();
+            };
+            fields.push(CopyField { id: i as u32 + 1, kind });
+        }
         layouts.push(TypeDescriptor {
             id: id as u32 + 1,
-            parent: None, // the browser compiler does not admit inheritance
+            parent: None,
             fields,
             deep_copy_witness: class.deep_copy_idx.is_some() && !class.state_container,
             shallow_copy_witness: class.shallow_copy_idx.is_some() && !class.state_container,
-            sendable: false, // actor Sendable is a separate, unimplemented proof
+            sendable: false,
         });
     }
+    Ok(layouts)
+}
+
+// The production path still uses canonical admission without a scoped bypass.
+fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: crate::copy_graph_v1::CopyMode) -> R<()> {
+    use crate::copy_graph_v1::{admit_copy, CopyRequest};
+    let layouts = compiler_copy_descriptors(classes, pos)?;
     let requested = ci.checked_add(1).ok_or_else(|| Diagnostic::new(
         pos, "E_COPY_AOT_WITNESS", "invalid concrete class identifier"))?;
     let plan = admit_copy(&layouts, CopyRequest {
@@ -941,6 +1000,361 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
             "nested mutable class graph requires a memoized AOT copy runtime"));
     }
     Ok(())
+}
+
+
+// Validate the emitted flat-copy typed IR, independently of its constructor.
+// This is a structural check, not a proof of Wasm emission or runtime alias
+// authority. Only the currently admitted scalar/immutable-leaf profile uses it.
+fn audit_generated_flat_copy(info: &ClassInfo, me: Type, function: &TFunc, pos: Pos) -> R<()> {
+    let invalid = || Diagnostic::new(pos, "E_COPY_AOT_WITNESS",
+        "generated flat copy does not match the checked concrete field layout");
+    let count = u32::try_from(info.fields.len()).map_err(|_| invalid())?;
+    let bytes = count.checked_mul(FIELD_BYTES).ok_or_else(invalid)?.max(FIELD_BYTES);
+    if !matches!(me, Type::Class(_)) || info.state_container ||
+        function.params.as_slice() != [me] || function.ret != me ||
+        function.locals.as_slice() != [me] ||
+        function.body.len() != info.fields.len() + 2 {
+        return Err(invalid());
+    }
+    let local = |v: &TE, expected: u32| {
+        v.ty == me && matches!(&v.e, TExpr::Local(slot) if *slot == expected)
+    };
+    if !matches!(&function.body[0], TStmt::Set(1, value)
+        if value.ty == me && matches!(&value.e, TExpr::Alloc(n) if *n == bytes)) {
+        return Err(invalid());
+    }
+    for (i, field) in info.fields.iter().enumerate() {
+        let expected = (i as u32).checked_mul(FIELD_BYTES).ok_or_else(invalid)?;
+        if field.slot != expected { return Err(invalid()); }
+        match &function.body[i+1] {
+            TStmt::FieldSet { obj, offset, ty, value }
+                if local(obj,1) && *offset == expected && *ty == field.ty &&
+                   value.ty == field.ty => {
+                if !matches!(&value.e, TExpr::FieldGet { obj: source, offset: from }
+                    if local(source.as_ref(),0) && *from == expected) {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !matches!(function.body.last(), Some(TStmt::Return(Some(value))) if local(value,1)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+use crate::copy_graph_v1 as canonical;
+#[cfg(test)]
+#[path = "scoped_copy_inventory.rs"]
+mod scoped_copy_inventory;
+
+#[cfg(test)]
+mod compiler_copy_descriptor_tests {
+    use super::*;
+    use crate::copy_graph_v1::{CopyMode, FieldKind};
+    fn class(name: &str, fields: Vec<FieldInfo>, immutable: bool) -> ClassInfo {
+        ClassInfo { name: name.into(), state_container: false, immutable_copy_leaf: immutable,
+            fields, methods: vec![], new_idx: 0, deep_copy_idx: Some(1),
+            shallow_copy_idx: Some(2), ctor_idx: None, ctor_params: vec![] }
+    }
+    fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
+        FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
+            mode: FieldMode::Final, binding: FieldBinding::Val,
+            deferred_final: false, referent_mutable, slot: 0 }
+    }
+    fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
+        COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
+        let result = crate::compile(source);
+        let records = COPY_LOCAL_OBSERVATIONS.with(|r| r.replace(None).unwrap());
+        assert!(result.is_ok(), "{:?}", result.err());
+        records
+    }
+    // Replay only known straight-line bindings in a fixture. The ledger
+    // cannot certify branches, calls, field identities or external aliases.
+    fn replay_roots(events:&[RootEvent]) -> Option<BTreeMap<u32,(u32,u32)>> {
+        let mut roots:BTreeMap<u32,(u32,u32)>=BTreeMap::new();
+        let mut next=0u32;
+        for event in events {
+            let (dest, value)=match *event {
+                RootEvent::New { dest,class } => { next=next.checked_add(1)?; (dest,(next,class)) }
+                RootEvent::Move { source,dest,class } => {
+                    if source==dest || roots.contains_key(&dest) { return None; }
+                    let value=roots.remove(&source)?;
+                    if value.1!=class {return None;}
+                    (dest,value)
+                }
+                RootEvent::Copy { source,dest,class } => {
+                    let &(_,ty)=roots.get(&source)?;
+                    if ty!=class {return None;}
+                    next=next.checked_add(1)?;
+                    (dest,(next,class))
+                }
+                RootEvent::Unknown => return None,
+            };
+            if roots.insert(dest,value).is_some() {return None;}
+        }
+        Some(roots)
+    }
+    // Test-only replay of actual checked constructor IR, not a runtime
+    // identity proof. Zero-argument, scalar/direct-new field profile only.
+    // Allocate once per *call occurrence*, not once per nominal type.
+    fn replay_constructor(p:&TProgram, target:u32, class:Type, next:&mut u32,
+                          depth:usize, edges:&mut BTreeMap<(u32,u32),u32>) -> Option<u32> {
+        if depth>4 || *next>=64 || !matches!(class,Type::Class(_)) {return None;}
+        let f=p.funcs.get(target as usize)?;
+        if !f.params.is_empty() || f.ret!=class || f.locals.as_slice()!=[class] ||
+            f.body.len()<2 || f.body.len()>66 {return None;}
+        let local=|v:&TE| v.ty==class && matches!(&v.e,TExpr::Local(0));
+        let bytes=((f.body.len()-2) as u32).checked_mul(FIELD_BYTES)?.max(FIELD_BYTES);
+        if !matches!(&f.body[0],TStmt::Set(0,v) if v.ty==class && matches!(&v.e,TExpr::Alloc(n) if *n==bytes)) ||
+            !matches!(f.body.last(),Some(TStmt::Return(Some(v))) if local(v)) {return None;}
+        *next=next.checked_add(1)?;
+        let root=*next;
+        for (i,s) in f.body[1..f.body.len()-1].iter().enumerate() {
+            let TStmt::FieldSet{obj,offset,ty,value}=s else{return None;};
+            if !local(obj) || *offset!=i as u32*FIELD_BYTES || *ty!=value.ty {return None;}
+            match (&value.e,*ty) {
+                (TExpr::I64(_),Type::Int)=>{},
+                (TExpr::Call(child,args),Type::Class(_)) if args.is_empty()=>{
+                    let id=replay_constructor(p,*child,*ty,next,depth+1,edges)?;
+                    if edges.insert((root,*offset),id).is_some(){return None;}
+                }
+                _=>return None,
+            }
+        }
+        Some(root)
+    }
+    #[test]
+    fn actual_source_copy_guests_compile_and_export_for_execution() {
+        // Exercise the ordinary source -> checked IR -> Wasm pipeline.
+        // These are the currently admitted scalar/immutable-leaf cases,
+        // not a grant of mutable scoped-copy admission.
+        let cases = [
+            ("scalar", "define class Boxed as pub let int n = 20; end pub fnc main(): int { let a = new Boxed(); let b = a; let c = copy! b; let d = copy!! c; return d.n; }"),
+            ("nested", "define class Leaf as pub val int n = 21; end define class Pair as pub val Leaf left = new Leaf(); pub val Leaf right = new Leaf(); end pub fnc main(): int { let a = new Pair(); let b = copy! a; let c = copy!! b; return b.left.n + c.right.n; }"),
+        ];
+        let dir=std::env::var_os("ATTO_COPY_SOURCE_FIXTURES").map(std::path::PathBuf::from);
+        for (name, source) in cases {
+            let wasm=crate::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(&wasm[..8],b"\0asm\x01\0\0\0");
+            if let Some(dir)=&dir {
+                std::fs::write(dir.join(format!("{name}.wasm")),wasm)
+                    .expect("export actual source-compiled fixture");
+            }
+        }
+    }
+
+    #[test]
+    fn checked_constructor_occurrences_have_distinct_descendant_identities() {
+        let source="define class Leaf as pub val int n = 21; end define class Pair as pub val Leaf left = new Leaf(); pub val Leaf right = new Leaf(); end pub fnc main(): int { let a = new Pair(); let b = new Pair(); return a.left.n + b.right.n; }";
+        let mut captured=None;
+        let bytes=crate::compile_inner_mode(source,None,false,false,Some(&mut captured)).unwrap();
+        assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
+        let p=captured.expect("ordinary checked IR");
+        let main=&p.funcs[p.main as usize];
+        let calls:Vec<_>=main.body.iter().filter_map(|s|match s {
+            TStmt::Set(_,TE{e:TExpr::Call(target,args),ty:ty@Type::Class(_)}) if args.is_empty()=>Some((*target,*ty)),
+            _=>None,
+        }).collect();
+        assert_eq!(calls.len(),2);
+        assert_eq!(calls[0],calls[1]);
+        let mut next=0;
+        let mut edges=BTreeMap::new();
+        let a=replay_constructor(&p,calls[0].0,calls[0].1,&mut next,0,&mut edges).unwrap();
+        let b=replay_constructor(&p,calls[1].0,calls[1].1,&mut next,0,&mut edges).unwrap();
+        assert_ne!(a,b);
+        assert_eq!(next,6);
+        assert_eq!(edges.len(),4);
+        let ids:BTreeSet<_>=edges.values().copied().collect();
+        assert_eq!(ids.len(),4);
+        assert_eq!(edges.keys().copied().collect::<BTreeSet<_>>(),[(a,0),(a,FIELD_BYTES),(b,0),(b,FIELD_BYTES)].into_iter().collect());
+        // Mutate the real typed constructor: duplicate physical field offset,
+        // unknown child target, or incorrect child nominal type must fail closed.
+        for variant in 0..3 {
+            let mut invalid=p.clone();
+            let body=&mut invalid.funcs[calls[0].0 as usize].body;
+            if let TStmt::FieldSet{offset,value,..}=&mut body[2] {
+                match variant {
+                    0=>*offset=0,
+                    1=>if let TExpr::Call(target,_) =&mut value.e {*target=u32::MAX;},
+                    _=>value.ty=Type::Class(u32::MAX),
+                }
+            } else {panic!("expected constructor field");}
+            assert!(replay_constructor(&invalid,calls[0].0,calls[0].1,&mut 0,0,&mut BTreeMap::new()).is_none());
+        }
+    }
+
+    #[test]
+    fn checked_binding_events_distinguish_object_creation_move_and_copy() {
+        let source="define class Boxed as pub let int n = 20; end pub fnc main(): int { let a = new Boxed(); let b = a; let c = copy! b; let d = copy!! c; return d.n; }";
+        ROOT_EVENTS.with(|r| assert!(r.replace(Some(vec![])).is_none()));
+        let result=crate::compile(source);
+        let events=ROOT_EVENTS.with(|r| r.replace(None).unwrap());
+        assert!(result.is_ok(), "{:?}",result.err());
+        let [RootEvent::New{dest:a,class},RootEvent::Move{source,dest:b,class:mc},
+             RootEvent::Copy{source:cs,dest:c,class:cc},RootEvent::Copy{source:ds,dest:d,class:dc}]=events.as_slice()
+             else {panic!("unexpected checked binding sequence: {events:?}")};
+        assert_eq!((a,class),(source,mc));
+        assert_eq!((b,class),(cs,cc));
+        assert_eq!((c,class),(ds,dc));
+        let roots=replay_roots(&events).unwrap();
+        assert!(!roots.contains_key(a));
+        assert_eq!(roots[b],(1,*class));
+        assert_eq!(roots[c],(2,*class));
+        assert_eq!(roots[d],(3,*class));
+        assert_eq!(roots.len(),3);
+        // Mutations: a consumed source, mismatched class, occupied destination,
+        // and an unsupported event all fail closed in the replay.
+        for invalid in [
+            RootEvent::Copy{source:*a,dest:99,class:*class},
+            RootEvent::Move{source:*b,dest:99,class:class+1},
+            RootEvent::Copy{source:*b,dest:*c,class:*class},
+            RootEvent::Unknown,
+        ] {
+            let mut mutant=events.clone();
+            mutant.push(invalid);
+            assert!(replay_roots(&mutant).is_none());
+        }
+    }
+    #[test]
+    fn actual_local_copy_observations_preserve_slot_and_freshness_distinctions() {
+        let prefix="define class Boxed as pub let int n = 20; end ";
+        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = copy! a; let c = copy!! b; return c.n; }}");
+        let records=observe_copy(&source);
+        assert_eq!(records.len(),2);
+        assert_ne!(records[0].slot,records[1].slot);
+        for r in records {
+            assert!(r.fresh_root_marker && !r.moved && !r.borrowed_binder);
+            assert_eq!(r.concrete_class,0);
+            assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
+        }
+        // Moving an owner into a new lexical binding does not manufacture
+        // the direct-new/fresh-copier marker for the destination.
+        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = a; let c = copy! b; return c.n; }}");
+        let records=observe_copy(&source);
+        assert_eq!(records.len(),1);
+        assert!(!records[0].fresh_root_marker && !records[0].moved);
+    }
+    #[test]
+    fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {
+        let classes = vec![
+            class("Root",vec![field(Type::Class(1),true),field(Type::Class(1),true)],false),
+            class("Branch",vec![field(Type::Class(2),true)],false),
+            class("Leaf",vec![field(Type::Int,false)],false),
+        ];
+        let pos=Pos::default();
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        let paths=super::scoped_copy_inventory::descriptor_inventory(&d,1).unwrap();
+        let expected:BTreeMap<_,_>=[
+            (vec![1],(2,FieldKind::OwnedMutable(2))),
+            (vec![1,1],(3,FieldKind::OwnedMutable(3))),
+            (vec![2],(2,FieldKind::OwnedMutable(2))),
+            (vec![2,1],(3,FieldKind::OwnedMutable(3))),
+        ].into_iter().collect();
+        assert_eq!(paths,expected);
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).unwrap_err().code,
+                   "E_COPY_SHALLOW_ALIAS");
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Deep).unwrap_err().code,
+                   "E_COPY_DEEP_UNSUPPORTED");
+    }
+    #[test]
+    fn compiler_inventory_rejects_missing_witness_and_recursive_layout() {
+        let mut classes=vec![class("Root",vec![field(Type::Class(1),true)],false),
+                             class("Leaf",vec![field(Type::Int,false)],false)];
+        let pos=Pos::default();
+        classes[1].shallow_copy_idx=None;
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(super::scoped_copy_inventory::descriptor_inventory(&d,1),
+                   Err(super::scoped_copy_inventory::InventoryError::Layout));
+        classes[1].shallow_copy_idx=Some(2);
+        classes[1].fields[0].ty=Type::Class(0);
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(super::scoped_copy_inventory::descriptor_inventory(&d,1),
+                   Err(super::scoped_copy_inventory::InventoryError::Layout));
+    }
+    #[test]
+    fn actual_typed_producer_preserves_nominal_ids_and_fail_closed_modes() {
+        let mut classes = vec![class("Root",vec![field(Type::Class(1),false)],false),
+                               class("Leaf",vec![field(Type::Int,false)],true)];
+        let pos=Pos::default();
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert_eq!(d[0].id,1);
+        assert_eq!(d[1].id,2);
+        assert_eq!(d[0].fields[0].id,1);
+        assert_eq!(d[0].fields[0].kind,FieldKind::ImmutableShared);
+        assert!(!d[0].sendable);
+        assert!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).is_ok());
+        classes[0].fields[0].referent_mutable=true;
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap()[0].fields[0].kind,FieldKind::OwnedMutable(2));
+        assert_eq!(authenticate_flat_copy_aot(&classes,0,pos,CopyMode::Shallow).unwrap_err().code,"E_COPY_SHALLOW_ALIAS");
+        classes[0].state_container=true;
+        let d=compiler_copy_descriptors(&classes,pos).unwrap();
+        assert!(!d[0].shallow_copy_witness && !d[0].deep_copy_witness);
+    }
+    #[test]
+    fn generated_flat_copy_ir_rejects_layout_and_authority_mutations() {
+        let me = Type::Class(0);
+        let pos = Pos::default();
+        let mut info = class("Root",vec![field(Type::Int,false),field(Type::Bool,false)],false);
+        info.fields[1].slot=FIELD_BYTES;
+        let fixture = || {
+            let src = TE { e:TExpr::Local(0),ty:me };
+            let dst = TE { e:TExpr::Local(1),ty:me };
+            let mut body=vec![TStmt::Set(1,TE { e:TExpr::Alloc(2*FIELD_BYTES),ty:me })];
+            for f in &info.fields {
+                body.push(TStmt::FieldSet { obj:dst.clone(),offset:f.slot,ty:f.ty,
+                    value:TE { e:TExpr::FieldGet { obj:Box::new(src.clone()),offset:f.slot },ty:f.ty } });
+            }
+            body.push(TStmt::Return(Some(dst)));
+            TFunc { name:"fixture".into(),params:vec![me],ret:me,locals:vec![me],body }
+        };
+        assert!(audit_generated_flat_copy(&info,me,&fixture(),pos).is_ok());
+        for variant in 0..9 {
+            let mut f=fixture();
+            match variant {
+                0 => { f.body.remove(1); },
+                1 => { f.body.swap(1,2); },
+                2 => { f.body[0]=TStmt::Set(1,TE { e:TExpr::Alloc(FIELD_BYTES),ty:me }); },
+                3 => { f.body[3]=TStmt::Return(Some(TE { e:TExpr::Local(0),ty:me })); },
+                4 => { f.locals.clear(); },
+                5 => { if let TStmt::FieldSet { obj,.. }=&mut f.body[1] { obj.e=TExpr::Local(0); } },
+                6 => { if let TStmt::FieldSet { value,.. }=&mut f.body[1] {
+                    value.e=TExpr::FieldGet { obj:Box::new(TE { e:TExpr::Local(1),ty:me }),offset:0 };
+                } },
+                7 => { if let TStmt::FieldSet { value,.. }=&mut f.body[1] { value.ty=Type::Bool; } },
+                _ => { if let TStmt::FieldSet { offset,.. }=&mut f.body[2] { *offset=0; } },
+            }
+            assert_eq!(audit_generated_flat_copy(&info,me,&f,pos).unwrap_err().code,"E_COPY_AOT_WITNESS");
+        }
+    }
+
+    #[test]
+    fn complete_inventory_budget_is_checked_before_field_translation() {
+        use crate::copy_graph_v1::{MAX_COPY_TYPES, MAX_COPY_FIELDS};
+        let pos=Pos::default();
+        assert_eq!(compiler_copy_descriptors(&[],pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        let classes: Vec<_> = (0..=MAX_COPY_TYPES).map(|_| class("C",vec![],true)).collect();
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        let fields = (0..MAX_COPY_FIELDS).map(|_| field(Type::Int,false)).collect();
+        let mut classes = [class("Root",fields,true),class("Other",vec![],true)];
+        assert!(compiler_copy_descriptors(&classes,pos).is_ok());
+        // Invalid first descriptor, over-budget entire inventory: budget
+        // must win before the translation loop touches the invalid target.
+        classes[0].fields[0].ty=Type::Class(u32::MAX);
+        classes[1].fields.push(field(Type::Int,false));
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_GRAPH_BUDGET");
+        classes[1].fields.clear();
+        assert_eq!(compiler_copy_descriptors(&classes,pos).unwrap_err().code,"E_COPY_AOT_WITNESS");
+    }
+
+    #[test]
+    fn typed_producer_rejects_missing_class_instead_of_indexing_out_of_bounds() {
+        let classes=vec![class("Root",vec![field(Type::Class(u32::MAX),false)],false)];
+        assert_eq!(compiler_copy_descriptors(&classes,Pos::default()).unwrap_err().code,"E_COPY_AOT_WITNESS");
+    }
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
@@ -1686,10 +2100,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 });
             }
             body.push(TStmt::Return(Some(cloned)));
-            funcs[copy_idx as usize] = Some(TFunc {
+            let generated = TFunc {
                 name: format!("{}.{method_name}$generated", c.name),
                 params: vec![me], ret: me, locals: vec![me], body,
-            });
+            };
+            audit_generated_flat_copy(info, me, &generated, c.pos)?;
+            funcs[copy_idx as usize] = Some(generated);
         }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
             let owner = Owner::Class {
@@ -3626,6 +4042,32 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
+                #[cfg(test)]
+                if let Type::Class(ci) = v.ty {
+                    ROOT_EVENTS.with(|events| {
+                        if let Some(events) = events.borrow_mut().as_mut() {
+                            assert!(events.len() < 64, "root event budget");
+                            let event = match (&init.kind, &v.e) {
+                                (ExprKind::New(..), TExpr::Call(index, _))
+                                    if self.g.classes[ci as usize].new_idx == *index =>
+                                    RootEvent::New { dest:slot, class:ci },
+                                (ExprKind::Var(_), TExpr::Local(source))
+                                    if self.moved.contains(source) =>
+                                    RootEvent::Move { source:*source, dest:slot, class:ci },
+                                (ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _),
+                                 TExpr::Call(_, args)) if fresh_copy => {
+                                    match args.as_slice() {
+                                        [TE { e:TExpr::Local(source), ty:Type::Class(from) }] if *from==ci =>
+                                            RootEvent::Copy { source:*source, dest:slot, class:ci },
+                                        _ => RootEvent::Unknown,
+                                    }
+                                }
+                                _ => RootEvent::Unknown,
+                            };
+                            events.push(event);
+                        }
+                    });
+                }
                 if fresh_copy || (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5080,6 +5522,22 @@ impl<'a> FnCx<'a> {
                         }
                         if let ExprKind::Var(name) = &inner.kind {
                             if let Some(owner_slot) = self.lookup(name).map(|l| l.slot) {
+                                #[cfg(test)]
+                                if matches!(&value.e, TExpr::Local(slot) if *slot == owner_slot) {
+                                    COPY_LOCAL_OBSERVATIONS.with(|records| {
+                                        if let Some(records) = records.borrow_mut().as_mut() {
+                                            assert!(records.len() < 16, "copy observation budget");
+                                            records.push(CopyLocalObservation {
+                                                slot: owner_slot, concrete_class: ci,
+                                                fresh_root_marker: self.fresh_class_roots.contains(&owner_slot),
+                                                moved: self.moved.contains(&owner_slot),
+                                                borrowed_binder: self.borrowed_slots.contains(&owner_slot),
+                                                shared_loans: self.loans.values().filter(|l| l.owner == owner_slot && !l.mutable).count(),
+                                                exclusive_loans: self.loans.values().filter(|l| l.owner == owner_slot && l.mutable).count(),
+                                            });
+                                        }
+                                    });
+                                }
                                 if !shallow {
                                     if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
                                 }
