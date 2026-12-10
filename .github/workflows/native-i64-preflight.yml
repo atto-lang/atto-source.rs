@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.py']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.py']
 permissions:
   contents: read
 jobs:
@@ -42,7 +42,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang default-jdk-headless z3
+          sudo apt-get install -y --no-install-recommends clang lld default-jdk-headless z3
           python3 verification/checked_i64_reference.py
           z3 verification/checked_i64_bounds.smt2 > "$RUNNER_TEMP/checked-i64-proof.txt"
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/checked-i64-expected.txt"
@@ -57,3 +57,7 @@ jobs:
           printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/checked-i64-magnitude-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-magnitude-expected.txt" "$RUNNER_TEMP/checked-i64-magnitude.txt"
           cat "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          test "$(git hash-object verification/checked_i64_mul_reference.py)" = 089ff3898f22451be88fc201d0c92cfab391c52f
+          node --version
+          python3 verification/checked_i64_mul_reference.py | tee "$RUNNER_TEMP/checked-i64-mul-reference.txt"
+          grep -Fx 'I64_MUL_REFERENCE_PASS cases=30289 comparisons=90867 overflow=18466 admitted=11823 mutants=6,6,18466 seed=271828' "$RUNNER_TEMP/checked-i64-mul-reference.txt"
