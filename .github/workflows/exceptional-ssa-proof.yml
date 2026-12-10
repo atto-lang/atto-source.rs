@@ -30,34 +30,36 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          python3 -I - <<'PY'
-          from pathlib import Path
-          import subprocess
-          model = Path("verification/exceptional-ssa/exceptional_ssa.smt2").read_text()
-          expected = Path("verification/exceptional-ssa/expected.txt").read_text().splitlines()
-          if expected != ["unsat"] * 6 + ["sat"] * 4:
-              raise RuntimeError("unexpected canonical transcript")
-          def solve(source):
-              run = subprocess.run(["z3", "-in", "-smt2"], input=source, text=True, capture_output=True, timeout=60, check=True)
-              out = run.stdout.splitlines()
-              if run.stderr or len(out) != 10 or any(x not in ("sat", "unsat") for x in out):
-                  raise RuntimeError("invalid transcript: " + repr((out, run.stderr)))
-              return out
-          if solve(model) != expected:
-              raise RuntimeError("baseline mismatch")
-          mutants = [
-              ("ignore-fault", "(and running (not fault))", "running", 0),
-              ("ignore-running", "(and running (not fault))", "(not fault)", 0),
-              ("always-normal-value", "(ite normal v2 fallback)", "v2", 3),
-              ("earlier-ssa-value", "(ite normal v2 fallback)", "(ite normal v0 fallback)", 5),
-          ]
-          for name, old, new, index in mutants:
-              if model.count(old) != 1 or expected[index] != "unsat":
-                  raise RuntimeError("invalid mutation: " + name)
-              if solve(model.replace(old, new, 1))[index] != "sat":
-                  raise RuntimeError("undetected mutation: " + name)
-              print("EXCEPTIONAL_SSA_MUTANT_DETECTED", name)
-          print("EXCEPTIONAL_SSA_MODEL_PASS 6 UNSAT 4 SAT 4 MUTANTS ABSTRACT_ONLY")
-          PY
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          const model = readFileSync("verification/exceptional-ssa/exceptional_ssa.smt2", "utf8");
+          const expected = readFileSync("verification/exceptional-ssa/expected.txt", "utf8").trimEnd().split("\n");
+          if (expected.join(",") !== [...Array(6).fill("unsat"), ...Array(4).fill("sat")].join(","))
+            throw Error("unexpected canonical transcript");
+          function solve(source) {
+            const run = spawnSync("z3", ["-in", "-smt2"], {input:source, encoding:"utf8", timeout:60000});
+            const out = (run.stdout || "").trimEnd().split("\n");
+            if (run.error || run.status !== 0 || run.stderr || out.length !== 10 ||
+                out.some(x => x !== "sat" && x !== "unsat"))
+              throw Error("invalid transcript: " + JSON.stringify({out, stderr:run.stderr}));
+            return out;
+          }
+          if (solve(model).join(",") !== expected.join(",")) throw Error("baseline mismatch");
+          const mutants = [
+            ["ignore-fault", "(and running (not fault))", "running", 0],
+            ["ignore-running", "(and running (not fault))", "(not fault)", 0],
+            ["always-normal-value", "(ite normal v2 fallback)", "v2", 3],
+            ["earlier-ssa-value", "(ite normal v2 fallback)", "(ite normal v0 fallback)", 5],
+          ];
+          for (const [name, old, replacement, index] of mutants) {
+            if (model.split(old).length !== 2 || expected[index] !== "unsat")
+              throw Error("invalid mutation: " + name);
+            if (solve(model.replace(old,replacement))[index] !== "sat")
+              throw Error("undetected mutation: " + name);
+            console.log("EXCEPTIONAL_SSA_MUTANT_DETECTED", name);
+          }
+          console.log("EXCEPTIONAL_SSA_MODEL_PASS 6 UNSAT 4 SAT 4 MUTANTS ABSTRACT_ONLY");
+          JS
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
