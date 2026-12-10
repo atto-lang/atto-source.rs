@@ -167,3 +167,78 @@ mod tests {
         assert_eq!(audit_effect::<u8>(None, &[], &[], &[]), Ok(()));
     }
 }
+
+#[cfg(test)]
+mod nominal_exhaustive_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Family { WorkerEvent, UnrelatedEvent }
+
+    // Independent oracle: compute transitive closure by matrix saturation,
+    // rather than traversing the worklist used by audit_effect.
+    // Two distinct nominal families may have identical payload shapes.
+    #[test]
+    fn nominal_effect_matches_exhaustive_three_node_closure() {
+        let families = [None, Some(Family::WorkerEvent), Some(Family::UnrelatedEvent)];
+        let mut cases = 0usize;
+        for edges in 0u16..512 {
+            let mut closure = [[false; 3]; 3];
+            for (i, row) in closure.iter_mut().enumerate() {
+                for (j, connected) in row.iter_mut().enumerate() {
+                    *connected = i == j || edges & (1 << (i * 3 + j)) != 0;
+                }
+            }
+            for k in 0..3 {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let connected = closure[i][k] && closure[k][j];
+                        closure[i][j] |= connected;
+                    }
+                }
+            }
+            for assignment in 0usize..27 {
+                let sends = [families[assignment % 3],
+                    families[(assignment / 3) % 3], families[assignment / 9]];
+                let graph: Vec<EffectNode<Family>> = (0..3).map(|i| EffectNode {
+                    sends: sends[i].into_iter().collect(),
+                    calls: (0..3).filter(|j| edges & (1 << (i * 3 + j)) != 0)
+                        .map(|j| j as u32).collect(),
+                }).collect();
+                for roots_mask in 0u8..8 {
+                    let roots: Vec<u32> = (0..3).filter(|i| roots_mask & (1 << i) != 0)
+                        .map(|i| i as u32).collect();
+                    for init_mode in 0..4 {
+                        let init_root = init_mode == 1;
+                        let init_send = match init_mode {
+                            2 => Some(Family::WorkerEvent),
+                            3 => Some(Family::UnrelatedEvent),
+                            _ => None,
+                        };
+                        let initializers = [EffectNode {
+                            sends: init_send.into_iter().collect(),
+                            calls: if init_root { vec![0] } else { vec![] },
+                        }];
+                        let reachable = [0, 1, 2].map(|j|
+                            (0..3).any(|i| (roots_mask & (1 << i) != 0
+                                || (init_root && i == 0)) && closure[i][j]));
+                        for allowed in families {
+                            let forbidden = init_send.is_some_and(|v| Some(v) != allowed)
+                                || (0..3).any(|i| reachable[i]
+                                    && sends[i].is_some_and(|v| Some(v) != allowed));
+                            let expected = if forbidden {
+                                Err(EffectError::OutboundTypeViolation)
+                            } else {
+                                Ok(())
+                            };
+                            assert_eq!(audit_effect(allowed, &graph, &roots, &initializers),
+                                expected, "edges={edges} assignment={assignment} roots={roots_mask} init={init_mode} allowed={allowed:?}");
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 1_327_104);
+    }
+}
