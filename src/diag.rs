@@ -14,7 +14,7 @@ pub struct Diagnostic {
     pub code: &'static str,
     pub message: String,
     // Typed provenance, never inferred from rendered diagnostic prose.
-    pub unresolved_identifier: Option<String>,
+    pub unresolved_identifier: Option<Box<str>>,
     pub detail: Option<DiagnosticDetail>,
     /// Checker input coordinate only; never an original-source edit span.
     pub checked_move_origin: Option<Pos>,
@@ -41,7 +41,7 @@ impl Diagnostic {
 
     pub(crate) fn unresolved_value(pos: Pos, name: &str) -> Self {
         let mut d = Self::new(pos, "E_UNBOUND", format!("unknown name '{name}'"));
-        d.unresolved_identifier = Some(name.to_owned());
+        d.unresolved_identifier = Some(name.into());
         d
     }
 
