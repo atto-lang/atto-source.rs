@@ -72,3 +72,78 @@ pub(crate) fn admit(module: &Module) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    fn evaluate(expr: &Expr) -> Result<Option<i64>, String> {
+        let env = HashMap::from([("unknown", None), ("known", Some(i64::MAX))]);
+        let mut fuel = MAX_NODES;
+        eval(expr, &env, 0, &mut fuel)
+    }
+
+    #[test]
+    fn arithmetic_boundaries_match_widened_mathematical_oracle() {
+        let values = [i64::MIN, i64::MIN + 1, -3037000500, -2, -1, 0, 1, 2,
+                      3037000500, i64::MAX - 1, i64::MAX];
+        for a in values {
+            let e = Expr::Negate(Box::new(Expr::Integer(a)));
+            let expected = i64::try_from(-i128::from(a));
+            match expected {
+                Ok(v) => assert_eq!(evaluate(&e).unwrap(), Some(v)),
+                Err(_) => assert!(evaluate(&e).unwrap_err().starts_with("checked_overflow:")),
+            }
+            for b in values {
+                let x = Box::new(Expr::Integer(a));
+                let y = Box::new(Expr::Integer(b));
+                for (e, wide) in [
+                    (Expr::Add(x.clone(), y.clone()), i128::from(a) + i128::from(b)),
+                    (Expr::Subtract(x.clone(), y.clone()), i128::from(a) - i128::from(b)),
+                    (Expr::Multiply(x.clone(), y.clone()), i128::from(a) * i128::from(b)),
+                ] {
+                    match i64::try_from(wide) {
+                        Ok(v) => assert_eq!(evaluate(&e).unwrap(), Some(v), "{e:?}"),
+                        Err(_) => assert!(evaluate(&e).unwrap_err().starts_with("checked_overflow:"), "{e:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_or_unused_result_never_hides_eager_overflow() {
+        let overflow = Expr::Add(
+            Box::new(Expr::Name("known".into())),
+            Box::new(Expr::Integer(1)),
+        );
+        let unknown = Expr::Name("unknown".into());
+        let zero = Expr::Integer(0);
+        for e in [
+            Expr::Multiply(Box::new(unknown.clone()), Box::new(overflow.clone())),
+            Expr::Multiply(Box::new(overflow.clone()), Box::new(unknown.clone())),
+            Expr::Multiply(Box::new(zero.clone()), Box::new(overflow.clone())),
+            Expr::Multiply(Box::new(overflow.clone()), Box::new(zero)),
+            Expr::Call { name: "opaque".into(), args: vec![unknown.clone(), overflow.clone()] },
+            Expr::Call { name: "opaque".into(), args: vec![overflow, unknown.clone()] },
+        ] {
+            assert!(evaluate(&e).unwrap_err().starts_with("checked_overflow:"), "{e:?}");
+        }
+        assert_eq!(evaluate(&Expr::Add(Box::new(unknown.clone()), Box::new(Expr::Integer(1)))).unwrap(), None);
+        assert_eq!(evaluate(&Expr::Call { name: "opaque".into(), args: vec![Expr::Integer(42)] }).unwrap(), None);
+    }
+
+    #[test]
+    fn admission_budget_is_fail_closed() {
+        let env = HashMap::new();
+        let mut empty = 0;
+        assert!(eval(&Expr::Integer(0), &env, 0, &mut empty)
+            .unwrap_err().starts_with("checked_i64_budget:"));
+        let mut fuel = 1;
+        assert_eq!(eval(&Expr::Integer(0), &env, MAX_DEPTH, &mut fuel).unwrap(), Some(0));
+        assert_eq!(fuel, 0);
+        let mut fuel = 1;
+        assert!(eval(&Expr::Integer(0), &env, MAX_DEPTH + 1, &mut fuel)
+            .unwrap_err().starts_with("checked_i64_budget:"));
+    }
+}

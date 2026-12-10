@@ -27,6 +27,23 @@ jobs:
           test "$(git hash-object native/verification/static_admission_model.py)" = 5169a22f2fbeafdfa792241cceb235b2da19e3f0
           test "$(git hash-object native/verification/static_admission_v1.smt2)" = 1c923ecb9bbbc7a50a642f0f352c8a3bf227461d
           python3 native/verification/static_admission_model.py | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
+      - name: Replay backend-neutral checked multiplication reference and proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object native/verification/checked_mul_reference.cpp)" = 000620c982a8c3fef5ccf7a4db1febf997f4150d
+          test "$(git hash-object native/verification/checked_mul_wide_v1.smt2)" = ce3d09022cdc8be77e866c2210e0d3a766c737e3
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror native/verification/checked_mul_reference.cpp -o "$RUNNER_TEMP/checked-mul"
+            "$RUNNER_TEMP/checked-mul" | grep -Fx 'CHECKED_MUL_REFERENCE_PASS cases=265860 accepted=68396 rejected=197464'
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all native/verification/checked_mul_reference.cpp -o "$RUNNER_TEMP/checked-mul-san"
+          "$RUNNER_TEMP/checked-mul-san" | grep -Fx 'CHECKED_MUL_REFERENCE_PASS cases=265860 accepted=68396 rejected=197464'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 native/verification/checked_mul_wide_v1.smt2 > "$RUNNER_TEMP/mul-proof.out" 2> "$RUNNER_TEMP/mul-proof.err"
+          test ! -s "$RUNNER_TEMP/mul-proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/mul-proof.out"
       - name: Execute real native compiler tests
         working-directory: native
         shell: bash

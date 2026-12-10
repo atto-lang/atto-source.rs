@@ -80,6 +80,13 @@ pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_object_checked_i64(&module)
 }
 
+/// Compatibility spelling for the same bounded static checked-i64 profile.
+/// Both entry points intentionally use one admission evaluator; diagnostic
+/// classes are preserved, but message detail is not an API contract.
+pub fn compile_preflight_checked_i64(source: &str) -> Result<Vec<u8>, String> {
+    compile_static_admitted_i64(source)
+}
+
 /// Opt-in straight-line mutable scalar SSA profile with explicit set.
 /// Reuse the static overflow gate and checked i64 native emitter.
 /// No effect certificate, implicit assignment, or control-flow joins.
