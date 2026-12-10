@@ -585,10 +585,17 @@ impl Parser {
         Ok(())
     }
 
+    fn is_state_intrinsic(name: &str) -> bool {
+        matches!(name, "handle_state" | "state_ro" | "state_w" | "handle_state_ro" | "handle_state_w")
+    }
+
     fn ident(&mut self, what: &str) -> R<(String, Pos)> {
         let pos = self.pos();
         match self.peek().clone() {
             Tok::Ident(s) => {
+                if self.state_method && Self::is_state_intrinsic(&s) {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW", "compiler-owned state intrinsic cannot be used as an identifier in a state method"));
+                }
                 if is_reserved(&s) {
                     return Err(Diagnostic::new(
                         pos,
@@ -1443,7 +1450,7 @@ impl Parser {
             if explicit_marker {
                 self.advance();
             }
-            if self.is_word("handle_state") {
+            if self.word_at(0).is_some_and(Self::is_state_intrinsic) {
                 return Err(Diagnostic::new(self.pos(), "E_STATE",
                     "handle_state is compiler-owned and cannot be overridden"));
             }
@@ -3406,14 +3413,14 @@ impl Parser {
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
             Some("self") if self.state_method && *self.peek_at(1) == Tok::Dot
-                && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
+                && self.word_at(2).is_some_and(Self::is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                 // Only the exact direct intrinsic spelling is equivalent to
                 // the bare call; do not expose ordinary self member access.
                 self.advance();
                 self.advance();
                 self.parse_state_critical_stmt()
             }
-            Some("handle_state") if self.state_method && *self.peek_at(1) == Tok::LParen =>
+            Some(name) if self.state_method && Self::is_state_intrinsic(name) && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(),
             Some("val" | "const" | "let") => {
                 let s = self.parse_binding()?;
@@ -3808,6 +3815,22 @@ impl Parser {
             "expected a contiguous critical-read or critical-write state mode"))
     }
 
+    // Normalize only the call head, leaving existing lexical loan bodies intact.
+    fn parse_state_intrinsic_mode(&mut self, read_only: bool) -> R<bool> {
+        let mode = match self.word_at(0) {
+            Some("handle_state") => None,
+            Some("state_ro" | "handle_state_ro") => Some(false),
+            Some("state_w" | "handle_state_w") => Some(true),
+            _ => return Err(self.expected("a state intrinsic")),
+        };
+        self.advance();
+        self.expect(Tok::LParen, "'('")?;
+        match mode {
+            Some(write) => Ok(write),
+            None => self.parse_state_critical_mode(read_only),
+        }
+    }
+
     /// A lexical, non-suspending state loan. Syntactic admission is deliberately
     /// narrower than arbitrary closures: mutation only, pure scalar RHS, no
     /// early return, IO, allocations, calls, loops or nested state access.
@@ -3817,9 +3840,7 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                 "nested critical scopes cannot mint a second state loan"));
         }
-        self.expect_word("handle_state")?;
-        self.expect(Tok::LParen, "'('")?;
-        let write = self.parse_state_critical_mode(false)?;
+        let write = self.parse_state_intrinsic_mode(false)?;
         // A read-only block cannot become StateWrite: that AST always
         // requests an exclusive write ticket from the trusted Worker host.
         // Reads are accepted only as nonescaping by-value s.field projections.
@@ -3870,9 +3891,7 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_STATE_BORROW",
                 "critical-read cannot nest inside an active critical state write"));
         }
-        self.expect_word("handle_state")?;
-        self.expect(Tok::LParen, "'('")?;
-        if self.parse_state_critical_mode(true)? {
+        if self.parse_state_intrinsic_mode(true)? {
             return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                 "critical-read must be immutable"));
         }
@@ -6877,7 +6896,7 @@ impl Parser {
                 }
                 "null" => return Err(Diagnostic::new(pos, "E_NULL", "AttoLang has no null value; use Option<T>")),
                 "self" if self.state_method && *self.peek_at(1) == Tok::Dot
-                    && self.word_at(2) == Some("handle_state") && *self.peek_at(3) == Tok::LParen => {
+                    && self.word_at(2).is_some_and(Self::is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                     self.advance();
                     self.advance();
                     self.parse_state_critical_read()?
@@ -6890,7 +6909,7 @@ impl Parser {
                     self.advance();
                     ExprKind::SelfRef
                 }
-                "handle_state" if self.state_method => self.parse_state_critical_read()?,
+                name if self.state_method && Self::is_state_intrinsic(name) => self.parse_state_critical_read()?,
                 "make" if self.struct_value_bindings.is_some()
                     && matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::LParen => {
                     self.advance();
