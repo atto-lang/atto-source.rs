@@ -25,7 +25,7 @@ function observe(guest, args, expected, label) {
   assert.deepEqual(actual, expected, label);
   if (crossEngine) {
     if (!modules.has(guest.output)) modules.set(guest.output, {
-      file: guest.output, sha256: createHash('sha256').update(guest.bytes).digest('hex'), cases: [],
+      file: guest.output, source: guest.source, sha256: createHash('sha256').update(guest.bytes).digest('hex'), cases: [],
     });
     modules.get(guest.output).cases.push({ args: args.map(String), expected: [expected[0], String(expected[1])] });
   }
@@ -67,7 +67,7 @@ function compile(text, reject = false) {
   }
   assert.equal(offset, bytes.length);
   assert.deepEqual(sections, [1, 3, 7, 10]);
-  return { bytes, output, invoke: new WebAssembly.Instance(module).exports.atto_portable_status_v1 };
+  return { bytes, output, source: text, invoke: new WebAssembly.Instance(module).exports.atto_portable_status_v1 };
 }
 const LO = -(1n << 63n), HI = (1n << 63n) - 1n;
 const check = (v) => v < LO || v > HI ? [1, 0n] : [0, v];
