@@ -444,7 +444,8 @@ impl MainLower<'_> {
             let same_arity = original.constructors.iter().any(|(_, c)| c.params.len() == args.len());
             return Err(Diagnostic::new(pos, if same_arity { "E_TYPE" } else { "E_ARITY" }, "no unique matching nominal constructor signature"));
         };
-        let ctor = &decl.constructors[*selected].1;
+        let delegation = decl.delegation_plan()?;
+        let mut ctor = &decl.constructors[*selected].1;
         let lowered: Vec<_> = actual.into_iter().flat_map(|(_, _, leaves)| leaves).collect();
         if lowered.len() != ctor.params.len() { return Err(denied(pos, "invalid flattened constructor argument plan")); }
         charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body)
@@ -464,6 +465,40 @@ impl MainLower<'_> {
             let at = arg.pos;
             out.push(binding(local.clone(), param.ty, arg, at));
             params.insert(param.name.clone(), local);
+        }
+        // Independent pre-emission graph check. All delegated arguments are
+        // materialized into private typed locals before the next frame.
+        if let Some((edges, ranks)) = delegation {
+            crate::constructor_delegation_rank::validate(&edges, &ranks)
+                .map_err(|_| denied(pos, "invalid delegation rank certificate"))?;
+            let mut index = *selected;
+            while let Some(target) = edges[index] {
+                if usize::from(ranks[index]) != usize::from(ranks[target]) + 1 {
+                    return Err(denied(pos, "invalid delegation rank edge"));
+                }
+                let args = decl.delegations[index].as_ref()
+                    .ok_or_else(|| denied(pos, "missing delegation arguments"))?;
+                let next = &decl.constructors[target].1;
+                if args.len() != next.params.len() { return Err(denied(pos, "invalid delegation arity")); }
+                charge_expansion(&mut self.expansion_nodes,
+                    args.iter().fold(0usize, |n, a| n.saturating_add(expression_cost(a)).saturating_add(4)), pos)?;
+                let frame = self.next;
+                self.next += 1;
+                let mut next_params = Slots::new();
+                for (i, (arg, formal)) in args.iter().zip(&next.params).enumerate() {
+                    let value = member_expr(arg, &params, &Slots::new())?;
+                    let local = internal("delegate", frame, i);
+                    out.push(binding(local.clone(), formal.ty, value, arg.pos));
+                    next_params.insert(formal.name.clone(), local);
+                }
+                params = next_params;
+                index = target;
+                ctor = next;
+            }
+            if ranks[index] != 0 || decl.delegations[index].is_some() {
+                return Err(denied(pos, "invalid delegation terminal"));
+            }
+            charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body), pos)?;
         }
         if ctor.body.iter().any(|stmt| matches!(stmt, Stmt::If { .. })) {
             let mut slots = Slots::new();

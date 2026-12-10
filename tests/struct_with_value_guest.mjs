@@ -296,6 +296,32 @@ positives.push(['explicit-make-fixed-writable', mutating+'\npub fnc main():int {
 negatives.push(['explicit-make-fixed-replacement', decl+'\npub fnc main():int { val p = make Point(10,20); p = make Point(20,22); return p.sum(); }',/E_IMMUTABLE/]);
 negatives.push(['explicit-make-replacement-other-owner', twoOwners+'\npub fnc main():int { let p = make Point(10,20); p = make Offset(20,22); return p.sum(); }',/E_TYPE/]);
 negatives.push(['explicit-make-fixed-readonly', mutating+'\npub fnc main():int { val p = make Point(10,20); p.shift(6); return p.sum(); }',/E_BORROW_MUT_REQUIRED/]);
+
+// Experimental scalar delegation: literal/parameter arguments only, exact
+// sibling signatures, no self/effect/nested-value admission or extra body.
+const delegationOwner = (ctors) => 'define struct DelegateCell { int x; } with { '+ctors+' mtd read():int { return self.x; } }';
+const delegationMain = (args, explicit=false) => '\npub fnc main():int { let p = '+(explicit?'make ':'')+'DelegateCell('+args+'); return p.read(); }';
+const delegationFixtures=[
+ ['forward','constructor(){constructor(42);} constructor(int n){self.x=n;}','',false],
+ ['backward','constructor(int n){self.x=n;} constructor(){constructor(42);}','',true],
+ ['chain','constructor(){constructor(true,42);} constructor(bool b,int n){constructor(n);} constructor(int n){self.x=n;}','',true],
+ ['exact-type','constructor(){constructor(42);} constructor(bool b){self.x=0;} constructor(int n){self.x=n;}','',false],
+ ['unused-cycle','constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b);}','',false],
+];
+for(const [id,ctors,args,explicit] of delegationFixtures){
+ const source=delegationOwner(ctors)+delegationMain(args,explicit);
+ if(id==='unused-cycle')negatives.push(['delegation-'+id,source,/E_STRUCT_INIT/]);
+ else positives.push(['delegation-'+id,source,'',42n]);
+}
+for(const [id,ctors] of [
+ ['self-cycle','constructor(){constructor();}'],
+ ['indirect-cycle','constructor(){constructor(1);} constructor(int n){constructor();}'],
+ ['unresolved','constructor(){constructor(true);} constructor(int n){self.x=n;}'],
+ ['self-read','constructor(){constructor(self.x);} constructor(int n){self.x=n;}'],
+ ['computed-argument','constructor(){constructor(40+2);} constructor(int n){self.x=n;}'],
+ ['extra-body','constructor(){constructor(1);self.x=2;} constructor(int n){self.x=n;}'],
+ ['uninitialized-terminal','constructor(){constructor(1);} constructor(int n){}'],
+])negatives.push(['delegation-'+id,delegationOwner(ctors)+delegationMain(''),/E_[A-Z_]+/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';
