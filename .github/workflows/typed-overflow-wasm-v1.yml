@@ -8,6 +8,7 @@ on:
       - 'src/wasm.rs'
       - 'tests/typed_overflow_wasm_v1.sh'
       - 'formal/typed_overflow_wasm_guard_v1.smt2'
+      - 'formal/typed_overflow_mul_fullwidth_v1.smt2'
       - '.github/workflows/typed-overflow-wasm-v1.yml'
   workflow_dispatch:
 permissions:
@@ -49,6 +50,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/guard.expected"
           diff -u "$RUNNER_TEMP/guard.expected" "$RUNNER_TEMP/guard.actual"
           echo 'RUST_GUARD_MODEL_PASS unsat=6 sat=4 mul_width=8'
+          test "$(git hash-object formal/typed_overflow_mul_fullwidth_v1.smt2)" = 55e32f13446a3dc0b26ccb8f555f615c8142def1
+          z3 -smt2 formal/typed_overflow_mul_fullwidth_v1.smt2 > "$RUNNER_TEMP/mul.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/mul.expected"
+          diff -u "$RUNNER_TEMP/mul.expected" "$RUNNER_TEMP/mul.actual"
+          echo 'RUST_MUL_REFINEMENT_LEMMAS_PASS unsat=6 sat=3 width=64'
       - name: Execute Rust-generated Wasm and rejection controls
         run: |
           set -euo pipefail
