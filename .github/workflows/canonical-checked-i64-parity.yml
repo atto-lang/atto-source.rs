@@ -1,10 +1,10 @@
 name: Canonical checked i64 parity
 on:
   pull_request:
-    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'tests/checked_i64_wasm_mul.py', 'formal/checked-i64-wasm-overflow.smt2', 'formal/checked-i64-mul-quotient.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
+    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'tests/checked_i64_wasm_mul.py', 'formal/checked-i64-wasm-overflow.smt2', 'formal/checked-i64-mul-quotient.smt2', 'formal/checked-i64-mul-magnitude.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
   push:
     branches: [main]
-    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'tests/checked_i64_wasm_mul.py', 'formal/checked-i64-wasm-overflow.smt2', 'formal/checked-i64-mul-quotient.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
+    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'tests/checked_i64_wasm_mul.py', 'formal/checked-i64-wasm-overflow.smt2', 'formal/checked-i64-mul-quotient.smt2', 'formal/checked-i64-mul-magnitude.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,7 +43,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang lld z3
-          for p in tests/checked_i64_wasm_parity.py tests/checked_i64_wasm_mul.py formal/checked-i64-wasm-overflow.smt2 formal/checked-i64-mul-quotient.smt2; do
+          for p in tests/checked_i64_wasm_parity.py tests/checked_i64_wasm_mul.py formal/checked-i64-wasm-overflow.smt2 formal/checked-i64-mul-quotient.smt2 formal/checked-i64-mul-magnitude.smt2; do
             test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
           done
           python3 -I tests/checked_i64_wasm_parity.py | tee "$RUNNER_TEMP/wasm-i64.txt"
@@ -58,3 +58,7 @@ jobs:
           printf '%s\n' unsat unsat sat sat sat > "$RUNNER_TEMP/wasm-i64-mul-expected.txt"
           diff -u "$RUNNER_TEMP/wasm-i64-mul-expected.txt" "$RUNNER_TEMP/wasm-i64-mul-smt.txt"
           cat "$RUNNER_TEMP/wasm-i64-mul-smt.txt"
+          z3 -T:30 formal/checked-i64-mul-magnitude.smt2 > "$RUNNER_TEMP/wasm-i64-magnitude-smt.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/wasm-i64-magnitude-expected.txt"
+          diff -u "$RUNNER_TEMP/wasm-i64-magnitude-expected.txt" "$RUNNER_TEMP/wasm-i64-magnitude-smt.txt"
+          cat "$RUNNER_TEMP/wasm-i64-magnitude-smt.txt"
