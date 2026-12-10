@@ -3445,13 +3445,16 @@ impl<'a> FnCx<'a> {
         self.catch_views.iter().rev().find(|(binder, _)| binder == name)
             .map(|(_, slot)| *slot)
             .or_else(|| self.lookup(name)
-                .filter(|l| l.ty == Type::Error && !l.mutable && !self.moved.contains(&l.slot))
+                .filter(|l| l.ty == Type::Error && !l.mutable && !self.moved.contains_key(&l.slot))
                 .map(|l| ErrorHandleSlot(l.slot)))
     }
 
     fn reject_moved_error(&self, name: &str, pos: Pos) -> R<()> {
-        if self.lookup(name).is_some_and(|l| l.ty == Type::Error && self.moved.contains(&l.slot)) {
-            return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved Error '{name}'")));
+        if let Some(local) = self.lookup(name).filter(|l| l.ty == Type::Error) {
+            if let Some(origin) = self.moved.get(&local.slot) {
+                return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved Error '{name}'"))
+                    .moved_value_access().with_checked_move_origin(*origin));
+            }
         }
         Ok(())
     }
@@ -3896,7 +3899,7 @@ impl<'a> FnCx<'a> {
                     // Commit the move only after destination admission succeeds.
                     // The old physical local is unreachable by source operations;
                     // reclamation and exception pin accounting are not yet implemented.
-                    if let Some(old) = moved { self.moved.insert(old); }
+                    if let Some(old) = moved { self.moved.insert(old, Some(init.pos)); }
                     if let Some(tr) = self.trace.as_mut() {
                         tr.unavailable("nominal Error reclamation and owner events are not qualified");
                     }
