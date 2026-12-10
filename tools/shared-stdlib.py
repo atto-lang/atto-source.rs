@@ -51,11 +51,20 @@ def compose(root, unit, source, canonical_source):
     return canonical_source[:-len(MODULE_END)] + extension + MODULE_END, sha256(extension)
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate lock field: {key}")
+        result[key] = value
+    return result
+
+
 def load_lock(root):
-    lock = json.loads(local_path(root, LOCK).read_bytes())
+    lock = json.loads(local_path(root, LOCK).read_bytes(), object_pairs_hook=unique_object)
     if not isinstance(lock, dict) or set(lock) != {"version", "upstream", "units"}:
         raise ValueError("invalid shared stdlib lock")
-    if lock["version"] != 1 or not isinstance(lock["units"], list) or not lock["units"]:
+    if type(lock["version"]) is not int or lock["version"] != 1 or not isinstance(lock["units"], list) or not lock["units"]:
         raise ValueError("expected a nonempty version 1 shared stdlib lock")
     return lock
 
@@ -71,10 +80,22 @@ def upstream_pin(lock, upstream, revision):
     ):
         raise ValueError("shared stdlib requires full upstream commit and tree hashes")
     if upstream is not None:
-        tree = git(upstream, "rev-parse", "--verify", pin["commit"] + "^{tree}").decode().strip()
+        commit = git(upstream, "rev-parse", "--verify", pin["commit"] + "^{commit}").decode().strip()
+        if commit != pin["commit"]:
+            raise ValueError("shared stdlib pin must identify a commit")
+        tree = git(upstream, "rev-parse", "--verify", commit + "^{tree}").decode().strip()
         if tree != pin["tree"]:
             raise ValueError("shared stdlib upstream tree differs from the lock")
     return pin
+
+
+def read_upstream_source(upstream, commit, source):
+    entry = git(upstream, "ls-tree", "-z", commit, "--", source)
+    metadata, separator, name = entry.rstrip(b"\0").partition(b"\t")
+    fields = metadata.split()
+    if not separator or name != source.encode("ascii") or len(fields) != 3 or fields[:2] != [b"100644", b"blob"]:
+        raise ValueError(f"upstream library source must be a regular non-executable Git blob: {source}")
+    return git(upstream, "cat-file", "blob", fields[2].decode("ascii"))
 
 
 def process(root, upstream=None, revision=None):
@@ -83,15 +104,24 @@ def process(root, upstream=None, revision=None):
     files = {}
     records = []
     outputs = set()
+    sources = set()
     for unit in lock["units"]:
+        if not isinstance(unit, dict) or not {"source", "output"} <= unit.keys():
+            raise ValueError("invalid shared stdlib unit")
+        allowed = {"source", "output", "extension", "source_sha256", "output_sha256", "extension_sha256"}
+        if unit.keys() - allowed:
+            raise ValueError("unknown shared stdlib unit field")
         source, output = unit["source"], unit["output"]
         if not isinstance(source, str) or not SOURCE_PATH.fullmatch(source):
             raise ValueError(f"invalid upstream source path: {source}")
+        if source in sources:
+            raise ValueError(f"duplicate canonical module: {source}")
+        sources.add(source)
         if output not in {source, source.replace("stdlib/", "library/", 1)} or output in outputs:
             raise ValueError(f"invalid or duplicate compiler source path: {output}")
         outputs.add(output)
         copy_path = local_path(root, UPSTREAM_COPIES / source)
-        original = copy_path.read_bytes() if upstream is None else git(upstream, "show", pin["commit"] + ":" + source)
+        original = copy_path.read_bytes() if upstream is None else read_upstream_source(upstream, pin["commit"], source)
         canonical_source = source_bytes(source, original)
         effective_source, extension_hash = compose(root, unit, source, canonical_source)
         record = {"source": source, "output": output, "source_sha256": sha256(canonical_source)}
