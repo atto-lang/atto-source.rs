@@ -1,0 +1,32 @@
+name: Native signed i64 preflight admission
+on:
+  pull_request:
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml']
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Execute active native crate preflight and existing runtime trap tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          ulimit -c 0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/tests/fixtures/atto_scalar_checked_v1/checked-add-overflow.atto)" = eed3113842125b1d2a295a11e3cc01a5c1e3da00
+          test "$(git hash-object native/tests/fixtures/atto_scalar_checked_v1/checked-sub-overflow.atto)" = 3f80e2eff35147984b040eb0a0215b439d20d09b
+          test "$(git hash-object native/tests/fixtures/atto_scalar_checked_v1/checked-mul-overflow.atto)" = e608942c7e84fddb6ad7ca119a4a11d88aa9434b
+          test "$(git hash-object native/tests/fixtures/atto_scalar_checked_v1/eager-unused-overflow.atto)" = ff0c520f2bc2efcc3daf032eb61fddc8f0c91d48
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i64_preflight --test checked_i64_native --test checked_i64_interprocedural
