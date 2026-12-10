@@ -3490,6 +3490,10 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
+            Some("do") if self.word_at(1) == Some("task") && self.word_at(2) == Some("with") => {
+                Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
+                    "detached task scheduling options require typed admission and runtime lowering"))
+            }
             // `do task { }` is a detached atto.task.v1 task inside a susp callable.
             Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
                 self.advance();
@@ -6134,6 +6138,10 @@ impl Parser {
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
             },
+            Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
+                return Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
+                    "task scheduling options require typed admission and runtime lowering"));
+            }
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
                 let body = self.parse_block()?;
@@ -6902,11 +6910,11 @@ impl Parser {
                     // A grouped spawn request is not a plain actor spawn.
                     // Never emit the existing Spawn node while dropping the
                     // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace {
+                    if self.is_word("with") {
                         return Err(Diagnostic::new(
                             self.pos(),
                             "E_SPAWN_OPTIONS_UNSUPPORTED",
-                            "grouped actor spawn requires typed initialization, resource admission and runtime lowering",
+                            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
                         ));
                     }
                     ExprKind::Spawn(actor)
