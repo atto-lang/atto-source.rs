@@ -93,3 +93,35 @@ pub fn compile_with_checked_census_wires(source:&str,ctx:&IndexContext<'_>,selec
     let wires=censuses.iter().map(|c|encode(c,ctx)).collect::<Result<Vec<_>,_>>()?;
     Ok((guest,wires))
 }
+
+/// A declaration identity candidate, bound to the accompanying v1 wire and
+/// caller-supplied package instance. It is not a resolver-issued attestation.
+#[derive(Debug,PartialEq,Eq)]
+pub struct DirectCensusIdentity{
+    pub function_index:u32,
+    pub declaration_line:u32,
+    pub declaration_column:u32,
+    pub canonical_declaration:Vec<u8>,
+    pub wire:String,
+}
+/// Narrow profile: ordinary unchanged tokens, unique zero-argument top-level
+/// declarations, no generated functions. Package instance is independently
+/// supplied by the caller; no package authority or source edit span is proved.
+pub fn compile_with_direct_census_identities(source:&str,ctx:&IndexContext<'_>,package_instance:&str,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<DirectCensusIdentity>),Diagnostic>{
+    if !valid_context(ctx)||!ctx.unit.ends_with(".atto"){return Err(denied("invalid direct index context"));}
+    crate::error_path_census::validate_selection(selected)?;
+    let (guest,program,declarations)=crate::capture_direct_error_census(source)?;
+    let censuses=crate::error_path_census::from_checked_selected(&program,source,&guest,selected)?;
+    let mut seen=std::collections::BTreeSet::new();
+    let rows=censuses.iter().map(|c|{
+        let d=declarations.get(c.function_index as usize).ok_or_else(||denied("missing direct declaration"))?;
+        let canonical=crate::incremental_declaration_id::DeclId{
+            package_instance,scope_kind:"file",scope:ctx.unit,enclosing:&[],kind:"function",name:&d.name,overload:&[]
+        }.canonical().map_err(denied)?;
+        if !seen.insert(canonical.clone()){return Err(denied("duplicate canonical declaration"));}
+        Ok(DirectCensusIdentity{function_index:c.function_index,declaration_line:d.pos.line,
+            declaration_column:d.pos.col,canonical_declaration:canonical,wire:encode(c,ctx)?})
+    }).collect::<Result<Vec<_>,Diagnostic>>()?;
+    Ok((guest,rows))
+}
