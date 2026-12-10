@@ -39,7 +39,7 @@ fn selected_checked_functions_have_independent_ordinals_and_common_guest(){
     use atto_compiler::{compile_with_error_path_censuses,error_census_wire_v1::compile_with_checked_census_wires};
     let source=r#"fnc helper(): int { try { throw Error("bad"); } catch (Error e) { return 7; } }
 fnc main(): int { return helper(); }"#;
-    let compiler="a".repeat(40);let graph="b".repeat(64);
+    let compiler=std::env::var("ATTO_CENSUS_TEST_COMPILER_SHA").unwrap_or_else(|_|"a".repeat(40));let graph="b".repeat(64);
     let ctx=IndexContext{compiler_sha:&compiler,graph_sha256:&graph,generation:7,unit:"src/main.atto",profile:"STRICT"};
     let (guest,main)=compile_with_error_path_census(source).unwrap();
     assert!(main.function_index<2);
@@ -56,6 +56,16 @@ fnc main(): int { return helper(); }"#;
     let (wire_guest,wires)=compile_with_checked_census_wires(source,&ctx,&selection).unwrap();
     assert_eq!(wire_guest,compile(source).unwrap());
     assert_eq!(wires.len(),2);
+    // Optional isolated CI fixture exchange. Only test outputs, never a
+    // production path or an authority for expected identity.
+    if let Some(dir)=std::env::var_os("ATTO_CENSUS_FIXTURE_DIR"){
+        let dir=std::path::PathBuf::from(dir);
+        std::fs::write(dir.join("source.atto"),source.as_bytes()).unwrap();
+        std::fs::write(dir.join("guest.wasm"),&wire_guest).unwrap();
+        for (&index,w) in selection.iter().zip(&wires){
+            std::fs::write(dir.join(format!("function-{index}.json")),w.as_bytes()).unwrap();
+        }
+    }
     assert!(wires[0].contains(&format!("\"function_index\":{}",selection[0])));
     assert!(wires[1].contains(&format!("\"function_index\":{}",selection[1])));
     let (_,reversed)=compile_with_checked_census_wires(source,&ctx,&[helper,selection[0]]).unwrap();
