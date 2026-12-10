@@ -16,6 +16,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Check exact head and model
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -24,9 +29,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object native/verification/static_admission_model.py)" = 5169a22f2fbeafdfa792241cceb235b2da19e3f0
+          test "$(git hash-object native/verification/static_admission_model.mjs)" = 9f133d80cfb7acb60ceee0fdb823d57240440559
           test "$(git hash-object native/verification/static_admission_v1.smt2)" = 1c923ecb9bbbc7a50a642f0f352c8a3bf227461d
-          python3 native/verification/static_admission_model.py | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
+          node native/verification/static_admission_model.mjs | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
+          z3 native/verification/static_admission_v1.smt2 > "$RUNNER_TEMP/static-admission.solver"
+          printf '%s\n' unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/static-admission.solver"
+          cat "$RUNNER_TEMP/static-admission.solver"
       - name: Execute real native compiler tests
         working-directory: native
         shell: bash
