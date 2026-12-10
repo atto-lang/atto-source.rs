@@ -4755,6 +4755,12 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
+                // A live whole-owner loan independently denies every field write.
+                // Keep specific borrow diagnostics ahead of write authority checks.
+                if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "cannot write a field overlapping an active whole-owner loan"));
+                }
                 if !mutable_binding || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
