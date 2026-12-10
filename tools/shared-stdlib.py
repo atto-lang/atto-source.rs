@@ -93,14 +93,22 @@ def process(root, upstream=None, revision=None):
         copy_path = local_path(root, UPSTREAM_COPIES / source)
         original = copy_path.read_bytes() if upstream is None else git(upstream, "show", pin["commit"] + ":" + source)
         canonical_source = source_bytes(source, original)
-        effective_source, extension_hash = compose(root, unit, source, canonical_source)
+        output_path = local_path(root, output)
         record = {"source": source, "output": output, "source_sha256": sha256(canonical_source)}
-        if extension_hash is not None:
-            record.update(extension=unit["extension"], extension_sha256=extension_hash)
+        if "variant_reason" in unit:
+            reason = unit["variant_reason"]
+            if not isinstance(reason, str) or not reason.strip() or "extension" in unit:
+                raise ValueError(f"{source}: a local variant needs a reason and has no extension")
+            effective_source = source_bytes(output, output_path.read_bytes())
+            record["variant_reason"] = reason
+        else:
+            effective_source, extension_hash = compose(root, unit, source, canonical_source)
+            if extension_hash is not None:
+                record.update(extension=unit["extension"], extension_sha256=extension_hash)
         record["output_sha256"] = sha256(effective_source)
         records.append(record)
         files[copy_path] = canonical_source
-        files[local_path(root, output)] = effective_source
+        files[output_path] = effective_source
 
     expected = {"version": 1, "upstream": pin, "units": records}
     if revision is None:
