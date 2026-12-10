@@ -3490,6 +3490,15 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
+            Some("do") if self.in_suspending && self.word_at(1) == Some("task")
+                && self.word_at(2) == Some("with") && *self.peek_at(3) == Tok::LBrace
+                && *self.peek_at(4) == Tok::RBrace => {
+                // Empty options evaluate nothing and preserve existing scope policy.
+                for _ in 0..5 { self.advance(); }
+                let body = self.parse_block()?;
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
+            }
             Some("do") if self.word_at(1) == Some("task") && self.word_at(2) == Some("with") => {
                 Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
                     "detached task scheduling options require typed admission and runtime lowering"))
@@ -6138,6 +6147,13 @@ impl Parser {
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
             },
+            Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with")
+                && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
+                // Exactly empty options: no request, no expression or new authority.
+                for _ in 0..4 { self.advance(); }
+                let body = self.parse_block()?;
+                return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
+            }
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
                 return Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
                     "task scheduling options require typed admission and runtime lowering"));
@@ -6910,7 +6926,11 @@ impl Parser {
                     // A grouped spawn request is not a plain actor spawn.
                     // Never emit the existing Spawn node while dropping the
                     // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") {
+                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace
+                        && *self.peek_at(2) == Tok::RBrace {
+                        // Empty profile is exactly the existing spawn request.
+                        for _ in 0..3 { self.advance(); }
+                    } else if self.is_word("with") {
                         return Err(Diagnostic::new(
                             self.pos(),
                             "E_SPAWN_OPTIONS_UNSUPPORTED",
