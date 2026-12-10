@@ -306,6 +306,8 @@ const delegationFixtures=[
  ['backward','constructor(int n){self.x=n;} constructor(){constructor(42);}','',true],
  ['chain','constructor(){constructor(true,42);} constructor(bool b,int n){constructor(n);} constructor(int n){self.x=n;}','',true],
  ['exact-type','constructor(){constructor(42);} constructor(bool b){self.x=0;} constructor(int n){self.x=n;}','',false],
+ ['swap','constructor(bool b,int a,int c){constructor(c,a);} constructor(int a,int c){self.x=a-c;}','true,1,43',true],
+ ['repeat','constructor(bool b,int a){constructor(a,a);} constructor(int a,int c){self.x=a+c;}','true,21',false],
  ['unused-cycle','constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b);}','',false],
 ];
 for(const [id,ctors,args,explicit] of delegationFixtures){
