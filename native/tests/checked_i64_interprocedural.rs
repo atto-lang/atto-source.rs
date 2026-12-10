@@ -196,3 +196,48 @@ fn native_observer_preserves_all_return_bits() {
         assert_native_value(&actual_native_output(&source), expected, &source);
     }
 }
+
+#[test]
+fn dynamic_multiplication_matches_full_width_oracle_at_signed_boundaries() {
+    // Force opaque parameters through the real native compiler, not the
+    // static preflight or a host-only arithmetic implementation.
+    let operands = [
+        i64::MIN,
+        i64::MIN + 1,
+        -3037000500,
+        -3037000499,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3037000499,
+        3037000500,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let mut values = 0;
+    let mut overflows = 0;
+    for a in operands {
+        for b in operands {
+            let wide = i128::from(a) * i128::from(b);
+            let expected = i64::try_from(wide);
+            let source = format!(
+                "fnc mul(int a,int b): int {{ return a*b; }} \
+                 pub fnc main(): int {{ return mul({a},{b}); }}"
+            );
+            let result = actual_native_output(&source);
+            match expected {
+                Ok(value) => {
+                    assert_native_value(&result, value, &source);
+                    values += 1;
+                }
+                Err(_) => {
+                    assert_native_overflow(&result, &source);
+                    overflows += 1;
+                }
+            }
+        }
+    }
+    assert_eq!((values, overflows), (99, 70));
+}
