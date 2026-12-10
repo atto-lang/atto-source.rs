@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_add_reassociation.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_add_reassociation.smt2']
 permissions:
   contents: read
 jobs:
@@ -55,3 +55,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/checked-i64-wide-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-wide-expected.txt" "$RUNNER_TEMP/checked-i64-wide-product.txt"
           cat "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          test "$(git hash-object verification/checked_i64_add_reassociation.smt2)" = a0ff46a289f49b0230c0d38b16daa4fb768bfe12
+          z3 verification/checked_i64_add_reassociation.smt2 > "$RUNNER_TEMP/checked-i64-reassociation.txt"
+          printf '%s\n' unsat unsat sat sat sat unsat > "$RUNNER_TEMP/checked-i64-reassociation-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-reassociation-expected.txt" "$RUNNER_TEMP/checked-i64-reassociation.txt"
+          cat "$RUNNER_TEMP/checked-i64-reassociation.txt"
