@@ -16,6 +16,8 @@ pub struct Diagnostic {
     // Typed provenance, never inferred from rendered diagnostic prose.
     pub unresolved_identifier: Option<String>,
     pub detail: Option<DiagnosticDetail>,
+    /// Checker input coordinate only; never an original-source edit span.
+    pub checked_move_origin: Option<Pos>,
 }
 
 /// Typed metadata supplied only at actual checker decision sites.
@@ -33,6 +35,7 @@ impl Diagnostic {
             message: message.into(),
             unresolved_identifier: None,
             detail: None,
+            checked_move_origin: None,
         }
     }
 
@@ -51,6 +54,11 @@ impl Diagnostic {
 
     pub(crate) fn moved_value_access(mut self) -> Self {
         self.detail = Some(DiagnosticDetail::MovedValueAccess);
+        self
+    }
+
+    pub(crate) fn with_checked_move_origin(mut self, origin: Option<Pos>) -> Self {
+        self.checked_move_origin = origin;
         self
     }
 
