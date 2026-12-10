@@ -318,6 +318,19 @@ impl ExclusiveLoanView<'_>{
         if self.mode!=Mode::Write{return Err(Error::Authority)}
         *self.bytes.get_mut(offset).ok_or(Error::Bounds)?=value;Ok(())
     }
+    /// A denied range leaves the caller's output unchanged.
+    pub fn read_bytes(&self,offset:usize,out:&mut [u8])->Result<(),Error>{
+        let end=offset.checked_add(out.len()).ok_or(Error::Bounds)?;
+        let src=self.bytes.get(offset..end).ok_or(Error::Bounds)?;
+        out.copy_from_slice(src);Ok(())
+    }
+    /// Validate authority and the entire range before modifying any byte.
+    pub fn write_bytes(&mut self,offset:usize,input:&[u8])->Result<(),Error>{
+        if self.mode!=Mode::Write{return Err(Error::Authority)}
+        let end=offset.checked_add(input.len()).ok_or(Error::Bounds)?;
+        let dst=self.bytes.get_mut(offset..end).ok_or(Error::Bounds)?;
+        dst.copy_from_slice(input);Ok(())
+    }
 }
 /// Restricted lexical view, deliberately not an owned Lease or raw pointer.
 pub struct LoanView<'a>{lease:&'a mut Lease}
@@ -391,6 +404,45 @@ mod tests {
             assert_eq!(h.counts().unwrap(),(false,0,0));
         }
         println!("EXCLUSIVE_LEXICAL_PASS cases=128");
+    }
+    #[test] fn exclusive_lexical_bulk_ranges(){
+        let mut cases=0usize;
+        for extent in 1usize..=8{
+            let mut h=heap();let a=h.allocate(extent).unwrap();
+            let before=h.memory_usage().unwrap();
+            h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                for offset in (0..=extent+1).chain([usize::MAX]){
+                    for count in 0usize..=extent+1{
+                        let initial=[0x55u8;8];
+                        v.write_bytes(0,&initial[..extent]).unwrap();
+                        let input=[0xabu8;9];let mut out=[0xceu8;9];
+                        let allowed=(offset as u128)+(count as u128)<=extent as u128;
+                        let expected=if allowed{Ok(())}else{Err(Error::Bounds)};
+                        assert_eq!(v.write_bytes(offset,&input[..count]),expected);
+                        assert_eq!(v.read_bytes(offset,&mut out[..count]),expected);
+                        if allowed{assert!(out[..count].iter().all(|&x|x==0xab));}
+                        else{assert!(out.iter().all(|&x|x==0xce));}
+                        assert!(out[count..].iter().all(|&x|x==0xce));
+                        let mut actual=[0u8;8];v.read_bytes(0,&mut actual[..extent]).unwrap();
+                        for (index,&value) in actual[..extent].iter().enumerate(){
+                            let changed=allowed&&index>=offset&&index-offset<count;
+                            assert_eq!(value,if changed{0xab}else{0x55});
+                        }
+                        cases+=1;
+                    }
+                }
+            }).unwrap();
+            h.with_exclusive_loan(&a,Mode::Read,|mut v|{
+                assert_eq!(v.write_bytes(0,&[1]),Err(Error::Authority));
+                assert_eq!(v.write_bytes(extent,&[]),Err(Error::Authority));
+                assert_eq!(v.write_bytes(usize::MAX,&[1]),Err(Error::Authority));
+                assert_eq!(v.read_bytes(extent,&mut []),Ok(()));
+            }).unwrap();
+            assert_eq!(h.memory_usage().unwrap(),before);
+            h.stop().unwrap();assert_eq!(h.counts().unwrap(),(false,0,0));
+        }
+        assert_eq!(cases,432);
+        println!("EXCLUSIVE_LEXICAL_BULK_PASS cases={cases}");
     }
     #[test] fn lexical_cleanup_normal_and_unwind(){
         use std::panic::{catch_unwind,AssertUnwindSafe};
