@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/queue-state-boundary-reference.mjs'
+      - 'verification/queue-signed-projection.smt2'
       - '.github/workflows/queue-state-boundary-reference.yml'
   workflow_dispatch:
 permissions:
@@ -23,3 +24,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node verification/queue-state-boundary-reference.mjs
+      - name: Replay signed projection obligations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/queue-signed-projection.smt2)" = 16291386d718e8b49a1f6313ce9125d0c4b0b98a
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 verification/queue-signed-projection.smt2 > "$RUNNER_TEMP/queue-solver.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/queue-expected.txt"
+          diff -u "$RUNNER_TEMP/queue-expected.txt" "$RUNNER_TEMP/queue-solver.txt"
