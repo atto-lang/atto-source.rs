@@ -73,7 +73,10 @@ fn identity_edge(p: &TProgram, i: usize, target: usize) -> bool {
 
 // Test-only publication: clone the checked IR, change exactly the direct callee
 // index of main's return, validate the resulting closed graph, retain symbols.
-fn rewrite_main(p: &TProgram) -> Option<(TProgram, usize)> {
+fn rewrite_main(p: &TProgram, allow_frame_elision: bool) -> Option<(TProgram, usize)> {
+    // Caller must explicitly select the experimental uninstrumented profile.
+    // The typed IR alone does not prove source-level frame unobservability.
+    if !allow_frame_elision { return None; }
     let graph = edges(p)?;
     let caller = p.main as usize;
     let mut target = graph[caller]?;
@@ -99,11 +102,11 @@ fn checked(src: &str) -> TProgram {
     check::check(&ast).expect("check")
 }
 
-fn guest_result(bytes: &[u8]) -> String {
+fn run_guest(bytes: &[u8], script: &str) -> String {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new("node").args(["-e",
-        "const fs=require('fs');const b=fs.readFileSync(0);const m=new WebAssembly.Module(b);const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));"])
+        script])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node is required");
     child.stdin.take().expect("stdin").write_all(bytes).expect("write guest");
     let output = child.wait_with_output().expect("execute Wasm");
@@ -111,10 +114,22 @@ fn guest_result(bytes: &[u8]) -> String {
     String::from_utf8(output.stdout).expect("UTF-8 guest result")
 }
 
+fn guest_result(bytes: &[u8]) -> String {
+    run_guest(bytes, "const fs=require('fs');const b=fs.readFileSync(0);const m=new WebAssembly.Module(b);const i=new WebAssembly.Instance(m,{});process.stdout.write(String(i.exports.main()));")
+}
+
+// Diagnostic instrumentation is a witness to eliminated dynamic calls, NOT an
+// equivalence claim in coverage mode. Production coverage must disable elision.
+fn coverage_entries(p: &TProgram) -> Vec<u32> {
+    let bytes = wasm::emit_function_coverage(p).expect("scalar coverage profile");
+    let output = run_guest(&bytes, "const fs=require('fs');const i=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(0)),{});i.exports.main();const e=i.exports;let a=[];for(let n=0;Object.hasOwn(e,'__atto_cov_fn_'+n);n++)a.push(e['__atto_cov_fn_'+n]());process.stdout.write(a.join(','));");
+    output.split(',').map(|n| n.parse().expect("coverage count")).collect()
+}
+
 #[test]
 fn actual_checked_source_and_wasm_differential() {
     let p = checked("fnc leaf(int x, bool y): int { return x; }\nfnc w1(int a, bool b): int { return leaf(a,b); }\nfnc w2(int a, bool b): int { return w1(a,b); }\npub fnc main(): int { return w2(42,true); }");
-    let (q, count) = rewrite_main(&p).expect("eligible chain");
+    let (q, count) = rewrite_main(&p, true).expect("eligible chain");
     assert_eq!(count, 2);
     assert_eq!(p.funcs.len(), q.funcs.len(), "symbols retained");
     let before = wasm::emit(&p);
@@ -122,6 +137,15 @@ fn actual_checked_source_and_wasm_differential() {
     assert_ne!(before, after, "actual emitted call must change");
     assert_eq!(guest_result(&before), "42");
     assert_eq!(guest_result(&after), "42");
+    assert!(rewrite_main(&p, false).is_none(), "frame-preserving mode");
+    let counts_before = coverage_entries(&p);
+    let counts_after = coverage_entries(&q);
+    assert_eq!(counts_before.len(), p.funcs.len());
+    assert_eq!(counts_after.len(), q.funcs.len());
+    for (i, f) in p.funcs.iter().enumerate() {
+        assert_eq!(counts_before[i], 1, "original entry {}", f.name);
+        assert_eq!(counts_after[i], u32::from(f.name == "main" || f.name == "leaf"), "optimized entry {}", f.name);
+    }
     let main = q.main as usize;
     let Some(TE { e: TExpr::Call(i, args), .. }) = return_expr(&q.funcs[main]) else { panic!("not a direct call"); };
     assert_eq!(q.funcs[*i as usize].name, "leaf");
@@ -132,6 +156,37 @@ fn actual_checked_source_and_wasm_differential() {
 #[test]
 fn actual_checked_permutation_not_bypassed() {
     let p = checked("fnc leaf(int x, int y): int { return x; }\nfnc swap(int a, int b): int { return leaf(b,a); }\npub fnc main(): int { return swap(4,9); }");
-    assert!(rewrite_main(&p).is_none());
+    assert!(rewrite_main(&p, true).is_none());
     assert_eq!(guest_result(&wasm::emit(&p)), "9");
+}
+
+#[test]
+fn chain_stops_at_nonidentity_edge() {
+    let p = checked("fnc leaf(int x, int y): int { return x; }\nfnc swap(int a, int b): int { return leaf(b,a); }\nfnc wrap(int a, int b): int { return swap(a,b); }\npub fnc main(): int { return wrap(4,9); }");
+    let (q, count) = rewrite_main(&p, true).expect("identity prefix");
+    assert_eq!(count, 1);
+    let Some(TE { e: TExpr::Call(i, _), .. }) = return_expr(&q.funcs[q.main as usize]) else { panic!("not a call"); };
+    assert_eq!(q.funcs[*i as usize].name, "swap");
+    assert_eq!(guest_result(&wasm::emit(&p)), "9");
+    assert_eq!(guest_result(&wasm::emit(&q)), "9");
+}
+
+#[test]
+fn malformed_checked_graphs_are_never_emitted() {
+    let p = checked("fnc leaf(int x): int { return x; }\nfnc wrap(int a): int { return leaf(a); }\npub fnc main(): int { return wrap(42); }");
+    let w = p.funcs.iter().position(|f| f.name == "wrap").expect("wrapper");
+    for defect in 0..6 {
+        let mut q = p.clone();
+        let [TStmt::Return(Some(TE { e: TExpr::Call(idx, args), .. }))] = q.funcs[w].body.as_mut_slice() else { panic!("not a call"); };
+        match defect {
+            0 => *idx = u32::MAX,
+            1 => *idx = w as u32,
+            2 => args.clear(),
+            3 => args[0].e = TExpr::Local(u32::MAX),
+            4 => args[0].ty = Type::Bool,
+            _ => q.heap = true,
+        }
+        assert!(rewrite_main(&q, true).is_none(), "defect {defect} admitted");
+    }
+    assert_eq!(guest_result(&wasm::emit(&p)), "42");
 }
