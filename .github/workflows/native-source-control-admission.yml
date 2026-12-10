@@ -1,5 +1,8 @@
 name: Native source control admission
 on:
+  push:
+    branches:
+      - security/native-source-control-admission-20261210
   pull_request:
     paths:
       - 'native/src/frontend.rs'
@@ -24,7 +27,7 @@ jobs:
           toolchain: stable
       - name: Verify exact checkout and run native admission tests
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
