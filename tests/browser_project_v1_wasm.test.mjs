@@ -209,3 +209,49 @@ test('single explicit fnc selector executes; class selector remains unsupported'
   assert.deepEqual([executions,denials],[28,16]);
   console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+' class_linking=NOT_IMPLEMENTED');
 });
+
+
+test('manifest browser compiler executes real module imports and module-owned nominal types', async()=>{
+  const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 42; end pub fnc twice(int x): int { return x+x; } fnc hidden(): int { return 7; } end';
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header=Buffer.alloc(6);header.write('ATM1');header.writeUInt16LE(manifest.length,4);
+  const invoke=api.compile_project_package_v1;assert.equal(typeof invoke,'function');
+  const build=(root,dep,reverse=false)=>{
+    const records=[['src/main.atto',root],['src/lib.atto',dep],['src/unused.atto','@']];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([header,manifest,pack(records,reverse?2:0)]),invoke);
+  };
+  const roots=[
+    "import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",
+    "import module Lib as L from './lib.atto'; pub fnc main(): int { return L.twice(21); }",
+    "import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }"
+  ];
+  const execute=async bytes=>{
+    assert.ok(bytes);assert.ok(WebAssembly.validate(bytes));
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+    assert.equal(instance.exports.panic_code.value,0);
+  };
+  let guests=0,denials=0;
+  for(const root of roots){
+    const bytes=build(root,lib);
+    await execute(bytes);guests++;
+    const reordered=build(root,lib,true);
+    assert.deepEqual(reordered,bytes);
+    await execute(reordered);guests++;
+  }
+  for(const [root,provider] of [
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.hidden(); }",lib],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(true); }",lib],
+    ["import module Lib from './missing.atto'; pub fnc main(): int { return 42; }",lib],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return 42; }","pub fnc Lib(): int { return 42; }"],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }","export pub module Lib; define module Lib as define class Point as pub int x: 42; end end"],
+    ["import class Point from './lib.atto'; pub fnc main(): int { return 42; }",lib]
+  ])for(const reverse of [false,true]){
+    assert.equal(build(root,provider,reverse),null);
+    assert.equal(api.result_length(),0);denials++;
+    await execute(build(roots[0],lib));guests++;
+  }
+  assert.deepEqual([guests,denials],[18,12]);
+});
