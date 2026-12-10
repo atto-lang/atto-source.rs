@@ -37,8 +37,9 @@ fn safe_and_unknown_inputs_still_emit_checked_objects() {
 fn runtime_checked_profile_retains_trap_admission() {
     let src = "pub fnc main(): int { return 9223372036854775807 + 1; }";
     assert!(compile_checked_i64(src).is_ok());
-    // The signed static analysis is never called by the unsigned profile.
-    let _unchanged_api = compile_checked_u64;
+    assert!(oreslang_source_rs::compile(src).is_ok(), "legacy wrapping mode");
+    // This u64 constant is outside signed i64 but valid in the unsigned profile.
+    assert!(compile_checked_u64("pub fnc main(): u64 { return 18446744073709551615; }").is_ok());
 }
 
 #[cfg(target_os = "linux")]
