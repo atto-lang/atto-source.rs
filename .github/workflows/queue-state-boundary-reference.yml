@@ -1,0 +1,25 @@
+name: Queue state boundary reference (abstract only)
+on:
+  pull_request:
+    paths:
+      - 'verification/queue-state-boundary-reference.mjs'
+      - '.github/workflows/queue-state-boundary-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute abstract reference and mutation census
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/queue-state-boundary-reference.mjs
