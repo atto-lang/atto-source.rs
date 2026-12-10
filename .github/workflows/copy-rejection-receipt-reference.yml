@@ -1,0 +1,30 @@
+name: Copy rejection receipt reference
+on:
+  pull_request:
+    paths:
+      - 'tests/copy_guest_receipt.mjs'
+      - 'tests/copy_guest_receipt.test.mjs'
+      - '.github/workflows/copy-rejection-receipt-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and run host-only rejection validation
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/copy_guest_receipt.mjs)" = 7faed7c45fa3bedcb081a0e7e708cd126ba531c1
+          test "$(git hash-object tests/copy_guest_receipt.test.mjs)" = 136310e538ebde456d7286543d1b0fe07113b8ca
+          node --test tests/copy_guest_receipt.test.mjs
+          git diff --exit-code HEAD --
