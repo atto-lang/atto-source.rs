@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'contracts/queue-delivery-v1/lease-transition-bounds.smt2'
+      - 'contracts/queue-delivery-v1/lease-history-v1.smt2'
       - '.github/workflows/queue-lease-transition-proof.yml'
   workflow_dispatch:
 permissions:
@@ -36,3 +37,10 @@ jobs:
           z3 -smt2 "$model" > "$tmp/actual"
           diff -u "$tmp/expected" "$tmp/actual"
           printf 'MODEL_ONLY queue_lease obligations=23 unsat=14 sat=9\n'
+          history=contracts/queue-delivery-v1/lease-history-v1.smt2
+          test "$(git hash-object "$history")" = 2a93710d9fc884675cff2cb3a503240311ee6fa2
+          for ((i=0; i<10; i++)); do printf 'unsat\n'; done > "$tmp/expected-history"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected-history"
+          z3 -smt2 "$history" > "$tmp/actual-history"
+          diff -u "$tmp/expected-history" "$tmp/actual-history"
+          printf 'MODEL_ONLY queue_lease_history obligations=15 unsat=10 sat=5\n'
