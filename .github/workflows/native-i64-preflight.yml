@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
 permissions:
   contents: read
 jobs:
@@ -48,3 +48,7 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/checked-i64-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-expected.txt" "$RUNNER_TEMP/checked-i64-proof.txt"
           cat "$RUNNER_TEMP/checked-i64-proof.txt"
+          z3 verification/checked_i64_wide_product.smt2 > "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/checked-i64-wide-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-wide-expected.txt" "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          cat "$RUNNER_TEMP/checked-i64-wide-product.txt"
