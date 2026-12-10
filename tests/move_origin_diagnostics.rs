@@ -21,3 +21,19 @@ fn unrelated_diagnostic_has_no_origin() {
     let src = "pub fnc main(): int { val x = 42; val y = take! x; return y; }";
     assert!(compile(src).is_ok());
 }
+
+#[test]
+fn if_join_preserves_only_unanimous_checked_origin() {
+    let prior = "pub fnc main(): int {\n  val x = 42;\n  val y = take! x;\n  if true then\n    val z = 1;\n  fi\n  return x;\n}";
+    let d = compile(prior).unwrap_err();
+    assert_eq!(d.code, "E_MOVED");
+    assert_eq!(d.checked_move_origin, Some(Pos { line: 3, col: 11 }));
+    let distinct = "pub fnc main(): int {\n  val x = 42;\n  if true then\n    val a = take! x;\n  else\n    val b = take! x;\n  fi\n  return x;\n}";
+    let d = compile(distinct).unwrap_err();
+    assert_eq!(d.code, "E_MOVED");
+    assert_eq!(d.checked_move_origin, None);
+    let exiting = "pub fnc main(): int {\n  val x = 42;\n  if true then\n    return 1;\n  else\n    val y = take! x;\n  fi\n  return x;\n}";
+    let d = compile(exiting).unwrap_err();
+    assert_eq!(d.code, "E_MOVED");
+    assert_eq!(d.checked_move_origin, Some(Pos { line: 6, col: 13 }));
+}
