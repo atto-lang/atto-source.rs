@@ -1,3 +1,5 @@
+// expect-exit: 0
+// java: target-only
 // Guard rejects FIRST leftmost-shortest witness. It must not retry at 5.
 pub fnc main(): int {
   val items: List<int> = List.of(-1, 5, 10, 20, 30);

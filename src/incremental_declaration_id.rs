@@ -84,7 +84,9 @@ mod tests {
     };
     #[test]
     fn shared_golden() {
-        let hex: String = BASE.canonical().unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        use std::fmt::Write;
+        let mut hex = String::new();
+        for b in BASE.canonical().unwrap() { write!(&mut hex, "{b:02x}").unwrap(); }
         assert_eq!(hex, concat!(
             "6174746f2e696e6372656d656e74616c2e6465636c2d69642e763100",
             "0000000e776f726b73706163653a73686f704e000000086e65742e68747470",
@@ -104,6 +106,52 @@ mod tests {
         let sequence = vec![large.as_str();128];
         assert!(DeclId {overload:&sequence,..BASE}.canonical().is_err());
         assert_ne!(DeclId {name:"é",..BASE}.canonical(),DeclId {name:"e\u{0301}",..BASE}.canonical());
+    }
+    #[test]
+    fn exact_utf8_and_aggregate_bounds() {
+        for value in ["é".repeat(256), "😀".repeat(128)] {
+            assert!(DeclId {name:&value,..BASE}.canonical().is_ok());
+            assert!(DeclId {package_instance:&value,..BASE}.canonical().is_ok());
+            let longer = value + "a";
+            assert!(DeclId {name:&longer,..BASE}.canonical().is_err());
+            assert!(DeclId {package_instance:&longer,..BASE}.canonical().is_err());
+        }
+        for value in ["é".repeat(2048), "😀".repeat(1024)] {
+            assert!(DeclId {enclosing:&[&value],..BASE}.canonical().is_ok());
+            assert!(DeclId {overload:&[&value],..BASE}.canonical().is_ok());
+            let longer = value + "a";
+            assert!(DeclId {enclosing:&[&longer],..BASE}.canonical().is_err());
+            assert!(DeclId {overload:&[&longer],..BASE}.canonical().is_err());
+        }
+        let empty = DeclId {overload:&[],..BASE};
+        let fixed = empty.canonical().unwrap().len();
+        let full = "x".repeat(4096);
+        for target in [MAX-1,MAX,MAX+1] {
+            let rest = "x".repeat(target-fixed-16*4-15*4096);
+            let mut fields = vec![full.as_str();15];
+            fields.push(rest.as_str());
+            for id in [
+                DeclId {enclosing:&fields,..empty},
+                DeclId {overload:&fields,..empty},
+                DeclId {enclosing:&fields[..8],overload:&fields[8..],..empty},
+            ] {
+                if target <= MAX {
+                    assert_eq!(id.canonical().unwrap().len(),target);
+                } else {
+                    assert!(id.canonical().is_err());
+                }
+            }
+        }
+        for n in [127,128,129] {
+            let fields = vec!["x";n];
+            for id in [DeclId {enclosing:&fields,..empty},DeclId {overload:&fields,..empty}] {
+                if n <= 128 {
+                    assert_eq!(id.canonical().unwrap().len(),fixed+5*n);
+                } else {
+                    assert!(id.canonical().is_err());
+                }
+            }
+        }
     }
     #[test]
     fn exhaustive_canonical_roundtrip() {
