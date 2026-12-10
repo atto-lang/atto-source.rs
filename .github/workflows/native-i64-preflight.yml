@@ -14,11 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
       - name: Execute active native crate preflight and existing runtime trap tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           ulimit -c 0
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           cargo test --locked --manifest-path native/Cargo.toml --test checked_i64_preflight --test checked_i64_native --test checked_i64_interprocedural
