@@ -1,0 +1,54 @@
+name: Canonical checked i64 parity
+on:
+  pull_request:
+    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'formal/checked-i64-wasm-overflow.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
+  push:
+    branches: [main]
+    paths: ['native/**', 'tests/fixtures/atto_scalar_checked_v1/**', 'tests/checked_i64_wasm_parity.py', 'formal/checked-i64-wasm-overflow.smt2', '.github/workflows/canonical-checked-i64-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Run canonical Atto native fixtures
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --manifest-path native/Cargo.toml --test canonical_checked_i64_fixtures
+  host-wasm-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run host arithmetic and abstract SMT checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld z3
+          for p in tests/checked_i64_wasm_parity.py formal/checked-i64-wasm-overflow.smt2; do
+            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+          done
+          python3 -I tests/checked_i64_wasm_parity.py | tee "$RUNNER_TEMP/wasm-i64.txt"
+          grep -Fx 'WASM_I64_PARITY_PASS cases=31071 comparisons=62142 overflow=5240 representable=25831' "$RUNNER_TEMP/wasm-i64.txt"
+          z3 -T:30 formal/checked-i64-wasm-overflow.smt2 > "$RUNNER_TEMP/wasm-i64-smt.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/wasm-i64-expected.txt"
+          diff -u "$RUNNER_TEMP/wasm-i64-expected.txt" "$RUNNER_TEMP/wasm-i64-smt.txt"
+          cat "$RUNNER_TEMP/wasm-i64-smt.txt"
