@@ -7,6 +7,8 @@ on:
       - 'Cargo.lock'
       - 'tests/preview_defer_recover.rs'
       - 'tests/defer_recover_guest.mjs'
+      - 'formal/error-lifetime-reference.mjs'
+      - 'formal/error-root-arena-v1.smt2'
       - '.github/workflows/scoped-error-handle-abi.yml'
 permissions:
   contents: read
@@ -28,22 +30,37 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = b8d69ebe338db2bac7c50466abf0072755483e25
+          test "$(git hash-object src/check.rs)" = 4a59e00431496bab7e8a7546bfd434d1fe8a54dc
           test "$(git hash-object src/wasm.rs)" = efab03dc2e2a594479b5ace400250fdc97aa991c
-          test "$(git hash-object tests/preview_defer_recover.rs)" = b98df10b67bf5aa85be16e99606c14b6f5715f1c
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = 6bed4ed945a00eaa4d8fdcd86dfd05532459f443
+          test "$(git hash-object tests/preview_defer_recover.rs)" = ad8a663c69905f0c303d0b269710c0e1699f2187
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = d7c92e0b3d404e03e6492f1dde65d3219940396d
           test "$(git hash-object src/ast.rs)" = a16d5d6f95a86ab7d1b53b6c7fe4bfff36ff295e
           test "$(git hash-object src/check/task_plan.rs)" = f242f06b33620dd75d1338a43b1ea22a276bfcec
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = d9feb08bd1996e52da86a2c229683b461fe275e3
           test "$(git hash-object src/collection_layout_guest.rs)" = 33c93c05ca886ad7b93f2333a051e51f00313a8e
           test "$(git hash-object tests/bounded_scalar_array_dynamic.rs)" = 25a925c04b68d4a04af1aa5b315db57beb57c337
           test "$(git hash-object tests/bounded_scalar_array_recovery.rs)" = a398c317d17506f08f6885095347393c79bcd21b
+          test "$(git hash-object formal/error-lifetime-reference.mjs)" = 6b5f7a1bda82135e726a437388c228a29ccf6b69
+          node formal/error-lifetime-reference.mjs
+          test "$(git hash-object formal/error-root-arena-v1.smt2)" = 471994f3bc4c4ccd11d60a8b4cb30ef92ca47324
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30 z3 -smt2 formal/error-root-arena-v1.smt2 > "$RUNNER_TEMP/error-arena-smt.log" 2> "$RUNNER_TEMP/error-arena-smt.err"
+          test ! -s "$RUNNER_TEMP/error-arena-smt.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-arena-smt.log"
+          cat "$RUNNER_TEMP/error-arena-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
+          test "$(git hash-object src/error_root_arena_v1.rs)" = 219e8c434df77849b9603c5b3ac16ace69b3cd45
+          test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
+          cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
+          grep -F '3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
           cargo +1.85.1 test --locked --offline --test preview_defer_recover -- --nocapture | tee "$RUNNER_TEMP/error-compile.log"
           grep -F 'test caught_error_identity_is_nominal_and_lexically_scoped ... ok' "$RUNNER_TEMP/error-compile.log"
           grep -F 'test checked_exception_operands_reject_non_error_carriers ... ok' "$RUNNER_TEMP/error-compile.log"
           grep -F 'test explicit_immutable_error_local_has_observation_and_throw_only ... ok' "$RUNNER_TEMP/error-compile.log"
+          grep -F 'test sequential_affine_error_take_rejects_every_moved_source_observation ... ok' "$RUNNER_TEMP/error-compile.log"
           cargo +1.85.1 test --locked --offline --lib pending_failure_requires_nominal_error_slot -- --nocapture | tee "$RUNNER_TEMP/nominal-error.log"
           grep -F 'test check::cleanup_slot_integrity_tests::pending_failure_requires_nominal_error_slot ... ok' "$RUNNER_TEMP/nominal-error.log"
           cargo +1.85.1 test --locked --offline --test bounded_scalar_array_dynamic --test bounded_scalar_array_recovery
@@ -56,6 +73,7 @@ jobs:
           grep -Fx 'PASS unwind guest: same-message errors are distinct and rethrow preserves identity' "$RUNNER_TEMP/error-guest.log"
           grep -Fx 'PASS unwind guest: error message evaluated exactly once before construction' "$RUNNER_TEMP/error-guest.log"
           grep -Fx 'PASS unwind guest: immutable Error local preserves identity across throw and catch' "$RUNNER_TEMP/error-guest.log"
+          grep -Fx 'PASS unwind guest: sequential affine Error take preserves identity' "$RUNNER_TEMP/error-guest.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

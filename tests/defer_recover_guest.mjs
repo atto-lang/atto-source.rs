@@ -708,6 +708,18 @@ pub fnc main(): int {
     stdout: 'same\nfalse\ntrue\n', value: 42n,
   },
   {
+    name: 'sequential affine Error take preserves identity',
+    src: `pub fnc main(): int {
+      val Error a = Error("original");
+      val Error b = take! a;
+      val Error c = take! b;
+      stdio.println(c.message);
+      try { throw c; }
+      catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
+    }`,
+    stdout: 'original\ntrue\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }
