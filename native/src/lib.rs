@@ -60,10 +60,31 @@ pub fn compile_checked_i64_with_ref_layout(
     managed_refs: ref_layout::ManagedRefLayout,
 ) -> Result<Vec<u8>, String> {
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    lower_and_emit_checked_i64(ast, managed_refs, CheckedI64Admission::Runtime)
+}
+
+// This policy belongs to the semantic profile, not the parser or code generator.
+// Do not silently strengthen runtime-only admission into static admission.
+#[derive(Clone, Copy)]
+enum CheckedI64Admission {
+    Runtime,
+    RejectProvenOverflow,
+}
+
+// Single checked-i64 native lowering boundary. Both frontend forms must pass
+// through the same MIR construction, traversal guard and checked emitter.
+// The guard's v1 facts do not model overflow edges: never publish them as a
+// checked arithmetic effect certificate.
+fn lower_and_emit_checked_i64(
+    ast: frontend::Program,
+    managed_refs: ref_layout::ManagedRefLayout,
+    admission: CheckedI64Admission,
+) -> Result<Vec<u8>, String> {
     let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
-    // Reuse the bounded traversal guard only; its v1 facts do not model
-    // checked overflow edges and must not be published as a certificate.
     let _ = effects::export_effect_ir_checked(&module)?;
+    if let CheckedI64Admission::RejectProvenOverflow = admission {
+        checked_i64_admission::admit(&module)?;
+    }
     codegen::emit_object_checked_i64(&module)
 }
 
@@ -73,10 +94,11 @@ pub fn compile_checked_i64_with_ref_layout(
 /// Ordinary wrapping, unsigned, i32 and effect-certificate paths are unchanged.
 pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
-    let module = mir::lower(ast).map_err(|e| e.to_string())?;
-    let _ = effects::export_effect_ir_checked(&module)?;
-    checked_i64_admission::admit(&module)?;
-    codegen::emit_object_checked_i64(&module)
+    lower_and_emit_checked_i64(
+        ast,
+        ref_layout::ManagedRefLayout::default(),
+        CheckedI64Admission::RejectProvenOverflow,
+    )
 }
 
 /// Opt-in straight-line mutable scalar SSA profile with explicit set.
@@ -84,10 +106,11 @@ pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
 /// No effect certificate, implicit assignment, or control-flow joins.
 pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
     let ast = frontend::parse_explicit_ssa_i64(source).map_err(|e| e.to_string())?;
-    let module = mir::lower(ast).map_err(|e| e.to_string())?;
-    let _ = effects::export_effect_ir_checked(&module)?;
-    checked_i64_admission::admit(&module)?;
-    codegen::emit_object_checked_i64(&module)
+    lower_and_emit_checked_i64(
+        ast,
+        ref_layout::ManagedRefLayout::default(),
+        CheckedI64Admission::RejectProvenOverflow,
+    )
 }
 
 /// Compile the admitted scalar subset using the default managed-reference layout.
