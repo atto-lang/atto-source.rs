@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/queue-state-boundary-reference.mjs'
       - 'verification/queue-signed-projection.smt2'
+      - 'verification/queue-two-step.smt2'
       - '.github/workflows/queue-state-boundary-reference.yml'
   workflow_dispatch:
 permissions:
@@ -33,3 +34,10 @@ jobs:
           z3 verification/queue-signed-projection.smt2 > "$RUNNER_TEMP/queue-solver.txt"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/queue-expected.txt"
           diff -u "$RUNNER_TEMP/queue-expected.txt" "$RUNNER_TEMP/queue-solver.txt"
+      - name: Replay two-transition obligations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/queue-two-step.smt2)" = 7c1bc5b7bc248dc4860dc3cc8f6f6b875524aafd
+          z3 verification/queue-two-step.smt2 > "$RUNNER_TEMP/queue-two-step.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/queue-two-step-expected.txt"
+          diff -u "$RUNNER_TEMP/queue-two-step-expected.txt" "$RUNNER_TEMP/queue-two-step.txt"
