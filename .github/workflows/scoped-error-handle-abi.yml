@@ -32,7 +32,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 4a59e00431496bab7e8a7546bfd434d1fe8a54dc
+          test "$(git hash-object src/check.rs)" = 46aeef25ec2a3f7b766e2157f4244974a6db352e
           test "$(git hash-object src/wasm.rs)" = efab03dc2e2a594479b5ace400250fdc97aa991c
           test "$(git hash-object tests/preview_defer_recover.rs)" = ad8a663c69905f0c303d0b269710c0e1699f2187
           test "$(git hash-object tests/defer_recover_guest.mjs)" = d7c92e0b3d404e03e6492f1dde65d3219940396d
@@ -64,8 +64,12 @@ jobs:
           cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
-          test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
+          test "$(git hash-object src/lib.rs)" = a16f5050d6840143548024d7e044fc7d7a9efafc
+          test "$(git hash-object src/check/error_exit_plan_v1.rs)" = a85159fe0898b38ca2e095fb45d1001ba8d2db11
+          test "$(git hash-object tests/error_exit_plan_v1.rs)" = 08f45f3eeca576929d4fdabae71e48ef77822daa
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
+          cargo +1.85.1 test --locked --offline --test error_exit_plan_v1 -- --nocapture | tee "$RUNNER_TEMP/error-exit-plan.log"
+          grep -F '3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-exit-plan.log"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
           grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
           cargo +1.85.1 test --locked --offline --test preview_defer_recover -- --nocapture | tee "$RUNNER_TEMP/error-compile.log"
