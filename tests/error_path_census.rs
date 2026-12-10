@@ -134,3 +134,26 @@ fn scoped_error_local_is_distinct_from_caught_snapshot(){
     assert_eq!(h.events[1].route,LexicalRoute::OutsideLocalCatch);
     assert!(!census.proof_available());
 }
+
+
+#[test]
+fn sequential_affine_error_move_preserves_checked_owner_provenance() {
+    use atto_compiler::error_path_census::{LexicalRoute,OperandOrigin};
+    let source=r#"pub fnc main(): int {
+        val Error a = Error("original");
+        val Error b = take! a;
+        val Error c = take! b;
+        try { throw c; }
+        catch (Error err) { return 42; }
+    }"#;
+    let (guest,census)=compile_with_error_path_census(source).unwrap();
+    assert_eq!(guest,compile(source).unwrap());
+    let h=&census.lexical_handlers;
+    assert_eq!(h.catches.len(),1);
+    assert_eq!(h.events.len(),1);
+    assert!(matches!(h.events[0].operand,OperandOrigin::LocalBuiltinError{..}));
+    assert_eq!(h.events[0].route,LexicalRoute::CatchCandidate(h.catches[0].ordinal));
+    assert!(!census.proof_available());
+    let bad=source.replace("throw c","throw a");
+    assert!(compile_with_error_path_census(&bad).is_err());
+}
