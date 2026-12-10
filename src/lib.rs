@@ -104,6 +104,8 @@ pub mod ref_layout;
 pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
+/// Fixed-capacity Error root arena candidate; no guest or message-lifetime admission.
+pub mod error_root_arena_v1;
 pub mod actor_arena;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
