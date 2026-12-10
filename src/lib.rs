@@ -112,6 +112,7 @@ pub mod static_import_graph;
 /// Canonical bounded declaration identity v1 for incremental compiler metadata.
 /// This identity is not itself cache admission or artifact reuse authority.
 pub mod incremental_declaration_id;
+mod direct_census_identity;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
 /// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
@@ -299,6 +300,16 @@ pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
     let (bytes,program)=capture_error_census(source)?;
     let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
     Ok((bytes,censuses))
+}
+fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec<direct_census_identity::DirectDecl>),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;let mut declarations=None;
+    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,false,Some(&mut typed),Some(&mut declarations))?;
+    Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
 }
 fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
     let deny=error_path_census::denied;
@@ -652,6 +663,11 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,coverage,capture,None)
+}
+fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool,
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -698,7 +714,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -811,8 +827,17 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,return_origin,None)
+}
+fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,coverage:bool,
+    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    -> Result<Vec<u8>,Diagnostic>{
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    if direct.is_some() && parser::Parser::has_named_stage(&tokens) {
+        return Err(Diagnostic::new(tokens[0].pos, "E_UNSUPPORTED", "named stages require a verified source identity census"));
+    }
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -1119,6 +1144,14 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             _ => {}
         }
     }
+    // Only an unchanged ordinary token stream may carry the direct source
+    // declaration projection. Transformations require explicit provenance.
+    if let Some((source,_))=&direct{
+        let raw=lexer::lex(source)?;
+        if target||raw.len()!=toks.len()||raw.iter().zip(&toks).any(|(a,b)|a.tok!=b.tok||a.pos!=b.pos){
+            return Err(error_path_census::denied("direct declaration token correspondence unavailable"));
+        }
+    }
     // Only ambiguous mtd tokens may use the ordinary parser first.
     // Explicit target declarations retain every existing admission gate.
     let ordinary = if target && !explicit_target {
@@ -1169,6 +1202,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     } else {
         parser::Parser::new(toks).parse_program()?
     };
+    let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
@@ -1176,7 +1210,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = if let Some((bodies, origin)) = return_origin {
+    let typed = if let Some(expected)=&direct_expected {
+        check::check_with_direct_declarations(&program,expected)?
+    } else if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?
     } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
@@ -1198,6 +1234,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             "generated module exceeds 1 MiB",
         ));
     }
+    if let Some((_,slot))=direct { *slot=direct_expected; }
     if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
