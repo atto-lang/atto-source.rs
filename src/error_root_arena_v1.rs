@@ -111,12 +111,12 @@ impl<const C: usize, const R: usize> ErrorRootArena<C, R> {
     {
         if cleanup.len() > R { return Err(ArenaError::Bounds); }
         let mut plan = [None; R];
+        let mut seen = [false; R];
         for (ordinal, &token) in cleanup.iter().enumerate() {
             let id = self.resolve(token)?;
             if preserve == Some(token.root) { return Err(ArenaError::PreservedRoot); }
-            if cleanup[..ordinal].iter().any(|old| old.root == token.root) {
-                return Err(ArenaError::DuplicateRoot);
-            }
+            if seen[token.root] { return Err(ArenaError::DuplicateRoot); }
+            seen[token.root] = true;
             plan[ordinal] = Some(id);
         }
         Ok(plan)
