@@ -2,9 +2,10 @@
 // The tests intentionally import only allowed print_* host functions; all
 // generator allocate/next/close work stays inside the guest Wasm module.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const attoc = process.env.ATTOC || 'target/release/attoc';
 const compilerWasm = process.env.ATTO_COMPILER_WASM ||
@@ -214,4 +215,62 @@ for (const [path, expectedPanic] of [
   assert.equal(view.getUint32(8+24,true),72);
   assert.equal(view.getUint32(72+24,true),0);
   console.log('PASS disjoint yield slots and nested 64-byte frame spacing');
+}
+
+// Measured frame-class sweep. The emitter sizes the module-wide frame from the
+// largest simultaneous yield-live set, so class k is 56 + 8*k bytes. Build a
+// child with k locals all live across the first suspension, delegate to it so
+// two frames are concurrently live, execute, and read the real arena stride.
+{
+  const scratch = mkdtempSync(join(tmpdir(), 'atto-frames-'));
+  const measure = (wasm, expected) => {
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm), { atto: {} });
+    assert.equal(instance.exports.main(), BigInt(expected), 'main runs without trapping');
+    const view = new DataView(instance.exports.memory.buffer);
+    const offsets = [];
+    // A closed frame keeps status 5, generation 1 and a small type id.
+    // Zeroed arena words fail the generation test, so they are not counted.
+    for (let off = 8; off + 56 <= view.byteLength; off += 8) {
+      const type = view.getUint32(off, true);
+      const pc = view.getUint32(off + 4, true);
+      const status = view.getUint32(off + 8, true);
+      const gen = view.getUint32(off + 12, true);
+      if (type < 2 && pc < 4096 && status === 5 && gen === 1) offsets.push(off);
+    }
+    return offsets;
+  };
+  for (const k of [0, 1, 2, 4, 8, 16]) {
+    const lines = [
+      'fnc *gen child(): Generator<int> {',
+      ...Array.from({ length: k }, (_, i) => `  let v${i} = 1;`),
+      '  yield 1;',
+      ...Array.from({ length: k }, (_, i) => `  yield v${i};`),
+      '}',
+      'fnc *gen outer(): Generator<int> {',
+      '  yield* child();',
+      '}',
+      'pub fnc main(): int {',
+      '  let sum = 0;',
+      '  for value in outer() do sum += value; done',
+      '  return sum;',
+      '}',
+      '',
+    ];
+    const source = lines.join('\n');
+    const file = join(scratch, `live-${k}.atto`);
+    writeFileSync(file, source);
+    const native = viaNativeCompiler(file);
+    const browser = viaWasmCompiler(source);
+    assert.equal(native.rejected, false, `k=${k}: ${native.diagnostic || ''}`);
+    assert.equal(browser.rejected, false, `k=${k}: wasm host rejected`);
+    assert.deepEqual(native.wasm, browser.wasm, `k=${k}: compiler byte parity`);
+    assert.equal(runGuest(native.wasm).value, BigInt(1 + k), `k=${k}: guest result`);
+    const offsets = measure(native.wasm, 1 + k);
+    assert.equal(offsets.length, 2, `k=${k}: exactly two live frames`);
+    assert.equal(offsets[0], 8, `k=${k}: first frame at arena offset 8`);
+    const stride = offsets[1] - offsets[0];
+    assert.equal(stride, 56 + 8 * k, `k=${k}: measured frame class`);
+    console.log(`PASS measured frame class ${k} live slots -> ${stride} bytes`);
+  }
+  rmSync(scratch, { recursive: true, force: true });
 }

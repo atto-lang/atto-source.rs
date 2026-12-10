@@ -35,3 +35,5 @@ jobs:
           grep -Fx 'PASS nested iterator deterministic close, generation bump, and frame scrub' /tmp/compact-guest.txt
           grep -Fx 'PASS compact one-slot generator output and scrub' /tmp/compact-guest.txt
           grep -Fx 'PASS disjoint yield slots and nested 64-byte frame spacing' /tmp/compact-guest.txt
+          grep -Fx 'PASS measured frame class 0 live slots -> 56 bytes' /tmp/compact-guest.txt
+          grep -Fx 'PASS measured frame class 16 live slots -> 184 bytes' /tmp/compact-guest.txt
