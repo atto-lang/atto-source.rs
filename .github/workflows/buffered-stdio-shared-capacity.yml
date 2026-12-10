@@ -1,0 +1,39 @@
+name: Buffered stdio shared capacity (host-only)
+on:
+  pull_request:
+    paths:
+      - 'src/buffered_stdio.rs'
+      - 'tests/buffered_stdio_shared_capacity.rs'
+      - '.github/workflows/buffered-stdio-shared-capacity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, optimized]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact head and shared host corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git hash-object src/buffered_stdio.rs tests/buffered_stdio_shared_capacity.rs
+          rustc --version
+          flags=()
+          if test "$MODE" = optimized; then flags+=(-O); else test "$MODE" = debug; fi
+          rustc --edition=2021 --test -C overflow-checks=yes "${flags[@]}" tests/buffered_stdio_shared_capacity.rs -o "$RUNNER_TEMP/shared-capacity"
+          timeout 60 "$RUNNER_TEMP/shared-capacity" --exact shared_immediate_capacity_and_fifo --nocapture | tee "$RUNNER_TEMP/shared-capacity.log"
+          grep -Fx 'SHARED_STDIO_CAPACITY_PASS histories=8232 transitions=24696 accepted=11087 pressure=6112 oversized=7497' "$RUNNER_TEMP/shared-capacity.log"
+          test -z "$(git status --porcelain)"
