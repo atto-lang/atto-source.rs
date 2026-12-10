@@ -253,12 +253,13 @@ pub(crate) fn local_function_group(import: &MixedImport) -> bool {
 // full binding inventory is validated before loading. Other kinds and dotted
 // aliases remain outside the executable file-function profile.
 pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
-    matches!(&import.source, Source::Local(_))
-        && !import.selectors.is_empty()
-        && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() <= 1
-        && import.selectors.iter().all(|s|
-            matches!(s.kind, Kind::Fnc | Kind::Namespace)
-                && !s.path.contains('.') && !s.binding.contains('.'))
+    !import.selectors.is_empty()
+        && (local_function_group(import)
+            || (matches!(&import.source, Source::Local(_))
+                && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() == 1
+                && import.selectors.iter().all(|s|
+                    matches!(s.kind, Kind::Fnc | Kind::Namespace)
+                        && !s.path.contains('.') && !s.binding.contains('.'))))
 }
 
 pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
