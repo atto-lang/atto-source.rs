@@ -4,7 +4,7 @@
 use super::*;
 
 const FRAME_LIVE_SLOTS: usize = crate::check::GENERATOR_MAX_LIVE_I64_LOCALS;
-const FIXED_HEADER_BYTES: u32 = 56;
+const FIXED_HEADER_BYTES: u32 = crate::generator_frame::GUEST_HEADER_BYTES;
 const FUEL_LOCAL: u32 = 7 + FRAME_LIVE_SLOTS as u32;
 const MAX_STEPS_PER_PULL: i32 = 65536;
 
@@ -39,8 +39,10 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     let first = l.func(l.gen_first_func);
     let mut out = Vec::with_capacity(4);
     let maps: Vec<Vec<Vec<u32>>> = p.generators.iter().map(suspension_slots).collect();
-    let frame_slots = maps.iter().flatten().map(Vec::len).max().unwrap_or(0);
-    let frame_bytes = (FIXED_HEADER_BYTES + 8 * frame_slots as u32) as i32;
+    let counts: Vec<usize> = maps.iter().map(|m| m.iter().map(Vec::len).max().unwrap_or(0)).collect();
+    let classes = crate::generator_frame::GuestClassPlan::new(&counts).expect("checked generator class inventory");
+    let frame_slots = classes.max_slots();
+    let frame_bytes = crate::generator_frame::GuestClassPlan::frame_bytes(frame_slots as u8).expect("bounded frame class") as i32;
 
     let make = |params: u32, locals: &[Type]| Emit {
         l,
