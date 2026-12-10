@@ -7,6 +7,7 @@ on:
       - 'src/bin/attoc.rs'
       - 'src/wasm.rs'
       - 'tests/typed_overflow_wasm_v1.sh'
+      - 'formal/typed_overflow_wasm_guard_v1.smt2'
       - '.github/workflows/typed-overflow-wasm-v1.yml'
   workflow_dispatch:
 permissions:
@@ -38,6 +39,16 @@ jobs:
           git init "$RUNNER_TEMP/fixture"
           git -C "$RUNNER_TEMP/fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 397adb1457bcc24df855b91bc0f7965f1d8057c5
           git -C "$RUNNER_TEMP/fixture" checkout --detach FETCH_HEAD
+      - name: Prove arithmetic guard formulas and reduced-width multiplication
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(git hash-object formal/typed_overflow_wasm_guard_v1.smt2)" = 13d5fc6e22a4b400c29d3e9c77331830801e0ac2
+          z3 -smt2 formal/typed_overflow_wasm_guard_v1.smt2 > "$RUNNER_TEMP/guard.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/guard.expected"
+          diff -u "$RUNNER_TEMP/guard.expected" "$RUNNER_TEMP/guard.actual"
+          echo 'RUST_GUARD_MODEL_PASS unsat=6 sat=4 mul_width=8'
       - name: Execute Rust-generated Wasm and rejection controls
         run: |
           set -euo pipefail
