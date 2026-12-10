@@ -9,6 +9,8 @@
 pub mod ast;
 /// Bounded actor DATA transport codec, not guest lowering.
 pub mod actor_adt_data_wire_v1;
+/// Serialized validated DATA copy-admission host mailbox.
+pub mod actor_adt_mailbox_v1;
 /// Bounded typed-IR application DATA effect closure.
 pub mod actor_send_effect_graph;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
@@ -21,6 +23,8 @@ pub mod actor_persistence;
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
+/// Trusted logical host escrow ledger; not guest lowering or physical allocation.
+pub mod mailbox_receipt_ledger_v1;
 /// Restricted compiler-host identity-aware temporal CFG analysis.
 pub mod temporal_identity_plan_v2;
 /// Restricted compiler-host temporal CFG analysis, not guest lowering.
@@ -67,6 +71,10 @@ pub mod core_future_ownership;
 pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
+/// Shape-only callable metadata plan; never authorizes guest lowering.
+pub mod callable_metadata_plan_v1;
+/// Opt-in literal-only metadata and restricted scalar source lowering.
+pub mod callable_metadata_syntax_v1;
 pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;
