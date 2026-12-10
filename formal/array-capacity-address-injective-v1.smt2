@@ -1,0 +1,51 @@
+; Abstract two-i64-field address geometry, not native kernel refinement.
+(set-logic QF_LIA)
+(declare-const capacity Int)
+(declare-const initialized Int)
+(declare-const r Int)
+(declare-const s Int)
+(declare-const f Int)
+(declare-const g Int)
+(declare-const layout Int)
+(assert (and (<= 0 initialized) (<= initialized capacity) (<= capacity 65536)))
+(assert (and (<= 0 layout) (<= layout 2)))
+(define-fun address ((n Int) (row Int) (field Int)) Int
+  (ite (= layout 0) (+ (* 2 row) field)
+    (ite (= layout 1) (+ (ite (= field 0) 0 n) row)
+      (+ (* 8 (div row 4)) (* 4 field) (mod row 4)))))
+(define-fun words ((n Int)) Int
+  (ite (= layout 2) (* 8 (div (+ n 3) 4)) (* 2 n)))
+(assert (and (<= 0 f) (< f 2) (<= 0 g) (< g 2)))
+; Distinct initialized cells cannot alias for any admitted layout.
+(push)
+(assert (and (<= 0 r) (< r initialized) (<= 0 s) (< s initialized)))
+(assert (or (distinct r s) (distinct f g)))
+(assert (= (address capacity r f) (address capacity s g)))
+(check-sat)
+(pop)
+; Appending the next row cannot overwrite a previously initialized cell.
+(push)
+(assert (and (< initialized capacity) (<= 0 r) (< r initialized)))
+(assert (= (address capacity r f) (address capacity initialized g)))
+(check-sat)
+(pop)
+; Every reserved but not initialized cell is disjoint from all live cells.
+(push)
+(assert (and (<= 0 r) (< r initialized) (<= initialized s) (< s capacity)))
+(assert (= (address capacity r f) (address capacity s g)))
+(check-sat)
+(pop)
+; Padded AoSoA lanes remain physically addressable, but outside logical capacity.
+(push)
+(assert (= layout 2))
+(assert (and (= r capacity) (< (address capacity r f) (words capacity))))
+(check-sat)
+(pop)
+; Negative control: using initialized length instead of capacity as SoA stride
+; permits two different logical cells to collide after append.
+(push)
+(assert (= layout 1))
+(assert (and (< initialized capacity) (= r initialized) (= s 0) (= f 0) (= g 1)))
+(assert (= (address initialized r f) (address initialized s g)))
+(check-sat)
+(pop)
