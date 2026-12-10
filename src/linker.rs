@@ -716,6 +716,9 @@ pub(crate) fn local_class_snapshot(
     entry: &str, source: &str, mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Option<(String, String, String)>> {
     const BRIDGE: &str = "AttoLocalClassBridgeV1";
+    if source.len() > crate::SOURCE_CAP {
+        return Err(err(Pos::default(), "E_SOURCE_LIMIT", "class snapshot entry exceeds source budget"));
+    }
     let raw = lexer::lex(source)?;
     crate::namespace::normalize(&raw, Some(std::path::Path::new(entry)))?;
     let mut i = 0;
@@ -727,6 +730,12 @@ pub(crate) fn local_class_snapshot(
         return Ok(None);
     }
     let pos = raw[i].pos;
+    // The existing byte-offset bridge maps LF line boundaries. Fail closed
+    // for alternate line separators in this new source-rewrite lane.
+    let lf_only = |s: &str| !s.chars().any(|c| matches!(c, '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'));
+    if !lf_only(source) {
+        return Err(err(pos, "E_UNSUPPORTED", "class snapshot requires LF line boundaries"));
+    }
     let name = ident(&raw, i + 2)?;
     let mut at = i + 3;
     let alias = if word(&raw, at, "as") {
@@ -756,6 +765,9 @@ pub(crate) fn local_class_snapshot(
         return Err(err(pos, "E_RESERVED", "source uses reserved class bridge identity"));
     }
     let (start, end) = span(source, &raw, i, at + 2)?;
+    if !source.get(start..end).is_some_and(|s| s.starts_with("import") && s.ends_with(';')) {
+        return Err(err(pos, "E_SYNTAX", "invalid class import source span"));
+    }
     let mut edits: Vec<(usize, usize, String)> = vec![
         (start, end, format!("import module {BRIDGE} from \"+{target}\";"))
     ];
@@ -771,12 +783,18 @@ pub(crate) fn local_class_snapshot(
                 return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile permits imported names in constructor positions only"));
             }
             let offset = byte_at(source, raw[j].pos)?;
+            if source.get(offset..offset + alias.len()) != Some(alias.as_str()) {
+                return Err(err(raw[j].pos, "E_SYNTAX", "invalid class constructor source span"));
+            }
             edits.push((offset, offset + alias.len(), format!("{BRIDGE}.{name}")));
         }
     }
     let provider = load(&target)?;
     if provider.len() > crate::SOURCE_CAP {
         return Err(err(pos, "E_SOURCE_LIMIT", "class provider exceeds source budget"));
+    }
+    if !lf_only(&provider) {
+        return Err(err(pos, "E_UNSUPPORTED", "class provider requires LF line boundaries"));
     }
     if reserved(&lexer::lex(&provider)?) {
         return Err(err(pos, "E_RESERVED", "provider uses reserved class bridge identity"));
