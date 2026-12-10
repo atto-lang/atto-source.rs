@@ -52,6 +52,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build native attoc host
         run: cargo build --locked --release --bin attoc
+      - name: Verify pinned library sources and run Wasm library guests
+        run: |
+          python3 tools/shared-stdlib.py check
+          node tests/atto_libraries.mjs target/release/attoc
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc
