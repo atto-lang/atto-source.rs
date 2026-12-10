@@ -8,6 +8,7 @@ on:
       - 'tests/preview_defer_recover.rs'
       - 'tests/defer_recover_guest.mjs'
       - 'formal/error-lifetime-reference.mjs'
+      - 'formal/error-exit-plan-reference.mjs'
       - 'formal/error-root-arena-v1.smt2'
       - 'formal/error-scope-settlement-v1.smt2'
       - 'formal/error-owned-message-v1.smt2'
@@ -44,6 +45,9 @@ jobs:
           test "$(git hash-object tests/bounded_scalar_array_recovery.rs)" = a398c317d17506f08f6885095347393c79bcd21b
           test "$(git hash-object formal/error-lifetime-reference.mjs)" = 6b5f7a1bda82135e726a437388c228a29ccf6b69
           node formal/error-lifetime-reference.mjs
+          test "$(git hash-object formal/error-exit-plan-reference.mjs)" = 8fe0bbca90ed421a8f2f3745d02674188abed7ac
+          node formal/error-exit-plan-reference.mjs | tee "$RUNNER_TEMP/error-exit-reference.log"
+          grep -Fx '{"histories":509,"edges":2980,"exits":2545,"accepted":1677,"rejected":868,"checks":7712,"failures":{"retain_moved":1416,"release_outgoing":1168,"forward_release":1044,"omit_release":1612}}' "$RUNNER_TEMP/error-exit-reference.log"
           test "$(git hash-object formal/error-root-arena-v1.smt2)" = 471994f3bc4c4ccd11d60a8b4cb30ef92ca47324
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
