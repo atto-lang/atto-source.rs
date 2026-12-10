@@ -1,0 +1,44 @@
+name: Caught Error rethrow (exact-head compiled guests)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/preview_defer_recover.rs'
+      - 'tests/defer_recover_guest.mjs'
+      - '.github/workflows/caught-error-rethrow.yml'
+permissions:
+  contents: read
+jobs:
+  guests:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Qualify checked rethrow and guest payload traces
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/check.rs)" = 4a59e00431496bab7e8a7546bfd434d1fe8a54dc
+          test "$(git hash-object tests/preview_defer_recover.rs)" = ad8a663c69905f0c303d0b269710c0e1699f2187
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = d7c92e0b3d404e03e6492f1dde65d3219940396d
+          rustup toolchain install 1.85.1 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-rethrow-build"
+          cargo +1.85.1 test --locked --offline --test preview_defer_recover lexical_caught_error_can_be_rethrown_without_becoming_a_string_value -- --nocapture | tee "$RUNNER_TEMP/rethrow-test.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/rethrow-test.log"
+          cargo +1.85.1 build --locked --offline --bin attoc
+          ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/defer_recover_guest.mjs | tee "$RUNNER_TEMP/rethrow-guest.log"
+          grep -Fx 'PASS unwind guest: rethrow keeps outer caught payload across nested catches' "$RUNNER_TEMP/rethrow-guest.log"
+          grep -Fx 'PASS unwind guest: caught rethrow runs finally before outer ordinary handler' "$RUNNER_TEMP/rethrow-guest.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
