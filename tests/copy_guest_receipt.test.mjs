@@ -16,6 +16,16 @@ test('compiler crash, usage failure and artifact never count as rejection',()=>{
   }
   assert.equal(validRejection(input,code,good,true),false);
 });
+test('reject unexpected stdout and additional blank diagnostics',()=>{
+  for(const stdout of ['compiled\n', ' ', null, undefined]) {
+    assert.equal(validRejection(input,code,{...good,stdout},false),false);
+  }
+  for(const stderr of [good.stderr+'\n',good.stderr+' \n',good.stderr+'\r\n',good.stderr.replace('\n','\r')]) {
+    assert.equal(validRejection(input,code,{...good,stderr},false),false);
+  }
+  assert.equal(validRejection(input,code,{...good,stderr:good.stderr.trimEnd()},false),true);
+  assert.equal(validRejection(input,code,{...good,stderr:good.stderr.replace('\n','\r\n')},false),true);
+});
 
 // Independent Cartesian oracle exercises the imported actual harness helper.
 function verify(validate){

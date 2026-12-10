@@ -23,9 +23,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          git hash-object verification/copy_rejection_receipt_reference.mjs
+          test "$(git hash-object verification/copy_rejection_receipt_reference.mjs)" = 29b654826b942409765e97a2ebfb86cf2ac774cb
           node verification/copy_rejection_receipt_reference.mjs
-          git hash-object tests/copy_guest_receipt.mjs
+          test "$(git hash-object tests/copy_guest_receipt.mjs)" = a079fb0082ed89376772e0c584a92209e0890bc4
+          test "$(git hash-object tests/copy_guest_receipt.test.mjs)" = d9273f3f104a341c616a68a217c7edce80a35101
           node --test tests/copy_guest_receipt.test.mjs
           z3 -version
           p=verification/copy_authority
