@@ -1,0 +1,106 @@
+name: Shared checked i32 native matrix
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/checked-i32-guard-matrix-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Replay common abstract predicate witness proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object native/tests/fixtures/checked-i32-predicate-witness-composition.smt2)" = b32ecf0dd18167a526f4df49d056a45b842db69b
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 native/tests/fixtures/checked-i32-predicate-witness-composition.smt2 > "$RUNNER_TEMP/predicate-witness.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-witness.log"
+      - name: Replay common fixed-width arithmetic transfer proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object native/tests/fixtures/checked-i32-arithmetic-transfer.smt2)" = 13941bc7e62c09186f2efe9a906d00be3a4fa49a
+          timeout 60s z3 native/tests/fixtures/checked-i32-arithmetic-transfer.smt2 > "$RUNNER_TEMP/arithmetic-transfer.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/arithmetic-transfer.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-multiply-machine.smt2)" = 0156444a55b1d1bd217a3ab495db135126fcad59
+          timeout 60s z3 native/tests/fixtures/checked-i32-multiply-machine.smt2 > "$RUNNER_TEMP/multiply-machine.log"
+          printf '%s\n' unsat unsat unsat sat | diff - "$RUNNER_TEMP/multiply-machine.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-division-monotonicity.smt2)" = 8d7e5969dd9db3acd180f95a9ea33c70ab6e8079
+          timeout 60s z3 native/tests/fixtures/checked-i32-division-monotonicity.smt2 > "$RUNNER_TEMP/checked-i32-division-monotonicity.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-division-monotonicity.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
+          timeout 60s z3 native/tests/fixtures/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-reassociation-validation.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-rewrite-interval-validator.smt2)" = 29f977f7384ec66ea0742ba3084852f436ef644d
+          timeout 60s z3 native/tests/fixtures/checked-i32-rewrite-interval-validator.smt2 > "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-rewrite-interval-validator.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-multiply-rewrite-validator.smt2)" = 88e63b915bff63f92c5ac7658011ffb3c6321e7b
+          timeout 60s z3 native/tests/fixtures/checked-i32-multiply-rewrite-validator.smt2 > "$RUNNER_TEMP/checked-i32-multiply-rewrite-validator.smt2.log"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-rewrite-validator.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
+          timeout 60s z3 native/tests/fixtures/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/checked-i32-rewrite-context-ledger.smt2.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-rewrite-context-ledger.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 native/tests/fixtures/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/checked-i32-scalar-strength-reduction.smt2.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-scalar-strength-reduction.smt2.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          timeout 60s z3 native/tests/fixtures/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log" 2> "$RUNNER_TEMP/shift-interval.err"
+          test ! -s "$RUNNER_TEMP/shift-interval.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-scale-split-trap.smt2)" = 8d3fdc69df978f911aff7419c0620a116aedc9a4
+          timeout 60s z3 native/tests/fixtures/checked-i32-scale-split-trap.smt2 > "$RUNNER_TEMP/scale-trap.log" 2> "$RUNNER_TEMP/scale-trap.err"
+          test ! -s "$RUNNER_TEMP/scale-trap.err"
+          printf '%s\n' unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/scale-trap.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-scale-add-composition.smt2)" = ed6d75ec8dca94dd691f7323904c68f466e5c4e8
+          timeout 120s z3 native/tests/fixtures/checked-i32-scale-add-composition.smt2 > "$RUNNER_TEMP/scale-add.log" 2> "$RUNNER_TEMP/scale-add.err"
+          test ! -s "$RUNNER_TEMP/scale-add.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-add.log"
+          test "$(git hash-object native/tests/fixtures/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 native/tests/fixtures/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object native/tests/fixtures/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 native/tests/fixtures/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object native/tests/fixtures/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 native/tests/fixtures/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
+      - name: Execute exact native matrix and square regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object native/tests/fixtures/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          ulimit -c 0
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i32_guard_boundary_matrix --test checked_i32_square_boundary -- --nocapture | tee "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'RUST_I32_GUARD_MATRIX_PASS values=327 traps=3 static_denials=2' "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'CHECKED_I32_SQUARE_BOUNDARY_PASS values=37 traps=2 static_denials=1' "$RUNNER_TEMP/matrix.log"
+          test "$(git hash-object native/src/codegen.rs)" = 41dde44b306327e37ae8dc11de0886b9d6fdae25
+          test "$(git hash-object native/src/lib.rs)" = 081e9c1a10b7099bb9b614771ba372efcfb5d2c0
+          test "$(git hash-object native/tests/checked_i32_scale_native.rs)" = 1456136c88fb72c84b92c97e364e0a4eb9b51583
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i32_scale_native -- --nocapture | tee "$RUNNER_TEMP/scale-native.log"
+          grep -Fx 'RUST_I32_SCALE_PASS objects=120 values=654 static_denials=120 retained_cases=115 dead=1' "$RUNNER_TEMP/scale-native.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

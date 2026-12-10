@@ -30,17 +30,18 @@ enum ArithmeticMode {
     CheckedI64,
     CheckedU64,
     CheckedI32,
+    CheckedI32Scale,
 }
 impl ArithmeticMode {
     fn scalar_type(self) -> cranelift::codegen::ir::Type {
-        if self == Self::CheckedI32 {
+        if matches!(self, Self::CheckedI32 | Self::CheckedI32Scale) {
             types::I32
         } else {
             types::I64
         }
     }
     fn observer_entry(self) -> bool {
-        matches!(self, Self::CheckedU64 | Self::CheckedI32)
+        matches!(self, Self::CheckedU64 | Self::CheckedI32 | Self::CheckedI32Scale)
     }
 }
 pub(crate) fn emit_i32_object(program: &crate::mir::SignedI32Module) -> Result<Vec<u8>, String> {
@@ -57,6 +58,16 @@ pub(crate) fn emit_guarded_i32_object(
     program: &crate::mir::GuardedI32Module,
 ) -> Result<Vec<u8>, String> {
     emit_object_with_arithmetic_mode(program.inner(), ArithmeticMode::CheckedI32, program.guard())
+}
+/// Only the statically admitted source entry point selects this mode.
+pub(crate) fn emit_guarded_i32_scale_object(
+    program: &crate::mir::GuardedI32Module,
+) -> Result<Vec<u8>, String> {
+    emit_object_with_arithmetic_mode(
+        program.inner(),
+        ArithmeticMode::CheckedI32Scale,
+        program.guard(),
+    )
 }
 fn emit_object_with_arithmetic_mode(
     program: &Module,
@@ -229,6 +240,18 @@ fn compile_condition(
     }
     Ok(())
 }
+// No signed shift on the host and no unchecked guest overflow.
+fn scale_thresholds(factor: i64) -> Option<(i64, i64, i64)> {
+    if !(2..=i64::from(i32::MAX)).contains(&factor) || factor & (factor - 1) != 0 {
+        return None;
+    }
+    Some((
+        i64::from(i32::MIN) / factor,
+        i64::from(i32::MAX) / factor,
+        i64::from(factor.trailing_zeros()),
+    ))
+}
+
 fn compile_expr(
     builder: &mut FunctionBuilder<'_>,
     expr: &Expr,
@@ -286,6 +309,26 @@ fn compile_expr(
         Expr::Multiply(a, b) => {
             let lhs = compile_expr(builder, a, vars, calls, mode)?;
             let rhs = compile_expr(builder, b, vars, calls, mode)?;
+            if mode == ArithmeticMode::CheckedI32Scale {
+                // Restrict to pure literal/local pairs. Both operands were
+                // evaluated in original order. Keep checked traps, including
+                // on structurally eligible but unreachable source expressions.
+                let candidate = match (a.as_ref(), b.as_ref()) {
+                    (Expr::Name(_), Expr::Integer(f)) => Some((lhs, *f)),
+                    (Expr::Integer(f), Expr::Name(_)) => Some((rhs, *f)),
+                    _ => None,
+                };
+                if let Some((operand, factor)) = candidate {
+                    if let Some((lo, hi, shift)) = scale_thresholds(factor) {
+                        use cranelift::codegen::ir::condcodes::IntCC;
+                        let low = builder.ins().icmp_imm(IntCC::SignedLessThan, operand, lo);
+                        builder.ins().trapnz(low, TrapCode::INTEGER_OVERFLOW);
+                        let high = builder.ins().icmp_imm(IntCC::SignedGreaterThan, operand, hi);
+                        builder.ins().trapnz(high, TrapCode::INTEGER_OVERFLOW);
+                        return Ok(builder.ins().ishl_imm(operand, shift));
+                    }
+                }
+            }
             if mode != ArithmeticMode::WrappingI64 {
                 let (value, overflow) = if mode == ArithmeticMode::CheckedU64 {
                     builder.ins().umul_overflow(lhs, rhs)
@@ -305,7 +348,7 @@ fn compile_expr(
             }
             if matches!(
                 mode,
-                ArithmeticMode::CheckedI64 | ArithmeticMode::CheckedI32
+                ArithmeticMode::CheckedI64 | ArithmeticMode::CheckedI32 | ArithmeticMode::CheckedI32Scale
             ) {
                 let zero = builder.ins().iconst(mode.scalar_type(), 0);
                 let (result, overflow) = builder.ins().ssub_overflow(zero, value);
