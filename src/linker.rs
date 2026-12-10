@@ -708,6 +708,136 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
     Ok(erase(hdr.body, spans))
 }
 
+/// Closed editable-local class selection lane. One explicitly public,
+/// class-only provider; constructor positions only. Keep the existing typed
+/// module lowering responsible for class layouts, allocation and type checks.
+/// No generated bridge name is available in the original user source.
+pub(crate) fn local_class_snapshot(
+    entry: &str, source: &str, mut load: impl FnMut(&str) -> R<String>,
+) -> R<Option<(String, String, String)>> {
+    const BRIDGE: &str = "AttoLocalClassBridgeV1";
+    if source.len() > crate::SOURCE_CAP {
+        return Err(err(Pos::default(), "E_SOURCE_LIMIT", "class snapshot entry exceeds source budget"));
+    }
+    let raw = lexer::lex(source)?;
+    crate::namespace::normalize(&raw, Some(std::path::Path::new(entry)))?;
+    let mut i = 0;
+    if word(&raw, i, "use") {
+        i = raw.iter().position(|t| t.tok == Tok::Semi)
+            .ok_or_else(|| err(raw[0].pos, "E_SYNTAX", "unterminated namespace header"))? + 1;
+    }
+    if !word(&raw, i, "import") || !word(&raw, i + 1, "class") {
+        return Ok(None);
+    }
+    let pos = raw[i].pos;
+    // The existing byte-offset bridge maps LF line boundaries. Fail closed
+    // for alternate line separators in this new source-rewrite lane.
+    let lf_only = |s: &str| !s.chars().any(|c| matches!(c, '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'));
+    if !lf_only(source) {
+        return Err(err(pos, "E_UNSUPPORTED", "class snapshot requires LF line boundaries"));
+    }
+    let name = ident(&raw, i + 2)?;
+    let mut at = i + 3;
+    let alias = if word(&raw, at, "as") {
+        let alias = ident(&raw, at + 1)?;
+        at += 2;
+        alias
+    } else { name.clone() };
+    if [name.as_str(), alias.as_str()].iter().any(|n|
+        parser::is_reserved(n) || n.starts_with("__") || *n == BRIDGE) {
+        return Err(err(pos, "E_SYNTAX", "invalid local class selection identifier"));
+    }
+    if !word(&raw, at, "from") || raw.get(at + 2).map(|t| &t.tok) != Some(&Tok::Semi) {
+        return Err(err(pos, "E_UNSUPPORTED", "class-only profile requires one flat class selector"));
+    }
+    let relative = match raw.get(at + 1).map(|t| &t.tok) {
+        Some(Tok::Str(s)) if s.starts_with("./") || s.starts_with("../") || s.starts_with('+') => s,
+        _ => return Err(err(pos, "E_IMPORT_PATH", "class selection requires a local source path")),
+    };
+    let target = relative_path(entry, relative, pos)?;
+    if target == entry || !target.ends_with(".atto") ||
+        matches!(target.split('/').next(), Some("core" | "alloc" | "std")) {
+        return Err(err(pos, "E_IMPORT_PATH", "class provider must be a distinct project-owned .atto file"));
+    }
+    let reserved = |tokens: &[Token]| tokens.iter().any(|t|
+        matches!(&t.tok, Tok::Ident(n) if n == BRIDGE || n.starts_with("__atto_")));
+    if reserved(&raw) {
+        return Err(err(pos, "E_RESERVED", "source uses reserved class bridge identity"));
+    }
+    let (start, end) = span(source, &raw, i, at + 2)?;
+    if !source.get(start..end).is_some_and(|s| s.starts_with("import") && s.ends_with(';')) {
+        return Err(err(pos, "E_SYNTAX", "invalid class import source span"));
+    }
+    let mut edits: Vec<(usize, usize, String)> = vec![
+        (start, end, format!("import module {BRIDGE} from \"+{target}\";"))
+    ];
+    // Refuse every non-constructor occurrence instead of guessing whether
+    // a lexical occurrence is a type, value, declaration or member.
+    for j in at + 3..raw.len() {
+        if word(&raw, j, "import") {
+            return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile cannot mix import declarations"));
+        }
+        if word(&raw, j, &alias) {
+            if j == 0 || !word(&raw, j - 1, "new") ||
+                raw.get(j + 1).map(|t| &t.tok) != Some(&Tok::LParen) {
+                return Err(err(raw[j].pos, "E_UNSUPPORTED", "class-only profile permits imported names in constructor positions only"));
+            }
+            let offset = byte_at(source, raw[j].pos)?;
+            if source.get(offset..offset + alias.len()) != Some(alias.as_str()) {
+                return Err(err(raw[j].pos, "E_SYNTAX", "invalid class constructor source span"));
+            }
+            edits.push((offset, offset + alias.len(), format!("{BRIDGE}.{name}")));
+        }
+    }
+    let provider = load(&target)?;
+    if provider.len() > crate::SOURCE_CAP {
+        return Err(err(pos, "E_SOURCE_LIMIT", "class provider exceeds source budget"));
+    }
+    if !lf_only(&provider) {
+        return Err(err(pos, "E_UNSUPPORTED", "class provider requires LF line boundaries"));
+    }
+    if reserved(&lexer::lex(&provider)?) {
+        return Err(err(pos, "E_RESERVED", "provider uses reserved class bridge identity"));
+    }
+    let hdr = header(&provider, &target)?;
+    if !hdr.imports.is_empty() {
+        return Err(err(pos, "E_UNSUPPORTED", "class-only provider cannot import other sources"));
+    }
+    let tokens = lexer::lex(&hdr.body)?;
+    // This narrow slice intentionally excludes export directives, additional
+    // declarations, methods and explicit constructors. Do not silently
+    // transform a function/module/actor or grant any extra visibility.
+    if !word(&tokens, 0, "pub") || !word(&tokens, 1, "define") || !word(&tokens, 2, "class") {
+        return Err(err(pos, "E_VISIBILITY", "class provider must explicitly declare a public class"));
+    }
+    let parsed = parser::Parser::new(tokens).parse_program()?;
+    if parsed.classes.len() != 1 || !parsed.funcs.is_empty() || !parsed.enums.is_empty()
+        || !parsed.actors.is_empty() || parsed.actor_interface.is_some() {
+        return Err(err(pos, "E_UNSUPPORTED", "provider must contain exactly one class declaration"));
+    }
+    let class = &parsed.classes[0];
+    if class.name != name || !class.public || class.state_container {
+        return Err(err(pos, "E_IMPORT_KIND", "selected public class does not match provider declaration"));
+    }
+    if class.ctor.is_some() || !class.methods.is_empty() ||
+        class.fields.iter().any(|f| !matches!(f.ty, crate::ast::Type::Int | crate::ast::Type::Bool)) {
+        return Err(err(pos, "E_UNSUPPORTED", "class-only profile permits scalar fields and implicit constructors"));
+    }
+    let mut root = source.to_owned();
+    for (start, end, text) in edits.into_iter().rev() {
+        root.replace_range(start..end, &text);
+    }
+    let prefix = if hdr.explicit_namespace {
+        let ns = hdr.namespace.as_deref().ok_or_else(|| err(pos, "E_UNBOUND", "class namespace missing"))?;
+        if ns.starts_with("atto.core.") || ns.starts_with("atto.alloc.") || ns.starts_with("atto.std.") {
+            return Err(err(pos, "E_NAMESPACE_PATH", "class provider cannot claim a compiler-owned namespace"));
+        }
+        format!("use namespace {ns};\n")
+    } else { String::new() };
+    let lowered = format!("{prefix}define pub module {BRIDGE} as\n{}\nend\n", hdr.body);
+    Ok(Some((root, target, lowered)))
+}
+
 /// Read only the declared import graph; the filesystem resolver uses this
 /// API to resolve physical source paths without scanning unrelated files.
 pub(crate) fn import_paths(source: &str, file: &str) -> R<Vec<String>> {

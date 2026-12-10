@@ -378,3 +378,43 @@ test('manifest module aliases preserve distinct class identities in either impor
   }
   assert.deepEqual([guests,denials],[8,4]);
 });
+
+
+test('editable manifest standalone class constructor selection executes and fails closed',async()=>{
+  const provider='use namespace geometry; pub define class Point as pub int x: 42; end';
+  const direct="use namespace demo; import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.x; }";
+  const alias="use namespace demo; import class Point as P from './point.atto'; pub fnc main(): int { let p = new P(); return p.x; }";
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const build=(root,dep,reverse=false)=>{
+    const records=[['src/main.atto',root],['src/point.atto',dep]];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([h,manifest,pack(records,reverse?1:0)]),api.compile_project_package_v1);
+  };
+  const expected=build(direct,provider);assert.ok(expected);
+  let guests=0,denials=0;
+  const execute=async bytes=>{
+    assert.deepEqual(bytes,expected);
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+    assert.equal(instance.exports.panic_code.value,0);guests++;
+  };
+  for(const root of [direct,alias])for(const reverse of [false,true])await execute(build(root,provider,reverse));
+  for(const [root,dep] of [
+    [direct,'define class Point as pub int x: 42; end'],
+    [direct,'pub define class Other as pub int x: 42; end'],
+    [direct,'pub fnc Point(): int { return 42; }'],
+    [direct,'pub define class Point as pub int x: 42; end pub fnc other(): int { return 0; }'],
+    [direct,'pub define class Point as int x: 42; end'],
+    ["import class Point from './missing.atto'; pub fnc main(): int { return 0; }",provider],
+    ["import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let Point p = new Point(); return p.x; }",provider],
+    ["import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }",provider],
+    ["import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }",provider]
+  ])for(const reverse of [false,true]){
+    assert.equal(build(root,dep,reverse),null);assert.equal(api.result_length(),0);denials++;
+    await execute(build(alias,provider));
+  }
+  assert.deepEqual([guests,denials],[24,20]);
+});

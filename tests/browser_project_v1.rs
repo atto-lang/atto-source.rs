@@ -432,3 +432,44 @@ fn mixed_local_namespace_and_function_groups_use_one_checked_source_edge() {
         }
     }
 }
+
+
+#[test]
+fn editable_manifest_selects_one_public_local_class_constructor() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const PROVIDER: &str = "use namespace geometry; pub define class Point as pub int x: 42; end";
+    let build = |root: &str, provider: &str, reverse: bool| {
+        let mut records = [("src/main.atto", root), ("src/point.atto", provider)];
+        if reverse { records.reverse(); }
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        request.extend_from_slice(MANIFEST.as_bytes());
+        request.extend_from_slice(&pack(&records, if reverse { 1 } else { 0 }));
+        compile_package_request(&request)
+    };
+    let direct = "use namespace demo; import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.x; }";
+    let alias = "use namespace demo; import class Point as P from './point.atto'; pub fnc main(): int { let p = new P(); return p.x; }";
+    let expected = build(direct, PROVIDER, false).unwrap();
+    assert!(expected.starts_with(b"\0asm"));
+    for root in [direct, alias] {
+        for reverse in [false, true] {
+            assert_eq!(expected, build(root, PROVIDER, reverse).unwrap());
+        }
+    }
+    for (root, provider) in [
+        (direct, "define class Point as pub int x: 42; end"),
+        (direct, "pub define class Other as pub int x: 42; end"),
+        (direct, "pub fnc Point(): int { return 42; }"),
+        (direct, "pub define class Point as pub int x: 42; end pub fnc other(): int { return 0; }"),
+        (direct, "pub define class Point as int x: 42; end"),
+        ("import class Point from './missing.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+        ("import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let Point p = new Point(); return p.x; }", PROVIDER),
+        ("import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }", PROVIDER),
+        ("import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+    ] {
+        for reverse in [false, true] {
+            assert!(build(root, provider, reverse).is_err(), "{root} / {provider}");
+        }
+    }
+}
