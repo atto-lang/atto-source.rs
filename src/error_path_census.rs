@@ -230,6 +230,31 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
                     // Construction can still fail; no normal-flow proof.
                     out.opaque_regions += 1;
                 }
+                TStmt::Set(dst, TE { e: TExpr::ErrorHandle(src), ty: Type::Error }) => {
+                    let source = src.index();
+                    if Some(source) == pending && active.last() == Some(dst) {
+                        // Compiler-issued catch snapshot, validated on handler entry.
+                        out.opaque_regions += 1;
+                    } else {
+                        // The parent compiler admits moves only in the sequential
+                        // function body. Never infer moves across control-flow joins.
+                        if depth != 0 || !active.is_empty()
+                            || local_type(params, locals, *dst) != Some(Type::Error)
+                            || *dst == source || Some(*dst) == pending
+                            || owners.contains(dst) {
+                            return Err(denied("invalid lexical Error move"));
+                        }
+                        let index = owners.iter().position(|&s| s == source)
+                            .ok_or_else(|| denied("move from inactive Error owner"))?;
+                        if local_type(params, locals, source) != Some(Type::Error) {
+                            return Err(denied("invalid Error move source"));
+                        }
+                        owners[index] = *dst;
+                        out.opaque_regions += 1;
+                    }
+                }
+                TStmt::Set(_, TE { ty: Type::Error, .. }) =>
+                    return Err(denied("unsupported nominal Error assignment")),
                 TStmt::Throw(error) | TStmt::Raise(error) => {
                     let operand = operand_origin(error.as_expr(), params, locals, active, owners)?;
                     let ordinary = matches!(stmt, TStmt::Throw(_));
