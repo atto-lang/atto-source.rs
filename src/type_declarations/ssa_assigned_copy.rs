@@ -199,6 +199,51 @@ mod tests {
     }
 
     #[test]
+    fn reused_spills_selected_phi_cycle_and_live_through() {
+        use CandidateCell::Spill;
+        let k=CandidateScalarKind::Int;
+        let b=vec![
+            CandidateSsaBlock{phis:vec![],defs:vec![
+                CandidateSsaDef{result:1,expr:Int(11)},
+                CandidateSsaDef{result:2,expr:Int(22)},
+                CandidateSsaDef{result:3,expr:Int(33)},
+                CandidateSsaDef{result:4,expr:Bool(true)},
+            ],exit:Branch{condition:4,yes:1,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![
+                CandidateSsaPhi{result:5,kind:k,incoming:vec![(1,1),(2,2)]},
+                CandidateSsaPhi{result:6,kind:k,incoming:vec![(1,2),(2,1)]},
+            ],defs:vec![],exit:Branch{condition:4,yes:4,no:5}},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Return(5)},
+            CandidateSsaBlock{phis:vec![],defs:vec![],exit:Return(3)},
+        ];
+        let a=CandidateAllocation{values:vec![1,2,3,4,5,6],
+            cells:vec![Spill(0),Spill(1),Spill(2),Spill(3),Spill(1),Spill(0)]};
+        let edges=candidate_schedule_assigned_edges(&b,k,0,0,4,&a,true).unwrap();
+        let cycle=edges.iter().find(|e|e.predecessor==1&&e.target==3).unwrap();
+        assert_eq!(cycle.steps,vec![
+            CandidateAssignedCopy::Save{source:Spill(0)},
+            CandidateAssignedCopy::Move{destination:Spill(0),source:Spill(1)},
+            CandidateAssignedCopy::Restore{destination:Spill(1)},
+        ]);
+        assert!(edges.iter().find(|e|e.predecessor==2&&e.target==3).unwrap().steps.is_empty());
+        assert!(candidate_schedule_assigned_edges(&b,k,0,0,4,&a,false).is_err());
+        let frame=candidate_stack_frame(&b,k,0,0,4,&a,true,&edges,48).unwrap();
+        assert_eq!(frame.slots.len(),4);
+        assert_eq!(frame.scratch_offset,Some(24));
+        assert_eq!(frame.size,48);
+        let typed=candidate_lower_typed_edges(&b,k,0,0,4,&a,true,&edges,48,&frame,true,false).unwrap();
+        assert_eq!(typed.iter().find(|e|e.predecessor==1&&e.target==3).unwrap().instructions.len(),6);
+        let mut forged=a.clone();forged.cells[4]=Spill(2);
+        assert!(verify_candidate_allocation(&b,k,0,0,4,&forged).is_err());
+        let mut forged=edges.clone();
+        let cycle=forged.iter_mut().find(|e|e.predecessor==1&&e.target==3).unwrap();
+        cycle.steps.clear();
+        assert!(verify_candidate_assigned_edges(&b,k,0,0,4,&a,true,&forged).is_err());
+    }
+
+    #[test]
     fn fanout_identity_and_uninitialized_source() {
         let bundle=BTreeMap::from([(0,1),(1,1),(2,0)]);
         let initial=BTreeMap::from([(0,11),(1,22)]);

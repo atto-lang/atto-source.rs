@@ -2,6 +2,21 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_fusion_reference.py'
+      - 'tests/ssa_copy_propagation_reference.py'
+      - 'tests/ssa_dead_defs_reference.py'
+      - 'tests/ssa_cfg_pruning_reference.py'
+      - 'tests/ssa_phi_constants_reference.py'
+      - 'tests/ssa_constant_materialization.py'
+      - 'tests/ssa_copy_elimination.py'
+      - 'tests/ssa_mixed_allocation.py'
+      - 'tests/ssa_join_reuse_reference.py'
+      - 'tests/ssa_spill_reuse_reference.py'
+      - 'tests/ssa_compact_frame_reference.py'
+      - 'tests/ssa_gpr_views.py'
+      - 'tests/ssa_xmm_root_reference.py'
+      - 'tests/ssa_mixed_transfer.py'
+      - 'tests/ssa_backedge_native_reference.py'
       - 'src/type_declarations.rs'
       - 'src/type_declarations/ssa_liveness.rs'
       - 'src/type_declarations/ssa_allocation.rs'
@@ -11,6 +26,11 @@ on:
       - 'src/type_declarations/ssa_target_register.rs'
       - 'src/type_declarations/ssa_target_assembly.rs'
       - 'src/type_declarations/ssa_leaf_function.rs'
+      - 'src/type_declarations/ssa_leaf_differential.rs'
+      - 'tests/ssa_leaf_abi_x86_64.s'
+      - 'tests/ssa_leaf_abi_reference_v1.py'
+      - 'tests/ssa_leaf_abi_x86_64_v2.s'
+      - 'tests/ssa_leaf_abi_reference_v2.py'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -35,32 +55,101 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_fusion_reference.py)" = f1aff0327f1b4ecf3c1c2c29750a85bfbf6fd989
+          python3 tests/ssa_fusion_reference.py | tee /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O0", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O2", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "Wasm", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"changed_graphs": 41, "graphs": 83, "removed_blocks": 61, "unsafe_multi_pred_edges": 66}' /tmp/ssa-fusion.log
+          test "$(git hash-object --no-filters tests/ssa_copy_propagation_reference.py)" = b051eda69a8954bfc5f1fd485898550ed88d1e9e
+          python3 tests/ssa_copy_propagation_reference.py | tee /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O0", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O2", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "Wasm", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"configurations": 32, "definitions_after": 16, "definitions_before": 352, "phis_after": 16, "phis_before": 96}' /tmp/copy-propagation.log
+          test "$(git hash-object --no-filters tests/ssa_dead_defs_reference.py)" = 2181145e29840a61a7836de95b681242288c1bbb
+          python3 tests/ssa_dead_defs_reference.py | tee /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O0", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O2", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "Wasm", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"configurations": 256, "missing_dependency_rejected": 896, "removed_definitions": 1152, "removed_phis": 256, "subsets_checked": 65536}' /tmp/dead-defs.log
+          test "$(git hash-object --no-filters tests/ssa_cfg_pruning_reference.py)" = 114ac7df743954877698c44a7c8924d9f6259130
+          python3 tests/ssa_cfg_pruning_reference.py | tee /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O0", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O2", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "Wasm", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"configurations": 81, "first_known_disagreements": 104, "predecessor_only_mutants": 18, "removed_blocks": 78, "removed_edges": 195, "removed_phi_inputs": 54}' /tmp/cfg-pruning.log
+          test "$(git hash-object --no-filters tests/ssa_phi_constants_reference.py)" = 3d3f3a22f6ef0d4c481293d49ed7355b266ae9ab
+          python3 tests/ssa_phi_constants_reference.py | tee /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O0", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O2", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "Wasm", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"bool_agree": 50, "int_agree": 36}' /tmp/phi-constants.log
+          test "$(git hash-object --no-filters tests/ssa_constant_materialization.py)" = 0b619e8529717f3b00b868fe2bf626937da0ea3d
+          test "$(python3 tests/ssa_constant_materialization.py)" = '{"copy_calls": 360, "definition_calls": 180, "instructions_after": 398, "instructions_before": 540, "mutants": 144}'
+          test "$(git hash-object --no-filters tests/ssa_copy_elimination.py)" = 27017e71c013497198aa8525024ebcdfd6078dba
+          test "$(python3 tests/ssa_copy_elimination.py)" = '{"baseline_calls": 360, "copy_instructions_after": 84, "copy_instructions_before": 144, "mutant_calls": 300, "mutants_detected": 300, "mutants_equivalent": 0, "optimized_calls": 360, "pair_configurations": 72}'
+          test "$(git hash-object --no-filters tests/ssa_mixed_allocation.py)" = 69511b5b9383f41a2f57a75e80c0644183778778
+          test "$(python3 tests/ssa_mixed_allocation.py)" = '{"modes": {"0": {"frames": 9280, "mixed": 0, "rejected_aliases": 1320, "zero_frames": 0}, "1": {"frames": 6816, "mixed": 426, "rejected_aliases": 1320, "zero_frames": 54}, "2": {"frames": 768, "mixed": 48, "rejected_aliases": 1320, "zero_frames": 432}}, "native_calls": 1440, "programs": 480}'
+          test "$(git hash-object --no-filters tests/ssa_join_reuse_reference.py)" = 9bdbf48e144d7bdc56a5e98d2bb4b22a6a757b08
+          test "$(python3 tests/ssa_join_reuse_reference.py)" = '{"accepted": 144, "configurations": 4096, "cyclic_edges": 48, "identity_edges": 48, "native_calls": 576, "rejected": 3952, "wrong_edge_detected": 576}'
+          test "$(git hash-object --no-filters tests/ssa_spill_reuse_reference.py)" = 90bb00ce749041978ea72968558cf80b7d06b431
+          test "$(python3 tests/ssa_spill_reuse_reference.py)" = '{"invalid_aliases_rejected": 1320, "native_calls": 960, "new_bytes": 9280, "old_bytes": 12288, "programs": 480, "slot_reductions": 480, "smaller_frames": 188}'
+          test "$(git hash-object --no-filters tests/ssa_compact_frame_reference.py)" = 9a4abfe3adcae02c5e71091dd9f8cc4d6d5fdfea
+          test "$(python3 tests/ssa_compact_frame_reference.py)" = '{"configurations": 16382, "example_compact": 592, "example_old": 1040, "max_cases": 258, "new_total": 988864, "old_total": 1245696, "overlap_mutants": 24566, "smaller": 13336}'
+          test "$(git hash-object --no-filters tests/ssa_gpr_views.py)" = 52fd4f446055a99923754885b76b5e4bf2b44959
+          test "$(python3 tests/ssa_gpr_views.py)" = '{"baseline": 1728, "detected": {"load8": 96, "move16": 336, "move32": 256, "move64": 256, "move8": 336, "store8": 96}, "equivalent": {"move16": 48, "move32": 128, "move64": 128, "move8": 48}, "functions": 576}'
+          test "$(git hash-object --no-filters tests/ssa_xmm_root_reference.py)" = 783e747f5a0bcacb22494d48459d0348b5cd5409
+          test "$(python3 tests/ssa_xmm_root_reference.py)" = '{"baseline": 1920, "detected": {"load": 192, "move": 1440, "store": 192}, "equivalent": {"load": 0, "move": 96, "store": 0}, "mutants": 1920}'
+          test "$(git hash-object --no-filters tests/ssa_mixed_transfer.py)" = 91773e7f6d6880ac35f214973999f69230634320
+          test "$(python3 tests/ssa_mixed_transfer.py)" = '{"accepted": 180, "calls": 1080, "configurations": 216, "detected": {"narrow_float": 214, "partial_load": 16, "wide_store": 40}, "equivalent": {"narrow_float": 26}, "mutant_functions": 58, "rejected": 36}'
+          test "$(uname -m)" = x86_64
+          test "$(git hash-object --no-filters tests/ssa_backedge_native_reference.py)" = 42b43530c4abca7ea88bd7fc213338ab890d537d
+          test "$(python3 tests/ssa_backedge_native_reference.py)" = '{"maps": 625, "scratch_allowed": 625, "no_scratch_accepted": 432, "no_scratch_rejected": 193, "layouts": 6, "functions": 6342, "native_calls": 25368, "scheduled_ops": 15360, "mutant_calls": 3360, "detected": 3360}'
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = 2b54cee00324cfb76db6f76ebe2d65225535f3c5
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = 0a46a55add6c5d95c94c0e601dfc40407bfa262a
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
-          test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 48191a242975e82d8a6e2d38d5bd75644b55643c
-          test "$(git hash-object --no-filters src/type_declarations/ssa_assigned_copy.rs)" = 4a515882bd8902c14e8b70ea1918e2b708f462bd
-          test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 0de1ec0fbf9520acea18c0637c4209d6586b13e0
+          test "$(git hash-object --no-filters src/type_declarations/ssa_allocation.rs)" = 36e3f801afe3fb61517b8aeac22a33ca0e46842b
+          test "$(git hash-object --no-filters src/type_declarations/ssa_assigned_copy.rs)" = 39ccbc25e4185e155a13597bbca26df090ad0dcb
+          test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 7460a738aded138a34ca8230a2849adb348b6cfa
           test "$(git hash-object --no-filters src/type_declarations/ssa_typed_transfer.rs)" = 7aa47596dab084f4716bffbd7424b88e3812c498
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
-          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = c2f4e598b141c0c053492fe15ae9951857926a66
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_function.rs)" = 584457f7f3e356eb24bccd1f08378db7806f2593
+          test "$(git hash-object --no-filters src/type_declarations/ssa_leaf_differential.rs)" = 3ce9ce792b149d1d61222c877e346c557241eb1b
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64.s)" = 9bc398625a7e38e65ab9c942ad3d4feadeccb93f
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v1.py)" = 9fb7deb85d6eea08010b67ac34e5065218ab91cc
+          python3 tests/ssa_leaf_abi_reference_v1.py
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_x86_64_v2.s)" = 32db8419cb82a0e3aaeca947584a9dda8f4e8409
+          test "$(git hash-object --no-filters tests/ssa_leaf_abi_reference_v2.py)" = 84db35ae990e6fa57261c1976de47cf3c651c9f7
+          test "$(python3 tests/ssa_leaf_abi_reference_v2.py)" = 'ABI_V2_PASS calls=2048 mutants=12'
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
-          cargo test --locked --offline --lib ssa_liveness -- --nocapture
-          cargo test --locked --offline --lib ssa_allocation -- --nocapture
-          cargo test --locked --offline --lib ssa_assigned_copy -- --nocapture
-          cargo test --locked --offline --lib ssa_stack_frame -- --nocapture
-          cargo test --locked --offline --lib ssa_typed_transfer -- --nocapture
-          cargo test --locked --offline --lib ssa_target_register -- --nocapture
+          cargo test --locked --offline --lib ssa_liveness -- --nocapture | tee /tmp/ssa_liveness.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_liveness.log
+          cargo test --locked --offline --lib ssa_allocation -- --nocapture | tee /tmp/ssa_allocation.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_allocation.log
+          cargo test --locked --offline --lib ssa_assigned_copy -- --nocapture | tee /tmp/ssa_assigned_copy.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_assigned_copy.log
+          cargo test --locked --offline --lib ssa_stack_frame -- --nocapture | tee /tmp/ssa_stack_frame.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_stack_frame.log
+          cargo test --locked --offline --lib ssa_typed_transfer -- --nocapture | tee /tmp/ssa_typed_transfer.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_typed_transfer.log
+          cargo test --locked --offline --lib ssa_target_register -- --nocapture | tee /tmp/ssa_target_register.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa_target_register.log
           cargo test --locked --offline --lib ssa_target_assembly -- --nocapture | tee /tmp/ssa-target-assembly-tests.log
           grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa-target-assembly-tests.log
           cargo test --locked --offline --lib ssa_leaf_function -- --nocapture | tee /tmp/ssa-leaf-tests.log
           grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa-leaf-tests.log
+          cargo test --locked --offline --lib ssa_leaf_differential_interpreter_census -- --nocapture | tee /tmp/ssa-interpreter.log
+          grep -E 'test result: ok\. 1 passed' /tmp/ssa-interpreter.log
+          cargo test --locked --offline --lib ssa_leaf_differential_native_actual_output -- --ignored --nocapture | tee /tmp/ssa-native-output.log
+          grep -F 'ACTUAL_RUST_LEAF_NATIVE_PASS cases=162 modes=10 calls=25920 ARM64 assembled=1620 ABI_checked=25920' /tmp/ssa-native-output.log
+          grep -E 'test result: ok\. 1 passed' /tmp/ssa-native-output.log
           echo 'SSA_LEAF_FUNCTION_PASS candidate leaf assembly only'
           echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
           echo 'SSA_TARGET_PROFILE_PASS restricted register roots only'

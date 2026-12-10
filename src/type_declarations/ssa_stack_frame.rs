@@ -53,7 +53,9 @@ fn spill_kinds(blocks: &[CandidateSsaBlock], a: &CandidateAllocation) -> R<BTree
     for (&id,&c) in a.values.iter().zip(&a.cells) {
         if let CandidateCell::Spill(s)=c {
             let k=*kinds.get(&id).ok_or_else(||reject("E_UNSUPPORTED"))?;
-            if expected.insert(s,k).is_some() {return Err(reject("E_UNSUPPORTED"));}
+            if let Some(old)=expected.insert(s,k) {
+                if old!=k {return Err(reject("E_UNSUPPORTED"));}
+            }
         }
     }
     Ok(expected)
@@ -105,11 +107,12 @@ fn check_layout(expected: &BTreeMap<u8,CandidateScalarKind>, scratch: bool, cap:
 fn pack(expected: &BTreeMap<u8,CandidateScalarKind>, scratch: bool, cap: u32) -> R<CandidateStackFrame> {
     let mut slots=Vec::with_capacity(expected.len());
     let mut cursor=0u32;
-    // Deterministic ID order, not claimed optimal. No slot reuse.
-    for (&id,&kind) in expected {
-        let w=width(kind);
-        let offset=round_up(cursor,w)?;
-        cursor=offset.checked_add(w).ok_or_else(||reject("E_SOURCE_LIMIT"))?;
+    // Pack eight-byte values and scratch first, then byte values.
+    // Each slot keeps a unique interval; this is NOT lifetime-based reuse.
+    // Return entries in ID order, as required by the certificate checker.
+    for (&id,&kind) in expected.iter().filter(|(_,k)|width(**k)==8) {
+        let offset=round_up(cursor,8)?;
+        cursor=offset.checked_add(8).ok_or_else(||reject("E_SOURCE_LIMIT"))?;
         slots.push(CandidateSpillSlot{id,kind,offset});
     }
     let scratch_offset=if scratch {
@@ -117,6 +120,12 @@ fn pack(expected: &BTreeMap<u8,CandidateScalarKind>, scratch: bool, cap: u32) ->
         cursor=offset.checked_add(SCRATCH_WIDTH).ok_or_else(||reject("E_SOURCE_LIMIT"))?;
         Some(offset)
     } else {None};
+    for (&id,&kind) in expected.iter().filter(|(_,k)|width(**k)==1) {
+        let offset=cursor;
+        cursor=cursor.checked_add(1).ok_or_else(||reject("E_SOURCE_LIMIT"))?;
+        slots.push(CandidateSpillSlot{id,kind,offset});
+    }
+    slots.sort_by_key(|s|s.id);
     let size=round_up(cursor,FRAME_ALIGN)?;
     if size>cap {return Err(reject("E_SOURCE_LIMIT"));}
     let frame=CandidateStackFrame{slots,scratch_offset,size};
@@ -151,19 +160,19 @@ mod tests {
     #[test]
     fn mixed_width_scratch_and_mutations() {
         let kinds=BTreeMap::from([(0,Bool),(2,Int),(7,Float),(9,Bool)]);
-        assert!(pack(&kinds,true,32).is_err());
-        let f=pack(&kinds,true,48).unwrap();
-        assert_eq!(f.slots.iter().map(|s|s.offset).collect::<Vec<_>>(),vec![0,8,16,24]);
-        assert_eq!(f.scratch_offset,Some(32));
-        assert_eq!(f.size,48);
+        assert!(pack(&kinds,true,31).is_err());
+        let f=pack(&kinds,true,32).unwrap();
+        assert_eq!(f.slots.iter().map(|s|s.offset).collect::<Vec<_>>(),vec![24,0,8,25]);
+        assert_eq!(f.scratch_offset,Some(16));
+        assert_eq!(f.size,32);
         let mut bad=f.clone();
-        bad.slots[2].offset=8;
+        bad.slots[2].offset=0;
         assert!(check_layout(&kinds,true,48,&bad).is_err());
         let mut bad=f.clone();
         bad.slots[1].offset=1;
         assert!(check_layout(&kinds,true,48,&bad).is_err());
         let mut bad=f.clone();
-        bad.scratch_offset=Some(16);
+        bad.scratch_offset=Some(8);
         assert!(check_layout(&kinds,true,48,&bad).is_err());
         let mut bad=f.clone();
         bad.slots[1].offset=u32::MAX;
@@ -172,8 +181,8 @@ mod tests {
         bad.slots[0].kind=Int;
         assert!(check_layout(&kinds,true,48,&bad).is_err());
         let mut bad=f.clone();
-        bad.size=64;
-        assert!(check_layout(&kinds,true,64,&bad).is_err());
+        bad.size=48;
+        assert!(check_layout(&kinds,true,48,&bad).is_err());
     }
 
     #[test]
@@ -196,11 +205,38 @@ mod tests {
         let a=CandidateAllocation{values:vec![1,2,3,4,5],cells:vec![Integer(0),Integer(1),Spill(0),Integer(0),Integer(1)]};
         let edges=candidate_schedule_assigned_edges(&blocks,Int,2,0,1,&a,true).unwrap();
         let f=candidate_stack_frame(&blocks,Int,2,0,1,&a,true,&edges,16).unwrap();
-        assert_eq!(f.slots,vec![CandidateSpillSlot{id:0,kind:Bool,offset:0}]);
-        assert_eq!(f.scratch_offset,Some(8));
+        assert_eq!(f.slots,vec![CandidateSpillSlot{id:0,kind:Bool,offset:8}]);
+        assert_eq!(f.scratch_offset,Some(0));
         assert_eq!(f.size,16);
         assert!(candidate_stack_frame(&blocks,Int,2,0,1,&a,true,&edges,15).is_err());
         assert!(verify_candidate_stack_frame(&blocks,Int,2,0,1,&a,true,&edges,16,&f).is_ok());
+    }
+
+    #[test]
+    fn compact_exhaustive_widths_and_frame_cap() {
+        for count in 0..=12usize {
+            for mask in 0..(1usize<<count) {
+                let kinds=(0..count).map(|i|(
+                    i as u8, if mask & (1usize<<i)==0 { Bool } else { Int }
+                )).collect::<BTreeMap<_,_>>();
+                for scratch in [false,true] {
+                    let payload=kinds.values().map(|&k|width(k)).sum::<u32>()
+                        + if scratch {8} else {0};
+                    let minimal=(payload+15)/16*16;
+                    let f=pack(&kinds,scratch,minimal).unwrap();
+                    assert_eq!(f.size,minimal);
+                    check_layout(&kinds,scratch,minimal,&f).unwrap();
+                    if minimal>0 {
+                        assert!(pack(&kinds,scratch,minimal-1).is_err());
+                    }
+                }
+            }
+        }
+        let kinds=(0..128u8).map(|i|(i,if i%2==0 {Bool} else {Float})).collect::<BTreeMap<_,_>>();
+        let f=pack(&kinds,true,592).unwrap();
+        assert_eq!(f.size,592);
+        assert_eq!(f.scratch_offset,Some(512));
+        assert!(pack(&kinds,true,591).is_err());
     }
 
     #[test]
