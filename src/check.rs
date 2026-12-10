@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
+use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
@@ -1351,7 +1352,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     "isolated/shared/untrusted scheduling and TenantVM confinement are not yet proven")),
         }
         if a.receive.is_none() {
-            return Err(Diagnostic::new(a.pos, "E_TYPE",
+            return Err(Diagnostic::new(a.pos, if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" },
                 format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
@@ -1389,6 +1390,23 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
             None => Type::Void,
         };
+        if let Some(declared) = a.receives {
+            if res(declared)? != payload {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    "declared receives must exactly match the sealed handler payload"));
+            }
+        }
+        if let Some(ActorSendEffect::Payload(declared)) = a.sends {
+            let declared = res(declared)?;
+            if declared == Type::Void {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                    "void is not an outbound DATA payload"));
+            }
+            if !matches!(declared, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
+                    "outbound DATA payload requires the verified int/bool mailbox profile"));
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -1809,6 +1827,57 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    // Explicit DATA effects must survive actual typed body lowering. Task
+    // and generator bodies have separate IR; do not silently audit stubs.
+    if p.actors.iter().any(|a| a.sends.is_some()) {
+        if !tasks.is_empty() || !generators.is_empty() {
+            return Err(Diagnostic::new(Pos::default(), "E_ACTOR_SEND_CONTRACT",
+                "explicit actor DATA effects are not yet verified across task/generator lowering"));
+        }
+        let inspect = |e: &TE, sends: &mut Vec<Type>, calls: &mut Vec<u32>| {
+            match &e.e {
+                TExpr::Send { value, .. } => sends.push(value.ty),
+                TExpr::Call(index, _) => calls.push(*index),
+                // Spawn has implicit actor initialization effects not modeled
+                // by ordinary typed function edges. Reject a reachable spawn
+                // until its authority and initialization graph are modeled.
+                TExpr::Spawn(_) => calls.push(u32::MAX),
+                _ => {}
+            }
+        };
+        let graph: Vec<EffectNode<Type>> = funcs.iter().map(|f| {
+            let sends = std::cell::RefCell::new(Vec::new());
+            let calls = std::cell::RefCell::new(Vec::new());
+            any_in_stmts(&f.body, &|e| {
+                inspect(e, &mut sends.borrow_mut(), &mut calls.borrow_mut());
+                false
+            });
+            EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+        }).collect();
+        for (ai, actor) in p.actors.iter().enumerate() {
+            let Some(clause) = actor.sends else { continue };
+            let allowed = match clause {
+                ActorSendEffect::Never => None,
+                ActorSendEffect::Payload(t) => Some(res(t)?),
+            };
+            let info = &g.actors[ai];
+            let roots: Vec<u32> = info.receive_idx.into_iter()
+                .chain(info.methods.iter().map(|m| m.idx)).collect();
+            let initializers: Vec<EffectNode<Type>> = tactors[ai].inits.iter()
+                .map(|(_, init)| {
+                    let sends = std::cell::RefCell::new(Vec::new());
+                    let calls = std::cell::RefCell::new(Vec::new());
+                    any_in(init, &|e| {
+                        inspect(e, &mut sends.borrow_mut(), &mut calls.borrow_mut());
+                        false
+                    });
+                    EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+                }).collect();
+            audit_effect(allowed, &graph, &roots, &initializers).map_err(|e|
+                Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                    format!("actor '{}' has an unverified outbound DATA effect: {e:?}", actor.name)))?;
+        }
+    }
     // A pure declaration is a checked transitive effect contract, not a hint.
     // Inspect fully resolved typed calls, including branches that are never
     // executed at runtime. Other functions are impure unless declared pure.

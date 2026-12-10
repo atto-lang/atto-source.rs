@@ -7,6 +7,8 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Bounded typed-IR application DATA effect closure.
+pub mod actor_send_effect_graph;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
@@ -1236,6 +1238,12 @@ mod abi {
         compile_mode(length, 5, 0)
     }
 
+    /// Optional local package profile with an editable .atto.pkg.toml.
+    #[no_mangle]
+    pub extern "C" fn compile_project_package_v1(length: i32) -> i32 {
+        compile_mode(length, 6, 0)
+    }
+
     /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
     /// zero for unknown/unattributed. Reset by every compilation mode.
     #[no_mangle]
@@ -1304,10 +1312,12 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if mode == 4 || mode == 5 {
-                let result = if mode == 5 {
-                    super::browser_project_v1::compile_request_transitive_located(input)
-                } else { super::browser_project_v1::compile_request_located(input) };
+            if matches!(mode, 4..=6) {
+                let result = match mode {
+                    6 => super::browser_project_v1::compile_package_request(input).map_err(Into::into),
+                    5 => super::browser_project_v1::compile_request_transitive_located(input),
+                    _ => super::browser_project_v1::compile_request_located(input),
+                };
                 return match result {
                     Ok(bytes) => { st.bytes = bytes; 0 }
                     Err(d) => {
