@@ -432,6 +432,24 @@ fn parse_scalar(
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
         });
     }
+    // Reject terminal controls before comment stripping can erase evidence.
+    // Offsets are UTF-8 byte offsets, matching the lexer and CLI diagnostics.
+    if let Some((offset, byte)) = source
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| matches!(*byte, 0 | 0x1b | 0x7f))
+    {
+        let (class, message) = if byte == 0 {
+            ("source_admission", "source contains NUL byte")
+        } else {
+            ("invalid_source_control", "source contains terminal control byte")
+        };
+        return Err(ParseError {
+            offset,
+            class,
+            message: message.into(),
+        });
+    }
     let prepared = without_block_comments(source)?;
     let mut tokens = Vec::new();
     let mut paren_depth = 0_usize;

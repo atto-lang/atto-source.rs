@@ -1,0 +1,36 @@
+name: Native source control admission
+on:
+  pull_request:
+    paths:
+      - 'native/src/frontend.rs'
+      - 'native/tests/source_control_admission.rs'
+      - '.github/workflows/native-source-control-admission.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-source-control-admission-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - name: Verify exact checkout and run native admission tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path native/Cargo.toml --test source_control_admission -- --nocapture
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
