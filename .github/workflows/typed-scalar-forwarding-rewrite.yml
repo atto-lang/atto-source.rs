@@ -1,0 +1,30 @@
+name: Checked scalar forwarding rewrite guest experiment
+on:
+  pull_request:
+    paths:
+      - "tests/typed_scalar_forwarding_rewrite.rs"
+      - ".github/workflows/typed-scalar-forwarding-rewrite.yml"
+  push:
+    branches: ["feat/typed-scalar-forwarding-rewrite-20261210"]
+permissions:
+  contents: read
+jobs:
+  checked-ir-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Pin exact source revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object tests/typed_scalar_forwarding_rewrite.rs
+          rustc --version
+          cargo --version
+          node --version
+      - name: Execute checked IR and real WebAssembly differential
+        run: cargo test --locked --test typed_scalar_forwarding_rewrite -- --nocapture
