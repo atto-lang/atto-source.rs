@@ -140,3 +140,23 @@ fn noncommutative_eager_and_nested_wrapper_guests() {
         }
     }
 }
+
+#[test]
+fn transitive_wrapper_chain_real_guest_differential() {
+    let prefix = "fnc leaf(int a,int b):int{return a-b;} fnc w1(int a,int b):int{return leaf(a,b);} fnc w2(int a,int b):int{return w1(a,b);} fnc w3(int a,int b):int{return w2(a,b);}";
+    for (body, expected) in [
+        ("return w3(44,2);", Some(42)),
+        ("return w3(2,44);", Some(-42)),
+        ("return w3(9223372036854775807,-1);", None),
+        ("return w3(44,9223372036854775807+1);", None),
+    ] {
+        let source = format!("{prefix} pub fnc main():int{{{body}}}");
+        for optimized in [false, true] {
+            let output = actual_native_output(&source, optimized, 3);
+            match expected {
+                Some(value) => assert_native_value(&output, value, &source),
+                None => assert_native_overflow(&output, &source),
+            }
+        }
+    }
+}
