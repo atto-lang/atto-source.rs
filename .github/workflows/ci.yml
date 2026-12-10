@@ -1,118 +1,225 @@
-name: Rust compiler checks
+name: Portable Atto frontend and browser Wasm conformance
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
+  real-compiler:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify exact source revision, clean index and physical checkout
-        shell: bash
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Bind checkout to exact head/tree
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          set -euo pipefail
-          bash verification/ci-worktree-v1/verify.sh "$EXPECTED_HEAD"
-          bash verification/ci-worktree-v1/test.sh
-          bash verification/ci-worktree-v1/verify.sh "$EXPECTED_HEAD"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable snapshot 2026-10-25
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked --all-targets
-      - name: Export scalar CFG contract
-        run: |
-          cargo run --locked --bin oresc -- --flow 6 tests/fixtures/flow-scalar.ores > target/flow.json
-          cargo run --locked --bin ci_verify -- scalar-flow
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Canonical JVM/LLVM scalar fixture execution
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+      - name: Verify byte-identical canonical AOT copy admission source
         shell: bash
         run: |
           set -euo pipefail
-          for pair in add:42 precedence:40 forward:42 underscores:42 unary:42 owned-identifier:42 nested-comments:42; do
-            name="${pair%%:*}"
-            expected="${pair##*:}"
-            cargo run --locked --bin oresc -- "tests/fixtures/${name}.ores" "target/${name}.o"
-            cc "target/${name}.o" -o "target/${name}"
-            set +e
-            "target/${name}"
-            actual=$?
-            set -e
-            test "$actual" -eq "$expected" || { echo "$name: wanted $expected, got $actual"; exit 1; }
-          done
-      - name: Canonical .atto immutable-binding native execution
-        shell: bash
+          test "$(git hash-object src/copy_graph_v1.rs)" = "c167fe483abed0d38d5c8a25777e529d705ba48c"
+          echo "CANONICAL_COPY_GRAPH_SHA_VERIFIED=c167fe483abed0d38d5c8a25777e529d705ba48c"
+      - name: Install pinned Rust toolchain and Wasm target
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+          rustup component add clippy --toolchain 1.85.1
+          rustup default 1.85.1
+          rustc --version
+      - name: Test native compiler core over the fixture corpus
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: cargo test --locked --verbose
+      - name: Execute scalar ownership-arrow guest tests (including ignored Node-dependent cases)
+        run: |
+          cargo test --locked --test ownership_arrow_scalar
+          cargo test --locked --test ownership_arrow_wasm_guest -- --ignored --nocapture
+      - name: Execute opt-in closed scalar metadata Wasm and ESM guests
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: |
+          node tests/callable_metadata_wasm_shape_v1.cjs --self-test
+          node tests/callable_metadata_esm_gate_v1.cjs --self-test
+          cargo test --locked --test callable_metadata_closed_guest_v1
+          cargo test --locked --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
+      - name: Execute contextual specialization guests and verify captured scalar values
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: cargo test --locked --lib contextual_specialization::tests::guest_capture -- --ignored
+      - name: Strict Rust Clippy all targets
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build native attoc host
+        run: cargo build --locked --release --bin attoc
+      - name: Execute constant import guests and fail-closed import checks
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/constant_import_guest.mjs
+          node tests/constant_import_guest.mjs
+      - name: Execute AOT closed-world guests and reject runtime compilation fallbacks
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/aot_no_fallback_guest.mjs
+      - name: Execute real native-compiled output I/O shorthand guest in Wasm
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/io_shorthand_guest.mjs
+      - name: Execute grouping and tuple-boundary guests and reject malformed sources
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/parentheses_guest.mjs
+      - name: Execute integer membership match guests and reject invalid lists
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/int_membership_guest.mjs
+          node tests/int_membership_guest.mjs
+      - name: Execute all named-range partition permutations in compiled Wasm guests
+        env:
+          ATTOC: target/release/attoc
         run: |
           set -euo pipefail
-          cargo run --locked --bin oresc -- tests/fixtures/immutable-bindings.atto target/immutable-bindings.o
-          cc target/immutable-bindings.o -o target/immutable-bindings
-          set +e
-          target/immutable-bindings
-          actual=$?
-          set -e
-          test "$actual" -eq 42 || { echo "immutable-bindings: wanted 42, got $actual"; exit 1; }
-      - name: Canonical semantic error classification
-        shell: bash
+          node --check tests/named_range_partition_oracle_guest.mjs
+          node tests/named_range_partition_oracle_guest.mjs | tee /tmp/named-range-guest.log
+          grep -Fx 'NAMED_RANGE_WASM_GUEST_PASS programs=42 comparisons=462' /tmp/named-range-guest.log
+      - name: Execute immediate await receiver guests and fail-closed diagnostics
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/immediate_await_guest.mjs
+      - name: Execute bitwise operators in native-generated Wasm guests
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/bitwise_guest.mjs
+      - name: Build actual Wasm compiler
+        run: |
+          cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
+          sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Execute default-only procedural select via native and wasm32 compilers
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/select_default_guest.mjs
+      - name: Compile exact bitwise preview inside browser Wasm compiler and compare native guest bytes
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/bitwise_browser_compiler.mjs
+      - name: Reject adversarial mailbox histories before compiled guest tests
+        run: node --test tests/actor-trace-refinement.test.mjs
+      - name: Verify source-free guest receipt producer adversarial tests
+        run: node --test tests/guest-evidence.test.mjs
+      - name: Bind the exact GitHub Actions job ID and per-attempt challenge
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for pair in unknown:unknown_name arity:call_arity duplicate:duplicate_declaration overflow:integer_overflow comment:unterminated_comment; do
-            name="${pair%%:*}"
-            expected="${pair##*:}"
-            if cargo run --locked --bin oresc -- --check "tests/fixtures/${name}.ores" >target/diagnostic.out 2>&1; then
-              echo "Expected rejection for $name"; exit 1
-            fi
-            grep -F "$expected" target/diagnostic.out
-          done
-      - name: Verify shared v0 source-backed facts and fail-closed unsupported calls
-        shell: bash
+          jobs="$(gh api --hostname github.com -X GET "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")"
+          job_id="$(printf '%s' "$jobs" | jq -er --arg job "$GITHUB_JOB" --argjson attempt "$GITHUB_RUN_ATTEMPT" '[.jobs[] | select(.name == $job and .run_attempt == $attempt)] | if length == 1 then .[0].id else error("ambiguous run attempt/job") end')"
+          [[ "$job_id" =~ ^[1-9][0-9]*$ ]]
+          echo "ATTO_GUEST_JOB_ID=$job_id" >> "$GITHUB_ENV"
+          echo "ATTO_GUEST_NONCE=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+      - name: Conformance - wasm32 compiler, guest execution, native-vs-wasm byte parity
+        env:
+          ATTOC: target/release/attoc
+          ATTO_EVIDENCE_DIR: dist/guest-evidence
+          ATTO_EVIDENCE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tests/conformance.mjs
+      - name: Independently recompile and execute guest evidence witness
+        env:
+          ATTO_EVIDENCE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tests/verify-guest-evidence.mjs dist/guest-evidence target/wasm32-unknown-unknown/release/atto_compiler.wasm
+
+      - name: Shared scalar-v1 native vs wasm32 byte parity with guest execution
+        env:
+          ATTOC: target/release/attoc
+        run: node --test tests/shared-scalar-v1.test.mjs
+
+      - name: Execute five callable forms and class mtd guest with negative no-artifact proofs
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/callable_guest_execution.mjs
+      - name: Compile and execute physical AoS SoA AoSoA guest layouts
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/collection-layout-guest-execution.mjs
+      - name: Execute checked monomorphic Any type tests, captures and rejection oracles
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/type_casting_guest_execution.mjs
+
+      - name: Compile and execute canonical copy!! scalar and flat-class Wasm guests
+        env:
+          ATTOC: target/release/attoc
         run: |
-          set -euo pipefail
-          cargo run --locked --bin oresc -- --static-facts tests/fixtures/forward.ores > target/static-facts-v0.json
-          cargo run --locked --bin ci_verify -- static-facts
-          if cargo run --locked --bin oresc -- --static-facts tests/fixtures/unknown.ores >target/unverified.json; then
-            echo 'Unverified source emitted static facts'; exit 1
-          fi
-      - name: Validate compiler emitted effect IR
+          node --test tests/copy_guest_receipt.test.mjs
+          node --check tests/copy_doublebang_guest.mjs
+          node tests/copy_doublebang_guest.mjs
+      - name: Execute defer/recover/try/raise unwind guests against spec trace oracles
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/defer_recover_guest.mjs
+
+      - name: Execute recursive guests against the logical call-depth quota (spec 25)
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/call_depth_guest.mjs
+
+      - name: Target-only actor receiver Wasm ABI rejects unsupported code
+        run: node tests/target_syntax_wasm.mjs
+
+      - name: Real Chromium browser and worker E2E
         run: |
-          cargo run --locked --bin oresc -- --effects tests/fixtures/forward.ores > target/effects.json
-          cargo run --locked --bin ci_verify -- effects
-      - name: Compile, link and execute native object
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          node tests/browser-e2e.mjs
+      - name: Build immutable compiler artifact receipt
         run: |
-          cargo run --locked --bin oresc -- examples/answer.ores target/answer.o
-          cc target/answer.o examples/driver.c -o target/answer
-          ./target/answer
-      - name: Verify CFG-v2 exporter preserves scalar and unresolved calls
-        run: |
-          cargo run --locked --bin oresc -- --cfg-ir examples/answer.ores 10 > target/cfg-v2.json
-          cargo run --locked --bin oresc -- --cfg-ir tests/fixtures/forward.ores 10 > target/cfg-v2-call.json
-          cargo run --locked --bin ci_verify -- cfg
-          cargo run --locked --bin ci_verify -- cfg-call
-      - name: Reject excessive source bytes before unbounded allocation
-        run: |
-          cargo run --locked --bin ci_verify -- oversized
-          if cargo run --locked --bin oresc -- --cfg-ir target/oversized.ores 16 >target/oversized.out 2>target/oversized.err; then
-            echo "Oversized input unexpectedly accepted"; exit 1
-          fi
-          grep -Fq 'source too large' target/oversized.err
-      - name: Paired executable object and checked effect facts (one MIR)
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo run --locked --bin oresc -- --compile-with-effects tests/fixtures/forward.ores target/paired-forward.o target/paired-forward.effects.json
-          cargo run --locked --bin ci_verify -- paired-effects
-          cc target/paired-forward.o -o target/paired-forward
-          set +e
-          target/paired-forward
-          actual=$?
-          set -e
-          test "$actual" -eq 42 || { echo "paired native executable must return 42, got $actual"; exit 1; }
-      - name: Verify safety MIR exporter and fail-closed call edges
-        run: |
-          cargo run --locked --bin oresc -- --safety-ir examples/answer.ores 16 > target/safety.json
-          cargo run --locked --bin oresc -- --safety-ir tests/fixtures/forward.ores 16 > target/safety-calls.json
-          cargo run --locked --bin ci_verify -- safety
+          mkdir -p dist
+          cp target/wasm32-unknown-unknown/release/atto_compiler.wasm dist/atto_compiler.wasm
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import crypto from 'node:crypto';
+          import { execFileSync } from 'node:child_process';
+          const bytes = fs.readFileSync('dist/atto_compiler.wasm');
+          const module = new WebAssembly.Module(bytes);
+          const imports = WebAssembly.Module.imports(module);
+          const exports = WebAssembly.Module.exports(module).map(x => x.name);
+          const required = ['memory','abi_version','input_ptr','input_capacity','compile','result_ptr','result_length','error_ptr','error_line_number','error_column_number'];
+          if (imports.length || required.some(x => !exports.includes(x))) throw new Error('unexpected compiler ABI');
+          const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
+          const receipt = {
+            schema:'atto.browser.compiler.artifact.v1',
+            source_head:git('rev-parse','HEAD'),
+            source_tree:git('rev-parse','HEAD^{tree}'),
+            target:'wasm32-unknown-unknown',
+            abi:'atto-playground-v2',
+            guest_abi:'atto.browser.guest.v2',
+            compiler_sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+            compiler_bytes:bytes.length,
+            import_count:imports.length,
+            exports
+          };
+          fs.writeFileSync('dist/receipt.json',JSON.stringify(receipt,null,2)+'\n');
+          console.log(receipt);
+          JS
+      - name: Upload source-free guest execution CLAIM (NOT_CERTIFIED)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: atto-guest-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/guest-evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish verified compiler plus provenance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: atto-compiler-wasm32-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
