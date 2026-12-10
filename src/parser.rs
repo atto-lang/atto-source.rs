@@ -3194,7 +3194,7 @@ impl Parser {
                 "a local named s would shadow the critical lease binder"));
         }
         self.expect(Tok::Assign, "'=' before value match")?;
-        let mut lowered = self.parse_return_match(pos)?;
+        let mut lowered = self.parse_return_match(pos, false)?;
         let Stmt::Match { arms, .. } = &mut lowered else {
             return Err(unsupported(pos, "value match requires checked scalar match arms"));
         };
@@ -3296,7 +3296,7 @@ impl Parser {
                 return Err(Diagnostic::new(pos, "E_RETURN",
                     "generator cannot return a match value"));
             }
-            return self.parse_return_match(pos);
+            return self.parse_return_match(pos, true);
         }
         let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
             || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
@@ -4643,7 +4643,30 @@ impl Parser {
         }
     }
 
-    fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
+    // The return-position slice uses callable-return lowering only after
+    // a value-producing arm is established. Unlike guard_failure_exits,
+    // a trailing return cannot conceal an earlier escaping loop transfer.
+    // Preserve straight-line prefixes and lexical cleanup registration;
+    // richer control-flow prefixes require an explicit result-region CFG.
+    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
+        let Some((last, prefix)) = body.split_last() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } |
+            Stmt::Expr(_) | Stmt::Defer { .. } | Stmt::Recover { .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(_), _) => true,
+            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter().all(|(_, b)| Self::return_match_arm_has_result(b))
+                    && Self::return_match_arm_has_result(other),
+            _ => false,
+        }
+    }
+
+    fn parse_return_match(&mut self, pos: Pos, callable: bool) -> R<Stmt> {
         let switch = self.eat_word("switch");
         if !switch { self.expect_word("match")?; }
         // Restricted return-position typed match: use the existing exact,
@@ -4739,7 +4762,10 @@ impl Parser {
                         return Err(Diagnostic::new(apos, "E_RETURN",
                             "braced typed match arm must produce a value on every admitted normal path"));
                     }
-                } else if !guard_failure_exits(&body) {
+                } else if callable && !Self::return_match_arm_has_result(&body) {
+                    return Err(Diagnostic::new(apos, "E_RETURN",
+                        "braced return match arm must produce a value on every normal path"));
+                } else if !callable && !guard_failure_exits(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
                         "braced return match arm must return or throw on every path"));
                 }
