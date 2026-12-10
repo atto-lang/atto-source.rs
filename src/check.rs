@@ -576,6 +576,62 @@ struct Local {
 #[derive(Clone, Copy)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
+// None accumulator means no fall-through predecessor has contributed yet;
+// an empty map means a real predecessor with every slot live. Never confuse them.
+fn join_moved_predecessor(
+    after: &mut Option<BTreeMap<u32, Option<Pos>>>,
+    predecessor: &BTreeMap<u32, Option<Pos>>,
+) {
+    let Some(out) = after.as_mut() else {
+        *after = Some(predecessor.clone());
+        return;
+    };
+    for (slot, origin) in out.iter_mut() {
+        if predecessor.get(slot) != Some(origin) {
+            *origin = None;
+        }
+    }
+    for &slot in predecessor.keys() {
+        out.entry(slot).or_insert(None);
+    }
+}
+
+#[cfg(test)]
+mod move_origin_join_tests {
+    use super::*;
+
+    #[test]
+    fn actual_join_matches_membership_union_and_unanimous_origin() {
+        let a = Pos { line: 1, col: 1 };
+        let b = Pos { line: 2, col: 1 };
+        let states = [None, Some(None), Some(Some(a)), Some(Some(b))];
+        let maps: Vec<_> = states.iter().flat_map(|x| states.iter().map(move |y| {
+            [*x, *y].into_iter().enumerate().filter_map(|(i, s)| s.map(|p| (i as u32, p))).collect::<BTreeMap<_, _>>()
+        })).collect();
+        for first in &maps {
+            let mut empty = None;
+            join_moved_predecessor(&mut empty, first);
+            assert_eq!(empty.as_ref(), Some(first));
+            for second in &maps {
+                for third in &maps {
+                    let mut acc = None;
+                    for m in [first, second, third] { join_moved_predecessor(&mut acc, m); }
+                    let actual = acc.unwrap();
+                    for slot in 0..2 {
+                        let inputs = [first.get(&slot), second.get(&slot), third.get(&slot)];
+                        let deny = inputs.iter().any(|s| s.is_some());
+                        assert_eq!(actual.contains_key(&slot), deny);
+                        let expected = if inputs.iter().all(|s| *s == inputs[0]) {
+                            inputs[0].copied().flatten()
+                        } else { None };
+                        assert_eq!(actual.get(&slot).copied().flatten(), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -589,7 +645,7 @@ struct FnCx<'a> {
     /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
     return_divisor: Option<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
-    /// At control-flow joins we retain denial but deliberately forget origin.
+    /// If joins retain only unanimous origins; match joins forget provenance.
     moved: BTreeMap<u32, Option<Pos>>,
     /// Directly constructed class roots, never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
@@ -3980,7 +4036,7 @@ impl<'a> FnCx<'a> {
                 // Ownership after the if is the union over arms that can
                 // fall through; arms that always return do not contribute.
                 let mut out = Vec::new();
-                let mut after: BTreeMap<u32, Option<Pos>> = BTreeMap::new();
+                let mut after = None;
                 // L3 export: each condition runs in a test block; arms and the
                 // false path rejoin in a join block (see borrow_export).
                 let mut branch = self.trace.as_mut().map(|t| t.branch_begin());
@@ -3996,7 +4052,7 @@ impl<'a> FnCx<'a> {
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
                     if !returns(&body) {
-                        after.extend(self.moved.keys().map(|&slot| (slot, None)));
+                        join_moved_predecessor(&mut after, &self.moved);
                     }
                     self.moved = at_cond;
                     out.push((c, body));
@@ -4007,17 +4063,17 @@ impl<'a> FnCx<'a> {
                         let body = self.scoped(b)?;
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
-                            after.extend(self.moved.keys().map(|&slot| (slot, None)));
+                            join_moved_predecessor(&mut after, &self.moved);
                         }
                         Some(body)
                     }
                     None => {
-                        after.extend(self.moved.keys().map(|&slot| (slot, None)));
+                        join_moved_predecessor(&mut after, &self.moved);
                         None
                     }
                 };
                 if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
-                self.moved = after;
+                self.moved = after.unwrap_or_default();
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, pos } => {
