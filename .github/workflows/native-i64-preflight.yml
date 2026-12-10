@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
 permissions:
   contents: read
 jobs:
@@ -42,7 +42,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang default-jdk-headless z3
+          sudo apt-get install -y --no-install-recommends clang lld default-jdk-headless z3
           test "$(git hash-object verification/checked_i64_reference.mjs)" = 38a6ecf445de0ed6d0a95bfc40783eb17b25415c
           node --version
           node verification/checked_i64_reference.mjs | tee "$RUNNER_TEMP/checked-i64-reference.txt"
@@ -55,3 +55,17 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/checked-i64-wide-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-wide-expected.txt" "$RUNNER_TEMP/checked-i64-wide-product.txt"
           cat "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          test "$(git hash-object verification/checked_i64_mul_magnitude.smt2)" = 8b8efee066f33fc72a2a03b71445eb607b9953ac
+          z3 verification/checked_i64_mul_magnitude.smt2 > "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/checked-i64-magnitude-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-magnitude-expected.txt" "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          cat "$RUNNER_TEMP/checked-i64-magnitude.txt"
+          test "$(git hash-object verification/checked_i64_mul_reference.mjs)" = b4d7b56160f207743564bca3eb2ed1e5f535205e
+          node --version
+          node verification/checked_i64_mul_reference.mjs | tee "$RUNNER_TEMP/checked-i64-mul-reference.txt"
+          grep -Fx 'I64_MUL_REFERENCE_PASS cases=30289 comparisons=90867 overflow=18464 admitted=11825 mutants=6,6,18464 seed=271828' "$RUNNER_TEMP/checked-i64-mul-reference.txt"
+          test "$(git hash-object verification/checked_i64_mul_quotient.smt2)" = 97edd834389c33badf59a2f6afaa4982cf1d455e
+          z3 verification/checked_i64_mul_quotient.smt2 > "$RUNNER_TEMP/checked-i64-quotient.txt"
+          printf '%s\n' unsat unsat sat sat > "$RUNNER_TEMP/checked-i64-quotient-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-quotient-expected.txt" "$RUNNER_TEMP/checked-i64-quotient.txt"
+          cat "$RUNNER_TEMP/checked-i64-quotient.txt"
