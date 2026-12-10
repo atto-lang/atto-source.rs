@@ -5,6 +5,7 @@ on:
       - 'contracts/queue-delivery-v1/lease-transition-bounds.smt2'
       - 'contracts/queue-delivery-v1/lease-history-v1.smt2'
       - 'contracts/queue-delivery-v1/lease-induction-v1.smt2'
+      - 'contracts/queue-delivery-v1/lease-commit-version-v1.smt2'
       - '.github/workflows/queue-lease-transition-proof.yml'
   workflow_dispatch:
 permissions:
@@ -52,3 +53,10 @@ jobs:
           z3 -smt2 "$induction" > "$tmp/actual-induction"
           diff -u "$tmp/expected-induction" "$tmp/actual-induction"
           printf 'MODEL_ONLY queue_lease_induction obligations=12 unsat=6 sat=6\n'
+          versioned=contracts/queue-delivery-v1/lease-commit-version-v1.smt2
+          test "$(git hash-object "$versioned")" = 3f739fcd769b8232cf034cd0c52d7854689f4aee
+          for ((i=0; i<5; i++)); do printf 'unsat\n'; done > "$tmp/expected-versioned"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected-versioned"
+          z3 -smt2 "$versioned" > "$tmp/actual-versioned"
+          diff -u "$tmp/expected-versioned" "$tmp/actual-versioned"
+          printf 'MODEL_ONLY queue_lease_versioned obligations=10 unsat=5 sat=5\n'
