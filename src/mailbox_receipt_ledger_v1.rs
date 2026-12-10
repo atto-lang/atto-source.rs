@@ -38,13 +38,28 @@ impl EscrowLedger {
     pub fn charges(&self) -> [usize; 2] {
         let mut c = [0;2]; if let Some((i,_,n)) = self.slot { c[i] = n; } c
     }
-    pub fn admit(&mut self, caller: ActorEpoch, bytes: usize) -> Result<Receipt, Error> {
+    /// Non-mutating admission preflight; caller must serialize until commit.
+    pub fn check_admit(&self, caller: ActorEpoch, bytes: usize) -> Result<(), Error> {
         let i = self.actor(caller)?;
         if !self.open[i] { return Err(Error::Closed); }
         if self.slot.is_some() { return Err(Error::Busy); }
         if bytes == 0 || bytes > self.caps[i] { return Err(Error::Capacity); }
-        self.generation = self.generation.checked_add(1).ok_or(Error::Exhausted)?;
+        self.generation.checked_add(1).ok_or(Error::Exhausted)?;
+        Ok(())
+    }
+    pub fn admit(&mut self, caller: ActorEpoch, bytes: usize) -> Result<Receipt, Error> {
+        self.check_admit(caller,bytes)?;
+        let i = self.actor(caller)?;
+        self.generation += 1;
         self.slot = Some((i,Phase::Owned,bytes)); Ok(self.receipt())
+    }
+    /// Non-mutating ownership/access check; numeric caller identity is supplied
+    /// only by the trusted host scheduler.
+    pub fn check_owned(&self, caller: ActorEpoch, r: &Receipt) -> Result<(), Error> {
+        let (i,_) = self.validate(r,Phase::Owned)?;
+        if self.actor(caller)? != i { return Err(Error::InvalidActor); }
+        if !self.open[i] { return Err(Error::Closed); }
+        Ok(())
     }
     pub fn send(&mut self, caller: ActorEpoch, r: &Receipt) -> Result<Receipt, Error> {
         let (i,n) = self.validate(r,Phase::Owned)?;
@@ -80,10 +95,14 @@ impl EscrowLedger {
     }
     /// Trusted host only: caller must independently establish physical release
     /// of this exact allocation before debiting the logical charge.
-    pub fn confirm_released(&mut self, caller: ActorEpoch, r: &Receipt) -> Result<(), Error> {
+    pub fn check_release(&self, caller: ActorEpoch, r: &Receipt) -> Result<(), Error> {
         if r.phase == Phase::Escrow { return Err(Error::Stale); }
         let (i,_) = self.validate(r,r.phase)?;
         if self.actor(caller)? != i { return Err(Error::InvalidActor); }
+        Ok(())
+    }
+    pub fn confirm_released(&mut self, caller: ActorEpoch, r: &Receipt) -> Result<(), Error> {
+        self.check_release(caller,r)?;
         self.slot = None; Ok(())
     }
 }

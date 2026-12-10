@@ -222,6 +222,17 @@ impl TemporalHeap {
         *source=None;
         Ok(h)
     }
+    /// Host adapter validation without acquiring a loan or exposing storage.
+    /// Caller must separately serialize any subsequent operation.
+    pub(crate) fn validate_live_extent(&self,h:&ScopedHandle32,extent:usize)->Result<(),Error>{
+        let s=lock(&self.state)?;
+        if !s.open{return Err(Error::Closed)}
+        let i=s.index(h)?;
+        let slot=s.slots[i].as_ref().ok_or(Error::Authority)?;
+        if slot.draining{return Err(Error::Draining)}
+        if slot.extent!=extent{return Err(Error::Authority)}
+        Ok(())
+    }
     pub fn acquire(&self,h:&ScopedHandle32,mode:Mode)->Result<Lease,Error>{
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
