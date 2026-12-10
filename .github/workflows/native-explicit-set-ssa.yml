@@ -16,6 +16,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Install SMT solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Exact-head model and production checked native compiler
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -27,6 +32,10 @@ jobs:
           test "$(git hash-object native/verification/explicit_ssa_model.mjs)" = 4d2c4b86d159016666efdf1d31b1b27209402c50
           test "$(git hash-object native/verification/explicit_ssa_v1.smt2)" = 42d1f81af15eff496cdc63f662570080e5be3c98
           node native/verification/explicit_ssa_model.mjs | grep -Fx 'EXPLICIT_SSA_MODEL_PASS {"cases":49152,"success":23392,"failed":25760,"stale":16297,"skipped":4528,"premature":7648}'
+          z3 native/verification/explicit_ssa_v1.smt2 > "$RUNNER_TEMP/explicit-ssa.solver"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/explicit-ssa.solver"
+          cat "$RUNNER_TEMP/explicit-ssa.solver"
+          ulimit -c 0
           rustc --version --verbose
           cc --version
           cargo test --locked --manifest-path native/Cargo.toml --test explicit_ssa_i64 -- --nocapture | tee "$RUNNER_TEMP/explicit-ssa.log"
