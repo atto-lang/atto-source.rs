@@ -1,7 +1,7 @@
-name: Q31 merge, finish machine and order proofs (host model only)
+name: Q31 full-width admission, merge and finish proofs (host model only)
 on:
   pull_request:
-    paths: ['formal/q31-merge-machine.smt2','formal/q31-finish-machine.smt2','formal/q31-finish-order.smt2','.github/workflows/q31-finish-machine.yml']
+    paths: ['formal/q31-admission-machine.smt2','tests/q31-full-width-admission.c','tests/q31-chunk-merge-reference.c','formal/q31-merge-machine.smt2','formal/q31-finish-machine.smt2','formal/q31-finish-order.smt2','.github/workflows/q31-finish-machine.yml']
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify exact head and execute all three proofs
+      - name: Verify exact head and execute four proofs and C regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -24,9 +24,26 @@ jobs:
           test "$(git hash-object formal/q31-finish-machine.smt2)" = 8635eb5d69ba9c01b544049fae237d584cff4e79
           test "$(git hash-object formal/q31-finish-order.smt2)" = f9ff4aa6e1d244138da5ba471ea9c22ffe519a9f
           test "$(git hash-object formal/q31-merge-machine.smt2)" = 756496973b8ebb7878558e316d5b7e178d2a3c29
+          test "$(git hash-object formal/q31-admission-machine.smt2)" = 7345cb37460cc15afc9a2d8cff4676b06326b44d
+          test "$(git hash-object tests/q31-full-width-admission.c)" = 60142d01521ea103b2cd6ce167c3c6b58ba5065f
+          test "$(git hash-object tests/q31-chunk-merge-reference.c)" = 5b2707979d6d5259075ccbdfc605ad1bf27ba4cd
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 -version
+          observed="$(timeout 90s z3 -smt2 formal/q31-admission-machine.smt2)"
+          printf '%s\n' "$observed"
+          test "$observed" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat)"
+          for mode in gcc clang san; do
+            case "$mode" in
+              gcc) cc=gcc; flags=(-O2);;
+              clang) cc=clang; flags=(-O2);;
+              san) cc=clang; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            esac
+            "$cc" -std=c11 -Wall -Wextra -Werror "${flags[@]}" tests/q31-full-width-admission.c -o "$RUNNER_TEMP/q31-full-width"
+            observed="$("$RUNNER_TEMP/q31-full-width")"
+            printf '%s\n' "$observed"
+            test "$observed" = 'Q31_FULL_WIDTH_PASS states=400000 pairs=200000 admitted=50277 rejected=149723 aliases=400000'
+          done
           observed="$(timeout 60s z3 -smt2 formal/q31-merge-machine.smt2)"
           printf '%s\n' "$observed"
           test "$observed" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
