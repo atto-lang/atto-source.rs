@@ -209,3 +209,11 @@ fn direct_and_cli_transport_source_admission_agree() {
     assert!(recheck_v1(original, valid, "main.atto", &git, &plan).unwrap().0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn diagnostic_representation_stays_below_large_error_threshold() {
+    assert!(std::mem::size_of::<atto_compiler::Diagnostic>() < 128,
+        "Diagnostic grew to {} bytes", std::mem::size_of::<atto_compiler::Diagnostic>());
+    let diagnostic = compile("pub fnc main(): int { return true; }").unwrap_err();
+    assert_eq!(diagnostic.clone(), diagnostic);
+}

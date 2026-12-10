@@ -23,7 +23,7 @@ pub struct Diagnostic {
 /// Typed metadata supplied only at actual checker decision sites.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticDetail {
-    TypeMismatch { expected: String, actual: String },
+    TypeMismatch { expected: Box<str>, actual: Box<str> },
     MovedValueAccess,
 }
 
@@ -47,7 +47,9 @@ impl Diagnostic {
 
     pub(crate) fn type_mismatch(mut self, expected: String, actual: String) -> Self {
         if expected != actual {
-            self.detail = Some(DiagnosticDetail::TypeMismatch { expected, actual });
+            self.detail = Some(DiagnosticDetail::TypeMismatch {
+                expected: expected.into_boxed_str(), actual: actual.into_boxed_str(),
+            });
         }
         self
     }
