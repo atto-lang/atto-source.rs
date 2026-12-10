@@ -37,8 +37,9 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object native/verification/wrapper_argument_model.mjs)" = 4641fb60e09c52b6f00201ee460080c3ec4a88e4
           node native/verification/wrapper_argument_model.mjs | grep -Fx 'WRAPPER_ARGUMENT_MODEL_PASS {"cases":1000,"success":549,"traps":451,"mutants":[1000,810,180]}'
-          test "$(git hash-object native/verification/wrapper_chain_model.mjs)" = 3653b6916a078ac280ce8ece6507ba2a1668c3e6
-          node native/verification/wrapper_chain_model.mjs | grep -Fx 'WRAPPER_CHAIN_MODEL_PASS {"graphs":18247,"sites":89629,"resolved":11398,"mutants":[11398,40927,4074]}'
+          test "$(git hash-object native/verification/wrapper_chain_model.mjs)" = 9aca85345244f35660185550c8b27d940f77c2e9
+          node native/verification/wrapper_chain_model.mjs | tee "$RUNNER_TEMP/wrapper-chain.log" | grep -Fx 'WRAPPER_CHAIN_MODEL_PASS {"graphs":18247,"sites":89629,"resolved":11398,"mutants":[11398,40927,4074]}'
+          grep -Fx 'WRAPPER_CHAIN_FIXEDPOINT_PASS {"graphs":18247,"sites":89629,"large":[{"steps":8190,"edges":4095},{"steps":8192,"edges":4096},{"steps":8192,"edges":4096},{"steps":8190,"edges":4095}]}' "$RUNNER_TEMP/wrapper-chain.log"
           rustc --version --verbose
           cc --version
           cargo test --locked --manifest-path native/Cargo.toml --lib scalar_wrapper_elision -- --nocapture | tee "$RUNNER_TEMP/mir.log"
