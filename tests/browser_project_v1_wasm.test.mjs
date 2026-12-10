@@ -17,13 +17,38 @@ function pack(files, entry=0) {
 }
 const main='use namespace demo; import * as math from "./math.atto"; import * as fee from "./fee.atto"; import * as tax from "./tax.atto"; import * as discount from "./discount.atto"; pub fnc main(): int { return math.double(20)+fee.amount()+tax.amount()-discount.amount(); }';
 const files=[['main.atto',main],['math.atto','use namespace math; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }'],['fee.atto','use namespace fee; pub fnc amount(): int { return 3; }'],['tax.atto','use namespace tax; pub fnc amount(): int { return 1; }'],['discount.atto','use namespace discount; pub fnc amount(): int { return 2; }']];
-function compile(bytes) {
+function compile(bytes, invoke = api.compile_project_v1) {
   assert.ok(bytes.length<=api.input_capacity());
   new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
-  const status=api.compile_project_v1(bytes.length);
+  const status=invoke(bytes.length);
   if(status!==0){assert.equal(api.result_length(),0);return null;}
   return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
 }
+test('editable package manifest selects the source provider and retires invalid results', async () => {
+  const invoke = api.compile_project_package_v1;
+  assert.equal(typeof invoke, 'function');
+  const project = pack([
+    ['main.atto', "import namespace math from pkg 'demo'; pub fnc main(): int { return math.answer(); }"],
+    ['math.atto', 'use namespace math; pub fnc answer(): int { return 42; }'],
+    ['other.atto', 'use namespace math; pub fnc answer(): int { return 43; }'],
+  ]);
+  function runPackage(provider) {
+    const manifest = Buffer.from(`[package]\nname = "demo"\nversion = "0.1.0"\n[namespaces]\nmath = "${provider}"\n`);
+    const header = Buffer.alloc(6);
+    header.write('ATM1');
+    header.writeUInt16LE(manifest.length, 4);
+    return compile(Buffer.concat([header, manifest, project]), invoke);
+  }
+  for (const [provider, value] of [['math.atto', 42n], ['other.atto', 43n]]) {
+    const guest = await WebAssembly.instantiate(runPackage(provider), {});
+    assert.equal(guest.instance.exports.main(), value);
+    assert.deepEqual(WebAssembly.Module.imports(guest.module), []);
+  }
+  assert.equal(runPackage('missing.atto'), null);
+  assert.equal(api.result_length(), 0);
+  assert.equal(api.project_error_file_v1(), 0);
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));
@@ -35,4 +60,152 @@ test('five files compile and execute with deterministic output; failed request r
   assert.equal(api.compile_project_v1(-1),1);
   assert.equal(api.result_length(),0);
   assert.deepEqual(compile(pack(files)),bytes);
+});
+
+test('optional diagnostic ordinal is request-local and resets across modes',()=>{
+  assert.equal(typeof api.project_error_file_v1,'function');
+  const broken=files.map(([p,s])=>[p,p==='math.atto'?'pub fnc double(int x): int { return @; }':s]);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  const reordered=[broken[1],broken[0],...broken.slice(2)];
+  assert.equal(compile(pack(reordered,1)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.equal(compile(pack(files.slice(0,4))),null);
+  assert.equal(api.project_error_file_v1(),1);
+  const mismatch=files.map(([p,s])=>[p,p==='math.atto'?'pub fnc double(int x): int { return true; }':s]);
+  assert.equal(compile(pack(mismatch)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(compile(pack([mismatch[1],mismatch[0],...mismatch.slice(2)],1)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.equal(compile(Buffer.from('ATP1')),null);
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.ok(compile(pack(files)));
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(compile(pack(broken)),null);
+  assert.equal(api.compile(-1),1);
+  assert.equal(api.project_error_file_v1(),0);
+  assert.equal(api.result_length(),0);
+});
+
+test('root and dependencies with overlapping scalar return positions keep their identities',()=>{
+  const rootMismatch=files.map(([p,s])=>[p,p==='main.atto'?s.replace(/return math\.double[^;]+;/,'return true;'):s]);
+  assert.equal(compile(pack(rootMismatch)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  const root='import * as a from "./a.atto"; import * as b from "./b.atto"; pub fnc main(): int { return a.value()+b.value(); }';
+  const good='pub fnc value(): int { return 42; }';
+  const bad='pub fnc value(): int { return true; }';
+  assert.equal(compile(pack([['main.atto',root],['a.atto',good],['b.atto',bad]])),null);
+  assert.equal(api.project_error_file_v1(),3);
+  assert.equal(compile(pack([['b.atto','pub fnc value(): bool { return 42; }'],['main.atto',root],['a.atto',good]],1)),null);
+  assert.equal(api.project_error_file_v1(),1);
+});
+
+test('verified direct scalar body diagnostics extend beyond returns',()=>{
+  for(const source of ['pub fnc double(int x): int { return x + true; }',
+    'pub fnc double(int x): int { val a: int = true; return x; }',
+    'pub fnc double(int x): int { return missing; }']){
+    const broken=files.map(([p,s])=>[p,p==='math.atto'?source:s]);
+    assert.equal(compile(pack(broken)),null);
+    assert.equal(api.project_error_file_v1(),2);
+  }
+});
+
+test('nested verified scalar control flow keeps diagnostic file identity',()=>{
+  for(const source of [
+    'pub fnc double(int x): int { if true then return x + false; else return x; fi }',
+    'pub fnc double(int x): int { while true do val y: int = false; done return x; }',
+    'pub fnc double(int x): int { loop { val y: int = false; break; } return x; }'
+  ]) {
+    const broken=files.map(([p,s])=>[p,p==='math.atto'?source:s]);
+    assert.equal(compile(pack(broken)),null);
+    assert.equal(api.project_error_file_v1(),2);
+    assert.equal(compile(pack([broken[1],broken[0],...broken.slice(2)],1)),null);
+    assert.equal(api.project_error_file_v1(),1);
+  }
+});
+
+test('qualified and sibling argument failures retain caller file identity',()=>{
+  const root=files.map(([p,s])=>[p,p==='main.atto'?s.replace('math.double(20)','math.double(true)'):s]);
+  assert.equal(compile(pack(root)),null);
+  assert.equal(api.project_error_file_v1(),1);
+  const sibling=files.map(([p,s])=>[p,p==='math.atto'?s.replace('return twice(x)','return twice(true)'):s]);
+  assert.equal(compile(pack(sibling)),null);
+  assert.equal(api.project_error_file_v1(),2);
+});
+
+
+test('opt-in transitive compiler emits and executes real diamond guest',async()=>{
+  assert.equal(typeof api.compile_project_transitive_v1,'function');
+  function transitive(files,entry=0){
+    const bytes=pack(files,entry);
+    new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
+    if(api.compile_project_transitive_v1(bytes.length)!==0){
+      assert.equal(api.result_length(),0);return null;
+    }
+    return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+  }
+  const root="import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+  const a="import value from './shared.atto'; pub fnc a(): int { return value(); }";
+  const b="import * as common from './shared.atto'; pub fnc b(): int { return common.value(); }";
+  const shared="pub fnc value(): int { return 21; }";
+  const project=[['main.atto',root],['a.atto',a],['b.atto',b],['shared.atto',shared]];
+  const wasm=transitive(project);assert.ok(wasm);assert.ok(WebAssembly.validate(wasm));
+  assert.equal((await WebAssembly.instantiate(wasm,{})).instance.exports.main(),42n);
+  assert.deepEqual(transitive([project[3],project[1],project[2],project[0]],3),wasm);
+  assert.equal(transitive(project.slice(0,3)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(transitive([project[0],['a.atto',"import main from './main.atto'; pub fnc a(): int { return main(); }"],project[2],project[3]]),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(transitive([project[0],project[1],project[2],['shared.atto',"pub fnc value(): int { return true; }"]]),null);
+  assert.equal(api.project_error_file_v1(),4);
+  assert.equal(transitive([['main.atto',"import * as shared from './shared.atto'; pub fnc main(): int { return 42; }"],project[3]]),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.deepEqual(transitive(project),wasm);
+  assert.equal(api.project_error_file_v1(),0);
+});
+
+
+test('single explicit fnc selector executes; class selector remains unsupported',async()=>{
+  const dep='fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
+  const plain="import double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const typed="import fnc double as calc from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const grouped="import fnc [double as calc] from './math.atto'; pub fnc main(): int { return calc(21); }";
+  const invoke=(fn,records,entry)=>{
+    const bytes=pack(records,entry);
+    new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
+    const status=fn(bytes.length);
+    if(status!==0){assert.equal(status,1);assert.equal(api.result_length(),0);return null;}
+    return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+  };
+  let executions=0,denials=0;
+  for(const fn of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    const expected=invoke(fn,[['main.atto',plain],['math.atto',dep]],0);assert.ok(expected);
+    for(const root of [plain,typed,grouped])for(const reverse of [false,true]){
+      const records=[['main.atto',root],['math.atto',dep]];
+      if(reverse)records.reverse();
+      const wasm=invoke(fn,records,reverse?1:0);
+      assert.deepEqual(wasm,expected);
+      const {instance}=await WebAssembly.instantiate(wasm,{});
+      assert.equal(instance.exports.main(),42n);assert.equal(instance.exports.panic_code.value,0);executions++;
+    }
+    for(const [root,code] of [
+      ["import fnc hidden from './math.atto'; pub fnc main(): int { return hidden(42); }",'E_PRIVATE'],
+      ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",'E_UNBOUND'],
+      ["import class ReplayWindow from './math.atto'; pub fnc main(): int { return 42; }",'E_UNSUPPORTED'],
+      ["import fnc double from '../math.atto'; pub fnc main(): int { return double(21); }",'E_IMPORT_PATH']
+    ])for(const reverse of [false,true]){
+      const records=[['main.atto',root],['math.atto',dep]];if(reverse)records.reverse();
+      assert.equal(invoke(fn,records,reverse?1:0),null);
+      assert.equal(api.project_error_file_v1(),reverse?2:1);
+      const message=new TextDecoder().decode(new Uint8Array(api.memory.buffer,api.error_ptr(),512)).split('\0')[0];
+      assert.ok(message.includes(code),message);denials++;
+      const recovered=invoke(fn,[['main.atto',typed],['math.atto',dep]],0);
+      assert.deepEqual(recovered,expected);assert.equal(api.project_error_file_v1(),0);
+      assert.equal((await WebAssembly.instantiate(recovered,{})).instance.exports.main(),42n);executions++;
+    }
+  }
+  assert.deepEqual([executions,denials],[28,16]);
+  console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+' class_linking=NOT_IMPLEMENTED');
 });

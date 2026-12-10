@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, Diagnostic>;
 const MAX_FILES: usize = 64;
-const MAX_MANIFEST: usize = 8 * 1024;
+pub(crate) const MAX_MANIFEST: usize = 8 * 1024;
 
 fn error(code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
@@ -47,6 +47,7 @@ pub struct PackageManifest {
     pub version: String,
     namespaces: BTreeMap<String, String>,
     exports: BTreeMap<String, String>,
+    project_v1: bool,
 }
 
 fn package_name_ok(name: &str) -> bool {
@@ -95,6 +96,19 @@ fn manifest_string(value: &str) -> R<&str> {
 }
 
 impl PackageManifest {
+    // The bounded project profile grants no import authority outside src/.
+    fn check_project_source(&self, path: &str) -> R<()> {
+        if self.project_v1 && (!linker::path_ok(path) || !path.starts_with("src/")) {
+            return Err(error("E_IMPORT_PATH", "project v1 source must be under src/"));
+        }
+        Ok(())
+    }
+    fn check_project_entry(&self, entry: &str) -> R<()> {
+        if self.project_v1 && entry != "src/main.atto" {
+            return Err(error("E_MANIFEST", "project v1 entry must match declared main"));
+        }
+        self.check_project_source(entry)
+    }
     pub fn identity(&self) -> String { format!("{}@{}", self.name, self.version) }
     /// Exact export lookup; no basename, folder, or case-fold fallback.
     pub fn namespace_entry(&self, name: &str) -> R<&str> {
@@ -144,6 +158,64 @@ impl PackageManifest {
     }
 }
 
+/// Recognize only the closed local project schema v1 profile. This is not
+/// a general TOML parser: no nonempty import paths, alternate roots, entry
+/// points or build profiles are silently ignored. Existing identity checks
+/// are shared with the legacy package format.
+fn parse_project_v1(manifest: &str) -> R<PackageManifest> {
+    let mut section = "";
+    let mut tables = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    let mut name = None;
+    let mut version = None;
+    for raw in manifest.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if line.starts_with('[') {
+            section = match line {
+                "[project]" => "project",
+                "[source]" => "source",
+                "[entrypoints]" => "entrypoints",
+                "[build]" => "build",
+                _ => return Err(error("E_MANIFEST", "unsupported project v1 table")),
+            };
+            if !tables.insert(section) {
+                return Err(error("E_MANIFEST", "duplicate project v1 table"));
+            }
+            continue;
+        }
+        let (key, raw_value) = line.split_once('=')
+            .ok_or_else(|| error("E_MANIFEST", "expected project v1 key=value"))?;
+        let key = key.trim();
+        if !keys.insert((section, key)) {
+            return Err(error("E_MANIFEST", "duplicate project v1 key"));
+        }
+        let value = raw_value.trim();
+        match (section, key) {
+            ("", "schema_version") if manifest_string(value)? == "1" => {},
+            ("project", "name") => name = Some(manifest_string(value)?.to_string()),
+            ("project", "version") => version = Some(manifest_string(value)?.to_string()),
+            ("project", "root") if manifest_string(value)? == "." => {},
+            ("source", "roots") if value == r#"["src"]"# => {},
+            ("source", "import_paths") if value == "[]" => {},
+            ("entrypoints", "main") if manifest_string(value)? == "src/main.atto" => {},
+            ("build", "library_profile") if manifest_string(value)? == "std" => {},
+            _ => return Err(error("E_MANIFEST", "unsupported project v1 key or value")),
+        }
+    }
+    if keys.len() != 8 || tables.len() != 4 {
+        return Err(error("E_MANIFEST", "incomplete project v1 manifest"));
+    }
+    let name = name.ok_or_else(|| error("E_MANIFEST", "missing project name"))?;
+    let version = version.ok_or_else(|| error("E_MANIFEST", "missing project version"))?;
+    if !package_name_ok(&name) || !version_ok(&version) || name.len() + version.len() + 1 > 128 {
+        return Err(error("E_MANIFEST", "invalid package name, version or identity length"));
+    }
+    Ok(PackageManifest {
+        name, version, namespaces: BTreeMap::new(), exports: BTreeMap::new(), project_v1: true,
+    })
+}
+
 /// Strict bounded TOML subset, retaining existing [package] manifests.
 /// Keys are bare identifiers or quoted literal keys; no escape expansion,
 /// dotted TOML keys, arrays, inline tables, duplicate tables or unknown fields.
@@ -152,6 +224,12 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
         || manifest.split(char::from(10)).any(|line| line.strip_suffix(char::from(13)).unwrap_or(line).contains(char::from(13)))
         || manifest.ends_with(char::from(13)) {
         return Err(error("E_MANIFEST", "manifest exceeds budget or contains unsupported bytes"));
+    }
+    // Dispatch only on an initial schema_version key; malformed variants
+    // remain fail closed rather than falling back to legacy parsing.
+    if manifest.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))
+        .and_then(|line| line.split_once('=')).is_some_and(|(key, _)| key.trim() == "schema_version") {
+        return parse_project_v1(manifest);
     }
     let mut section = "";
     let mut tables = BTreeSet::new();
@@ -212,7 +290,7 @@ pub fn parse_package_manifest(manifest: &str) -> R<PackageManifest> {
     if exports.values().any(|name| !namespaces.contains_key(name)) {
         return Err(error("E_MANIFEST", "public subpath must reference a declared namespace"));
     }
-    Ok(PackageManifest { name, version, namespaces, exports })
+    Ok(PackageManifest { name, version, namespaces, exports, project_v1: false })
 }
 
 pub fn parse_package_identity(manifest: &str) -> R<String> {
@@ -284,22 +362,13 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
         }
     }
     let metadata = parse_package_manifest(&manifest)?;
-    let identity = metadata.identity();
-    let mut pending = vec![entry.to_string()];
-    let mut loaded = BTreeMap::<String, String>::new();
-    let mut seen = BTreeSet::new();
-    while let Some(relative) = pending.pop() {
-        if !seen.insert(relative.clone()) {
-            continue;
-        }
-        if seen.len() > MAX_FILES {
-            return Err(error("E_SOURCE_LIMIT", "too many reachable package source files"));
-        }
+    metadata.check_project_entry(entry)?;
+    let loaded = load_package_graph(&metadata, entry, |relative| {
         #[cfg(target_os = "linux")]
-        let src = root_reader.read(&relative, crate::SOURCE_CAP, "E_IMPORT_PATH")?;
+        let src = root_reader.read(relative, crate::SOURCE_CAP, "E_IMPORT_PATH")?;
         #[cfg(not(target_os = "linux"))]
         let src = {
-            let physical = checked_path(&canonical, &relative)?;
+            let physical = checked_path(&canonical, relative)?;
             let size = fs::metadata(&physical)
                 .map_err(|e| io_error("cannot inspect package source", e))?
                 .len();
@@ -315,7 +384,7 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
         if let Some(pins) = pins {
             let want = pins
                 .files
-                .get(&relative)
+                .get(relative)
                 .ok_or_else(|| error("E_LOCK_HASH", format!("missing pinned source digest for '{relative}'")))?;
             if crate::sha256::hex_digest(src.as_bytes()) != *want {
                 return Err(error(
@@ -324,7 +393,44 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
                 ));
             }
         }
-        let src = linker::resolve_manifest_imports(&src, &relative, &metadata)?;
+        Ok(src)
+    })?;
+    if let Some(pins) = pins {
+        if pins.files.len() != loaded.len() {
+            return Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins"));
+        }
+    }
+    compile_package_graph(&metadata, entry, &loaded)
+}
+
+/// Compile an editable, unpinned local project snapshot. The manifest names
+/// only this project; no registry, disk, or URL dependency authority exists.
+pub(crate) fn compile_local_snapshot(
+    metadata: &PackageManifest,
+    entry: &str,
+    load: impl FnMut(&str) -> R<String>,
+) -> R<Vec<u8>> {
+    metadata.check_project_entry(entry)?;
+    let loaded = load_package_graph(metadata, entry, load)?;
+    compile_package_graph(metadata, entry, &loaded)
+}
+
+fn load_package_graph(
+    metadata: &PackageManifest,
+    entry: &str,
+    mut load: impl FnMut(&str) -> R<String>,
+) -> R<BTreeMap<String, String>> {
+    let mut pending = vec![entry.to_string()];
+    let mut loaded = BTreeMap::new();
+    while let Some(relative) = pending.pop() {
+        metadata.check_project_source(&relative)?;
+        if loaded.contains_key(&relative) {
+            continue;
+        }
+        if loaded.len() >= MAX_FILES {
+            return Err(error("E_SOURCE_LIMIT", "too many reachable package source files"));
+        }
+        let src = linker::resolve_manifest_imports(&load(&relative)?, &relative, metadata)?;
         metadata.check_provider(&relative, &src)?;
         for child in linker::import_paths(&src, &relative)? {
             // Compiler-embedded allocation libraries never live in the
@@ -334,11 +440,15 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
         }
         loaded.insert(relative, src);
     }
-    if let Some(pins) = pins {
-        if pins.files.len() != loaded.len() {
-            return Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins"));
-        }
-    }
+    Ok(loaded)
+}
+
+fn compile_package_graph(
+    metadata: &PackageManifest,
+    entry: &str,
+    loaded: &BTreeMap<String, String>,
+) -> R<Vec<u8>> {
+    let identity = metadata.identity();
     let units: Vec<LinkUnit<'_>> = loaded
         .iter()
         .map(|(path, source)| LinkUnit {
@@ -549,12 +659,14 @@ pub fn compile_locked_snapshot(
         return Err(error("E_LOCK_HASH", "snapshot manifest content mismatch"));
     }
     let metadata = parse_package_manifest(manifest)?;
+    metadata.check_project_entry(entry)?;
     let identity = metadata.identity();
     if inputs.is_empty() || inputs.len() > MAX_FILES || inputs.len() != pins.files.len() {
         return Err(error("E_LOCK_HASH", "snapshot file count differs from trusted lock"));
     }
     let mut sources = BTreeMap::new();
     for input in inputs {
+        metadata.check_project_source(input.path)?;
         if !linker::path_ok(input.path) {
             return Err(error("E_IMPORT_PATH", "snapshot source path is not canonical"));
         }

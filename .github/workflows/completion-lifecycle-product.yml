@@ -19,12 +19,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/actor_task_lifecycle.rs)" = bf62bdab16e106629a50c6c50b5a99a64c7b9bfd
-          test "$(git hash-object tests/actor_task_lifecycle_product.rs)" = a83f3e01253496897cb56d29593c0d0dd8b29ccf
+          test "$(git hash-object src/actor_task_lifecycle.rs)" = cc9d6bf6e0a0723fd0f58e8198ce7775a6ddc7ed
+          test "$(git hash-object tests/actor_task_lifecycle_product.rs)" = f902de03c3c80d16363f7c68cf0bf882369450a0
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --edition=2021 --test -O tests/actor_task_lifecycle_product.rs -o "$RUNNER_TEMP/product"
-          "$RUNNER_TEMP/product" --nocapture
+          "$RUNNER_TEMP/product" --nocapture | tee "$RUNNER_TEMP/product.log"
+          grep -Fx 'RUST_CLEANUP_IDENTITY_PASS histories=161051 operations=805255 denials=589656 wrong_identity=94 quarantines=18384 retirements=2' "$RUNNER_TEMP/product.log"
           cargo test --locked --test task_abi_v1
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
