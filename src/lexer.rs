@@ -80,9 +80,22 @@ pub struct Token {
 pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
+// Treat CR, LF and CRLF consistently in raw diagnostics and token positions.
+// CRLF is a single line ending; a standalone CR is also a line ending.
+fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col: &mut u32) {
+    match c {
+        '\r' => { *line += 1; *col = 1; }
+        '\n' if *previous_cr => {}
+        '\n' => { *line += 1; *col = 1; }
+        _ => { *col += 1; }
+    }
+    *previous_cr = c == '\r';
+}
+
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    let mut raw_previous_cr = false;
     for c in source.chars() {
         // Report the first prohibited raw scalar before comment/string elision.
         let raw_pos = Pos { line: raw_line, col: raw_col };
@@ -99,19 +112,15 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
                 "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
         }
-        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
+        advance_source_position(c, &mut raw_previous_cr, &mut raw_line, &mut raw_col);
     }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let mut previous_cr = false;
     macro_rules! bump {
         () => {{
-            if chars[i] == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
+            advance_source_position(chars[i], &mut previous_cr, &mut line, &mut col);
             i += 1;
         }};
     }
@@ -126,7 +135,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             continue;
         }
         if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && !matches!(chars[i], '\r' | '\n') {
                 bump!();
             }
             continue;
@@ -504,5 +513,34 @@ mod ownership_arrow_lex_tests {
         assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
         assert_eq!(tokens.len(), 3);
         assert_eq!(tokens[2].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod line_ending_parity_tests {
+    use super::*;
+
+    #[test]
+    fn line_comment_and_position_parity() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let source = format!("// fake /*{newline}  next");
+            let tokens = lex(&source).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Ident("next".into()), "{source:?}");
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 3 });
+            assert_eq!(tokens[1].tok, Tok::Eof);
+            let bad = format!("// fake /*{newline}  \0");
+            let error = lex(&bad).unwrap_err();
+            assert_eq!(error.code, "E_NUL");
+            assert_eq!(error.pos, Pos { line: 2, col: 3 });
+            let block = format!("/*{newline}*/ next");
+            let tokens = lex(&block).unwrap();
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 4 });
+        }
+        let tokens = lex("a\r\nb\r\rc\n d").unwrap();
+        let positions: Vec<_> = tokens[..4].iter().map(|t| t.pos).collect();
+        assert_eq!(positions, vec![
+            Pos { line: 1, col: 1 }, Pos { line: 2, col: 1 },
+            Pos { line: 4, col: 1 }, Pos { line: 5, col: 2 },
+        ]);
     }
 }
