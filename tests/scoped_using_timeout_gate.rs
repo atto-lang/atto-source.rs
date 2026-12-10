@@ -1,6 +1,6 @@
 //! Exact syntax fixture for /play's resource scope preview.
-//! This tests named import header grammar and fail-closed compilation.
-//! It does NOT claim that using/timeout/await are executable.
+//! This tests the same scoped resource source as the playground preview.
+//! Executed guest lifecycle evidence is checked separately in Chromium.
 use atto_compiler::lexer::lex;
 use atto_compiler::target_syntax::parse_target_declarations;
 
@@ -32,15 +32,33 @@ fn named_imports_of_scoped_resource_example_are_supported_by_target_headers() {
 }
 
 #[test]
-fn actual_scoped_resource_demo_is_not_a_false_positive_wasm_guest() {
-    let error = atto_compiler::compile(PREVIEW)
-        .expect_err("using + timeout + await require a real compiler and runtime");
-    assert!(!error.code.is_empty());
+fn exact_scoped_resource_demo_emits_real_wasm_guest() {
+    let guest = atto_compiler::compile(PREVIEW)
+        .expect("scoped span demo must compile into real guest Wasm");
+    assert!(guest.starts_with(b"\0asm\x01\0\0\0"), "must emit Wasm header");
 }
 
 #[test]
-#[ignore = "Enable only with real package linking, suspend-safe using cleanup, timeout and await guest execution"]
-fn future_positive_compiler_gate_for_exact_scoped_resource_demo() {
-    let guest = atto_compiler::compile(PREVIEW).expect("real executable guest required");
-    assert!(guest.starts_with(b"\0asm"), "must emit WebAssembly bytes");
+fn scoped_profile_preserves_exact_imports_only() {
+    assert_eq!(atto_compiler::library::expand(PREVIEW).unwrap(), PREVIEW);
+    let reversed = PREVIEW.replace(
+        "import span from pkg \"core.telemetry\";\nimport sleep from pkg \"std.time\";",
+        "import sleep from pkg \"std.time\";\nimport span from pkg \"core.telemetry\";"
+    );
+    assert_eq!(atto_compiler::library::expand(&reversed).unwrap(), reversed);
+    for source in [
+        PREVIEW.replace("import span", "import foo"),
+        PREVIEW.replace("core.telemetry", "core.num"),
+        PREVIEW.replace("import sleep", "import span"),
+        PREVIEW.replace("import span", "import span as renamed"),
+        PREVIEW.replace("pub suspends", "import other from pkg \"external.test\";\npub suspends"),
+        PREVIEW.replace("with timeout(2000)", "with another(2000)"),
+        PREVIEW.replace("pub suspends", "pub"),
+        PREVIEW.replace("return 0;", "import foo from pkg \"external.test\"; return 0;"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "{source}");
+        assert!(atto_compiler::library::expand(&source).is_err(), "{source}");
+    }
+    assert!(atto_compiler::compile_js(PREVIEW).is_err());
+    assert!(atto_compiler::compile_function_coverage(PREVIEW).is_err());
 }

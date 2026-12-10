@@ -142,7 +142,7 @@ impl PipelinePlan {
         }
         match &stage {
             Stage::Map { input, output, mode, consuming_proven } => {
-                if input != &self.item_type || output.is_empty() || output == "void" {
+                if input != &self.item_type || output.is_empty() || output == "void" || output == "never" {
                     return Err(error(pos, "E_STREAM_TYPE",
                         "map input/output element type mismatch"));
                 }
@@ -172,7 +172,10 @@ impl PipelinePlan {
             }
             Stage::Skip { .. } => {}
             Stage::Collect { max_items } => {
-                let cap = (*max_items).or(self.bounded_items)
+                let cap = match (*max_items, self.bounded_items) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
                     .ok_or_else(|| error(pos, "E_STREAM_UNBOUNDED_COLLECT",
                         "collect requires max_items or a proved take(n) bound"))?;
                 self.bounded_items = Some(cap);

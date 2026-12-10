@@ -158,3 +158,22 @@ fn take_multiple_times_uses_tightest_finite_bound() {
     plan.apply(Stage::Take{count:50},pos()).unwrap();
     assert_eq!(plan.bounded_items,Some(4));
 }
+
+#[test]
+fn explicit_collect_limit_never_loosens_proved_take_bound() {
+    for (take, limit, expected) in [(0, 10, 0), (4, 100, 4), (100, 4, 4), (9, 9, 9)] {
+        let mut plan = PipelinePlan::new(Family::Iterator, "int");
+        plan.apply(Stage::Take {count: take}, pos()).unwrap();
+        plan.apply(Stage::Collect {max_items: Some(limit)}, pos()).unwrap();
+        assert_eq!(plan.bounded_items, Some(expected));
+    }
+}
+
+#[test]
+fn map_never_does_not_create_a_stream_element() {
+    let mut plan = PipelinePlan::new(Family::Iterator, "int");
+    assert_eq!(plan.apply(map("int", "never", CallbackMode::ReadonlySync, false), pos())
+        .unwrap_err().code, "E_STREAM_TYPE");
+    assert_eq!(plan.item_type, "int");
+    assert!(plan.stages.is_empty());
+}
