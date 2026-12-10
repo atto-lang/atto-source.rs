@@ -29,6 +29,8 @@ impl Ledger {
     }
     fn replace(&mut self, owner: usize, node: Option<usize>) -> Option<Handle> {
         let generation = self.slots[owner].generation.checked_add(1)?;
+        // Reserve the last representable generation for retirement.
+        if node.is_some() && generation == u64::MAX { return None; }
         let mut candidate = self.clone();
         candidate.slots[owner] = Slot { node, generation };
         if !candidate.fits() { return None; }
@@ -51,25 +53,31 @@ impl Ledger {
         self.valid(h) && self.replace(h.owner, None).is_some()
     }
 }
-// Fail-closed exhaustion characterization, not a drain-liveness guarantee.
+// Terminal generation is reserved for retirement, not occupancy.
 fn check_generation_boundary() {
     let mut l = Ledger::default();
-    l.slots[0].generation = u64::MAX;
+    l.slots[0].generation = u64::MAX - 1;
     let before = l.slots;
     assert!(l.reserve(0, 0).is_none());
     assert_eq!(l.slots, before);
-    l.slots[0].node = Some(0);
+    l.slots[0].generation = u64::MAX - 2;
+    let h = l.reserve(0, 0).unwrap();
+    assert_eq!(h.generation, u64::MAX - 1);
     let before = l.slots;
-    let max = Handle { owner: 0, generation: u64::MAX };
-    assert!(l.transfer(max, 3).is_none());
+    assert!(l.transfer(h, 3).is_none());
     assert_eq!(l.slots, before);
-    assert!(!l.retire(max));
-    assert_eq!(l.slots, before);
-    l.slots[0] = Slot { node: None, generation: u64::MAX - 1 };
-    assert_eq!(l.reserve(0, 0), Some(max));
+    assert!(l.retire(h));
+    assert_eq!(l.slots[0], Slot { node: None, generation: u64::MAX });
+    assert_eq!(l.charges(), [[0;2];6]);
     let before = l.slots;
-    assert!(!l.retire(max));
+    assert!(!l.retire(h));
+    assert!(l.transfer(h, 3).is_none());
+    assert!(l.reserve(0, 0).is_none());
     assert_eq!(l.slots, before);
+    let other = l.reserve(1, 5).unwrap();
+    assert!(l.retire(other));
+    assert_eq!(l.slots[0], before[0]);
+    assert_eq!(l.charges(), [[0;2];6]);
 }
 fn main() -> io::Result<()> {
     check_generation_boundary();
