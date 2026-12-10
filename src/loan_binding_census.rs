@@ -72,6 +72,20 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
   if b.kind==Kind::ScalarSnapshot{if b.end.is_some(){return Err(deny("snapshot marked as loan"))}}
   else if !b.end.is_some_and(|e|e>=b.issue&&e<f.body.len()){return Err(deny("missing lifetime end"))}
  }
+ // Independently reconcile same-owner exclusivity at the checker-issued
+ // statement boundaries. End is after the statement, so equal endpoints
+ // overlap. Snapshot scalars carry no storage loan; field snapshots retain
+ // their protected owner storage until the recorded end.
+ for (i,a) in r.bindings.iter().enumerate(){
+  if a.kind==Kind::ScalarSnapshot{continue;}
+  for b in &r.bindings[i+1..]{
+   if b.kind==Kind::ScalarSnapshot||a.owner!=b.owner{continue;}
+   if (a.kind==Kind::MutableClass||b.kind==Kind::MutableClass)
+      && a.issue<=b.end.unwrap()&&b.issue<=a.end.unwrap(){
+    return Err(deny("overlapping exclusive and other storage loan"));
+   }
+  }
+ }
  let mut fuel=100_000;
  for (i,s) in f.body.iter().enumerate(){
   let mut reads=vec![];let mut calls=vec![];
@@ -104,6 +118,108 @@ pub(crate) fn reconcile(p:&TProgram,mut r:Record)->R<Vec<Binding>>{
  Ok(r.bindings)
 }
 
+/// Diagnostic-only projection of the checked straight-line shared-class
+/// profile. ATTO_LOAN_CFG_V1 covers main's represented loan operations, not
+/// constructor bodies, heap identity, unwind, or emitted-op completeness.
+pub(crate) fn export_shared_class_wire(p:&TProgram,bindings:&[Binding])->R<String>{
+ use crate::ast::BinOp;
+ use std::fmt::Write;
+ if bindings.is_empty()||bindings.iter().any(|b|b.kind!=Kind::SharedClass||b.field.is_some()){
+  return Err(deny("wire profile requires shared class loans"));
+ }
+ let f=p.funcs.get(p.main as usize).ok_or_else(||deny("main index"))?;
+ let aliases:std::collections::BTreeMap<u32,&Binding>=bindings.iter().map(|b|(b.alias,b)).collect();
+ let first=bindings.iter().map(|b|b.issue).min().ok_or_else(||deny("no loans"))?;
+ let mut owners=BTreeSet::new();
+ let mut observed=std::collections::BTreeMap::<u32,Vec<usize>>::new();
+ let mut rows=Vec::<(char,u32,u32,Vec<(u32,u32)>,Vec<u32>)>::new();
+ let slot_id=|s:u32|s.checked_add(1).ok_or_else(||deny("slot id overflow"));
+ fn read(e:&TE,aliases:&std::collections::BTreeMap<u32,&Binding>,owners:&BTreeSet<u32>,
+  reads:&mut Vec<(u32,u32)>,direct:&mut Vec<u32>,depth:usize,fuel:&mut usize)->R<()>{
+  *fuel=fuel.checked_sub(1).ok_or_else(||deny("wire expression budget"))?;
+  if depth>=128{return Err(deny("wire expression depth"))}
+  match &e.e{
+   TExpr::I64(_)|TExpr::Bool(_)=>{},
+   TExpr::Local(s) if matches!(e.ty,Type::Int|Type::Bool)&&!aliases.contains_key(s)=>direct.push(*s),
+   TExpr::FieldGet{obj,..} if matches!(e.ty,Type::Int|Type::Bool)=>{
+    let TExpr::Local(s)=&obj.e else{return Err(deny("wire nonlocal field receiver"))};
+    if let Some(b)=aliases.get(s){reads.push((b.alias,b.owner));}
+    else if owners.contains(s){direct.push(*s);}
+    else{return Err(deny("wire unknown owner"))}
+   },
+   TExpr::Neg(v)|TExpr::Not(v)=>read(v,aliases,owners,reads,direct,depth+1,fuel)?,
+   TExpr::Bin(BinOp::Add|BinOp::Sub|BinOp::Mul,l,r)=>{
+    read(l,aliases,owners,reads,direct,depth+1,fuel)?;
+    read(r,aliases,owners,reads,direct,depth+1,fuel)?;
+   },
+   _=>return Err(deny("wire unmodelled expression or escape"))
+  }
+  Ok(())
+ }
+ let mut fuel=100_000;
+ for (i,stmt) in f.body.iter().enumerate(){
+  let mut reads=vec![];let mut direct=vec![];
+  match stmt{
+   TStmt::Set(slot,_) if aliases.get(slot).is_some_and(|b|b.issue==i)=>{
+    let b=aliases[slot];
+    if !owners.contains(&b.owner){return Err(deny("wire missing owner initialization"))}
+    rows.push(('I',slot_id(*slot)?,slot_id(b.owner)?,vec![],vec![]));
+   },
+   TStmt::Set(slot,v) if matches!(v.ty,Type::Class(_))=>{
+    // Constructor initialization before ANY loan. Its body is outside the
+    // manifest. No copy, alias, rebinding or later call is silently encoded.
+    if i>=first||!matches!(&v.e,TExpr::Call(_,args) if args.is_empty())||!owners.insert(*slot){
+     return Err(deny("wire class initialization profile"));
+    }
+    rows.push(('S',0,slot_id(*slot)?,vec![],vec![]));
+   },
+   TStmt::Set(slot,v)=>{
+    if aliases.contains_key(slot)||owners.contains(slot)||!matches!(v.ty,Type::Int|Type::Bool){
+     return Err(deny("wire scalar assignment profile"));
+    }
+    read(v,&aliases,&owners,&mut reads,&mut direct,0,&mut fuel)?;
+    rows.push(('S',0,slot_id(*slot)?,vec![],vec![]));
+   },
+   TStmt::FieldSet{obj,value,..}=>{
+    let TExpr::Local(slot)=&obj.e else{return Err(deny("wire nonlocal field write"))};
+    if !owners.contains(slot)||!matches!(value.ty,Type::Int|Type::Bool){return Err(deny("wire unsupported write"))}
+    read(value,&aliases,&owners,&mut reads,&mut direct,0,&mut fuel)?;
+    rows.push(('S',0,slot_id(*slot)?,vec![],vec![]));
+   },
+   TStmt::Expr(v)|TStmt::Return(Some(v))=>{
+    if !matches!(v.ty,Type::Int|Type::Bool){return Err(deny("wire non-scalar result"))}
+    read(v,&aliases,&owners,&mut reads,&mut direct,0,&mut fuel)?;
+    rows.push(('V',0,0,vec![],vec![]));
+   },
+   _=>return Err(deny("wire unmodelled statement"))
+  }
+  for &(alias,_) in &reads{observed.entry(alias).or_default().push(i);}
+  let last=rows.last_mut().ok_or_else(||deny("wire row"))?;
+  last.3=reads.into_iter().map(|(a,o)|Ok((slot_id(a)?,slot_id(o)?))).collect::<R<Vec<_>>>()?;
+  last.4=direct.into_iter().map(slot_id).collect::<R<Vec<_>>>()?;
+  for b in bindings.iter().filter(|b|b.end==Some(i)){
+   rows.push(('E',slot_id(b.alias)?,slot_id(b.owner)?,vec![],vec![]));
+  }
+  if rows.len()>=1024{return Err(deny("wire point budget"))}
+ }
+ for b in bindings{
+  if observed.remove(&b.alias).unwrap_or_default()!=b.reads{return Err(deny("wire independent read census mismatch"))}
+ }
+ rows.push(('R',0,0,vec![],vec![]));
+ let mut out=format!("ATTO_LOAN_CFG_V1\nF|main|1|{}\n",rows.len());
+ let mut facts=0usize;
+ for (i,(kind,loan,owner,reads,direct)) in rows.iter().enumerate(){
+  facts=facts.checked_add(reads.len()+direct.len()+1).ok_or_else(||deny("wire fact budget"))?;
+  if facts>8192{return Err(deny("wire fact budget"))}
+  let succ=if i+1==rows.len(){"-".to_string()}else{(i+2).to_string()};
+  let read_text=if reads.is_empty(){"-".to_string()}else{reads.iter().map(|(a,o)|format!("{a}:{o}")).collect::<Vec<_>>().join(",")};
+  let direct_text=if direct.is_empty(){"-".to_string()}else{direct.iter().map(u32::to_string).collect::<Vec<_>>().join(",")};
+  writeln!(out,"P|{}|{}|{}|{}|0|0|{}|{}|{}|0|0",i+1,kind,loan,owner,succ,read_text,direct_text).map_err(|_|deny("wire format"))?;
+  if out.len()>1_048_570{return Err(deny("wire byte budget"))}
+ }
+ out.push_str("END\n");Ok(out)
+}
+
 #[cfg(test)]
 mod mutation_tests{
  use super::*;
@@ -113,6 +229,21 @@ mod mutation_tests{
   let ast=crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap();
   let program=crate::check::check(&ast).unwrap();
   (program,_guard.finish().unwrap())
+ }
+ #[test]
+ fn independently_refuse_forged_exclusive_overlap(){
+  let _guard=Guard::begin().unwrap();
+  let src="define class C as pub let int x = 21; end pub fnc main(): int { let c = new C(); val a = borrow! c; val b = borrow! c; return a.x+b.x; }";
+  let ast=crate::parser::Parser::new(crate::lexer::lex(src).unwrap()).parse_program().unwrap();
+  let p=crate::check::check(&ast).unwrap();
+  let r=_guard.finish().unwrap();
+  assert_eq!(r.bindings.len(),2);
+  assert!(reconcile(&p,Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid}).is_ok());
+  for i in 0..2{
+   let mut forged=Record{function:r.function,bindings:r.bindings.clone(),source_issues:r.source_issues.clone(),valid:r.valid};
+   forged.bindings[i].kind=Kind::MutableClass;
+   assert_eq!(reconcile(&p,forged).unwrap_err().code,"E_LOAN_CENSUS");
+  }
  }
  #[test]
  fn independently_detect_malformed_checked_binding_provenance(){

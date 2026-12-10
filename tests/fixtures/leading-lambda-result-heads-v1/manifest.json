@@ -1,0 +1,133 @@
+{
+  "schema": "leading-lambda-result-heads-v1-rust-guest",
+  "upstream_commit": "c79a3ab9412526be1c038c7bb82ba611f04736a1",
+  "upstream_manifest_blob": "ab88f7d3dae1b64e5396a206ceccec4d70dba3d6",
+  "fixtures": [
+    {
+      "id": "wrapped-scalar",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-scalar.atto",
+      "git_blob": "950272fa4c351370f26e87f5cbb7f74373e2dfee",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "bullet-scalar",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-scalar.atto",
+      "git_blob": "6ca376ec559ffbecf7605b76a844d6c5e1f7f353",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "wrapped-nullary",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-nullary.atto",
+      "git_blob": "4ec61e74ed4a204a951478f1bead1b5e02a42995",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "bullet-block",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-block.atto",
+      "git_blob": "b5313169164f6876e378eebcb46ccf0e2ad75ae2",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "wrapped-capture",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-capture.atto",
+      "git_blob": "a0500246abb6eee950714f264be8db6ef8d26d06",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "bullet-capture",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-capture.atto",
+      "git_blob": "7df1cac888abf6bf42090b945791bdc1963adcc1",
+      "expected": {
+        "compile": "accept",
+        "guest_exit": 42
+      }
+    },
+    {
+      "id": "wrapped-bare-head",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-bare-head.atto",
+      "git_blob": "ed74253593a6edfc9e6f945582c8fb0d6163ef6f",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "bullet-bare-head",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-bare-head.atto",
+      "git_blob": "a7c5591960a64407a739e71c112ea6ff15ee5996",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "wrapped-duplicate-grouped",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-duplicate-grouped.atto",
+      "git_blob": "085f45043d32233b65bd391edf620f4e30bedc30",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "bullet-duplicate-post-arrow",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-duplicate-post-arrow.atto",
+      "git_blob": "61463dfb95150e61fac12b465973b6ff9c7c4b99",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "wrapped-duplicate-trailing",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-duplicate-trailing.atto",
+      "git_blob": "13066126ceee9f0c757a73087f077194eff255fd",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "wrapped-wrong-result",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-wrong-result.atto",
+      "git_blob": "4a88e49dc62d4c87f0bad7125b4b92d7713030cc",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "bullet-wrong-result",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/bullet-wrong-result.atto",
+      "git_blob": "2b5bfac6ecdf2955a2571ceb3fed281c10a450a8",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    },
+    {
+      "id": "wrapped-nonvoid-fallthrough",
+      "path": "tests/fixtures/leading-lambda-result-heads-v1/wrapped-nonvoid-fallthrough.atto",
+      "git_blob": "50d6e70a4ef9881ba92c3c0b788bd2b0ed296763",
+      "expected": {
+        "compile": "reject",
+        "guest_artifact": false
+      }
+    }
+  ]
+}

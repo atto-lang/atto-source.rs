@@ -10,6 +10,7 @@ pub enum BoundsPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundsSite {
     pub pos: Pos,
+    pub receiver: String,
     pub index_lo: i64,
     pub index_hi: i64,
     pub length: i64,
@@ -45,8 +46,8 @@ pub(crate) fn compile(
         }
         if let Some(site) = sites.iter().find(|site| !site.proved()) {
             return Err(Diagnostic::new(site.pos, "E_VERIFY_BOUNDS_UNPROVEN", format!(
-                "index interval {}..={} is not within fixed array length {}",
-                site.index_lo, site.index_hi, site.length,
+                "read of `{}` requires proof that 0 <= index < {} (index interval {}..={})",
+                site.receiver, site.length, site.index_lo, site.index_hi,
             )));
         }
     }

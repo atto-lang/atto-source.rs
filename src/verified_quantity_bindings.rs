@@ -850,7 +850,9 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
         p.expect(Tok::RBracket)?;
         compatible(&Unit::scalar(),&index.unit,pos)?;
         let count=length.range.lo;
-        let site = crate::BoundsSite { pos, index_lo: index.range.lo, index_hi: index.range.hi, length: count };
+        let site = crate::BoundsSite {
+            pos, receiver: name.clone(), index_lo: index.range.lo, index_hi: index.range.hi, length: count,
+        };
         if !p.checked_arrays && !site.proved() {
             return Err(error(pos,"E_VERIFY_UNPROVEN","index not proved within receiver bounds"));
         }

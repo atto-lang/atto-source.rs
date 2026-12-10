@@ -54,3 +54,10 @@ The process-local key includes target OS; compilation pins that value on the syn
 ### Exact-hit work avoidance
 
 The in-memory cache hashes the bounded complete input inventory before graph admission. Exact previously admitted hits skip repeated import-graph parsing; misses still run the original graph validator. The `graph_validations()` counter distinguishes this work from linker-internal parsing. The public `build_key` API retains full validation. Invalid inventories preserve existing diagnostic precedence; borrow evidence still bypasses reuse. No wall-clock improvement is claimed until benchmarked.
+
+
+## Selective editor import refresh
+
+`RefreshPlanner` reuses exact previously admitted import edges for unchanged package/source/path units. Changed units are parsed into a staged graph, and the refresh set is computed from the union of old and new edges so removed and rebound dependencies invalidate prior importers. Failed parses and duplicate paths do not publish partial snapshots. Empty editor inventory is a valid deletion transition; an empty compiler build remains invalid. This optimization skips repeated import parsing only; it does not skip whole-build validation or selective type checking.
+
+A bounded three-node exhaustive model compares 32,768 old/new dependency-edge and dirty-seed combinations against an independent fixed-point closure. SMT checks identity-gated reuse, complete admission before commit, and invalidation through both old and new edges. These are bounded abstractions, not standalone proofs of compiler implementation refinement.

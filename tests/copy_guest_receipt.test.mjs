@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validRejection} from './copy_guest_receipt.mjs';
 const input='/tmp/guest.atto', code='E_COPY_READONLY';
-const good={status:1,signal:null,stderr:input+':7:5: '+code+': shared descendant\n'};
+const good={status:1,signal:null,stdout:'',stderr:input+':7:5: '+code+': shared descendant\n'};
 test('exact input and diagnostic code required',()=>{
   assert.equal(validRejection(input,code,good,false),true);
   assert.equal(validRejection(input,code,{...good,stderr:input+': 7:5: '+code+': shared descendant\n'},false),true);
@@ -15,4 +15,14 @@ test('compiler crash, usage failure and artifact never count as rejection',()=>{
     assert.equal(validRejection(input,code,run,false),false);
   }
   assert.equal(validRejection(input,code,good,true),false);
+});
+test('reject unexpected stdout and additional blank diagnostics',()=>{
+  for(const stdout of ['compiled\n', ' ', null, undefined]) {
+    assert.equal(validRejection(input,code,{...good,stdout},false),false);
+  }
+  for(const stderr of [good.stderr+'\n',good.stderr+' \n',good.stderr+'\r\n',good.stderr.replace('\n','\r')]) {
+    assert.equal(validRejection(input,code,{...good,stderr},false),false);
+  }
+  assert.equal(validRejection(input,code,{...good,stderr:good.stderr.trimEnd()},false),true);
+  assert.equal(validRejection(input,code,{...good,stderr:good.stderr.replace('\n','\r\n')},false),true);
 });

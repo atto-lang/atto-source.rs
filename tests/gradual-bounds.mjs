@@ -56,12 +56,13 @@ try {
   writeFileSync(source, unsafe);
   const obligations = report(unsafe);
   assert.deepEqual(obligations.filter(site => site.result === 'unresolved').map(site =>
-    [site.index_min, site.index_max, site.length]), [['2', '2', 2]]);
+    [site.receiver, site.access, site.index_min, site.index_max, site.length]), [['source', 'get', '2', '2', 2]]);
   const out = join(dir, 'rejected.wasm');
   const rejected = run('require', 'copy_prefix', '-o', out);
   assert.equal(rejected.status, 1);
   assert.equal(rejected.stdout.length, 0);
   assert.match(rejected.stderr.toString(), /E_VERIFY_BOUNDS_UNPROVEN/);
+  assert.match(rejected.stderr.toString(), /read of `source` requires proof that 0 <= index < 2/);
   assert.equal(existsSync(out), false);
   const module = guest(successful(spawnSync(compiler, [source], { timeout: 15_000 })));
   assert.throws(() => module.main(), WebAssembly.RuntimeError);

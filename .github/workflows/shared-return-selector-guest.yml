@@ -1,0 +1,37 @@
+name: Shared-return selector compiled guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/shared-return-selector-guest.mjs'
+      - 'verification/lifetime_shared_return_exhaustive.rs'
+      - '.github/workflows/shared-return-selector-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo build --locked --release --bin attoc
+      - run: |
+          set -euo pipefail
+          node tests/shared-return-selector-guest.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/shared-return.log"
+          grep -Fx 'SHARED_RETURN_GUEST_PASS executed=5 rejected=6' "$RUNNER_TEMP/shared-return.log"
+      - name: Execute independent host oracle and require exact totals
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 --test -C overflow-checks=yes -O verification/lifetime_shared_return_exhaustive.rs -o "$RUNNER_TEMP/shared-oracle"
+          "$RUNNER_TEMP/shared-oracle" --exact every_three_binder_two_input_signature --nocapture | tee "$RUNNER_TEMP/shared-oracle.log"
+          grep -Fx 'shared-return cases=497664 accepted=139320 infeasible=215496 unproven=142848 coincident-mask-denials=35712' "$RUNNER_TEMP/shared-oracle.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/shared-oracle.log"
