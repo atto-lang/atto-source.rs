@@ -576,6 +576,62 @@ struct Local {
 #[derive(Clone, Copy)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
+// None accumulator means no fall-through predecessor has contributed yet;
+// an empty map means a real predecessor with every slot live. Never confuse them.
+fn join_moved_predecessor(
+    after: &mut Option<BTreeMap<u32, Option<Pos>>>,
+    predecessor: &BTreeMap<u32, Option<Pos>>,
+) {
+    let Some(out) = after.as_mut() else {
+        *after = Some(predecessor.clone());
+        return;
+    };
+    for (slot, origin) in out.iter_mut() {
+        if predecessor.get(slot) != Some(origin) {
+            *origin = None;
+        }
+    }
+    for &slot in predecessor.keys() {
+        out.entry(slot).or_insert(None);
+    }
+}
+
+#[cfg(test)]
+mod move_origin_join_tests {
+    use super::*;
+
+    #[test]
+    fn actual_join_matches_membership_union_and_unanimous_origin() {
+        let a = Pos { line: 1, col: 1 };
+        let b = Pos { line: 2, col: 1 };
+        let states = [None, Some(None), Some(Some(a)), Some(Some(b))];
+        let maps: Vec<_> = states.iter().flat_map(|x| states.iter().map(move |y| {
+            [*x, *y].into_iter().enumerate().filter_map(|(i, s)| s.map(|p| (i as u32, p))).collect::<BTreeMap<_, _>>()
+        })).collect();
+        for first in &maps {
+            let mut empty = None;
+            join_moved_predecessor(&mut empty, first);
+            assert_eq!(empty.as_ref(), Some(first));
+            for second in &maps {
+                for third in &maps {
+                    let mut acc = None;
+                    for m in [first, second, third] { join_moved_predecessor(&mut acc, m); }
+                    let actual = acc.unwrap();
+                    for slot in 0..2 {
+                        let inputs = [first.get(&slot), second.get(&slot), third.get(&slot)];
+                        let deny = inputs.iter().any(|s| s.is_some());
+                        assert_eq!(actual.contains_key(&slot), deny);
+                        let expected = if inputs.iter().all(|s| *s == inputs[0]) {
+                            inputs[0].copied().flatten()
+                        } else { None };
+                        assert_eq!(actual.get(&slot).copied().flatten(), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -588,8 +644,9 @@ struct FnCx<'a> {
     loop_floors: Vec<u32>,
     /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
     return_divisor: Option<u32>,
-    /// Class-typed locals whose value has been moved out.
-    moved: BTreeSet<u32>,
+    /// Existing may-moved membership, with optional checked-input origin.
+    /// If joins retain only unanimous origins; match joins forget provenance.
+    moved: BTreeMap<u32, Option<Pos>>,
     /// Directly constructed class roots, never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
@@ -3199,7 +3256,7 @@ impl<'a> FnCx<'a> {
             loops: 0,
             loop_floors: Vec::new(),
             return_divisor: None,
-            moved: BTreeSet::new(),
+            moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
             nll_fuel: NLL_WORK_BUDGET,
@@ -3447,7 +3504,7 @@ impl<'a> FnCx<'a> {
                 // (slot, possibly moved): loop-local owners are released per
                 // iteration, and a MAY-moved one cannot be released exactly.
                 let locals: Vec<(u32, bool)> = ended.iter()
-                    .map(|l| (l.slot, self.moved.contains(&l.slot)))
+                    .map(|l| (l.slot, self.moved.contains_key(&l.slot)))
                     .collect();
                 if let Some(tr) = self.trace.as_mut() {
                     tr.scope_ended(&locals, Pos::default());
@@ -3561,7 +3618,7 @@ impl<'a> FnCx<'a> {
                         {
                             // Only a checked explicit move of an owned local:
                             // the checker has already invalidated its source.
-                            if matches!(inner.kind, ExprKind::Var(_)) && self.moved.contains(old)
+                            if matches!(inner.kind, ExprKind::Var(_)) && self.moved.contains_key(old)
                                 && !self.borrowed_slots.contains(old) && old != slot
                             {
                                 if let Some(&(site, ty)) = owner_sites.get(old) {
@@ -3592,7 +3649,7 @@ impl<'a> FnCx<'a> {
                             let named = matches!(&src.kind, ExprKind::Var(_)) ||
                                 matches!(&src.kind, ExprKind::Ownership(OwnershipOp::Take, false, inner)
                                     if matches!(inner.kind, ExprKind::Var(_)));
-                            if named && self.moved.contains(slot) && !self.borrowed_slots.contains(slot) {
+                            if named && self.moved.contains_key(slot) && !self.borrowed_slots.contains(slot) {
                                 if let Some(&(site, ty)) = owner_sites.get(slot) {
                                     if ty == v.ty {
                                         if let Some(record) = ix.checked_new_sites.get_mut(site) {
@@ -3881,7 +3938,7 @@ impl<'a> FnCx<'a> {
                             format!("unknown name '{name}'"))),
                     };
                     if let Some(tr) = self.trace.as_mut() { tr.dropped(slot, e.pos); }
-                    if self.moved.contains(&slot) {
+                    if self.moved.contains_key(&slot) {
                         return Err(Diagnostic::new(e.pos, "E_MOVED",
                             "cannot drop an already moved or dropped owner"));
                     }
@@ -3899,7 +3956,7 @@ impl<'a> FnCx<'a> {
                             "dropping resource-owning values requires verified destructor and reclamation lowering"));
                     }
                     let last_value = self.value(inner)?;
-                    self.moved.insert(slot);
+                    self.moved.insert(slot, Some(e.pos));
                     // Evaluate the final primitive read once (no destructor).
                     return Ok(TStmt::Expr(last_value));
                 }
@@ -3979,7 +4036,7 @@ impl<'a> FnCx<'a> {
                 // Ownership after the if is the union over arms that can
                 // fall through; arms that always return do not contribute.
                 let mut out = Vec::new();
-                let mut after: BTreeSet<u32> = BTreeSet::new();
+                let mut after = None;
                 // L3 export: each condition runs in a test block; arms and the
                 // false path rejoin in a join block (see borrow_export).
                 let mut branch = self.trace.as_mut().map(|t| t.branch_begin());
@@ -3995,7 +4052,7 @@ impl<'a> FnCx<'a> {
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
                     if !returns(&body) {
-                        after.extend(self.moved.iter().copied());
+                        join_moved_predecessor(&mut after, &self.moved);
                     }
                     self.moved = at_cond;
                     out.push((c, body));
@@ -4006,17 +4063,17 @@ impl<'a> FnCx<'a> {
                         let body = self.scoped(b)?;
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
-                            after.extend(self.moved.iter().copied());
+                            join_moved_predecessor(&mut after, &self.moved);
                         }
                         Some(body)
                     }
                     None => {
-                        after.extend(self.moved.iter().copied());
+                        join_moved_predecessor(&mut after, &self.moved);
                         None
                     }
                 };
                 if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
-                self.moved = after;
+                self.moved = after.unwrap_or_default();
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, pos } => {
@@ -4115,7 +4172,7 @@ impl<'a> FnCx<'a> {
                     let locals: Vec<(u32, bool)> = self.scopes[depth.min(self.scopes.len())..]
                         .iter()
                         .flatten()
-                        .map(|l| (l.slot, self.moved.contains(&l.slot)))
+                        .map(|l| (l.slot, self.moved.contains_key(&l.slot)))
                         .collect();
                     if let Some(t) = self.trace.as_mut() {
                         t.loop_jump(matches!(s, Stmt::Break(_)), &locals, *pos);
@@ -4221,7 +4278,7 @@ impl<'a> FnCx<'a> {
         // run before any branch body. Do not use this for ADT payloads:
         // their reads require a proven matching variant tag.
         let mut match_setup = vec![TStmt::Set(tmp, subj)];
-        let mut after: BTreeSet<u32> = BTreeSet::new();
+        let mut after: BTreeMap<u32, Option<Pos>> = BTreeMap::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(
@@ -4424,7 +4481,7 @@ impl<'a> FnCx<'a> {
                 let at_arm = self.moved.clone();
                 body.extend(self.stmts(&arm.body)?);
                 if !returns(&body) {
-                    after.extend(self.moved.iter().copied());
+                    after.extend(self.moved.keys().map(|&slot| (slot, None)));
                 }
                 self.moved = at_arm;
                 let truth = TE {
@@ -4562,7 +4619,7 @@ impl<'a> FnCx<'a> {
             TStmt::Set(tmp, subj),
             TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
         ];
-        let mut after: BTreeSet<u32> = BTreeSet::new();
+        let mut after: BTreeMap<u32, Option<Pos>> = BTreeMap::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH",
@@ -4630,7 +4687,7 @@ impl<'a> FnCx<'a> {
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
                 if !exits {
-                    after.extend(self.moved.iter().copied());
+                    after.extend(self.moved.keys().map(|&slot| (slot, None)));
                 }
                 self.moved = at_arm;
                 let mut chosen_body = vec![TStmt::Set(selected, TE {
@@ -4751,9 +4808,15 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot mutate a field through a readonly borrowed handle"));
                 }
-                if self.moved.contains(&slot) {
+                if self.moved.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
+                }
+                // A live whole-owner loan independently denies every field write.
+                // Keep specific borrow diagnostics ahead of write authority checks.
+                if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "cannot write a field overlapping an active whole-owner loan"));
                 }
                 if !mutable_binding || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
@@ -4800,7 +4863,7 @@ impl<'a> FnCx<'a> {
                 let checked = self.consume_expected(value, fty)?;
                 // RHS may execute nested calls and take! the owner, or
                 // introduce an overlapping loan. Revalidate AFTER effects.
-                if self.moved.contains(&slot) {
+                if self.moved.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "class field assignment RHS moved its owner"));
                 }
@@ -5271,7 +5334,7 @@ impl<'a> FnCx<'a> {
                 if self.loop_floors.last().is_some_and(|floor| slot < *floor) {
                     return Err(Diagnostic::new(pos, "E_MOVED", format!("cannot take '{name}' from outside a loop")));
                 }
-                self.moved.insert(slot);
+                self.moved.insert(slot, Some(pos));
                 Ok(value)
             }
         }
@@ -5296,7 +5359,7 @@ impl<'a> FnCx<'a> {
                     format!("cannot move '{name}' inside a loop: it is declared outside the loop"),
                 ));
             }
-            self.moved.insert(slot);
+            self.moved.insert(slot, Some(e.pos));
         }
         Ok(v)
     }
@@ -5526,6 +5589,11 @@ impl<'a> FnCx<'a> {
         let mut value = self.value(left)?;
         for (op, rhs, pos) in spine.into_iter().rev() {
             let right = self.value(rhs)?;
+            // A short-circuit RHS is not necessarily executed. Keep the
+            // existing conservative invalidation but discard origin precision.
+            if matches!(op, BinOp::And | BinOp::Or) {
+                self.moved.values_mut().for_each(|origin| *origin = None);
+            }
             value = self.binary_values(op, value, right, pos)?;
         }
         Ok(value)
@@ -5719,7 +5787,9 @@ impl<'a> FnCx<'a> {
         Ok({
             let c = self.cond(c, "ternary")?;
             let a = self.value(a)?;
+            self.moved.values_mut().for_each(|origin| *origin = None);
             let b = self.value(b)?;
+            self.moved.values_mut().for_each(|origin| *origin = None);
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -5824,12 +5894,12 @@ impl<'a> FnCx<'a> {
                     if let Some(tr) = self.trace.as_mut() { tr.read(slot, pos); }
                     let Some(l) = self.lookup(name) else { unreachable!("local '{name}' vanished") };
                     debug_assert!(l.slot == slot && l.ty == ty);
-                    if self.moved.contains(&l.slot) {
+                    if self.moved.contains_key(&l.slot) {
                         if l.ty == Type::FutureInt {
                             return Err(Diagnostic::new(pos, "E_MOVED", format!(
                                 "Future '{name}' is affine and was already awaited")));
                         }
-                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")).moved_value_access());
+                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")).moved_value_access().with_checked_move_origin(self.moved.get(&slot).copied().flatten()));
                     }
                     if l.ty == Type::FutureInt && !self.consuming_future {
                         return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
@@ -6141,7 +6211,7 @@ impl<'a> FnCx<'a> {
                             return Err(Diagnostic::new(op.pos, "E_MOVED",
                                 "a Future declared outside a loop cannot be awaited inside it (it could be awaited twice)"));
                         }
-                        self.moved.insert(slot);
+                        self.moved.insert(slot, None);
                     }
                     Ok((CheckedSuspension::Pending(TSuspend::Await(v)), Type::Int))
                 }
@@ -6670,12 +6740,12 @@ impl<'a> FnCx<'a> {
         // already transferred into a temporary (`(take! x).method(...)`)
         // owns that value independently of the source local's moved state.
         let live_receiver = match &recv.e {
-            TExpr::Local(slot) if !self.moved.contains(slot) => Some(*slot),
+            TExpr::Local(slot) if !self.moved.contains_key(slot) => Some(*slot),
             _ => None,
         };
         let mut targs = vec![recv];
         targs.extend(self.args(&label, args, &m.params)?);
-        if live_receiver.is_some_and(|slot| self.moved.contains(&slot)) {
+        if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
         }
