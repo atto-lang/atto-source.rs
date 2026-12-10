@@ -1,0 +1,24 @@
+name: Native signed i64 preflight admission
+on:
+  pull_request:
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml']
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Execute active native crate preflight and existing runtime trap tests
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i64_preflight --test checked_i64_native --test checked_i64_interprocedural
