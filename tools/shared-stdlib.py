@@ -13,7 +13,7 @@ LOCK = Path("vendor/atto-stdlib/lock.json")
 UPSTREAM_COPIES = LOCK.parent / "upstream"
 MODULE_END = b"end\n"
 GIT_HASH = re.compile(r"[0-9a-f]{40}")
-SOURCE_PATH = re.compile(r"stdlib/(core|alloc|std)/([a-z][a-z0-9_]*)\.atto")
+SOURCE_PATH = re.compile(r"stdlib/(core|alloc|std)/([a-z][a-z0-9_]{0,63})\.atto")
 
 
 def git(repository, *args):
@@ -108,7 +108,7 @@ def process(root, upstream=None, revision=None):
     for unit in lock["units"]:
         if not isinstance(unit, dict) or not {"source", "output"} <= unit.keys():
             raise ValueError("invalid shared stdlib unit")
-        allowed = {"source", "output", "extension", "source_sha256", "output_sha256", "extension_sha256"}
+        allowed = {"source", "output", "extension", "source_sha256", "output_sha256", "extension_sha256", "variant_reason"}
         if unit.keys() - allowed:
             raise ValueError("unknown shared stdlib unit field")
         source, output = unit["source"], unit["output"]
@@ -123,14 +123,24 @@ def process(root, upstream=None, revision=None):
         copy_path = local_path(root, UPSTREAM_COPIES / source)
         original = copy_path.read_bytes() if upstream is None else read_upstream_source(upstream, pin["commit"], source)
         canonical_source = source_bytes(source, original)
-        effective_source, extension_hash = compose(root, unit, source, canonical_source)
+        output_path = local_path(root, output)
         record = {"source": source, "output": output, "source_sha256": sha256(canonical_source)}
-        if extension_hash is not None:
-            record.update(extension=unit["extension"], extension_sha256=extension_hash)
+        if "variant_reason" in unit:
+            reason = unit["variant_reason"]
+            if not isinstance(reason, str) or not reason.strip() or "extension" in unit:
+                raise ValueError(f"{source}: a local variant needs a reason and has no extension")
+            effective_source = source_bytes(output, output_path.read_bytes())
+            record["variant_reason"] = reason
+        else:
+            if "extension" in unit and not isinstance(unit["extension"], str):
+                raise ValueError(f"{source}: extension must be a path")
+            effective_source, extension_hash = compose(root, unit, source, canonical_source)
+            if extension_hash is not None:
+                record.update(extension=unit["extension"], extension_sha256=extension_hash)
         record["output_sha256"] = sha256(effective_source)
         records.append(record)
         files[copy_path] = canonical_source
-        files[local_path(root, output)] = effective_source
+        files[output_path] = effective_source
 
     expected = {"version": 1, "upstream": pin, "units": records}
     if revision is None:
