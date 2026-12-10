@@ -13,6 +13,12 @@ fn named_remainder_runtime() {
         ("Integer.mod(9223372036854775807 + 1, 0)", "", 1),
         ("Integer.rem(Integer.mod(-7, 3), 3)", "2", 0),
         ("Integer.rem(1, 0) + 1", "", 2),
+        ("Integer.rem(-1, -9223372036854775808)", "-1", 0),
+        ("Integer.mod(-9223372036854775808, -9223372036854775808)", "0", 0),
+        ("Integer.mod(1, 9223372036854775807 + 1)", "", 1),
+        ("Integer.rem(Integer.mod(1, 0), 9223372036854775807 + 1)", "", 2),
+        ("Integer.mod(9223372036854775807 + 1, Integer.rem(1, 0))", "", 1),
+        ("Integer.mod(Integer.rem(-7, 3), -3)", "2", 0),
     ];
     let runner = r#"
 const fs=require('node:fs');
