@@ -4,6 +4,7 @@ on:
     paths:
       - 'native/src/**'
       - 'native/verification/scalar_identity_wrapper_elision.smt2'
+      - 'native/verification/wrapper_argument_model.mjs'
       - 'native/tests/scalar_wrapper_elision_native.rs'
       - '.github/workflows/native-scalar-wrapper-elision.yml'
 permissions:
@@ -33,10 +34,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/verification/wrapper_argument_model.mjs)" = 4641fb60e09c52b6f00201ee460080c3ec4a88e4
+          node native/verification/wrapper_argument_model.mjs | grep -Fx 'WRAPPER_ARGUMENT_MODEL_PASS {"cases":1000,"success":549,"traps":451,"mutants":[1000,810,180]}'
           rustc --version --verbose
           cc --version
           cargo test --locked --manifest-path native/Cargo.toml --lib scalar_wrapper_elision -- --nocapture | tee "$RUNNER_TEMP/mir.log"
           grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/mir.log"
           cargo test --locked --manifest-path native/Cargo.toml --test scalar_wrapper_elision_native -- --nocapture | tee "$RUNNER_TEMP/guest.log"
-          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/guest.log"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/guest.log"
           cargo test --locked --manifest-path native/Cargo.toml --all-targets
