@@ -50,6 +50,37 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.equal(js.main(),42n);
     assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n);
   }
+  // Byte-identical shared corpus from atto-common-source #314.
+  const corpus=JSON.parse(readFileSync(new URL('../fixtures/line-ending-guest-v1.json',import.meta.url),'utf8'));
+  assert.equal(corpus.schema,'atto-line-ending-guest-v1');
+  assert.equal(corpus.status,'TEST_PLAN_NOT_EXECUTED');
+  assert.equal(corpus.cases.length,12);
+  assert.equal(new Set(corpus.cases.map(c=>c.id)).size,12);
+  let linePositive=0,lineNegative=0;
+  for(const c of corpus.cases){
+    assert.match(c.sourceHex,/^(?:[0-7][0-9a-f])+$/);
+    const source=Buffer.from(c.sourceHex,'hex').toString('ascii');
+    if(c.expected.kind==='return'){
+      assert.equal(c.expected.value,42,c.id);
+      const js=await run(source),wasm=compile(source,'compile');
+      assert.equal(wasm.status,0,c.id+' '+wasm.diagnostic);
+      assert.equal(js.main(),42n,c.id);
+      assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n,c.id);
+      linePositive+=2;
+    }else{
+      assert.deepEqual(c.expected,{kind:'reject',phase:'compile'});
+      for(const target of ['compile','compile_js']){
+        const denied=compile(source,target);
+        assert.notEqual(denied.status,0,c.id);
+        assert.equal(denied.bytes.length,0,c.id);
+        assert.match(denied.diagnostic,/E_COMMENT/,c.id);
+        lineNegative++;
+      }
+    }
+  }
+  assert.equal(linePositive,18);
+  assert.equal(lineNegative,6);
+  console.log('LINE_ENDING_SHARED_CORPUS positive='+linePositive+' negative='+lineNegative);
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
     ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],
