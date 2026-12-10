@@ -47,3 +47,35 @@ fn normal_name_validation_still_precedes_preflight() {
         .unwrap_err();
     assert!(error.starts_with("unknown_name:"), "{error}");
 }
+
+#[test]
+fn canonical_java_llvm_checked_overflow_fixtures() {
+    for (name, source) in [
+        (
+            "checked-add-overflow.atto",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-add-overflow.atto"),
+        ),
+        (
+            "checked-sub-overflow.atto",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-sub-overflow.atto"),
+        ),
+        (
+            "checked-mul-overflow.atto",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-mul-overflow.atto"),
+        ),
+        (
+            "eager-unused-overflow.atto",
+            include_str!("fixtures/atto_scalar_checked_v1/eager-unused-overflow.atto"),
+        ),
+    ] {
+        let error = compile_preflight_checked_i64(source).unwrap_err();
+        assert!(error.starts_with("checked_overflow:"), "{name}: {error}");
+        assert!(!compile_checked_i64(source).unwrap().is_empty(), "{name}");
+    }
+    for source in [
+        "pub fnc main(): int { return 9223372036854775807 - 1; }",
+        "pub fnc main(): int { return 3037000499 * 3037000499; }",
+    ] {
+        assert!(!compile_preflight_checked_i64(source).unwrap().is_empty());
+    }
+}
