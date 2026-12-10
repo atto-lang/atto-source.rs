@@ -1,0 +1,46 @@
+name: Checked SSA control flow models
+on:
+  pull_request:
+    paths:
+      - 'native/verification/checked_ssa_join*'
+      - 'native/verification/checked_ssa_loop*'
+      - '.github/workflows/checked-ssa-control-flow-model.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact model sources and execute bounded models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/verification/checked_ssa_join_model.mjs)" = 59ce44ed91125d1693bce69e191c19d39dce2eb8
+          test "$(git hash-object native/verification/checked_ssa_join_v1.smt2)" = 247b04c49f6b598366f859cf2a1adfcf39f2aff4
+          test "$(git hash-object native/verification/checked_ssa_loop_model.mjs)" = a811d67d995107edba1bff02cb126d1605613ef5
+          test "$(git hash-object native/verification/checked_ssa_loop_v1.smt2)" = 080f15648b2a40528218393db9a0475a42954149
+          node native/verification/checked_ssa_join_model.mjs
+          node native/verification/checked_ssa_loop_model.mjs | grep -Fx 'CHECKED_SSA_LOOP_PASS {"cases":1118480,"success":398432,"failure":720048,"zero":16,"mutants":[676016,720048,720048,366272]}'
+      - name: Replay full-width SMT models (not compiler qualification)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          z3 native/verification/checked_ssa_join_v1.smt2 > "$RUNNER_TEMP/join.out" 2> "$RUNNER_TEMP/join.err"
+          test ! -s "$RUNNER_TEMP/join.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/join.out"
+          z3 native/verification/checked_ssa_loop_v1.smt2 > "$RUNNER_TEMP/loop.out" 2> "$RUNNER_TEMP/loop.err"
+          test ! -s "$RUNNER_TEMP/loop.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/loop.out"
+          cat "$RUNNER_TEMP/join.out" "$RUNNER_TEMP/loop.out"
+          git diff --exit-code HEAD --
