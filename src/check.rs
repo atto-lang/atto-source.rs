@@ -3294,6 +3294,13 @@ impl<'a> FnCx<'a> {
                 .map(|l| ErrorHandleSlot(l.slot)))
     }
 
+    fn reject_moved_error(&self, name: &str, pos: Pos) -> R<()> {
+        if self.lookup(name).is_some_and(|l| l.ty == Type::Error && self.moved.contains(&l.slot)) {
+            return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved Error '{name}'")));
+        }
+        Ok(())
+    }
+
     /// Only the explicit local binding path may resolve the built-in Error
     /// annotation. All other source type positions remain fail-closed.
     fn error_local_annotation(&self, ty: Option<Type>) -> bool {
@@ -3321,6 +3328,7 @@ impl<'a> FnCx<'a> {
         // conversions. Raise of an existing identity remains gated.
         if what == "throw" {
             if let ExprKind::Var(name) = &error.kind {
+                self.reject_moved_error(name, error.pos)?;
                 if let Some(slot) = self.lexical_error_slot(name) {
                     return Ok(CheckedErrorOperand(TE { e: TExpr::ErrorHandle(slot), ty: Type::Error }));
                 }
@@ -3697,14 +3705,43 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
                             "Error local requires val in a synchronous top-level function outside loops and cleanup"));
                     }
-                    if name == "Error" || !matches!(&init.kind,
-                        ExprKind::Call(n, _) | ExprKind::New(n, _) if n == "Error")
-                    {
+                    if name == "Error" {
                         return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
-                            "Error local requires a fresh unshadowed Error(message) constructor"));
+                            "Error local cannot shadow the built-in constructor"));
                     }
-                    let operand = self.guest_error_handle(init, "construct", *pos)?;
+                    let (operand, moved) = match &init.kind {
+                        ExprKind::Call(n, _) | ExprKind::New(n, _) if n == "Error" =>
+                            (self.guest_error_handle(init, "construct", *pos)?, None),
+                        ExprKind::Ownership(OwnershipOp::Take, false, inner) => {
+                            // First affine slice: only sequential, same-function
+                            // top-level locals. No moves through handlers,
+                            // conditional joins, loops or cleanup callbacks.
+                            if self.scopes.len() != 2 || !self.catch_views.is_empty() {
+                                return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
+                                    "Error take requires a sequential function-body binding"));
+                            }
+                            let ExprKind::Var(source) = &inner.kind else {
+                                return Err(Diagnostic::new(inner.pos, "E_ERROR_LOCAL_PROFILE",
+                                    "Error take requires a named local owner"));
+                            };
+                            self.reject_moved_error(source, inner.pos)?;
+                            let owner = self.lookup(source).filter(|l| l.ty == Type::Error
+                                && !l.mutable && l.slot >= self.nparams)
+                                .ok_or_else(|| Diagnostic::new(inner.pos, "E_ERROR_LOCAL_PROFILE",
+                                    "Error take requires an immutable Error owner, not a catch view"))?;
+                            let slot = owner.slot;
+                            (CheckedErrorOperand(TE {
+                                e: TExpr::ErrorHandle(ErrorHandleSlot(slot)), ty: Type::Error,
+                            }), Some(slot))
+                        }
+                        _ => return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
+                            "Error local requires a fresh constructor or explicit take! of a local owner")),
+                    };
                     let slot = self.declare_local(name, Type::Error, false, *pos, false)?;
+                    // Commit the move only after destination admission succeeds.
+                    // The old physical local is unreachable by source operations;
+                    // reclamation and exception pin accounting are not yet implemented.
+                    if let Some(old) = moved { self.moved.insert(old); }
                     if let Some(tr) = self.trace.as_mut() {
                         tr.unavailable("nominal Error reclamation and owner events are not qualified");
                     }
@@ -5842,6 +5879,7 @@ impl<'a> FnCx<'a> {
             }
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) if l.ty == Type::Error => {
+                    self.reject_moved_error(name, pos)?;
                     return Err(Diagnostic::new(pos, "E_ERROR_ESCAPE",
                         "Error local permits message/identity observation and lexical throw, not general value transfer"));
                 }
@@ -6256,6 +6294,7 @@ impl<'a> FnCx<'a> {
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
         if let ExprKind::Var(n) = &base.kind {
+            self.reject_moved_error(n, base.pos)?;
             if let Some(slot) = self.lexical_error_slot(n) {
                 return match name {
                     "message" => Ok(TE { e: TExpr::ErrorMessage(slot), ty: Type::Str }),
@@ -6464,6 +6503,7 @@ impl<'a> FnCx<'a> {
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
+            self.reject_moved_error(n, base.pos)?;
             if let Some(slot) = self.lexical_error_slot(n) {
                 if name != "is_same_instance" {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "only caught Error.is_same_instance is admitted"));
@@ -6474,6 +6514,7 @@ impl<'a> FnCx<'a> {
                 let ExprKind::Var(other) = &args[0].kind else {
                     return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
                 };
+                self.reject_moved_error(other, args[0].pos)?;
                 let Some(other_slot) = self.lexical_error_slot(other) else {
                     return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
                 };
@@ -6765,6 +6806,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));
         }

@@ -862,3 +862,34 @@ fn explicit_immutable_error_local_has_observation_and_throw_only() {
         val Error e = Error("x"); e = Error("y"); return 0;
     }"#);
 }
+
+
+#[test]
+fn sequential_affine_error_take_rejects_every_moved_source_observation() {
+    pass(r#"pub fnc main(): int {
+        val Error a = Error("original");
+        val Error b = take! a;
+        val Error c = take! b;
+        stdio.println(c.message);
+        try { throw c; }
+        catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
+    }"#);
+    let prefix = "pub fnc main(): int { val Error a = Error(\"original\"); val Error b = take! a; ";
+    for tail in [
+        "stdio.println(a.message); return 0; }",
+        "stdio.println(a.is_same_instance(b)); return 0; }",
+        "stdio.println(b.is_same_instance(a)); return 0; }",
+        "throw a; }",
+        "val Error c = take! a; return 0; }",
+        "val x = a; return 0; }",
+    ] { reject("E_MOVED", &format!("{prefix}{tail}")); }
+    reject("E_ERROR_LOCAL_PROFILE", r#"pub fnc main(): int {
+        val Error a = Error("original");
+        if true { val Error b = take! a; }
+        return 0;
+    }"#);
+    reject("E_ERROR_LOCAL_PROFILE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error err) { val Error b = take! err; return 0; }
+    }"#);
+}
