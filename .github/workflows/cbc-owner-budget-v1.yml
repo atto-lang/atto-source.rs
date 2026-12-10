@@ -1,0 +1,26 @@
+name: CBC Rust owner budget reference
+on:
+  pull_request:
+    paths: ['verification/cbc-owner-budget-v1.rs', '.github/workflows/cbc-owner-budget-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute both optimization modes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/cbc-owner-budget-v1.rs)" = aef6cbcba0f141b484e26216d98fb98a10eba1e0
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level=$opt -C overflow-checks=yes verification/cbc-owner-budget-v1.rs -o "$RUNNER_TEMP/probe"
+            timeout 120 "$RUNNER_TEMP/probe" | grep -Fx 'CBC_OWNER_BUDGET_PASS cases=2663424 accepted=63020 denied=2600404 races=128'
+          done
