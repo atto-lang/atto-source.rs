@@ -5,6 +5,8 @@ on:
       - 'src/**'
       - 'verification/portable-status-wasm-v1.mjs'
       - 'verification/portable-status-wasmtime-v1.py'
+      - 'verification/test-portable-status-replay-plan-v1.py'
+      - 'formal/portable_status_replay_refinement_v1.smt2'
       - 'formal/portable_mul_refinement_v1.smt2'
       - 'verification/foreign-source/portable-checked-scalar-v1.tsv'
       - 'Cargo.toml'
@@ -33,6 +35,10 @@ jobs:
           test "$(git hash-object verification/foreign-source/portable-checked-scalar-v1.tsv)" = cd60ed4370d096056fc44a1dd85a972782dc9caf
           rustc --version --verbose
           node --version
+          python3 verification/test-portable-status-replay-plan-v1.py | tee "$RUNNER_TEMP/replay-plan.log"
+          grep -Fx 'PORTABLE_REPLAY_PLAN_PASS modules=24 observations=1244 mutants=3756' "$RUNNER_TEMP/replay-plan.log"
+          cargo test --locked --lib portable_status_source_budget -- --nocapture | tee "$RUNNER_TEMP/source-budget.log"
+          grep -E '^test result: ok\. 1 passed;' "$RUNNER_TEMP/source-budget.log"
           cargo build --locked --bin attoc
           node verification/portable-status-wasm-v1.mjs target/debug/attoc | tee "$RUNNER_TEMP/portable-wasm.log"
           grep -Fx 'RUST_PORTABLE_STATUS_WASM_PASS canonical=48 dynamic=1196 negatives=11' "$RUNNER_TEMP/portable-wasm.log"
