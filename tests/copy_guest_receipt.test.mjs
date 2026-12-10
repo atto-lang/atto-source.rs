@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validRejection} from './copy_guest_receipt.mjs';
 const input='/tmp/guest.atto', code='E_COPY_READONLY';
-const good={status:1,signal:null,stderr:input+':7:5: '+code+': shared descendant\n'};
+const good={status:1,signal:null,stdout:'',stderr:input+':7:5: '+code+': shared descendant\n'};
 test('exact input and diagnostic code required',()=>{
   assert.equal(validRejection(input,code,good,false),true);
   assert.equal(validRejection(input,code,{...good,stderr:input+': 7:5: '+code+': shared descendant\n'},false),true);
@@ -27,13 +27,13 @@ function verify(validate){
  let cases=0,accepted=0,denied=0;
  for(const [input,p] of paths)for(const [coord,c] of coords)for(const space of [""," ","  "])for(const [end,e] of endings)for(const [msg,m] of messages)for(const [code,k] of codes){
   const expected=p&&c&&e&&m&&k&&space!=="  ";
-  const got=validate(input,"E_COPY_READONLY",{status:1,signal:null,stderr:input+":"+space+coord+": "+code+": "+msg+end},false);
+  const got=validate(input,"E_COPY_READONLY",{status:1,signal:null,stdout:'',stderr:input+":"+space+coord+": "+code+": "+msg+end},false);
   if(got!==expected)throw Error("oracle mismatch "+JSON.stringify({input,coord,space,end,msg,code,got,expected}));
   cases++;if(got)accepted++;else denied++;
  }
- const good={status:1,signal:null,stderr:"/tmp/guest.atto:7:5: E_COPY_READONLY: shared descendant\n"};
+ const good={status:1,signal:null,stdout:'',stderr:"/tmp/guest.atto:7:5: E_COPY_READONLY: shared descendant\n"};
  let controls=0;
- for(const run of [null,undefined,{...good,status:0},{...good,status:2},{...good,status:101},{...good,status:"1"},{...good,status:null,signal:"SIGKILL"},{...good,signal:undefined},{...good,error:new Error("timeout")},{...good,error:false},{...good,stderr:null},{...good,stderr:good.stderr.replace("/tmp/guest.atto","/tmp/guest.atto.bak")}]){
+ for(const run of [{...good,stdout:"unexpected"},{...good,stdout:" "},{...good,stdout:null},{...good,stdout:undefined},null,undefined,{...good,status:0},{...good,status:2},{...good,status:101},{...good,status:"1"},{...good,status:null,signal:"SIGKILL"},{...good,signal:undefined},{...good,error:new Error("timeout")},{...good,error:false},{...good,stderr:null},{...good,stderr:good.stderr.replace("/tmp/guest.atto","/tmp/guest.atto.bak")}]){
  if(validate("/tmp/guest.atto","E_COPY_READONLY",run,false))throw Error("invalid run");controls++;
  }
  for(const artifact of [true,undefined,null,0,"false",{}]){if(validate("/tmp/guest.atto","E_COPY_READONLY",good,artifact))throw Error("invalid artifact");controls++;}
@@ -41,5 +41,5 @@ function verify(validate){
  return {cases,accepted,denied,controls};
 }
 test('strict receipt grammar and process evidence',()=>{
-  assert.deepEqual(verify(validRejection),{"cases":33264,"accepted":108,"denied":33156,"controls":23});
+  assert.deepEqual(verify(validRejection),{"cases":33264,"accepted":108,"denied":33156,"controls":27});
 });
