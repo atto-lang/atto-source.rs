@@ -12,7 +12,10 @@ static int64_t signed_bits(uint64_t u) {
     return INT64_MIN + (int64_t)(u - (UINT64_C(1) << 63));
 }
 static struct acc arbitrary(void) {
-    return (struct acc){signed_bits(next()), signed_bits(next()), signed_bits(next())};
+    const int64_t h=signed_bits(next());
+    const int64_t r=signed_bits(next());
+    const int64_t n=signed_bits(next());
+    return (struct acc){h,r,n};
 }
 static struct acc boundary(void) {
     int64_t n = (int64_t)(next() % (MAX_COUNT + 1));
@@ -20,7 +23,10 @@ static struct acc boundary(void) {
     const int64_t hs[] = {lo-1,lo,lo+1,-1,0,1,hi-1,hi,hi+1,INT64_MIN,INT64_MAX};
     const int64_t rs[] = {-1,0,1,B-1,B,INT64_MIN,INT64_MAX};
     const int64_t ns[] = {-1,n,n,n,MAX_COUNT+1,INT64_MIN,INT64_MAX};
-    return (struct acc){hs[next()%11],rs[next()%7],ns[next()%7]};
+    const size_t hi_idx=next()%11;
+    const size_t r_idx=next()%7;
+    const size_t n_idx=next()%7;
+    return (struct acc){hs[hi_idx],rs[r_idx],ns[n_idx]};
 }
 static uint64_t admitted, rejected, states, aliases;
 static void verify_pair(struct acc a, struct acc b) {
@@ -43,7 +49,8 @@ static void verify_pair(struct acc a, struct acc b) {
 int main(void) {
     rng=UINT64_C(0xd1b54a32d192ed03);
     for (unsigned i=0;i<50000;++i) {
-        struct acc a=arbitrary(), b=arbitrary();
+        struct acc a=arbitrary();
+        struct acc b=arbitrary();
         verify_pair(a,b);
         a=boundary(); b=boundary(); verify_pair(a,b);
         int64_t n=(int64_t)(next()%(MAX_COUNT+1));
