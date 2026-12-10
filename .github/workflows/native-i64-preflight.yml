@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_add_reassociation.smt2', 'verification/checked_i64_reassociation_reference/**']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_add_reassociation.smt2', 'verification/checked_i64_reassociation_reference/**']
 permissions:
   contents: read
 jobs:
@@ -55,3 +55,26 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/checked-i64-wide-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-wide-expected.txt" "$RUNNER_TEMP/checked-i64-wide-product.txt"
           cat "$RUNNER_TEMP/checked-i64-wide-product.txt"
+          test "$(git hash-object verification/checked_i64_add_reassociation.smt2)" = a0ff46a289f49b0230c0d38b16daa4fb768bfe12
+          z3 verification/checked_i64_add_reassociation.smt2 > "$RUNNER_TEMP/checked-i64-reassociation.txt"
+          printf '%s\n' unsat unsat sat sat sat unsat > "$RUNNER_TEMP/checked-i64-reassociation-expected.txt"
+          diff -u "$RUNNER_TEMP/checked-i64-reassociation-expected.txt" "$RUNNER_TEMP/checked-i64-reassociation.txt"
+          cat "$RUNNER_TEMP/checked-i64-reassociation.txt"
+      - name: Execute independent native and Wasm checked-add reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/checked_i64_reassociation_reference/reference.c)" = 8798863f32abfa390a747174e9b6fbf7f626ecd7
+          test "$(git hash-object verification/checked_i64_reassociation_reference/check.py)" = 3e254792249496ed5407e930938feb1b98662dfe
+          test "$(git hash-object verification/checked_i64_reassociation_reference/check.mjs)" = dcefa5e150c43c473cb6a32d03e5ae7cc2f44382
+          sudo apt-get install -y --no-install-recommends lld
+          work=$(mktemp -d "$RUNNER_TEMP/i64-reassoc.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          cp verification/checked_i64_reassociation_reference/{reference.c,check.py,check.mjs} "$work/"
+          cd "$work"
+          clang -O2 -Wall -Wextra -Werror -shared -fPIC reference.c -o reference.so
+          clang --target=wasm32-unknown-unknown -O2 -Wall -Wextra -Werror -nostdlib -Wl,--no-entry -Wl,--export=checked_reassoc -Wl,--export=checked_reassoc_value reference.c -o reference.wasm
+          python3 check.py | tee native.txt
+          grep -Fx "{'triples': 729, 'orders': 1458, 'native_assertions': 2916, 'status_counts': [360, 240, 858], 'asymmetric_triples': 112}" native.txt
+          node check.mjs | tee wasm.txt
+          grep -Fx '{"wasm_orders":1458,"wasm_assertions":2916}' wasm.txt
+          sha256sum reference.so reference.wasm
