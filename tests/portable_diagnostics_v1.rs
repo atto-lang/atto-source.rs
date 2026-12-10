@@ -1,0 +1,40 @@
+use std::{fs,process::Command};
+
+#[test]
+fn portable_jsonl_check_matches_shared_sources_and_utf8_ranges() {
+    let root=std::env::temp_dir().join(format!("atto-jsonl-v1-{}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let run=|name:&str,source:Option<&str>|{
+        let path=root.join(name);
+        if let Some(source)=source{fs::write(&path,source).unwrap();}
+        Command::new(env!("CARGO_BIN_EXE_attoc"))
+            .args(["--diagnostic-format=jsonl","--check"]).arg(path).output().unwrap()
+    };
+    let positive=run("valid.atto",Some("pub fnc main(): int {\n  return 42;\n}\n"));
+    assert!(positive.status.success());
+    assert!(positive.stdout.is_empty()&&positive.stderr.is_empty());
+    for (name,source) in [
+        ("unresolved.atto","pub fnc main(): int {\n  return nonexistent_symbol;\n}\n"),
+        ("unicode.atto","// é 😀\r\npub fnc main(): int {\r\n  return nonexistent_symbol;\r\n}\r\n")
+    ] {
+        let out=run(name,Some(source));
+        assert_eq!(out.status.code(),Some(1));
+        assert!(out.stdout.is_empty());
+        let start=source.find("nonexistent_symbol").unwrap();
+        let end=start+"nonexistent_symbol".len();
+        let expected=format!("{{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name 'nonexistent_symbol'.\",\"subject\":\"nonexistent_symbol\",\"primary\":{{\"file\":\"{name}\",\"startByte\":{start},\"endByte\":{end}}},\"related\":[],\"fixes\":[]}}\n");
+        assert_eq!(out.stderr,expected.as_bytes());
+    }
+    let missing=run("missing_file.atto",None);
+    assert_eq!(missing.status.code(),Some(2));
+    assert!(missing.stdout.is_empty());
+    let stderr=String::from_utf8(missing.stderr).unwrap();
+    assert!(stderr.contains("\"code\":\"ATTO-E-IO\""));
+    assert!(!stderr.contains("missing_file"));
+    let syntax=run("syntax.atto",Some("pub fnc main(): int { return ; }"));
+    assert_eq!(syntax.status.code(),Some(2));
+    assert!(String::from_utf8(syntax.stderr).unwrap().contains("\"code\":\"ATTO-E-CAPABILITY-UNSUPPORTED\""));
+}
