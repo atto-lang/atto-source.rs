@@ -75,6 +75,7 @@ pub mod detached_io;
 pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
+pub mod constructor_delegation_rank;
 mod bounded_set_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
