@@ -57,11 +57,11 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-exit-smt.log"
           cat "$RUNNER_TEMP/error-exit-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
-          test "$(git hash-object src/error_root_arena_v1.rs)" = 6b0b35de0500a8c321152a99038f3365d1be5b2f
+          test "$(git hash-object src/error_root_arena_v1.rs)" = 5374f35ff85e5f671ac1950ea30b9d2ef5065426
           test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
-          grep -F '5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
+          grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
           cargo +1.85.1 test --locked --offline --test preview_defer_recover -- --nocapture | tee "$RUNNER_TEMP/error-compile.log"
           grep -F 'test caught_error_identity_is_nominal_and_lexically_scoped ... ok' "$RUNNER_TEMP/error-compile.log"
           grep -F 'test checked_exception_operands_reject_non_error_carriers ... ok' "$RUNNER_TEMP/error-compile.log"
