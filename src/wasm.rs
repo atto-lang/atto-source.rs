@@ -101,7 +101,7 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 
 fn vt(t: Type) -> Option<u8> {
     match t {
-        Type::Int => Some(I64),
+        Type::Int | Type::Error => Some(I64),
         Type::Bool => Some(I32),
         Type::Void => None,
         Type::Float => Some(F64),
@@ -188,8 +188,8 @@ impl Layout {
 /// Load (`store = false`) or store a field slot of type `t` at `offset`.
 fn field_op(code: &mut Vec<u8>, t: Type, offset: u32, store: bool) {
     let (op, align) = match (t, store) {
-        (Type::Int | Type::Str, false) => (0x29, 3),
-        (Type::Int | Type::Str, true) => (0x37, 3),
+        (Type::Int | Type::Str | Type::Error, false) => (0x29, 3),
+        (Type::Int | Type::Str | Type::Error, true) => (0x37, 3),
         (Type::Float, false) => (0x2B, 3),
         (Type::Float, true) => (0x39, 3),
         (_, false) => (0x28, 2),
@@ -379,6 +379,16 @@ impl Emit<'_> {
             self.set(self.uw.expect("try needs unwind slots").2);
             self.depth_restore(saved);
             self.stmts(handler);
+            // Forward-port #275: a non-ordinary guest tag bypasses this
+            // handler, but must not leave its caller-catch registration live.
+            // A surrounding finally already restores the saved depth.
+            if finally.is_none() && self.l.catch_depth.is_some() {
+                self.op(0x19); // catch_all
+                self.landing();
+                self.depth_restore(saved);
+                self.op(0x09); // rethrow the original tag/payload
+                uleb(&mut self.code, 0);
+            }
             self.close();
             self.depth_restore(saved);
         } else {
@@ -594,11 +604,10 @@ impl Emit<'_> {
                     self.op(0x1A);
                 }
             }
-            TStmt::Throw(message) => {
-                // This is NOT unreachable/panic. The module-private tagged
-                // exception carries the guest Error message as an i64 string
-                // view and automatically unwinds across ordinary Wasm calls.
-                self.expr(message);
+            TStmt::Throw(error) => {
+                // Ordinary guest exception: private tag carries the immutable
+                // Error identity, not its packed message or a panic code.
+                self.expr(error.as_expr());
                 self.op(0x08); // throw tag 0
                 uleb(&mut self.code, 0);
             }
@@ -615,8 +624,8 @@ impl Emit<'_> {
                 }
                 self.return_path();
             }
-            TStmt::Raise(message) => {
-                self.expr(message);
+            TStmt::Raise(error) => {
+                self.expr(error.as_expr());
                 self.op(0x08); // throw escalated tag 1: never matched by catch/trap
                 uleb(&mut self.code, 1);
             }
@@ -813,6 +822,37 @@ impl Emit<'_> {
                 self.code.extend_from_slice(&x.to_le_bytes());
             }
             TExpr::StrConst(offset, len) => self.i64c(((*offset as i64) << 32) | *len as i64),
+            TExpr::ErrorNew { message, message_tmp, handle_tmp } => {
+                // Evaluate before allocating; a failing message expression
+                // must not allocate or publish a partly initialized Error.
+                self.expr(message);
+                self.set(*message_tmp);
+                self.i32c(16);
+                self.call(self.l.helper(H_ALLOC));
+                self.op(0xAD); // i64.extend_i32_u: private EH identity
+                self.set(handle_tmp.index());
+                // Immutable record: kind 0, reserved 0, packed string +8.
+                self.get(handle_tmp.index());
+                self.op(0xA7); // i32.wrap_i64
+                self.i64c(0);
+                field_op(&mut self.code, Type::Int, 0, true);
+                self.get(handle_tmp.index());
+                self.op(0xA7);
+                self.get(*message_tmp);
+                field_op(&mut self.code, Type::Str, 8, true);
+                self.get(handle_tmp.index());
+            }
+            TExpr::ErrorHandle(slot) => self.get(slot.index()),
+            TExpr::ErrorMessage(slot) => {
+                self.get(slot.index());
+                self.op(0xA7);
+                field_op(&mut self.code, Type::Str, 8, false);
+            }
+            TExpr::ErrorSameIdentity(a, b) => {
+                self.get(a.index());
+                self.get(b.index());
+                self.op(0x51); // i64.eq on identity, never message equality
+            }
             TExpr::TraceSpanBegin { offset, len } => {
                 self.i32c(*offset as i32);
                 self.i32c(*len as i32);
@@ -968,7 +1008,7 @@ impl Emit<'_> {
                 self.op(0x07); // catch private tag 0
                 uleb(&mut self.code, 0);
                 self.landing();
-                self.op(0x1A); // drop i64 Error message (not a panic)
+                self.op(0x1A); // drop i64 Error identity (legacy Option profile)
                 self.depth_add(-1);
                 self.i32c(16);
                 self.call(self.l.helper(H_ALLOC));
@@ -977,6 +1017,15 @@ impl Emit<'_> {
                 self.i32c(0); // None
                 field_op(&mut self.code, Type::Bool, 0, true);
                 self.op(0x20); uleb(&mut self.code, *none_tmp as u64);
+                // Restore this trap's registration on escaping non-ordinary
+                // guest tags. Never synthesize None or consume the payload.
+                if self.l.catch_depth.is_some() {
+                    self.op(0x19); // catch_all
+                    self.landing();
+                    self.depth_add(-1);
+                    self.op(0x09); // rethrow unchanged; polymorphic stack
+                    uleb(&mut self.code, 0);
+                }
                 self.close(); // end try: one i32 Option record on stack
             }
             TExpr::AdtNew { tag, payload, tmp } => {
@@ -1665,14 +1714,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
         || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
             TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
-            _ => false,
+            TGenStep::Delegate { .. } | TGenStep::CountTo { .. } | TGenStep::Jump { .. } | TGenStep::Done => false,
         }))
         || p.tasks.iter().any(|t| t.steps.iter().any(|s| match s {
             crate::check::TTaskStep::Run(body) => in_stmts(body),
             crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
             crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
             crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
-            _ => false,
+            crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
+            crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
         }));
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
     let layout = Layout {

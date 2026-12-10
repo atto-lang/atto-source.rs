@@ -63,6 +63,8 @@ pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
+pub mod error_path_census;
+pub mod error_census_wire_v1;
 pub mod loan_binding_census;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -116,6 +118,8 @@ pub mod ref_layout;
 pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
+/// Fixed-capacity Error root arena candidate; no guest or message-lifetime admission.
+pub mod error_root_arena_v1;
 pub mod actor_arena;
 pub mod actor_terminal_drain;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
@@ -274,6 +278,39 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
     let receipt = index_scalar_cfg::emit(&program, source, unit)?;
     Ok((bytes, receipt))
+}
+
+
+/// Compile normally and project the actual checked main IR. Specialized
+/// paths without a capture are unsupported; no admission or lowering changes.
+/// This is not an AttoIndex lexical path wire: the IR ordinal must not be
+/// mistaken for a checked source declaration identity.
+pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
+    let (bytes,program)=capture_error_census(source)?;
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
+}
+/// Opt-in batch of 1..=64 distinct checked-function ordinals from one capture.
+/// Output order follows selection. No source declaration correspondence,
+/// interprocedural reachability, runtime occurrence or proof is asserted.
+pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<error_path_census::Census>),Diagnostic>{
+    error_path_census::validate_selection(selected)?;
+    let (bytes,program)=capture_error_census(source)?;
+    let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
+    Ok((bytes,censuses))
+}
+fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
+    Ok((bytes,program))
 }
 
 
