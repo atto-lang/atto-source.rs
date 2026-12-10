@@ -104,6 +104,8 @@ pub mod ref_layout;
 pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
+/// Fixed-capacity Error root arena candidate; no guest or message-lifetime admission.
+pub mod error_root_arena_v1;
 pub mod actor_arena;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
@@ -305,6 +307,18 @@ pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check:
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
     Ok((bytes, graph))
+}
+
+/// Diagnostic Error root plan for closed straight-line checked main.
+pub fn compile_with_error_exit_plan(source: &str) -> Result<(Vec<u8>, check::error_exit_plan_v1::Plan), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_ERROR_EXIT_PLAN", "closed Error exit profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let plan = check::error_exit_plan_v1::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, plan))
 }
 
 /// Acyclic branching variant of the diagnostic frame graph. All reads

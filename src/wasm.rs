@@ -101,7 +101,7 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 
 fn vt(t: Type) -> Option<u8> {
     match t {
-        Type::Int => Some(I64),
+        Type::Int | Type::Error => Some(I64),
         Type::Bool => Some(I32),
         Type::Void => None,
         Type::Float => Some(F64),
@@ -187,8 +187,8 @@ impl Layout {
 /// Load (`store = false`) or store a field slot of type `t` at `offset`.
 fn field_op(code: &mut Vec<u8>, t: Type, offset: u32, store: bool) {
     let (op, align) = match (t, store) {
-        (Type::Int | Type::Str, false) => (0x29, 3),
-        (Type::Int | Type::Str, true) => (0x37, 3),
+        (Type::Int | Type::Str | Type::Error, false) => (0x29, 3),
+        (Type::Int | Type::Str | Type::Error, true) => (0x37, 3),
         (Type::Float, false) => (0x2B, 3),
         (Type::Float, true) => (0x39, 3),
         (_, false) => (0x28, 2),
@@ -603,11 +603,10 @@ impl Emit<'_> {
                     self.op(0x1A);
                 }
             }
-            TStmt::Throw(message) => {
-                // This is NOT unreachable/panic. The module-private tagged
-                // exception carries the guest Error message as an i64 string
-                // view and automatically unwinds across ordinary Wasm calls.
-                self.expr(message);
+            TStmt::Throw(error) => {
+                // Ordinary guest exception: private tag carries the immutable
+                // Error identity, not its packed message or a panic code.
+                self.expr(error.as_expr());
                 self.op(0x08); // throw tag 0
                 uleb(&mut self.code, 0);
             }
@@ -624,8 +623,8 @@ impl Emit<'_> {
                 }
                 self.return_path();
             }
-            TStmt::Raise(message) => {
-                self.expr(message);
+            TStmt::Raise(error) => {
+                self.expr(error.as_expr());
                 self.op(0x08); // throw escalated tag 1: never matched by catch/trap
                 uleb(&mut self.code, 1);
             }
@@ -822,6 +821,37 @@ impl Emit<'_> {
                 self.code.extend_from_slice(&x.to_le_bytes());
             }
             TExpr::StrConst(offset, len) => self.i64c(((*offset as i64) << 32) | *len as i64),
+            TExpr::ErrorNew { message, message_tmp, handle_tmp } => {
+                // Evaluate before allocating; a failing message expression
+                // must not allocate or publish a partly initialized Error.
+                self.expr(message);
+                self.set(*message_tmp);
+                self.i32c(16);
+                self.call(self.l.helper(H_ALLOC));
+                self.op(0xAD); // i64.extend_i32_u: private EH identity
+                self.set(handle_tmp.index());
+                // Immutable record: kind 0, reserved 0, packed string +8.
+                self.get(handle_tmp.index());
+                self.op(0xA7); // i32.wrap_i64
+                self.i64c(0);
+                field_op(&mut self.code, Type::Int, 0, true);
+                self.get(handle_tmp.index());
+                self.op(0xA7);
+                self.get(*message_tmp);
+                field_op(&mut self.code, Type::Str, 8, true);
+                self.get(handle_tmp.index());
+            }
+            TExpr::ErrorHandle(slot) => self.get(slot.index()),
+            TExpr::ErrorMessage(slot) => {
+                self.get(slot.index());
+                self.op(0xA7);
+                field_op(&mut self.code, Type::Str, 8, false);
+            }
+            TExpr::ErrorSameIdentity(a, b) => {
+                self.get(a.index());
+                self.get(b.index());
+                self.op(0x51); // i64.eq on identity, never message equality
+            }
             TExpr::TraceSpanBegin { offset, len } => {
                 self.i32c(*offset as i32);
                 self.i32c(*len as i32);
@@ -973,7 +1003,7 @@ impl Emit<'_> {
                 self.op(0x07); // catch private tag 0
                 uleb(&mut self.code, 0);
                 self.landing();
-                self.op(0x1A); // drop i64 Error message (not a panic)
+                self.op(0x1A); // drop i64 Error identity (legacy Option profile)
                 self.depth_add(-1);
                 self.i32c(16);
                 self.call(self.l.helper(H_ALLOC));
