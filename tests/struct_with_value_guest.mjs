@@ -323,7 +323,18 @@ for(const [id,ctors] of [
  ['computed-argument','constructor(){constructor(40+2);} constructor(int n){self.x=n;}'],
  ['extra-body','constructor(){constructor(1);self.x=2;} constructor(int n){self.x=n;}'],
  ['uninitialized-terminal','constructor(){constructor(1);} constructor(int n){}'],
-])negatives.push(['delegation-'+id,delegationOwner(ctors)+delegationMain(''),/E_[A-Z_]+/]);
+])negatives.push(['delegation-'+id,delegationOwner(ctors)+delegationMain(''),
+    id==='extra-body' ? /E_SYNTAX/ : /E_STRUCT_INIT/]);
+// Six primitive positions yield 64 distinct exact signatures.
+const rankSignature = i => Array.from({length:6},(_,j)=>(i & (1<<j) ? 'bool' : 'int')+' p'+j).join(',');
+const rankArguments = i => Array.from({length:6},(_,j)=>i & (1<<j) ? 'true' : '42').join(',');
+const rankFamily = Array.from({length:64},(_,i)=>'constructor('+rankSignature(i)+'){'+
+    (i===0?'self.x=p0;':'constructor('+rankArguments(i-1)+');')+'}').join(' ');
+positives.push(['delegation-rank-63',delegationOwner(rankFamily)+delegationMain(rankArguments(63),true),'',42n]);
+negatives.push(['delegation-family-65',delegationOwner(rankFamily+' constructor(){constructor('+rankArguments(63)+');}')+delegationMain(''),/E_SOURCE_LIMIT/]);
+positives.push(['delegation-direct-terminal',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;}')+delegationMain('42',true),'',42n]);
+negatives.push(['delegation-unused-uninitialized',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){}')+delegationMain(''),/E_STRUCT_INIT/]);
+negatives.push(['delegation-unused-unresolved',delegationOwner('constructor(){constructor(42);} constructor(int n){self.x=n;} constructor(bool b){constructor(b,b);}')+delegationMain(''),/E_STRUCT_INIT/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';

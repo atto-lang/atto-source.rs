@@ -120,6 +120,38 @@ mod tests {
     }
 
     #[test]
+    fn every_small_rank_vector_matches_independent_distance_oracle() {
+        for n in 1usize..=4 {
+            for mut graph in 0..(n + 1).pow(n as u32) {
+                let edges: Vec<_> = (0..n).map(|_| {
+                    let digit = graph % (n + 1);
+                    graph /= n + 1;
+                    digit.checked_sub(1)
+                }).collect();
+                let expected: Option<Vec<u8>> = (0..n).map(|start| {
+                    let mut current = start;
+                    for distance in 0..n {
+                        match edges[current] {
+                            None => return Some(distance as u8),
+                            Some(next) => current = next,
+                        }
+                    }
+                    None
+                }).collect();
+                for mut encoded in 0..n.pow(n as u32) {
+                    let ranks: Vec<_> = (0..n).map(|_| {
+                        let rank = (encoded % n) as u8;
+                        encoded /= n;
+                        rank
+                    }).collect();
+                    assert_eq!(validate(&edges, &ranks).is_ok(),
+                        expected.as_ref() == Some(&ranks));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn chains_and_bounds() {
         for n in 1..=MAX_CONSTRUCTORS {
             let edges: Vec<_> = (0..n).map(|i| i.checked_sub(1)).collect();

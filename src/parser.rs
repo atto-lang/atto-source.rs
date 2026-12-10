@@ -339,10 +339,13 @@ impl StructWithTarget {
     /// immutable scalar parameter arguments. No nominal flattening, self reads,
     /// computed expressions or effects are admitted on a delegation edge.
     pub(crate) fn delegation_plan(&self) -> R<Option<(Vec<Option<usize>>, Vec<u8>)>> {
-        use crate::constructor_delegation_rank::{certify, validate};
+        use crate::constructor_delegation_rank::{certify, validate, MAX_CONSTRUCTORS};
         let invalid = || Diagnostic::new(self.pos, "E_STRUCT_INIT", "invalid or cyclic scalar constructor delegation");
         if self.delegations.len() != self.constructors.len() { return Err(invalid()); }
         if self.delegations.iter().all(Option::is_none) { return Ok(None); }
+        if self.constructors.len() > MAX_CONSTRUCTORS {
+            return Err(Diagnostic::new(self.pos, "E_SOURCE_LIMIT", "scalar delegation constructor family exceeds rank certificate limit"));
+        }
         if self.fields.iter().any(|(_, ty)| !matches!(ty, Type::Int | Type::Bool))
             || self.constructors.iter().any(|(_, c)| c.params.iter().any(|p| p.mutable || !matches!(p.ty, Type::Int | Type::Bool))) {
             return Err(invalid());

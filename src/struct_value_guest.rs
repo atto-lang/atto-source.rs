@@ -498,7 +498,10 @@ impl MainLower<'_> {
             if ranks[index] != 0 || decl.delegations[index].is_some() {
                 return Err(denied(pos, "invalid delegation terminal"));
             }
-            charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body), pos)?;
+            // A directly selected terminal was already charged above.
+            if index != *selected {
+                charge_expansion(&mut self.expansion_nodes, body_cost(&ctor.body), pos)?;
+            }
         }
         if ctor.body.iter().any(|stmt| matches!(stmt, Stmt::If { .. })) {
             let mut slots = Slots::new();
