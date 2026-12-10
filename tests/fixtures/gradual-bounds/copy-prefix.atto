@@ -1,0 +1,30 @@
+type PrefixCount = int where self >= 0 and self <= 2;
+
+fnc unrelated(int index) -> int {
+    val cells = Array.of(17);
+    return cells[index];
+}
+
+fnc copy_prefix(PrefixCount count) -> int {
+    val source = Array.of(19, 23);
+    if count == 2 {
+        val tail = count - 1;
+        val destination = Array.of(source[0], source[tail]);
+        return destination[0] + destination[1];
+    } else {
+        if count == 1 {
+            val destination = Array.of(source[0]);
+            return destination[0];
+        } else {
+            return 0;
+        }
+    }
+}
+
+fnc checked_copy(int count) -> int {
+    if count < 0 { return 99; }
+    if count > 2 { return 99; }
+    return copy_prefix(count as PrefixCount);
+}
+
+pub fnc main() -> int { return checked_copy(2); }
