@@ -115,3 +115,28 @@ fn identity_wrapper_real_guest_differential() {
         }
     }
 }
+
+#[test]
+fn noncommutative_eager_and_nested_wrapper_guests() {
+    let prefix = "fnc sub(int a,int b,int c):int{return a-b;} fnc wrap(int a,int b,int c):int{return sub(a,b,c);}";
+    for (body, expected, count) in [
+        ("return wrap(44,2,99);", Some(42), 1),
+        ("return wrap(2,44,99);", Some(-42), 1),
+        ("return wrap(-9223372036854775808,0,0);", Some(i64::MIN), 1),
+        ("return wrap(9223372036854775807,-1,0);", None, 1),
+        ("return wrap(-9223372036854775808,1,0);", None, 1),
+        ("return wrap(44,2,9223372036854775807+1);", None, 1),
+        ("return wrap(wrap(45,2,0),1,0);", Some(42), 2),
+        ("return wrap(wrap(44,2,9223372036854775807+1),1,0);", None, 2),
+        ("const unused:int=wrap(44,2,9223372036854775807+1);return 42;", None, 1),
+    ] {
+        let source = format!("{prefix} pub fnc main():int{{{body}}}");
+        for optimized in [false, true] {
+            let output = actual_native_output(&source, optimized, count);
+            match expected {
+                Some(value) => assert_native_value(&output, value, &source),
+                None => assert_native_overflow(&output, &source),
+            }
+        }
+    }
+}
