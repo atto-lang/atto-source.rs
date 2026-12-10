@@ -1,0 +1,32 @@
+name: Native scalar wrapper elision differential
+on:
+  pull_request:
+    paths:
+      - 'native/src/**'
+      - 'native/tests/scalar_wrapper_elision_native.rs'
+      - '.github/workflows/native-scalar-wrapper-elision.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and run MIR and real native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version --verbose
+          cc --version
+          cargo test --locked --manifest-path native/Cargo.toml --lib scalar_wrapper_elision -- --nocapture | tee "$RUNNER_TEMP/mir.log"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/mir.log"
+          cargo test --locked --manifest-path native/Cargo.toml --test scalar_wrapper_elision_native -- --nocapture | tee "$RUNNER_TEMP/guest.log"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/guest.log"
+          cargo test --locked --manifest-path native/Cargo.toml --all-targets
