@@ -28,8 +28,58 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+// Closed scalar check pilot: no imports, generated tokens or package-relative
+// remapping. Unsupported profiles cannot claim an exact source rejection.
+fn portable_identifier(s: &str) -> bool {
+    let mut bytes=s.bytes();
+    s.len()<=128 && bytes.next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')
+        && bytes.all(|b|b.is_ascii_alphanumeric()||b==b'_')
+}
+fn json_failure(code: &str, phase: &str, message: &str) -> ExitCode {
+    // These three values are fixed literals at all callsites.
+    eprintln!("{{\"schemaVersion\":1,\"code\":\"{code}\",\"severity\":\"error\",\"phase\":\"{phase}\",\"message\":\"{message}\",\"subject\":null,\"primary\":null,\"related\":[],\"fixes\":[]}}");
+    ExitCode::from(2)
+}
+fn json_check(args: &[String]) -> ExitCode {
+    use atto_compiler::lexer::Tok;
+    let unsupported=||json_failure("ATTO-E-CAPABILITY-UNSUPPORTED","capability","Portable diagnostic mapping unavailable in this closed scalar profile.");
+    let io=||json_failure("ATTO-E-IO","io","Source input unavailable.");
+    if args.len()!=3||args[1]!="--check" {return unsupported();}
+    let path=Path::new(&args[2]);
+    let Some(file)=path.file_name().and_then(|s|s.to_str()) else{return io();};
+    let Some(stem)=file.strip_suffix(".atto") else{return io();};
+    if !portable_identifier(stem)||!std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return io();}
+    let mut source=String::new();
+    if std::fs::File::open(path).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err()
+        ||source.len()>atto_compiler::SOURCE_CAP{return io();}
+    let Ok(tokens)=atto_compiler::lexer::lex(&source) else{return unsupported();};
+    let t:Vec<&Tok>=tokens.iter().map(|t|&t.tok).collect();
+    // Admit exactly the initial common-source profile; no claims for transformed positions.
+    if !matches!(t.as_slice(),[Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::LParen,Tok::RParen,Tok::Colon,Tok::Ident(d),Tok::LBrace,Tok::Ident(e),Tok::Ident(_)|Tok::Int(Some(_)),Tok::Semi,Tok::RBrace,Tok::Eof] if a=="pub"&&b=="fnc"&&c=="main"&&d=="int"&&e=="return") {
+        return unsupported();
+    }
+    match atto_compiler::compile(&source) {
+        Ok(_)=>ExitCode::SUCCESS,
+        Err(d)=>{
+            let Tok::Ident(name)=&tokens[9].tok else{return unsupported();};
+            if d.code!="E_UNBOUND"||d.unresolved_identifier.as_deref()!=Some(name.as_str())||
+                d.pos!=tokens[9].pos||d.pos.line==0||d.pos.col==0||!portable_identifier(name){return unsupported();}
+            // The lexer positions are one-based Unicode scalar columns, not byte indices.
+            let Some(line)=source.split_inclusive('\n').nth((d.pos.line-1) as usize) else{return unsupported();};
+            let line_start=source.split_inclusive('\n').take((d.pos.line-1) as usize).map(str::len).sum::<usize>();
+            let Some((column,_))=line.char_indices().nth((d.pos.col-1) as usize) else{return unsupported();};
+            let start=line_start+column;
+            let end=start+name.len();
+            if source.get(start..end)!=Some(name.as_str()){return unsupported();}
+            eprintln!("{{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name '{name}'.\",\"subject\":\"{name}\",\"primary\":{{\"file\":\"{file}\",\"startByte\":{start},\"endByte\":{end}}},\"related\":[],\"fixes\":[]}}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
     if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
