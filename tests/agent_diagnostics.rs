@@ -166,3 +166,46 @@ fn recheck_cli_distinguishes_candidate_rejection_and_transport_failure() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+
+#[test]
+fn direct_and_cli_transport_source_admission_agree() {
+    use atto_compiler::diag::{report_v2, recheck_v1};
+    let git = "a".repeat(40);
+    let plan = "b".repeat(64);
+    let original = "pub fnc main(): int { return true; }";
+    let valid = "pub fnc main(): int { return 42; }";
+    let malformed = [
+        format!("\u{feff}{valid}"),
+        format!("{valid}\0"),
+        format!("// comment with NUL \0\n{valid}"),
+        " ".repeat(atto_compiler::SOURCE_CAP + 1),
+    ];
+    let root = std::env::temp_dir().join(format!("atto-diagnostic-admission-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let bad = root.join("bad.atto");
+    let old = root.join("old.atto");
+    std::fs::write(&old, original).unwrap();
+    for text in &malformed {
+        assert!(report_v1(text, "main.atto", &git).is_err());
+        assert!(report_v2(text, "main.atto", &git).is_err());
+        assert!(recheck_v1(text, valid, "main.atto", &git, &plan).is_err());
+        assert!(recheck_v1(original, text, "main.atto", &git, &plan).is_err());
+        std::fs::write(&bad, text).unwrap();
+        for mode in ["--diagnostics-v1", "--diagnostics-v2"] {
+            let r = std::process::Command::new(env!("CARGO_BIN_EXE_attoc"))
+                .arg(mode).arg(&bad).arg("main.atto").arg(&git).output().unwrap();
+            assert_eq!(r.status.code(), Some(2)); assert!(r.stdout.is_empty());
+        }
+        let r = std::process::Command::new(env!("CARGO_BIN_EXE_attoc"))
+            .arg("--diagnostics-recheck-v1").arg(&old).arg(&bad)
+            .arg("main.atto").arg(&git).arg(&plan).output().unwrap();
+        assert_eq!(r.status.code(), Some(2)); assert!(r.stdout.is_empty());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), *text);
+    }
+    assert!(report_v2(valid, "main.atto", &git).unwrap().0);
+    assert!(!report_v2(original, "main.atto", &git).unwrap().0);
+    assert!(recheck_v1(original, valid, "main.atto", &git, &plan).unwrap().0);
+    std::fs::remove_dir_all(root).unwrap();
+}
