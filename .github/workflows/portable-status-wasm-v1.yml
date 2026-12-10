@@ -1,0 +1,54 @@
+name: Portable checked status Wasm v1
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'verification/portable-status-wasm-v1.mjs'
+      - 'verification/portable-status-wasmtime-v1.py'
+      - 'verification/test-portable-status-replay-plan-v1.py'
+      - 'formal/portable_status_replay_refinement_v1.smt2'
+      - 'formal/portable_mul_refinement_v1.smt2'
+      - 'verification/foreign-source/portable-checked-scalar-v1.tsv'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/portable-status-wasm-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile exact-head compiler and execute actual Wasm guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/foreign-source/portable-checked-scalar-v1.tsv)" = cd60ed4370d096056fc44a1dd85a972782dc9caf
+          rustc --version --verbose
+          node --version
+          python3 verification/test-portable-status-replay-plan-v1.py | tee "$RUNNER_TEMP/replay-plan.log"
+          grep -Fx 'PORTABLE_REPLAY_PLAN_PASS modules=24 observations=1244 mutants=3756' "$RUNNER_TEMP/replay-plan.log"
+          cargo test --locked --lib portable_status_source_budget -- --nocapture | tee "$RUNNER_TEMP/source-budget.log"
+          grep -E '^test result: ok\. 1 passed;' "$RUNNER_TEMP/source-budget.log"
+          cargo build --locked --bin attoc
+          node verification/portable-status-wasm-v1.mjs target/debug/attoc | tee "$RUNNER_TEMP/portable-wasm.log"
+          grep -Fx 'RUST_PORTABLE_STATUS_WASM_PASS canonical=48 dynamic=1196 negatives=11' "$RUNNER_TEMP/portable-wasm.log"
+      - name: Execute same guest artifacts under Node and Wasmtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/wasmtime-venv"
+          "$RUNNER_TEMP/wasmtime-venv/bin/python" -m pip install --no-deps --only-binary=:all: wasmtime==51.0.0
+          ATTO_WASMTIME_PYTHON="$RUNNER_TEMP/wasmtime-venv/bin/python" node verification/portable-status-wasm-v1.mjs target/debug/attoc | tee "$RUNNER_TEMP/portable-cross-engine.log"
+          grep -Fx 'WASMTIME_PY_VERSION 51.0.0' "$RUNNER_TEMP/portable-cross-engine.log"
+          grep -Fx 'RUST_PORTABLE_STATUS_WASMTIME_PASS modules=24 observations=1244' "$RUNNER_TEMP/portable-cross-engine.log"
+          grep -Fx 'RUST_PORTABLE_STATUS_WASM_PASS canonical=48 dynamic=1196 negatives=11' "$RUNNER_TEMP/portable-cross-engine.log"
