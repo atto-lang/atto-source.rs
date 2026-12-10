@@ -51,7 +51,7 @@ jobs:
           for mode in debug release; do
             args=()
             if [ "$mode" = release ]; then args+=(--release); fi
-            cargo test --locked "${args[@]}" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
+            CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --locked "${args[@]}" --target-dir "target/qualification/arena-noalloc-$mode" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
             grep -F 'arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
             grep -F 'stable_arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
           done
@@ -61,7 +61,7 @@ jobs:
           for mode in debug release; do
             args=()
             if [ "$mode" = release ]; then args+=(--release); fi
-            cargo test --locked "${args[@]}" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
+            CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --locked "${args[@]}" --target-dir "target/qualification/stable-arena-$mode" --lib guest_stable_arena_tests | tee /tmp/stable-arena.txt
             grep -F 'stable_slots_split_coalesce_trim_and_fence ... ok' /tmp/stable-arena.txt
             grep -F 'mixed_trace_and_generation_exhaustion ... ok' /tmp/stable-arena.txt
             grep -F 'actual_helper_work_is_bounded_across_capacity_profiles ... ok' /tmp/stable-arena.txt
@@ -89,7 +89,7 @@ jobs:
           for mode in debug release; do
             args=()
             if [ "$mode" = release ]; then args+=(--release); fi
-            cargo test --locked "${args[@]}" --test generator_stable_arena_differential | tee /tmp/stable-arena-differential.txt
+            CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --locked "${args[@]}" --target-dir "target/qualification/arena-differential-$mode" --test generator_stable_arena_differential | tee /tmp/stable-arena-differential.txt
             grep -F 'stable_arena_replays_independent_scan_oracle ... ok' /tmp/stable-arena-differential.txt
           done
           cargo build --locked --release --bin attoc
