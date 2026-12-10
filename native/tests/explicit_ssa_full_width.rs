@@ -51,4 +51,20 @@ fn full_width_checked_ssa_native_abi() {
         }
     }
     assert_eq!((admitted, overflow), (186, 56));
+    // Driver usage errors are distinct from a guest arithmetic trap.
+    let malformed: &[&[&str]] = &[
+        &[],
+        &["unknown", "1", "2"],
+        &["sum", "9223372036854775808", "0"],
+        &["sum", "-9223372036854775809", "0"],
+        &["sum", "1x", "0"],
+        &["sum", "", "0"],
+    ];
+    for args in malformed {
+        let output = Command::new(dir.join("probe")).current_dir(&dir)
+            .args(args.iter().copied()).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    println!("SSA_FULL_WIDTH_ABI_PASS admitted={admitted} overflow={overflow} malformed={}", malformed.len());
 }
