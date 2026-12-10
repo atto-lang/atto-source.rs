@@ -9,7 +9,7 @@ const MAX_SLOTS: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArenaError {
     Capacity, Exhausted, Foreign, Stale, Occupied, Bounds, GenerationExhausted,
-    DuplicateRoot, PreservedRoot,
+    DuplicateRoot, PreservedRoot, MessageTooLong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,9 +159,122 @@ impl<const C: usize, const R: usize> ErrorRootArena<C, R> {
     pub fn live_cells(&self) -> usize { self.cells.iter().filter(|c| c.refs != 0).count() }
 }
 
+const MAX_MESSAGE_BYTES: usize = 4096;
+const MAX_OWNED_BYTES: usize = 1024 * 1024;
+
+/// Owns bounded UTF-8 message backing in the same lifetime as each Error cell.
+/// Unlike ErrorRootArena's scalar descriptor profile, no external string
+/// lifetime is required. Borrowed message views cannot outlive a shared
+/// arena borrow, and mutations require exclusive access. Not guest lowering.
+pub struct OwnedErrorArena<const C: usize, const R: usize, const M: usize> {
+    core: ErrorRootArena<C, R>,
+    bytes: [[u8; M]; C],
+}
+impl<const C: usize, const R: usize, const M: usize> OwnedErrorArena<C, R, M> {
+    pub fn new() -> Result<Self, ArenaError> {
+        if M > MAX_MESSAGE_BYTES || C.checked_mul(M).is_none_or(|n| n > MAX_OWNED_BYTES) {
+            return Err(ArenaError::Capacity);
+        }
+        Ok(Self { core: ErrorRootArena::new()?, bytes: [[0; M]; C] })
+    }
+    pub fn allocate(&mut self, dst: usize, message: &str) -> Result<RootToken, ArenaError> {
+        if message.len() > M { return Err(ArenaError::MessageTooLong); }
+        let token = self.core.allocate(dst, message.len() as u64)?;
+        let id = self.core.resolve(token).expect("newly published root");
+        self.bytes[id.cell][..message.len()].copy_from_slice(message.as_bytes());
+        Ok(token)
+    }
+    pub fn message(&self, token: RootToken) -> Result<&str, ArenaError> {
+        let id = self.core.resolve(token)?;
+        let len = self.core.cells[id.cell].message as usize;
+        // Only allocate writes message bytes; no mutation can occur while
+        // this shared view is borrowed. Length and UTF-8 were validated there.
+        Ok(std::str::from_utf8(&self.bytes[id.cell][..len]).expect("owned UTF-8 invariant"))
+    }
+    pub fn pin(&mut self, token: RootToken, dst: usize) -> Result<RootToken, ArenaError> {
+        self.core.pin(token, dst)
+    }
+    pub fn transfer(&mut self, token: RootToken, dst: usize) -> Result<RootToken, ArenaError> {
+        self.core.transfer(token, dst)
+    }
+    pub fn same_identity(&self, a: RootToken, b: RootToken) -> Result<bool, ArenaError> {
+        self.core.same_identity(a, b)
+    }
+    fn erase_if_retired(&mut self, id: Identity) {
+        if self.core.cells[id.cell].refs == 0 { self.bytes[id.cell].fill(0); }
+    }
+    pub fn release(&mut self, token: RootToken) -> Result<(), ArenaError> {
+        let id = self.core.resolve(token)?;
+        self.core.release_validated(token.root, id);
+        self.erase_if_retired(id);
+        Ok(())
+    }
+    fn erase_plan(&mut self, plan: &[Option<Identity>; R], len: usize) {
+        for id in plan[..len].iter().flatten() { self.erase_if_retired(*id); }
+    }
+    pub fn release_scope(&mut self, cleanup: &[RootToken]) -> Result<(), ArenaError> {
+        let plan = self.core.cleanup_plan(cleanup, None)?;
+        self.core.apply_cleanup(cleanup, &plan);
+        self.erase_plan(&plan, cleanup.len());
+        Ok(())
+    }
+    pub fn settle_exit(&mut self, source: RootToken, dst: usize, cleanup: &[RootToken])
+        -> Result<RootToken, ArenaError>
+    {
+        let id = self.core.resolve(source)?;
+        let root_gen = self.core.destination(dst)?;
+        let plan = self.core.cleanup_plan(cleanup, Some(source.root))?;
+        self.core.roots[source.root].identity = None;
+        let result = self.core.publish(dst, root_gen, id);
+        self.core.apply_cleanup(cleanup, &plan);
+        self.erase_plan(&plan, cleanup.len());
+        Ok(result)
+    }
+    pub fn live_cells(&self) -> usize { self.core.live_cells() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owned_message_survives_input_and_scope_exit() {
+        let mut a = OwnedErrorArena::<2, 5, 16>::new().unwrap();
+        let mut input = String::from("é🙂");
+        let owner = a.allocate(0, &input).unwrap();
+        input.clear();
+        input.push_str("changed");
+        let sibling = a.allocate(1, "different").unwrap();
+        let pending = a.pin(owner, 2).unwrap();
+        let witness = a.pin(owner, 3).unwrap();
+        let result = a.settle_exit(pending, 4, &[owner, sibling]).unwrap();
+        assert_eq!(a.message(result), Ok("é🙂"));
+        assert_eq!(a.same_identity(result, witness), Ok(true));
+        assert_eq!(a.message(owner), Err(ArenaError::Stale));
+        assert_eq!(a.bytes[1], [0; 16]);
+        a.release(witness).unwrap();
+        assert_eq!(a.message(result), Ok("é🙂"));
+        a.release(result).unwrap();
+        assert_eq!(a.bytes, [[0; 16]; 2]);
+        assert_eq!(a.live_cells(), 0);
+    }
+    #[test]
+    fn owned_message_rejection_and_reuse_are_atomic() {
+        let mut a = OwnedErrorArena::<1, 3, 4>::new().unwrap();
+        let original = a.allocate(0, "abcd").unwrap();
+        let snapshot = (a.core.cells, a.core.roots, a.bytes);
+        assert_eq!(a.allocate(1, "é🙂"), Err(ArenaError::MessageTooLong));
+        assert_eq!(a.release_scope(&[original, original]), Err(ArenaError::DuplicateRoot));
+        assert_eq!((a.core.cells, a.core.roots, a.bytes), snapshot);
+        a.release(original).unwrap();
+        for message in ["", "a", "é", "🙂", "a\0b"] {
+            let root = a.allocate(0, message).unwrap();
+            assert_eq!(a.message(root), Ok(message));
+            assert_eq!(a.message(original), Err(ArenaError::Stale));
+            a.release_scope(&[root]).unwrap();
+            assert_eq!(a.bytes, [[0; 4]; 1]);
+        }
+        assert!(matches!(OwnedErrorArena::<1, 1, 4097>::new(), Err(ArenaError::Capacity)));
+    }
     #[test]
     fn error_root_arena_reuse_and_exception_pin() {
         let mut a = ErrorRootArena::<1, 3>::new().unwrap();
