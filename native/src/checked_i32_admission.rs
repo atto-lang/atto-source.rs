@@ -504,3 +504,108 @@ mod negation_and_lazy_path_proof {
         assert!(condition(&unsafe_order, Some(full)).is_err());
     }
 }
+
+#[cfg(test)]
+mod shared_interval_composition {
+    use super::*;
+
+    const OPS: [Compare; 6] = [
+        Compare::Lt,
+        Compare::Le,
+        Compare::Gt,
+        Compare::Ge,
+        Compare::Eq,
+        Compare::Ne,
+    ];
+
+    fn holds(x: i64, k: i64, op: Compare) -> bool {
+        match op {
+            Compare::Lt => x < k,
+            Compare::Le => x <= k,
+            Compare::Gt => x > k,
+            Compare::Ge => x >= k,
+            Compare::Eq => x == k,
+            Compare::Ne => x != k,
+        }
+    }
+
+    #[test]
+    fn java_matched_composed_interval_restrictions() {
+        let (mut configs, mut points, mut selected, mut bottom, mut conservative) =
+            (0, 0, 0, 0, 0);
+        for lo in -4..=4 {
+            for hi in lo..=4 {
+                let env = Env::from([("x".into(), Range { lo, hi })]);
+                for k in -5..=5 {
+                    for j in -5..=5 {
+                        for p in OPS {
+                            for q in OPS {
+                                let result = restrict(env.clone(), "x", p, k)
+                                    .and_then(|e| restrict(e, "x", q, j));
+                                let mut concrete = 0;
+                                for x in lo..=hi {
+                                    points += 1;
+                                    let inside = result.as_ref().is_some_and(|e| {
+                                        let r = e["x"];
+                                        r.lo <= x && x <= r.hi
+                                    });
+                                    if holds(x, k, p) && holds(x, j, q) {
+                                        concrete += 1;
+                                        selected += 1;
+                                        assert!(inside, "feasible point lost");
+                                    } else if inside {
+                                        conservative += 1;
+                                    }
+                                }
+                                if let Some(e) = result {
+                                    let r = e["x"];
+                                    assert!(lo <= r.lo && r.lo <= r.hi && r.hi <= hi);
+                                } else {
+                                    assert_eq!(concrete, 0, "unsound bottom");
+                                    bottom += 1;
+                                }
+                                configs += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            (configs, points, selected, bottom, conservative),
+            (196020, 718740, 179685, 121735, 5152)
+        );
+        println!("RUST_I32_INTERVAL_COMPOSITION_PASS configurations={configs} points={points} selected={selected} bottom={bottom} conservative={conservative}");
+    }
+
+    #[test]
+    fn cartesian_comparison_feasibility_matches_concrete_oracle() {
+        let domains = [
+            [-4, -3, -2, -1, 0, 1, 2, 3, 4],
+            [MIN, MIN + 1, -46341, -1, 0, 1, 46341, MAX - 1, MAX],
+        ];
+        let mut configurations = 0;
+        for values in domains {
+            for (i, &al) in values.iter().enumerate() {
+                for (j, &ah) in values.iter().enumerate().skip(i) {
+                    for (k, &bl) in values.iter().enumerate() {
+                        for (l, &bh) in values.iter().enumerate().skip(k) {
+                            for op in OPS {
+                                let expected = values[i..=j].iter().any(|&x| {
+                                    values[k..=l].iter().any(|&y| holds(x, y, op))
+                                });
+                                assert_eq!(
+                                    possible(Range { lo: al, hi: ah }, op, Range { lo: bl, hi: bh }),
+                                    expected
+                                );
+                                configurations += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(configurations, 24300);
+        println!("RUST_I32_CARTESIAN_FEASIBILITY_PASS configurations={configurations}");
+    }
+}
