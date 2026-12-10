@@ -46,7 +46,7 @@ impl<'a> Parser<'a> {
     fn ident(&mut self)->R<String>{
         let s=self.peek();
         if !s.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_') ||
-            matches!(s,"pub"|"fnc"|"int"|"return"|"try"|"catch"|"finally"|"if"|"else"|"fi"|"is"|"type"|"ArithmeticOverflowError"|"Error"|"true"|"false"|"main"){
+            matches!(s,"pub"|"fnc"|"int"|"return"|"throw"|"try"|"catch"|"finally"|"if"|"else"|"fi"|"is"|"type"|"ArithmeticOverflowError"|"Error"|"true"|"false"|"main"){
             return Err(error("invalid identifier"))
         }
         self.at+=1;Ok(s.to_owned())
@@ -130,9 +130,12 @@ impl<'a> Parser<'a> {
             self.need(")")?;self.need("{")?;self.need("if")?;self.need(&binding)?;
             self.need("is")?;self.need("type")?;self.need("ArithmeticOverflowError")?;
             self.need("{")?;self.need("return")?;let neg=self.take("-");let value=self.literal(neg)?;
-            self.need(";")?;self.need("}")?;self.need("else")?;self.need("{")?;self.need("return")?;
-            let other_neg=self.take("-");let _=self.literal(other_neg)?;
-            self.need(";")?;self.need("}")?;self.need("fi")?;self.need("}")?;
+            self.need(";")?;self.need("}")?;self.need("else")?;self.need("{")?;
+            // This restricted emitter propagates non-overflow statuses. An
+            // explicit return in the unmatched branch has different semantics
+            // and must never be consumed and discarded.
+            self.need("throw")?;self.need(&binding)?;
+            self.need(";")?;self.need("}")?;self.take("fi");self.need("}")?;
             self.need("finally")?;self.need("{")?;self.need("}")?;Some(value)
         }else{None};
         self.need("}")?;

@@ -2,17 +2,17 @@
 set -euo pipefail
 compiler=$(realpath "$1")
 fixture=$(realpath "$2")
-test "$(git -C "$fixture" rev-parse HEAD)" = 397adb1457bcc24df855b91bc0f7965f1d8057c5
-test "$(git -C "$fixture" rev-parse HEAD^{tree})" = f6a981729388c414b149d42589d8da20be0ef5fb
-test "$(git hash-object "$fixture/v1/nested.atto")" = 361d75d77ddd303a9e950ab0e18170e7a0c0b2c9
-test "$(git hash-object "$fixture/v2/check_wasm.mjs")" = bf35d54310f5a05f0e175fb7ebc5197c2c6d66a2
+test "$(git -C "$fixture" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
+test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+test "$(git hash-object "$fixture/v3/nested.atto")" = b92d2d68301b6a492fbde9bcd9d902f2b43dc493
+test "$(git hash-object "$fixture/v3/check_wasm.mjs")" = bf35d54310f5a05f0e175fb7ebc5197c2c6d66a2
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-"$compiler" --typed-overflow-recovery-v1 "$fixture/v1/nested.atto" -o nested.wasm
-"$compiler" --typed-overflow-recovery-v1 "$fixture/v1/nested.atto" -o repeat.wasm
+"$compiler" --typed-overflow-recovery-v1 "$fixture/v3/nested.atto" -o nested.wasm
+"$compiler" --typed-overflow-recovery-v1 "$fixture/v3/nested.atto" -o repeat.wasm
 cmp nested.wasm repeat.wasm
-node "$fixture/v2/check_wasm.mjs" nested.wasm | tee result
+node "$fixture/v3/check_wasm.mjs" nested.wasm | tee result
 grep -Fx 'NESTED_WASM_PASS calls=85683 inner_ok=38811,8034,3243,105 inner_caught=27720,5460,2310,0' result
 cat > check.mjs <<'EOF'
 import assert from 'node:assert/strict';
@@ -33,22 +33,24 @@ EOF
 count=0
 while IFS=$'\t' read -r label category expected; do
     if [ "$label" = case ]; then continue; fi
-    "$compiler" --typed-overflow-recovery-v1 "$fixture/v2/$label.atto" -o "$label.wasm"
+    "$compiler" --typed-overflow-recovery-v1 "$fixture/v3/$label.atto" -o "$label.wasm"
     node check.mjs "$label.wasm" "$category" "$expected"
     echo "RUST_CLOSED_NESTED_PASS $label $category calls=3"
     count=$((count+1))
-done < "$fixture/v2/expected.tsv"
+done < "$fixture/v3/expected.tsv"
 test "$count" -eq 10
-handler='}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{} }'
+handler='}catch(err){if err is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{} }'
 printf 'pub fnc main(int a,int b,int c,int d,int e):int{try{return a;%s\n' "$handler" > bad-arity.atto
 printf 'pub fnc main():int{try{return true;%s\n' "$handler" > bad-type.atto
 printf 'pub fnc main():int{try{return main();%s\n' "$handler" > bad-recursive.atto
 printf 'pub fnc main():int{try{return 9223372036854775808;%s\n' "$handler" > bad-range.atto
-printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if x is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-binding.atto
-printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type Error{return 73;}else{return 99;}fi}finally{}}' > bad-category.atto
-printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{return 0;}}' > bad-cleanup.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if x is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{}}' > bad-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type Error{return 73;}else{throw err;}}finally{}}' > bad-category.atto
+printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
 printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
 printf 'pub fnc main():int{try{return 1;%s trailing\n' "$handler" > bad-trailing.atto
+printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
+printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
 for source in bad-*.atto; do
     status=0
     "$compiler" --typed-overflow-recovery-v1 "$source" -o denied.wasm > out 2> err || status=$?
@@ -90,4 +92,4 @@ for(const mode of ['subtract','negate','slots']){
 assert.equal(count,92);
 console.log('RUST_RECOVERY_EXTRA_PASS calls=92');
 EOF
-echo 'RUST_NESTED_RECOVERY_PASS dynamic=85683 closed=30 extra=92 invalid=9'
+echo 'RUST_NESTED_RECOVERY_PASS dynamic=85683 closed=30 extra=92 invalid=11'

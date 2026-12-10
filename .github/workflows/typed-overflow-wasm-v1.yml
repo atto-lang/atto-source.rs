@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/fixture"
-          git -C "$RUNNER_TEMP/fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 397adb1457bcc24df855b91bc0f7965f1d8057c5
+          git -C "$RUNNER_TEMP/fixture" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
           git -C "$RUNNER_TEMP/fixture" checkout --detach FETCH_HEAD
       - name: Prove arithmetic guard formulas and reduced-width multiplication
         run: |
