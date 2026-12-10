@@ -8,6 +8,7 @@ on:
       - 'tests/preview_defer_recover.rs'
       - 'tests/defer_recover_guest.mjs'
       - 'formal/error-lifetime-reference.mjs'
+      - 'formal/error-root-arena-v1.smt2'
       - '.github/workflows/scoped-error-handle-abi.yml'
 permissions:
   contents: read
@@ -41,6 +42,14 @@ jobs:
           test "$(git hash-object tests/bounded_scalar_array_recovery.rs)" = a398c317d17506f08f6885095347393c79bcd21b
           test "$(git hash-object formal/error-lifetime-reference.mjs)" = 6b5f7a1bda82135e726a437388c228a29ccf6b69
           node formal/error-lifetime-reference.mjs
+          test "$(git hash-object formal/error-root-arena-v1.smt2)" = 471994f3bc4c4ccd11d60a8b4cb30ef92ca47324
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30 z3 -smt2 formal/error-root-arena-v1.smt2 > "$RUNNER_TEMP/error-arena-smt.log" 2> "$RUNNER_TEMP/error-arena-smt.err"
+          test ! -s "$RUNNER_TEMP/error-arena-smt.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-arena-smt.log"
+          cat "$RUNNER_TEMP/error-arena-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = 219e8c434df77849b9603c5b3ac16ace69b3cd45
           test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
