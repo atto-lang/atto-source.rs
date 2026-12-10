@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.py', 'verification/checked_i64_mul_quotient.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.py', 'verification/checked_i64_mul_quotient.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
 permissions:
   contents: read
 jobs:
@@ -57,10 +57,10 @@ jobs:
           printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/checked-i64-magnitude-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-magnitude-expected.txt" "$RUNNER_TEMP/checked-i64-magnitude.txt"
           cat "$RUNNER_TEMP/checked-i64-magnitude.txt"
-          test "$(git hash-object verification/checked_i64_mul_reference.py)" = 089ff3898f22451be88fc201d0c92cfab391c52f
+          test "$(git hash-object verification/checked_i64_mul_reference.mjs)" = b4d7b56160f207743564bca3eb2ed1e5f535205e
           node --version
-          python3 verification/checked_i64_mul_reference.py | tee "$RUNNER_TEMP/checked-i64-mul-reference.txt"
-          grep -Fx 'I64_MUL_REFERENCE_PASS cases=30289 comparisons=90867 overflow=18466 admitted=11823 mutants=6,6,18466 seed=271828' "$RUNNER_TEMP/checked-i64-mul-reference.txt"
+          node verification/checked_i64_mul_reference.mjs | tee "$RUNNER_TEMP/checked-i64-mul-reference.txt"
+          grep -Fx 'I64_MUL_REFERENCE_PASS cases=30289 comparisons=90867 overflow=18464 admitted=11825 mutants=6,6,18464 seed=271828' "$RUNNER_TEMP/checked-i64-mul-reference.txt"
           test "$(git hash-object verification/checked_i64_mul_quotient.smt2)" = 97edd834389c33badf59a2f6afaa4982cf1d455e
           z3 verification/checked_i64_mul_quotient.smt2 > "$RUNNER_TEMP/checked-i64-quotient.txt"
           printf '%s\n' unsat unsat sat sat > "$RUNNER_TEMP/checked-i64-quotient-expected.txt"
