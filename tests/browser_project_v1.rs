@@ -327,3 +327,40 @@ fn single_typed_function_imports_reuse_checked_project_linker() {
         }
     }
 }
+
+
+#[test]
+fn package_browser_links_real_module_and_qualified_class() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const LIB: &str = "export pub module Lib; define module Lib as pub define class Point as pub int x: 42; end pub fnc twice(int x): int { return x+x; } fnc hidden(): int { return 7; } end";
+    let build = |root: &str, dep: &str, reverse: bool| {
+        let mut records = [("src/main.atto", root), ("src/lib.atto", dep), ("src/unused.atto", "@")];
+        if reverse { records.reverse(); }
+        let mut bytes = b"ATM1".to_vec();
+        bytes.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(MANIFEST.as_bytes());
+        bytes.extend_from_slice(&pack(&records, if reverse { 2 } else { 0 }));
+        compile_package_request(&bytes)
+    };
+    for root in [
+        "import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",
+        "import module Lib as L from './lib.atto'; pub fnc main(): int { return L.twice(21); }",
+        "import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }",
+    ] {
+        let wasm = build(root, LIB, false).unwrap();
+        assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
+        assert_eq!(wasm, build(root, LIB, true).unwrap(), "{root}");
+    }
+    for (root, dep) in [
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return Lib.hidden(); }", LIB),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(true); }", LIB),
+        ("import module Lib from './missing.atto'; pub fnc main(): int { return 42; }", LIB),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return 42; }", "pub fnc Lib(): int { return 42; }"),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }", "export pub module Lib; define module Lib as define class Point as pub int x: 42; end end"),
+        ("import class Point from './lib.atto'; pub fnc main(): int { return 42; }", LIB),
+    ] {
+        for reverse in [false, true] {
+            assert!(build(root, dep, reverse).is_err(), "accepted {root}");
+        }
+    }
+}
