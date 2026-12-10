@@ -138,40 +138,58 @@ impl FrozenRegistry {
             use crate::lexer::{self,Tok};
             // BTreeMap iteration fixes ordering by pinned logical path;
             // no filesystem listing or caller input order is consulted.
-            let matching:Vec<_>=sources.iter().filter(|(path,_)|path.starts_with(dir.as_str())).collect();
-            if matching.is_empty(){return Err(err("E_MANIFEST","namespace directory has no pinned source"));}
-            if matching.len()>16 || matching.iter().any(|(path,_)|path[dir.len()..].contains('/')){
+            let candidates:Vec<_>=sources.iter().filter(|(path,_)|path.starts_with(dir.as_str())).collect();
+            if candidates.is_empty(){return Err(err("E_MANIFEST","namespace directory has no pinned source"));}
+            if candidates.len()>16 || candidates.iter().any(|(path,_)|path[dir.len()..].contains('/')){
                 return Err(err("E_UNSUPPORTED","namespace requires at most 16 direct pinned files"));
             }
             let header=lexer::lex(&format!("use namespace {ns};"))?;
             let end=header.len()-1;
             let mut files=Vec::new();
+            let mut matching=Vec::new();
             let mut owners=BTreeMap::new();
             let mut total=0usize;
-            for (&file,&source) in matching.iter().copied(){
+            for (&file,&source) in candidates.iter().copied(){
                 let normalized=crate::namespace::normalize(&lexer::lex(source)?,Some(Path::new(file)))?;
                 if normalized.iter().any(|t|matches!(&t.tok,Tok::Ident(s) if s.starts_with("__atto_"))){
                     return Err(err("E_RESERVED","compiler-generated identifier in registry source"));
                 }
+                total=total.saturating_add(normalized.len());
+                if total>lexer::MAX_TOKENS {return Err(err("E_SOURCE_LIMIT","namespace aggregate token budget exceeded"));}
+                let word=|i:usize,w:&str|matches!(normalized.get(i).map(|t|&t.tok),Some(Tok::Ident(s)) if s==w);
+                if !(word(0,"use")&&word(1,"namespace")){
+                    // Package membership is authenticated by the full lock,
+                    // not by namespace inference from a directory. A valid
+                    // unnamespaced file remains an independent source root
+                    // and contributes no exports to this registry view.
+                    // Do not silently ignore an unsupported/malformed header.
+                    if word(0,"namespace")||word(0,"use"){
+                        return Err(err("E_MANIFEST","unsupported registry namespace header"));
+                    }
+                    crate::parser::Parser::new(normalized).parse_program()?;
+                    continue;
+                }
                 if normalized.len()<=end || normalized[..end].iter().map(|t|&t.tok).ne(header[..end].iter().map(|t|&t.tok)){
                     return Err(err("E_MANIFEST","source namespace differs from manifest key"));
                 }
-                total=total.saturating_add(normalized.len());
-                if total>lexer::MAX_TOKENS {return Err(err("E_SOURCE_LIMIT","namespace aggregate token budget exceeded"));}
-                if matching.len()>1 {
-                    for (name,public) in crate::const_import_link::registry_file_inventory(&normalized)? {
-                        if owners.insert(name,(file,public)).is_some(){
+                matching.push((file,source));
+                files.push(normalized);
+            }
+            if matching.is_empty(){return Err(err("E_MANIFEST","namespace has no explicitly declared pinned source"));}
+            if matching.len()>1 {
+                for ((file,_),normalized) in matching.iter().zip(&files) {
+                    for (name,public) in crate::const_import_link::registry_file_inventory(normalized)? {
+                        if owners.insert(name,(*file,public)).is_some(){
                             return Err(err("E_DUPLICATE","duplicate declaration across namespace files"));
                         }
                     }
                 }
-                files.push(normalized);
             }
             // Conservative multi-file lane: public declarations may be
             // referenced across files. Private declarations remain usable
             // only in their own pinned file; no namespace-header spoof can
             // confer private authority on a different source unit.
-            for ((&file,_),tokens) in matching.iter().copied().zip(&files){
+            for ((file,_),tokens) in matching.iter().copied().zip(&files){
                 for t in &tokens[end..] {
                     if let Tok::Ident(name)=&t.tok {
                         if owners.get(name).is_some_and(|(owner,public)|*owner!=file && !*public){
@@ -180,7 +198,7 @@ impl FrozenRegistry {
                     }
                 }
             }
-            let (&file,&source)=matching[0];
+            let (file,source)=matching[0];
             let source_for = |name: &str| owners.get(name).map_or(file, |(path,_)| *path);
             let normalized=if files.len()==1 {files.pop().unwrap()}else{
                 let mut combined=header[..end].to_vec();
@@ -387,7 +405,7 @@ pub fn bind_registry_aliases(scope: &mut Scope, declarations: &str,
 /// namespace objects are possible. The ordinary compiler still handles
 /// type checking, private module lowering and Wasm emission.
 pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, None, None)
+    crate::compile_prelexed(prepare_registry_guest(source, packages)?, None)
 }
 
 /// Compile an application root using an explicitly supplied, verified current
@@ -396,11 +414,22 @@ pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<V
 /// is trusted package-relative metadata for default namespace normalization.
 pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
     packages: &[&FrozenRegistry], logical: Option<&Path>) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, Some(current), logical)
+    crate::compile_prelexed(prepare_registry_guest_inner(source, packages, Some(current), logical, None)?, None)
 }
 
-fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry],
-    current: Option<&'a FrozenRegistry>, logical: Option<&Path>) -> R<Vec<u8>> {
+/// Resolve the actual current import graph before cache lookup. This is
+/// compiler-private prepared input, not a verified typed program.
+pub(crate) fn prepare_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<crate::lexer::Token>> {
+    prepare_registry_guest_inner(source, packages, None, None, None)
+}
+#[cfg(all(feature = "experimental-incremental-cache", target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn prepare_registry_guest_memoized(source:&str,packages:&[&FrozenRegistry],
+    pass:&mut crate::registry_check_memo::Pass<'_>)->R<Vec<crate::lexer::Token>> {
+    prepare_registry_guest_inner(source,packages,None,None,Some(pass))
+}
+fn prepare_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry],
+    current: Option<&'a FrozenRegistry>, logical: Option<&Path>,
+    mut memo:Option<&mut crate::registry_check_memo::Pass<'_>>) -> R<Vec<crate::lexer::Token>> {
     use crate::lexer::{self, Tok, Token};
     use crate::import_v2::{self, Source};
     fn word(t: Option<&Token>, value: &str) -> bool {
@@ -606,7 +635,7 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         let parsed=crate::parser::Parser::new(linked.clone()).parse_program()?;
         let checked=crate::check::check(&parsed)?;
         if !checked.imports.is_empty(){return Err(err("E_UNSUPPORTED","external enum guest cannot request host imports"));}
-        return crate::compile_prelexed(linked,None);
+        return Ok(linked);
     }
     if admitted.values().any(|p| !p.enum_metadata.is_empty()) && !admitted.values().any(|p| !p.class_metadata.is_empty()){
         return Err(err("E_UNSUPPORTED","external enum execution requires bounded nominal match"));
@@ -968,14 +997,15 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         let parsed=crate::parser::Parser::new(linked.clone()).parse_program()?;
         let checked=crate::check::check(&parsed)?;
         if !checked.imports.is_empty(){return Err(err("E_UNSUPPORTED","external class guest cannot request host imports"));}
-        return crate::compile_prelexed(linked,None);
+        return Ok(linked);
     }
 
     // Prepare deterministic private module owners for each verified source
     // namespace. Package name order, not caller or import order, determines
     // synthetic owner names. No synthesized names can occur in source.
     let mut modules=BTreeMap::new();
-    let mut linked=Vec::new();
+    let mut staged_modules=Vec::new();
+    let mut aggregate_tokens=0usize;
     for p in admitted.values() {
         for (ns,(file,body)) in &p.sources {
             if modules.len()>=64 { return Err(err("E_SOURCE_LIMIT","too many linked registry namespaces")); }
@@ -1006,12 +1036,16 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     }
                 }
             }
-            let mut isolated=funcs[..funcs.len()-1].to_vec();
-            isolated.extend(lexer::lex("pub fnc main(): int { return 0; }")?);
-            let parsed=crate::parser::Parser::new(isolated).parse_program()?;
-            let checked=crate::check::check(&parsed)?;
-            if !checked.imports.is_empty() { return Err(err("E_UNSUPPORTED","registry dependency cannot request ambient host imports")); }
+            // Reuse only an exact successful closed-unit check in this
+            // process. Current visibility, free-call and binding checks above
+            // still run. Nominal lanes do not consult this memo.
+            if let Some(pass)=memo.as_deref_mut() {
+                pass.admit(&p.name,ns,funcs,&names)?;
+            } else {
+                crate::registry_check_memo::check_closed(funcs)?;
+            }
             let pos=normalized[0].pos;
+            let mut linked=Vec::new();
             linked.extend([id("define",pos),id("module",pos),id(&owner,pos),id("as",pos)]);
             for (j,t) in funcs.iter().enumerate() {
                 if t.tok==Tok::Eof { continue; }
@@ -1025,13 +1059,17 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                 linked.push(t.clone());
             }
             linked.push(id("end",pos));
+            aggregate_tokens=aggregate_tokens.saturating_add(linked.len());
+            if aggregate_tokens>lexer::MAX_TOKENS { return Err(err("E_SOURCE_LIMIT","registry guest token budget exceeded")); }
+            staged_modules.push((owner.clone(),linked));
             modules.insert((p.name.clone(),ns.clone()),owner);
-            if linked.len()>lexer::MAX_TOKENS { return Err(err("E_SOURCE_LIMIT","registry guest token budget exceeded")); }
         }
     }
     // Only direct static calls can consume registry bindings. Every reference
     // beginning with an admitted binding root must resolve to a public fnc.
     // Unknown qualified expressions fail closed, not as ambient members.
+    let mut reachable= BTreeSet::new();
+    let mut linked=Vec::new();
     while i<tokens.len() {
         let t=&tokens[i];
         if let Tok::Ident(name)=&t.tok {
@@ -1075,6 +1113,7 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                 if target.kind!=Kind::Fnc { return Err(Diagnostic::new(t.pos,"E_IMPORT_KIND","registry call requires exported function")); }
                 let (ns,member)=target.declaration.rsplit_once('.').ok_or_else(||err("E_INTERNAL","invalid verified function identity"))?;
                 let owner=modules.get(&(p.name.clone(),ns.to_string())).ok_or_else(||err("E_INTERNAL","verified function owner not linked"))?;
+                reachable.insert(owner.clone());
                 linked.extend([id(owner,t.pos),token(Tok::Dot,t.pos),id(member,t.pos)]);
                 i=end; continue;
             }
@@ -1083,7 +1122,16 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
             return Err(Diagnostic::new(t.pos,"E_UNBOUND","unbound qualified registry guest reference"));
         }
         linked.push(t.clone()); i+=1;
-        if linked.len()>lexer::MAX_TOKENS { return Err(err("E_SOURCE_LIMIT","registry guest token budget exceeded")); }
+        if aggregate_tokens.saturating_add(linked.len())>lexer::MAX_TOKENS { return Err(err("E_SOURCE_LIMIT","registry guest token budget exceeded")); }
     }
-    crate::compile_prelexed(linked,None)
+    // Every admitted namespace was checked above, even if not reached by the
+    // consumer. Closed direct-function units cannot reference other units.
+    // Only materialize modules with a resolved direct call; keep whole
+    // reached modules for internal calls. No class/enum lane changes.
+    if aggregate_tokens.saturating_add(linked.len())>lexer::MAX_TOKENS { return Err(err("E_SOURCE_LIMIT","registry guest token budget exceeded")); }
+    let mut output=Vec::new();
+    for (owner,body) in staged_modules { if reachable.contains(&owner){output.extend(body);} }
+    output.extend(linked);
+    let linked=output;
+    Ok(linked)
 }

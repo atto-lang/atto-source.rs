@@ -696,6 +696,159 @@ pub fn compile_locked_snapshot(
 }
 
 
+/// Internal authenticated graph and lowered source, never a verified artifact.
+/// Keep source closure checks on the same path for clean and cache-candidate builds.
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+pub(crate) struct PreparedLockedSnapshot {
+    pub(crate) linked: String,
+    pub(crate) identity: String,
+    pub(crate) memo: SnapshotMemo,
+    pub(crate) work: SnapshotWork,
+}
+
+/// Bounded process-local source transformation memo. The exact manifest,
+/// target, canonical path and authenticated source digest are its witnesses.
+/// No cached authorization, type checking, ownership or generated code.
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+#[derive(Default)]
+pub(crate) struct SnapshotMemo {
+    manifest: String,
+    target: Option<crate::library::TargetOs>,
+    units: BTreeMap<String, MemoUnit>,
+}
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+struct MemoUnit {
+    digest: String,
+    rewritten: String,
+    imports: Option<Vec<String>>,
+}
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SnapshotWork {
+    pub(crate) rewritten: usize,
+    pub(crate) reused: usize,
+}
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+pub(crate) fn prepare_locked_snapshot(
+    entry: &str,
+    manifest: &str,
+    lockfile: &str,
+    expected_lock_sha256: &str,
+    inputs: &[SnapshotSource<'_>],
+) -> R<PreparedLockedSnapshot> {
+    prepare_locked_snapshot_memoized(entry, manifest, lockfile, expected_lock_sha256, inputs, &SnapshotMemo::default())
+}
+
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+pub(crate) fn prepare_locked_snapshot_memoized(
+    entry: &str,
+    manifest: &str,
+    lockfile: &str,
+    expected_lock_sha256: &str,
+    inputs: &[SnapshotSource<'_>],
+    previous: &SnapshotMemo,
+) -> R<PreparedLockedSnapshot> {
+    if manifest.len() > MAX_MANIFEST || lockfile.len() > MAX_MANIFEST * 4 {
+        return Err(error("E_LOCK", "snapshot manifest or lock exceeds budget"));
+    }
+    if !linker::path_ok(entry) {
+        return Err(error("E_IMPORT_PATH", "snapshot entry path is not canonical"));
+    }
+    if !valid_sha256(expected_lock_sha256) {
+        return Err(error("E_LOCK", "trusted snapshot digest must be lowercase SHA-256"));
+    }
+    if crate::sha256::hex_digest(lockfile.as_bytes()) != expected_lock_sha256 {
+        return Err(error("E_LOCK_HASH", "snapshot lockfile digest mismatch"));
+    }
+    let pins = parse_source_lock(lockfile)?;
+    if crate::sha256::hex_digest(manifest.as_bytes()) != pins.manifest_sha256 {
+        return Err(error("E_LOCK_HASH", "snapshot manifest content mismatch"));
+    }
+    let metadata = parse_package_manifest(manifest)?;
+    metadata.check_project_entry(entry)?;
+    let identity = metadata.identity();
+    if inputs.is_empty() || inputs.len() > MAX_FILES || inputs.len() != pins.files.len() {
+        return Err(error("E_LOCK_HASH", "snapshot file count differs from trusted lock"));
+    }
+    let target = crate::library::target_os();
+    let reusable = previous.manifest == manifest && previous.target == Some(target);
+    let mut memo = SnapshotMemo { manifest: manifest.to_owned(), target: Some(target), units: BTreeMap::new() };
+    let mut work = SnapshotWork::default();
+    for input in inputs {
+        metadata.check_project_source(input.path)?;
+        if !linker::path_ok(input.path) {
+            return Err(error("E_IMPORT_PATH", "snapshot source path is not canonical"));
+        }
+        if input.source.len() > crate::SOURCE_CAP {
+            return Err(error("E_SOURCE_LIMIT", "snapshot source exceeds compiler limit"));
+        }
+        let want = pins
+            .files
+            .get(input.path)
+            .ok_or_else(|| error("E_LOCK_HASH", format!("untrusted snapshot source '{}'", input.path)))?;
+        if crate::sha256::hex_digest(input.source.as_bytes()) != *want {
+            return Err(error(
+                "E_LOCK_HASH",
+                format!("snapshot source content mismatch for '{}'", input.path),
+            ));
+        }
+        if memo.units.contains_key(input.path) {
+            return Err(error("E_DUPLICATE", "duplicate snapshot source path"));
+        }
+        let cached = if reusable { previous.units.get(input.path).filter(|u| &u.digest == want) } else { None };
+        let unit = if let Some(cached) = cached {
+            work.reused += 1;
+            MemoUnit { digest: cached.digest.clone(), rewritten: cached.rewritten.clone(), imports: cached.imports.clone() }
+        } else {
+            work.rewritten += 1;
+            let rewritten = linker::resolve_manifest_imports(input.source, input.path, &metadata)?;
+            MemoUnit { digest: want.clone(), rewritten, imports: None }
+        };
+        // Provider authority and the complete binding graph are revalidated
+        // for every build, even when a source transformation is reused.
+        metadata.check_provider(input.path, &unit.rewritten)?;
+        memo.units.insert(input.path.to_owned(), unit);
+    }
+    if memo.units.len() != pins.files.len() {
+        return Err(error("E_LOCK_HASH", "missing snapshot source"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![entry.to_string()];
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if seen.len() > MAX_FILES {
+            return Err(error("E_SOURCE_LIMIT", "snapshot graph too large"));
+        }
+        let unit = memo.units
+            .get_mut(path.as_str())
+            .ok_or_else(|| error("E_LOCK_HASH", format!("snapshot omitted reachable source '{path}'")))?;
+        if unit.imports.is_none() {
+            unit.imports = Some(linker::import_paths(&unit.rewritten, &path)?);
+        }
+        for child in unit.imports.as_ref().expect("initialized above") {
+            // Snapshot membership includes owned package files only. The
+            // compiler independently supplies vetted built-in source.
+            if child.starts_with("__atto_builtin/alloc/") { continue; }
+            pending.push(child.clone());
+        }
+    }
+    if seen.len() != memo.units.len() {
+        return Err(error("E_LOCK_HASH", "snapshot includes sources unreachable from its entry"));
+    }
+    let units: Vec<LinkUnit<'_>> = memo.units
+        .iter()
+        .map(|(path, unit)| LinkUnit {
+            path,
+            source: &unit.rewritten,
+            package: &identity,
+        })
+        .collect();
+    let linked = linker::prepare_linked(entry, &units)?;
+    Ok(PreparedLockedSnapshot { linked, identity, memo, work })
+}
+
 /// Verify immutable source bytes against the existing authenticated lock
 /// format before exposing any registry namespace metadata. The expected lock
 /// digest is caller-authenticated, not learned from the mutable snapshot.

@@ -13,6 +13,10 @@ description = "AttoLang subset compiler targeting browser WebAssembly, itself bu
 name = "atto_compiler"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+experimental-incremental-cache = []
+
 [profile.release]
 opt-level = "s"
 lto = true

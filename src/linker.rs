@@ -913,6 +913,19 @@ fn qualify_bound_modules(source: &str, aliases: &BTreeMap<String, String>) -> R<
 /// Root '+' and local './' imports both resolve within the supplied file map.
 /// Cyclic edges, duplicate module identities and re-exports fail closed.
 pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
+    let (linked, aliases) = prepare_linked_with_aliases(entry_path, units)?;
+    crate::compile(&linked).map_err(|mut diagnostic| {
+        diagnostic.message = demangle_linked_names(&diagnostic.message, &aliases);
+        diagnostic
+    })
+}
+
+#[cfg(any(test, feature = "experimental-incremental-cache"))]
+pub(crate) fn prepare_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<String> {
+    prepare_linked_with_aliases(entry_path, units).map(|(linked, _)| linked)
+}
+
+fn prepare_linked_with_aliases(entry_path: &str, units: &[LinkUnit<'_>]) -> R<(String, BTreeMap<String, String>)> {
     if units.is_empty() || units.len() > MAX_UNITS {
         return Err(err(Pos::default(), "E_SOURCE_LIMIT", "invalid linked source-unit count"));
     }
@@ -1095,10 +1108,7 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
         ));
     }
     let _entry_namespace = hdr.namespace;
-    crate::compile(&linked).map_err(|mut diagnostic| {
-        diagnostic.message = demangle_linked_names(&diagnostic.message, &aliases);
-        diagnostic
-    })
+    Ok((linked, aliases))
 }
 
 /// Rewrite flattened `__atto_internal_module_<n>_<owner>_<m>_<member>` names
