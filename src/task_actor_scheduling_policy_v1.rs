@@ -230,3 +230,59 @@ mod tests {
         assert_eq!(actor_plan(options, caps, ALL), Err(PolicyError::InvalidParallelism));
     }
 }
+
+/// Closed nominal classifications supplied by a trusted compiler type resolver.
+/// No source-name matching or guest authority is implemented at this boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementKind {
+    Affinity, Bool, Parallelism, TaskPolicy, ActorPolicy, Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementTypingError {
+    Type, ActorOnly, Duplicate,
+}
+
+/// Borrow the checked syntax; no executable AST or admission right is minted.
+/// Resolver integration must use canonical nominal identities.
+pub struct CheckedPlacement<'a> {
+    syntax: &'a crate::parser::PlacementSyntax,
+    actor: bool,
+}
+
+impl<'a> CheckedPlacement<'a> {
+    pub fn syntax(&self) -> &'a crate::parser::PlacementSyntax { self.syntax }
+    pub fn is_actor(&self) -> bool { self.actor }
+}
+
+pub fn check_placement<'a>(
+    syntax: &'a crate::parser::PlacementSyntax,
+    actor: bool,
+    mut resolve: impl FnMut(&crate::ast::Expr) -> Option<PlacementKind>,
+) -> Result<CheckedPlacement<'a>, PlacementTypingError> {
+    use crate::parser::{PlacementField, PlacementSyntax};
+    use PlacementKind as K;
+    use PlacementTypingError as E;
+    match syntax {
+        PlacementSyntax::Policy(expr) => {
+            let expected = if actor { K::ActorPolicy } else { K::TaskPolicy };
+            if resolve(expr) != Some(expected) { return Err(E::Type); }
+        }
+        PlacementSyntax::Fields(fields) => {
+            let mut seen = 0u8;
+            for (field, expr) in fields {
+                let bit = 1u8 << (*field as u8);
+                if seen & bit != 0 { return Err(E::Duplicate); }
+                seen |= bit;
+                let expected = match field {
+                    PlacementField::Affinity => K::Affinity,
+                    PlacementField::Telemetry => K::Bool,
+                    PlacementField::MaxParallelism if actor => K::Parallelism,
+                    PlacementField::MaxParallelism => return Err(E::ActorOnly),
+                };
+                if resolve(expr) != Some(expected) { return Err(E::Type); }
+            }
+        }
+    }
+    Ok(CheckedPlacement { syntax, actor })
+}
