@@ -7,8 +7,6 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
-/// Experimental compiler metadata identity, not resolver or cache authority.
-pub mod incremental_declaration_id;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
@@ -97,11 +95,17 @@ mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
+/// Canonical bounded declaration identity v1 for incremental compiler metadata.
+/// This identity is not itself cache admission or artifact reuse authority.
+pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
+/// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
+pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
+pub mod actor_terminal_drain;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
 pub mod actor_placement;
@@ -143,6 +147,7 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
@@ -214,6 +219,26 @@ pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_
     Ok((bytes,bounds))
 }
 
+/// Opt-in checked scalar root task with one imported fixed 16-page memory.
+pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let deny=||Diagnostic::new(Pos::default(),"E_TASK_BACKING_PROFILE","closed bounded scalar root timer task only");
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return Err(deny());}
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny());}
+    let mut typed=None;
+    let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(deny)?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    if p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth
+        ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
+        ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
+        return Err(deny());
+    }
+    let bytes=wasm::emit_host_backed_task(&p);
+    if bytes.len()>wasm::MAX_OUTPUT{return Err(deny());}
+    Ok(bytes)
+}
+
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
@@ -269,6 +294,58 @@ pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_c
 }
 
 
+/// Diagnostic normal-flow lifetime graph for a closed, nontrapping, single-assignment
+/// scalar main, derived from the same checked IR used by ordinary emission.
+/// This is not an allocation, ownership, or physical stack certificate.
+pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Acyclic branching variant of the diagnostic frame graph. All reads
+/// are initialized and nontrapping; loops, repeated definitions, ownership
+/// and cleanup effects remain outside the supported profile.
+pub fn compile_with_scalar_frame_cfg(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame CFG only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Bounded cyclic normal-flow scalar diagnostic; no physical storage change.
+pub fn compile_with_scalar_loop_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar loop CFG only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_loop_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+/// Diagnostic checked arithmetic graph with separate success and trap exits.
+pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::CheckedTrapGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed checked scalar trap graph only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_checked_trap(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
 /// Diagnostic provenance for actual checked straight-line main loan bindings.
 /// Normal compile semantics and guest bytes are unchanged.
 pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
@@ -323,6 +400,7 @@ pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
 pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return compile_prelexed_target(completed, None, false);
     }
@@ -333,6 +411,7 @@ pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
 pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> {
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return String::from_utf8(compile_prelexed_target(completed, None, true)?)
             .map_err(|_| js_scalar::unsupported());
@@ -348,6 +427,7 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "source exceeds strict input cap"));
     }
     let tokens = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
     }
@@ -391,6 +471,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&lexical)?;
     *origin = None;
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
@@ -478,6 +559,29 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         word(i + 4, "where")
 }
 
+// The canonical Ensemble publication fixture is not yet a lowered typed Topic
+// call in this compiler. Match real lexer tokens (not comments or strings).
+// Do not reserve the ordinary method name try_publish: this narrow candidate
+// gate is limited to the share-bang publication shape.
+fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    use lexer::Tok;
+    for w in tokens.windows(5) {
+        if w[0].tok == Tok::Dot
+            && matches!(&w[1].tok, Tok::Ident(name) if name == "try_publish")
+            && w[2].tok == Tok::LParen
+            && matches!(&w[3].tok, Tok::Ident(name) if name == "share")
+            && w[4].tok == Tok::Bang
+        {
+            return Err(Diagnostic::new(
+                w[1].pos,
+                "E_ACTOR_PUBSUB_UNSUPPORTED",
+                "typed Ensemble Topic.try_publish(share! ...) requires verified guest lowering",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
     compile_inner_target(source, logical_path, false)
@@ -498,6 +602,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
         ));
     }
     let tokens = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -540,9 +645,13 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
+    let at = |i: usize, name: &str| tokens.get(i).is_some_and(|t| word(t,name));
+    let ident = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(s)) => Some(s.as_str()), _ => None,
+    };
     let has_main = tokens.windows(4).any(|w|
         word(&w[0], "pub") && word(&w[1], "suspends")
         && word(&w[2], "fnc") && word(&w[3], "main"));
@@ -556,14 +665,77 @@ fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
         "select", "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
-    has_main && has_package && has_timeout
-        && tokens.iter().any(|t| word(t, "using"))
-        && tokens.iter().any(|t| word(t, "await"))
-        && tokens.iter().filter(|t| word(t, "fnc")).count() == 1
-        && !tokens.iter().any(|t| match &t.tok {
-            Tok::Ident(s) => BANNED.contains(&s.as_str()),
-            _ => false,
-        })
+
+    if !has_main || !has_package || !has_timeout || !at(0,"import")
+        || !tokens.iter().any(|t| word(t,"using"))
+        || !tokens.iter().any(|t| word(t,"await"))
+        || tokens.iter().filter(|t| word(t,"fnc")).count()!=1
+        || tokens.iter().any(|t| matches!(&t.tok,Tok::Ident(s) if BANNED.contains(&s.as_str())))
+    { return Ok(false); }
+    // Closed, compiler-owned imports only. Validate the entire leading
+    // header before allowing either the library expander or the v2 emitter
+    // to select this lane. Optional simple aliases cannot grant any extra
+    // runtime export, namespace, filesystem or external-package authority.
+    let mut i=0usize;
+    let mut kinds=0u8;
+    let mut bindings=["span","sleep"];
+    let mut names=std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        if !at(i,"import"){return Ok(false);}
+        let pos=tokens[i].pos;
+        i+=1;
+        let mut selectors=Vec::new();
+        loop {
+            let Some(export)=ident(i) else{return Ok(false);};
+            i+=1;
+            let local=if at(i,"as"){
+                i+=1;
+                let Some(alias)=ident(i) else{return Ok(false);};
+                i+=1;
+                if parser::is_reserved(alias)||alias.starts_with("__"){
+                    return Err(Diagnostic::new(pos,"E_RESERVED","invalid scoped import alias"));
+                }
+                alias
+            }else{export};
+            if matches!(local,"stdio"|"time"|"telemetry"|"timeout"|"main")||!names.insert(local){
+                return Err(Diagnostic::new(pos,"E_DUPLICATE","conflicting scoped import binding"));
+            }
+            selectors.push((export,local));
+            if selectors.len()>2{return Ok(false);}
+            if !matches!(tokens.get(i).map(|t|&t.tok),Some(Tok::Comma)){break;}
+            i+=1;
+        }
+        if !at(i,"from")||!at(i+1,"pkg"){return Ok(false);}
+        let Some(Tok::Str(package))=tokens.get(i+2).map(|t|&t.tok) else{return Ok(false);};
+        if !matches!(tokens.get(i+3).map(|t|&t.tok),Some(Tok::Semi)){return Ok(false);}
+        i+=4;
+        for (export,local) in &selectors{
+            let kind=match (*export,package.as_str()){
+                ("span","core.telemetry")=>1,
+                ("sleep","std.time")=>2,
+                _=>return Err(Diagnostic::new(pos,"E_MODULE","unknown closed scoped resource export")),
+            };
+            if kinds&kind!=0{return Err(Diagnostic::new(pos,"E_DUPLICATE","duplicate scoped resource export"));}
+            kinds|=kind;
+            bindings[if kind==1{0}else{1}]=local;
+        }
+        // Do not admit grouped or wildcard selectors to execution.
+        if selectors.len()!=1{return Ok(false);}
+    }
+    let Some(body)=tokens.get(i..) else{return Ok(false);};
+    // The closed lane admits an alias only when the corresponding resource
+    // call is explicitly made through that alias, never via a bare original
+    // name resolved by a legacy fallback. Unused aliases are outside this lane.
+    for (index, (original,site)) in [("span","using"),("sleep","await")].into_iter().enumerate(){
+        let local=bindings[index];
+        if local!=original{
+            let uses_alias=body.windows(3).any(|w|word(&w[0],site)&&word(&w[1],local)&&w[2].tok==Tok::LParen);
+            let uses_old=body.windows(2).any(|w|word(&w[0],original)&&w[1].tok==Tok::LParen);
+            if !uses_alias||uses_old{return Err(Diagnostic::new(tokens[0].pos,"E_UNBOUND","scoped import alias must be used at its resource call"));}
+        }
+    }
+    Ok(kinds==3 && at(i,"pub")&&at(i+1,"suspends")&&at(i+2,"fnc")&&at(i+3,"main")
+        && !body.iter().any(|t|word(t,"import")||word(t,"use")))
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
@@ -576,8 +748,11 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
     compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
+type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
+
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    reject_unlowered_ensemble_publication(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -845,8 +1020,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
-    if is_scoped_span_guest(&toks) {
-        if coverage { return Err(coverage_unsupported()); }
+    if is_scoped_span_guest(&toks)? {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1176,3 +1352,12 @@ mod abi {
 
 /// Pure phase-locked release arithmetic; not guest scheduler admission.
 pub mod phase_locked_release;
+
+/// Serialized host periodic cursor; no guest admission.
+pub mod phase_locked_interval;
+
+/// Trusted serialized virtual timer queue; not guest scheduling.
+pub mod virtual_timer_host;
+
+/// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
+pub mod owner_lease_runtime_v1;
