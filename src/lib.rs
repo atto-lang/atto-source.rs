@@ -15,6 +15,8 @@ pub mod actor_adt_data_wire_v1;
 pub mod actor_adt_mailbox_v1;
 /// Bounded typed-IR application DATA effect closure.
 pub mod actor_send_effect_graph;
+/// Host-only bounded e-graph and equality-saturation reference; not lowerings.
+pub mod egraph_reference;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
