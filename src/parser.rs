@@ -5749,7 +5749,7 @@ impl Parser {
                 return Err(self.expected("return or '^' in named stage"));
             }
             let statement = if self.is_word("match") {
-                self.parse_return_match(pos)?
+                self.parse_return_match(pos, true)?
             } else {
                 let value = self.parse_expr()?;
                 self.terminator()?;
@@ -6349,6 +6349,17 @@ impl Parser {
             }
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
+                // Canonical trap! / trap!? must not fall through to legacy
+                // Option-valued trap applied to a logical-not expression.
+                // Keep the bare compatibility spelling unchanged until the
+                // nominal Error Result representation and EH lowering are ready.
+                if *self.peek() == Tok::Bang
+                    && self.pos().line == pos.line
+                    && self.pos().col == pos.col + 4
+                {
+                    return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
+                        "canonical trap! and trap!? require verified Result/Error lowering; legacy bare trap is a separate Option-valued profile"));
+                }
                 let inner = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
             }
