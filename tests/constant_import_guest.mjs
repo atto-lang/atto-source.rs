@@ -85,7 +85,7 @@ try {
     'E_UNSUPPORTED');
   rejected(main, 'x'.repeat(65537), 'E_IMPORT'); // native loader rejects oversized source
   rejected('import const status_valid from "std.http"; pub fnc main(): int {return 0;}',
-    provider, 'E_IMPORT: invalid bounded import path');
+    provider, 'E_IMPORT_PATH: constant file import needs a project-relative');
   rejected('import const status_valid from "../escape.atto"; pub fnc main(): int {return 0;}',
     provider, 'E_IMPORT_PATH');
 
