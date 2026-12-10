@@ -2,6 +2,7 @@ name: Structural define alias preflight (not guest parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_fusion_reference.py'
       - 'tests/ssa_copy_propagation_reference.py'
       - 'tests/ssa_dead_defs_reference.py'
       - 'tests/ssa_cfg_pruning_reference.py'
@@ -54,6 +55,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_fusion_reference.py)" = f1aff0327f1b4ecf3c1c2c29750a85bfbf6fd989
+          python3 tests/ssa_fusion_reference.py | tee /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O0", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O2", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "Wasm", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"changed_graphs": 41, "graphs": 83, "removed_blocks": 61, "unsafe_multi_pred_edges": 66}' /tmp/ssa-fusion.log
           test "$(git hash-object --no-filters tests/ssa_copy_propagation_reference.py)" = b051eda69a8954bfc5f1fd485898550ed88d1e9e
           python3 tests/ssa_copy_propagation_reference.py | tee /tmp/copy-propagation.log
           grep -Fx '{"baseline": 256, "mode": "LLVM-O0", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
