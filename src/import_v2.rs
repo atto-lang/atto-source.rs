@@ -248,6 +248,19 @@ pub(crate) fn local_function_group(import: &MixedImport) -> bool {
         s.kind == Kind::Fnc && !s.path.contains('.') && !s.binding.contains('.'))
 }
 
+// One flat namespace view of an explicitly supplied local file can coexist
+// with checked direct-function selections. The file is resolved once and the
+// full binding inventory is validated before loading. Other kinds and dotted
+// aliases remain outside the executable file-function profile.
+pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
+    matches!(&import.source, Source::Local(_))
+        && !import.selectors.is_empty()
+        && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() <= 1
+        && import.selectors.iter().all(|s|
+            matches!(s.kind, Kind::Fnc | Kind::Namespace)
+                && !s.path.contains('.') && !s.binding.contains('.'))
+}
+
 pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
     if !source.contains("import") { return Ok(()); }
     if source.len() > crate::SOURCE_CAP {
@@ -260,7 +273,7 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
         let start = i + 1;
         if is_mixed(&tokens, start) {
             let (import, end) = parse_mixed(&tokens, start)?;
-            if allow_local && local_function_group(&import) { i = end; continue; }
+            if allow_local && local_file_view_group(&import) { i = end; continue; }
             return Err(Diagnostic::new(tokens[i].pos, "E_UNSUPPORTED", "mixed import syntax parsed; typed linking is not implemented"));
         }
         // Leave legacy forms to their existing linkers. The builtin
