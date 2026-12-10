@@ -1,10 +1,10 @@
 name: Native signed i64 preflight admission
 on:
   pull_request:
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.py', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
+    paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_mul_magnitude.smt2', 'verification/checked_i64_mul_reference.mjs', 'verification/checked_i64_mul_quotient.smt2']
 permissions:
   contents: read
 jobs:
@@ -43,7 +43,10 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang lld default-jdk-headless z3
-          python3 verification/checked_i64_reference.py
+          test "$(git hash-object verification/checked_i64_reference.mjs)" = 38a6ecf445de0ed6d0a95bfc40783eb17b25415c
+          node --version
+          node verification/checked_i64_reference.mjs | tee "$RUNNER_TEMP/checked-i64-reference.txt"
+          grep -Fx 'I64_REFERENCE_PASS cases=10128 comparisons=30384 overflow=3566 seed=42864' "$RUNNER_TEMP/checked-i64-reference.txt"
           z3 verification/checked_i64_bounds.smt2 > "$RUNNER_TEMP/checked-i64-proof.txt"
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/checked-i64-expected.txt"
           diff -u "$RUNNER_TEMP/checked-i64-expected.txt" "$RUNNER_TEMP/checked-i64-proof.txt"
