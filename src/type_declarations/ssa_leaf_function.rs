@@ -243,6 +243,86 @@ pub fn candidate_leaf_function_mixed_copy_propagation(blocks:&[CandidateSsaBlock
     leaf(&reduced,ret,target,true,2,true,true,true)
 }
 
+// Internal pass: input has already undergone pure forward SSA validation.
+// Fuse only an unconditional edge into a uniquely entered, phi-free block.
+// Chains may be noncontiguous in block order; surviving phi predecessors are
+// remapped to the fused block, and the resulting SSA is verified again.
+fn fuse_linear_scalar_blocks(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind)->R<Vec<CandidateSsaBlock>>{
+    use CandidateSsaExit::*;
+    candidate_ssa_liveness(blocks,ret)?;
+    let n=blocks.len();
+    let mut predecessors=vec![0usize;n];
+    for (i,b) in blocks.iter().enumerate(){
+        let targets=match b.exit{
+            Goto(t) if t>i=>vec![t],
+            Branch{yes,no,..} if yes>i&&no>i=>vec![yes,no],
+            Return(_)=>vec![],
+            _=>return Err(reject()),
+        };
+        for t in targets{predecessors[t]+=1;}
+    }
+    let mut owner=(0..n).collect::<Vec<_>>();
+    for (i,b) in blocks.iter().enumerate(){
+        if let Goto(t)=b.exit{
+            if predecessors[t]==1&&blocks[t].phis.is_empty(){owner[t]=owner[i];}
+        }
+    }
+    let mut remap=vec![0usize;n];
+    let mut out=Vec::<CandidateSsaBlock>::new();
+    for (i,b) in blocks.iter().enumerate(){
+        if owner[i]==i{
+            remap[i]=out.len();out.push(b.clone());
+        }else{
+            remap[i]=remap[owner[i]];
+            let group=&mut out[remap[i]];
+            group.defs.extend(b.defs.iter().copied());
+            group.exit=b.exit;
+        }
+    }
+    for b in &mut out{
+        for p in &mut b.phis{
+            for (pred,_) in &mut p.incoming{*pred=remap[*pred];}
+        }
+        b.exit=match b.exit{
+            Return(v)=>Return(v),Goto(t)=>Goto(remap[t]),
+            Branch{condition,yes,no}=>Branch{condition,yes:remap[yes],no:remap[no]},
+        };
+    }
+    candidate_ssa_liveness(&out,ret)?;
+    Ok(out)
+}
+
+// No pass may increase or merely rearrange the bounded structural measure.
+// Each actual rewrite removes a branch, block or definition.
+fn scalar_optimization_measure(blocks:&[CandidateSsaBlock])->usize{
+    blocks.len()+blocks.iter().map(|b|b.phis.len()+b.defs.len()
+        +(if matches!(b.exit,CandidateSsaExit::Branch{..}){1}else{0})).sum::<usize>()
+}
+
+/// Compose verified forward pure scalar transformations to structural equality.
+/// The initial measure is <=384 (128 blocks, 128 values, 128 branches).
+/// No cyclic CFG, effects, floating point, or speculative rewrites are admitted.
+pub fn candidate_optimize_scalar_fixed_point(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind)->R<Vec<CandidateSsaBlock>>{
+    candidate_ssa_liveness(blocks,ret)?;
+    let mut current=blocks.to_vec();
+    let budget=scalar_optimization_measure(&current);
+    for _ in 0..=budget{
+        let pruned=candidate_prune_scalar_cfg(&current,ret)?;
+        let propagated=candidate_propagate_scalar_copies(&pruned,ret)?;
+        let next=fuse_linear_scalar_blocks(&propagated,ret)?;
+        if next==current{return Ok(next);}
+        if scalar_optimization_measure(&next)>=scalar_optimization_measure(&current){return Err(reject());}
+        current=next;
+    }
+    Err(reject())
+}
+
+/// Tenth opt-in mode: compose shrinking rewrites to a verified fixed point.
+pub fn candidate_leaf_function_mixed_fixed_point(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget)->R<CandidateLeafFunction>{
+    let reduced=candidate_optimize_scalar_fixed_point(blocks,ret)?;
+    leaf(&reduced,ret,target,true,2,true,true,true)
+}
+
 fn leaf(blocks:&[CandidateSsaBlock],ret:CandidateScalarKind,target:CandidateTarget,reuse:bool,integer_cap:usize,direct:bool,constants:bool,phi_constants:bool)->R<CandidateLeafFunction>{
     use CandidateScalarKind::*;
     use CandidateSsaExit::*;
@@ -594,6 +674,34 @@ mod tests{
             assert_eq!(candidate_ssa_liveness(&p,k).unwrap(),candidate_ssa_liveness(&q,k).unwrap());
             let mut bad=b.clone();bad[4].defs[0].expr=E::Copy{source:999,kind:k};
             assert!(candidate_propagate_scalar_copies(&bad,k).is_err());
+        }
+    }
+    #[test]
+    fn fixed_point_fuses_noncontiguous_linear_chains(){
+        let k=CandidateScalarKind::Int;
+        let b=vec![
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:1,expr:E::Bool(false)}],exit:Branch{condition:1,yes:1,no:2}},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:2,expr:E::Int(17)}],exit:Goto(3)},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:3,expr:E::Int(-19)}],exit:Goto(4)},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:4,expr:E::Copy{source:2,kind:k}}],exit:Goto(5)},
+            CandidateSsaBlock{phis:vec![],defs:vec![CandidateSsaDef{result:5,expr:E::Copy{source:3,kind:k}}],exit:Goto(5)},
+            CandidateSsaBlock{phis:vec![CandidateSsaPhi{result:6,kind:k,incoming:vec![(3,4),(4,5)]}],defs:vec![],exit:Return(6)},
+        ];
+        let f=fuse_linear_scalar_blocks(&b,k).unwrap();
+        assert_eq!(f.len(),4);
+        assert_eq!(f[3].phis[0].incoming,vec![(1,4),(2,5)]);
+        assert_eq!(fuse_linear_scalar_blocks(&f,k).unwrap(),f);
+        let p=candidate_optimize_scalar_fixed_point(&b,k).unwrap();
+        assert_eq!(p.len(),1);
+        assert_eq!(p[0].defs,vec![CandidateSsaDef{result:3,expr:E::Int(-19)}]);
+        assert_eq!(p[0].exit,Return(3));
+        assert_eq!(candidate_optimize_scalar_fixed_point(&p,k).unwrap(),p);
+        let mut bad=b.clone();bad[5].phis[0].incoming.pop();
+        assert!(candidate_optimize_scalar_fixed_point(&bad,k).is_err());
+        for target in [CandidateTarget::X86_64SysV,CandidateTarget::Aarch64]{
+            let leaf=candidate_leaf_function_mixed_fixed_point(&b,k,target).unwrap();
+            assert_eq!(leaf.frame_size,0);
+            assert!(!leaf.assembly.contains(".Ledge"));
         }
     }
     #[test]
