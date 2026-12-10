@@ -107,6 +107,7 @@ impl Emit {
 }
 
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > 4096 { return Err(denied("source budget")); }
     let source = source.trim();
     let (params, expression) = if let Some(e) = source.strip_prefix("pub fnc main(): int { return ") {
         (0u32, e)
@@ -166,4 +167,17 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let mut code = vec![1]; uleb(&mut code, body.len() as u64); code.extend(body);
     section(&mut module, 10, code);
     Ok(module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_status_source_budget() {
+        let src = "pub fnc main(): int { return 42; }";
+        assert!(compile(src).is_ok());
+        let exact = format!("{src}{}", " ".repeat(4096 - src.len()));
+        assert!(compile(&exact).is_ok());
+        assert_eq!(compile(&(exact + " ")).unwrap_err().code, "E_PORTABLE_STATUS_V1");
+    }
 }
