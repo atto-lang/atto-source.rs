@@ -408,10 +408,26 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
 pub(crate) fn compile_local_snapshot(
     metadata: &PackageManifest,
     entry: &str,
-    load: impl FnMut(&str) -> R<String>,
+    mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Vec<u8>> {
     metadata.check_project_entry(entry)?;
-    let loaded = load_package_graph(metadata, entry, load)?;
+    let source = load(entry)?;
+    if let Some((root, target, provider)) = linker::local_class_snapshot(entry, &source, |path| {
+        metadata.check_project_source(path)?;
+        let text = load(path)?;
+        metadata.check_provider(path, &text)?;
+        Ok(text)
+    })? {
+        metadata.check_provider(entry, &root)?;
+        metadata.check_provider(&target, &provider)?;
+        let loaded = BTreeMap::from([(entry.to_string(), root), (target, provider)]);
+        return compile_package_graph(metadata, entry, &loaded);
+    }
+    // Preserve the exact entry snapshot; never load it twice or reinterpret
+    // a failed class import as a different source-domain request.
+    let loaded = load_package_graph(metadata, entry, |path| {
+        if path == entry { Ok(source.clone()) } else { load(path) }
+    })?;
     compile_package_graph(metadata, entry, &loaded)
 }
 
