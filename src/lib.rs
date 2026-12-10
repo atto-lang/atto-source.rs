@@ -107,6 +107,9 @@ pub mod owner_arena;
 pub mod actor_arena;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
+/// Native host-only ownership transfer; not guest or actor lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod supervisor_handoff_v1;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
