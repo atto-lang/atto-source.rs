@@ -4,6 +4,7 @@ on:
     paths:
       - 'native/verification/checked_ssa_join*'
       - 'native/verification/checked_ssa_loop*'
+      - 'native/verification/checked_ssa_early_exit*'
       - '.github/workflows/checked-ssa-control-flow-model.yml'
   workflow_dispatch:
 permissions:
@@ -28,7 +29,10 @@ jobs:
           test "$(git hash-object native/verification/checked_ssa_join_v1.smt2)" = 247b04c49f6b598366f859cf2a1adfcf39f2aff4
           test "$(git hash-object native/verification/checked_ssa_loop_model.mjs)" = a811d67d995107edba1bff02cb126d1605613ef5
           test "$(git hash-object native/verification/checked_ssa_loop_v1.smt2)" = 080f15648b2a40528218393db9a0475a42954149
+          test "$(git hash-object native/verification/checked_ssa_early_exit_model.mjs)" = 78568e17bf045b3936c1d447e0d07e43140db4d2
+          test "$(git hash-object native/verification/checked_ssa_early_exit_v1.smt2)" = a5e61ab85ed64b51cfefd86041bf2592b0a90a5e
           node native/verification/checked_ssa_join_model.mjs
+          node native/verification/checked_ssa_early_exit_model.mjs | grep -Fx 'CHECKED_SSA_EARLY_EXIT_PASS {"cases":889208,"success":400416,"traps":488792,"mutants":[130176,98922,488792,488792,299360]}'
           node native/verification/checked_ssa_loop_model.mjs | grep -Fx 'CHECKED_SSA_LOOP_PASS {"cases":1118480,"success":398432,"failure":720048,"zero":16,"mutants":[676016,720048,720048,366272]}'
       - name: Replay full-width SMT models (not compiler qualification)
         run: |
@@ -43,4 +47,8 @@ jobs:
           test ! -s "$RUNNER_TEMP/loop.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/loop.out"
           cat "$RUNNER_TEMP/join.out" "$RUNNER_TEMP/loop.out"
+          z3 native/verification/checked_ssa_early_exit_v1.smt2 > "$RUNNER_TEMP/early-exit.out" 2> "$RUNNER_TEMP/early-exit.err"
+          test ! -s "$RUNNER_TEMP/early-exit.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/early-exit.out"
+          cat "$RUNNER_TEMP/early-exit.out"
           git diff --exit-code HEAD --
