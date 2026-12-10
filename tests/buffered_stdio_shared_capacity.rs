@@ -1,8 +1,6 @@
 // Host-only parity with atto-source.js #975 valid Unicode corpus.
 // Explicit expected UTF-8 byte lengths; independent widened capacity oracle.
-#[path = "../src/buffered_stdio.rs"]
-mod buffered_stdio;
-use buffered_stdio::{Accounting, BufferedStdio, Error, Owner};
+use atto_compiler::buffered_stdio::{Accounting, BufferedStdio, Error, Owner};
 
 #[test]
 fn shared_immediate_capacity_and_fifo() {

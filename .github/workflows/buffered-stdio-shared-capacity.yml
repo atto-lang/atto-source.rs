@@ -11,7 +11,7 @@ permissions:
 jobs:
   parity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -32,8 +32,7 @@ jobs:
           git hash-object src/buffered_stdio.rs tests/buffered_stdio_shared_capacity.rs
           rustc --version
           flags=()
-          if test "$MODE" = optimized; then flags+=(-O); else test "$MODE" = debug; fi
-          rustc --edition=2021 --test -C overflow-checks=yes "${flags[@]}" tests/buffered_stdio_shared_capacity.rs -o "$RUNNER_TEMP/shared-capacity"
-          timeout 60 "$RUNNER_TEMP/shared-capacity" --exact shared_immediate_capacity_and_fifo --nocapture | tee "$RUNNER_TEMP/shared-capacity.log"
+          if test "$MODE" = optimized; then flags+=(--release); else test "$MODE" = debug; fi
+          RUSTFLAGS="-C overflow-checks=yes" cargo test --locked "${flags[@]}" --test buffered_stdio_shared_capacity -- --exact shared_immediate_capacity_and_fifo --nocapture | tee "$RUNNER_TEMP/shared-capacity.log"
           grep -Fx 'SHARED_STDIO_CAPACITY_PASS histories=8232 transitions=24696 accepted=11087 pressure=6112 oversized=7497' "$RUNNER_TEMP/shared-capacity.log"
           test -z "$(git status --porcelain)"
