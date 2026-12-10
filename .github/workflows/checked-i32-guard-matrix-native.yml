@@ -74,6 +74,16 @@ jobs:
           test ! -s "$RUNNER_TEMP/exact-guard.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
           echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object native/tests/fixtures/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 native/tests/fixtures/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object native/tests/fixtures/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 native/tests/fixtures/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
       - name: Execute exact native matrix and square regression
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
