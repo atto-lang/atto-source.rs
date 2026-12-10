@@ -225,6 +225,9 @@ impl Emit<'_> {
     fn state_method_receiver(&self) -> Option<Type> {
         self.state_authority.and_then(|(p, i)| p.state_method_receiver(i))
     }
+    fn protected_object(&self, obj: &TE) -> bool {
+        self.state_authority.is_some_and(|(p, i)| p.is_protected_object(i, obj))
+    }
     fn state_local_slot(&self, slot: u32, ty: Type, tail_store: bool) -> bool {
         self.state_authority.is_some_and(|(p, i)| p.state_local_slot(i, slot, ty, tail_store))
     }
@@ -533,6 +536,11 @@ impl Emit<'_> {
                 field_op(&mut self.code, Type::Int, *offset, true);
             }
             TStmt::FieldSet { obj, offset, ty, value } => {
+                if self.protected_object(obj) {
+                    assert!(self.state_authority.is_some_and(|(p, i)|
+                        p.state_raw_initializer(i, obj, *offset, *ty))
+                        && value.ty == *ty, "ordinary protected field store outside authenticated construction");
+                }
                 self.expr(obj);
                 self.expr(value);
                 field_op(&mut self.code, *ty, *offset, true);
@@ -567,6 +575,8 @@ impl Emit<'_> {
                 self.call(self.l.import(Import::StateLeave));
             }
             TStmt::StateRegister(obj) => {
+                assert!(self.state_authority.is_some_and(|(p, i)|
+                    p.state_register_authorized(i, obj)), "unauthorized protected state registration");
                 self.expr(obj);
                 self.call(self.l.import(Import::StateRegister));
             },
@@ -692,18 +702,61 @@ impl Emit<'_> {
     }
 
     fn if_chain(&mut self, arms: &[(TE, Vec<TStmt>)], other: Option<&[TStmt]>) {
-        let (c, body) = &arms[0];
-        self.expr(c);
-        self.open(0x04, 0x40, Frame::Other);
-        self.stmts(body);
-        if arms.len() > 1 {
-            self.op(0x05);
-            self.if_chain(&arms[1..], other);
-        } else if let Some(o) = other {
+        assert!(!arms.is_empty());
+        for (index, (c, body)) in arms.iter().enumerate() {
+            if index != 0 { self.op(0x05); }
+            self.expr(c);
+            self.open(0x04, 0x40, Frame::Other);
+            self.stmts(body);
+        }
+        if let Some(o) = other {
             self.op(0x05);
             self.stmts(o);
         }
-        self.close();
+        for _ in arms { self.close(); }
+    }
+
+    fn binary_opcode(&mut self, op: &BinOp, ty: Type) {
+        let int = ty == Type::Int;
+        if ty == Type::Float {
+            self.op(match op {
+                BinOp::Add => 0xA0,
+                BinOp::Sub => 0xA1,
+                BinOp::Mul => 0xA2,
+                BinOp::Div => 0xA3,
+                BinOp::Eq => 0x61,
+                BinOp::Ne => 0x62,
+                BinOp::Lt => 0x63,
+                BinOp::Gt => 0x64,
+                BinOp::Le => 0x65,
+                BinOp::Ge => 0x66,
+                BinOp::And | BinOp::Or |
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
+                BinOp::Shl | BinOp::LShr | BinOp::AShr =>
+                    unreachable!("bitwise operations require int"),
+            });
+            return;
+        }
+        match op {
+            BinOp::Add => self.call(self.l.helper(H_ADD)),
+            BinOp::Sub => self.call(self.l.helper(H_SUB)),
+            BinOp::Mul => self.call(self.l.helper(H_MUL)),
+            BinOp::BitAnd => self.op(0x83), // i64.and
+            BinOp::BitOr => self.op(0x84),  // i64.or
+            BinOp::BitXor => self.op(0x85), // i64.xor
+            BinOp::Shl => self.op(0x86),    // i64.shl (count mod 64)
+            BinOp::AShr => self.op(0x87),   // i64.shr_s
+            BinOp::LShr => self.op(0x88),   // i64.shr_u
+            BinOp::And => self.op(0x71), // i32.and
+            BinOp::Or => self.op(0x72),  // i32.or
+            BinOp::Lt => self.op(0x53),
+            BinOp::Le => self.op(0x57),
+            BinOp::Gt => self.op(0x55),
+            BinOp::Ge => self.op(0x59),
+            BinOp::Eq => self.op(if int { 0x51 } else { 0x46 }),
+            BinOp::Ne => self.op(if int { 0x52 } else { 0x47 }),
+            BinOp::Div => unreachable!("division not admitted by checker"),
+        }
     }
 
     fn expr(&mut self, v: &TE) {
@@ -774,49 +827,16 @@ impl Emit<'_> {
                 self.op(0x45);
             }
             TExpr::Bin(op, a, b) => {
-                // Canonical AttoLang conditions are eager: both operands
-                // execute in source order even when the left decides truth.
-                self.expr(a);
-                self.expr(b);
-                let int = a.ty == Type::Int;
-                if a.ty == Type::Float {
-                    self.op(match op {
-                        BinOp::Add => 0xA0,
-                        BinOp::Sub => 0xA1,
-                        BinOp::Mul => 0xA2,
-                        BinOp::Div => 0xA3,
-                        BinOp::Eq => 0x61,
-                        BinOp::Ne => 0x62,
-                        BinOp::Lt => 0x63,
-                        BinOp::Gt => 0x64,
-                        BinOp::Le => 0x65,
-                        BinOp::Ge => 0x66,
-                        BinOp::And | BinOp::Or |
-                        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
-                        BinOp::Shl | BinOp::LShr | BinOp::AShr =>
-                            unreachable!("bitwise operations require int"),
-                    });
-                    return;
+                let mut spine = vec![(*op, a.ty, b.as_ref())];
+                let mut left = a.as_ref();
+                while let TExpr::Bin(op, lhs, rhs) = &left.e {
+                    spine.push((*op, lhs.ty, rhs.as_ref()));
+                    left = lhs.as_ref();
                 }
-                match op {
-                    BinOp::Add => self.call(self.l.helper(H_ADD)),
-                    BinOp::Sub => self.call(self.l.helper(H_SUB)),
-                    BinOp::Mul => self.call(self.l.helper(H_MUL)),
-                    BinOp::BitAnd => self.op(0x83), // i64.and
-                    BinOp::BitOr => self.op(0x84),  // i64.or
-                    BinOp::BitXor => self.op(0x85), // i64.xor
-                    BinOp::Shl => self.op(0x86),    // i64.shl (count mod 64)
-                    BinOp::AShr => self.op(0x87),   // i64.shr_s
-                    BinOp::LShr => self.op(0x88),   // i64.shr_u
-                    BinOp::And => self.op(0x71), // i32.and
-                    BinOp::Or => self.op(0x72),  // i32.or
-                    BinOp::Lt => self.op(0x53),
-                    BinOp::Le => self.op(0x57),
-                    BinOp::Gt => self.op(0x55),
-                    BinOp::Ge => self.op(0x59),
-                    BinOp::Eq => self.op(if int { 0x51 } else { 0x46 }),
-                    BinOp::Ne => self.op(if int { 0x52 } else { 0x47 }),
-                    BinOp::Div => unreachable!("division not admitted by checker"),
+                self.expr(left);
+                for (op, ty, right) in spine.into_iter().rev() {
+                    self.expr(right);
+                    self.binary_opcode(&op, ty);
                 }
             }
             TExpr::Ternary(c, a, b) => {
@@ -963,6 +983,7 @@ impl Emit<'_> {
                 field_op(&mut self.code, Type::Int, *offset, false);
             }
             TExpr::FieldGet { obj, offset } => {
+                assert!(!self.protected_object(obj), "ordinary protected field read bypasses lease");
                 self.expr(obj);
                 field_op(&mut self.code, v.ty, *offset, false);
             }
@@ -1523,6 +1544,7 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
+    assert!(p.state_constructor_shapes_valid(), "invalid protected state constructor shape");
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let layout = Layout {
@@ -1667,7 +1689,7 @@ pub fn emit(p: &TProgram) -> Vec<u8> {
             void_main: false,
             active_iterators: Vec::new(),
             state_ticket_slot: None,
-            state_authority: None,
+            state_authority: Some((p, usize::MAX)),
             state_write_depth: 0,
             uw: None,
             in_recover: false,
