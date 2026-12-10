@@ -9,6 +9,7 @@ const MAX_SLOTS: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArenaError {
     Capacity, Exhausted, Foreign, Stale, Occupied, Bounds, GenerationExhausted,
+    DuplicateRoot, PreservedRoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,14 +91,64 @@ impl<const C: usize, const R: usize> ErrorRootArena<C, R> {
         self.cells[id.cell].refs = refs;
         Ok(self.publish(dst, root_gen, id))
     }
+    /// Retire a root after preflight, without callbacks or fallible work.
+    fn release_validated(&mut self, root: usize, id: Identity) {
+        let refs = self.cells[id.cell].refs - 1;
+        self.roots[root].identity = None;
+        self.cells[id.cell].refs = refs;
+        if refs == 0 { self.cells[id.cell].message = 0; }
+    }
     /// Retire exactly the supplied root; clear message only on last release.
     pub fn release(&mut self, source: RootToken) -> Result<(), ArenaError> {
         let id = self.resolve(source)?;
-        let refs = self.cells[id.cell].refs - 1;
-        self.roots[source.root].identity = None;
-        self.cells[id.cell].refs = refs;
-        if refs == 0 { self.cells[id.cell].message = 0; }
+        self.release_validated(source.root, id);
         Ok(())
+    }
+    /// Prevalidate the complete cleanup list. A duplicate token is not a
+    /// second ownership root, and the outgoing root must not be released.
+    fn cleanup_plan(&self, cleanup: &[RootToken], preserve: Option<usize>)
+        -> Result<[Option<Identity>; R], ArenaError>
+    {
+        if cleanup.len() > R { return Err(ArenaError::Bounds); }
+        let mut plan = [None; R];
+        let mut seen = [false; R];
+        for (ordinal, &token) in cleanup.iter().enumerate() {
+            let id = self.resolve(token)?;
+            if preserve == Some(token.root) { return Err(ArenaError::PreservedRoot); }
+            if seen[token.root] { return Err(ArenaError::DuplicateRoot); }
+            seen[token.root] = true;
+            plan[ordinal] = Some(id);
+        }
+        Ok(plan)
+    }
+    fn apply_cleanup(&mut self, cleanup: &[RootToken], plan: &[Option<Identity>; R]) {
+        // All roots were validated and distinct; retiring one cannot
+        // invalidate another root to the same live cell.
+        for i in (0..cleanup.len()).rev() {
+            self.release_validated(cleanup[i].root, plan[i].expect("prevalidated root"));
+        }
+    }
+    /// Release a complete lexical scope in reverse registration order.
+    /// On any semantic rejection, all roots and cells are unchanged.
+    pub fn release_scope(&mut self, cleanup: &[RootToken]) -> Result<(), ArenaError> {
+        let plan = self.cleanup_plan(cleanup, None)?;
+        self.apply_cleanup(cleanup, &plan);
+        Ok(())
+    }
+    /// Transfer an outgoing exception/Result root before retiring locals.
+    /// This is a synchronous root transaction, not execution of user defer
+    /// bodies or an actual compiler control-flow completeness certificate.
+    pub fn settle_exit(&mut self, source: RootToken, dst: usize, cleanup: &[RootToken])
+        -> Result<RootToken, ArenaError>
+    {
+        let id = self.resolve(source)?;
+        let root_gen = self.destination(dst)?;
+        let plan = self.cleanup_plan(cleanup, Some(source.root))?;
+        // Nothing after this point can fail under the private arena invariant.
+        self.roots[source.root].identity = None;
+        let result = self.publish(dst, root_gen, id);
+        self.apply_cleanup(cleanup, &plan);
+        Ok(result)
     }
     pub fn message(&self, source: RootToken) -> Result<u64, ArenaError> {
         Ok(self.cells[self.resolve(source)?.cell].message)
@@ -146,6 +197,50 @@ mod tests {
         assert_eq!(a.transfer(x, 1), Err(ArenaError::Occupied));
         assert_eq!(a.pin(x, 3), Err(ArenaError::Bounds));
         assert_eq!((a.cells, a.roots), snapshot);
+    }
+    #[test]
+    fn error_root_arena_scope_settlement_preserves_outgoing_identity() {
+        let mut a = ErrorRootArena::<2, 5>::new().unwrap();
+        for message in 0..10000 {
+            let owner = a.allocate(0, message).unwrap();
+            let sibling = a.allocate(1, message).unwrap();
+            let pending = a.pin(owner, 2).unwrap();
+            let witness = a.pin(owner, 3).unwrap();
+            let result = a.settle_exit(pending, 4, &[owner, sibling]).unwrap();
+            assert_eq!(a.message(result), Ok(message));
+            assert_eq!(a.same_identity(result, witness), Ok(true));
+            assert_eq!(a.message(pending), Err(ArenaError::Stale));
+            assert_eq!(a.message(owner), Err(ArenaError::Stale));
+            assert_eq!(a.message(sibling), Err(ArenaError::Stale));
+            assert_eq!(a.live_cells(), 1);
+            a.release_scope(&[witness, result]).unwrap();
+            assert_eq!(a.live_cells(), 0);
+        }
+    }
+    #[test]
+    fn error_root_arena_scope_rejection_is_atomic() {
+        let mut a = ErrorRootArena::<2, 5>::new().unwrap();
+        let mut b = ErrorRootArena::<1, 1>::new().unwrap();
+        let x = a.allocate(0, 42).unwrap();
+        let y = a.allocate(1, 23).unwrap();
+        let p = a.pin(x, 2).unwrap();
+        let foreign = b.allocate(0, 0).unwrap();
+        let stale = a.pin(y, 3).unwrap();
+        a.release(stale).unwrap();
+        let snapshot = (a.cells, a.roots);
+        assert_eq!(a.settle_exit(p, 4, &[x, y, x]), Err(ArenaError::DuplicateRoot));
+        assert_eq!(a.settle_exit(p, 4, &[x, p]), Err(ArenaError::PreservedRoot));
+        assert_eq!(a.settle_exit(p, 4, &[x, stale]), Err(ArenaError::Stale));
+        assert_eq!(a.settle_exit(p, 4, &[x, foreign]), Err(ArenaError::Foreign));
+        assert_eq!(a.settle_exit(p, 1, &[x]), Err(ArenaError::Occupied));
+        assert_eq!(a.release_scope(&[x, x]), Err(ArenaError::DuplicateRoot));
+        assert_eq!(a.release_scope(&[x, stale]), Err(ArenaError::Stale));
+        assert_eq!(a.release_scope(&[x, foreign]), Err(ArenaError::Foreign));
+        assert_eq!((a.cells, a.roots), snapshot);
+        let result = a.settle_exit(p, 4, &[x, y]).unwrap();
+        assert_eq!(a.message(result), Ok(42));
+        a.release_scope(&[result]).unwrap();
+        assert_eq!(a.live_cells(), 0);
     }
     #[test]
     fn error_root_arena_generation_exhaustion_is_atomic() {

@@ -9,6 +9,7 @@ on:
       - 'tests/defer_recover_guest.mjs'
       - 'formal/error-lifetime-reference.mjs'
       - 'formal/error-root-arena-v1.smt2'
+      - 'formal/error-scope-settlement-v1.smt2'
       - '.github/workflows/scoped-error-handle-abi.yml'
 permissions:
   contents: read
@@ -50,12 +51,17 @@ jobs:
           test ! -s "$RUNNER_TEMP/error-arena-smt.err"
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-arena-smt.log"
           cat "$RUNNER_TEMP/error-arena-smt.log"
+          test "$(git hash-object formal/error-scope-settlement-v1.smt2)" = 51c0121d4fbbf644e5845c54b90dcc9a296cd7b1
+          timeout 30 z3 -smt2 formal/error-scope-settlement-v1.smt2 > "$RUNNER_TEMP/error-exit-smt.log" 2> "$RUNNER_TEMP/error-exit-smt.err"
+          test ! -s "$RUNNER_TEMP/error-exit-smt.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-exit-smt.log"
+          cat "$RUNNER_TEMP/error-exit-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
-          test "$(git hash-object src/error_root_arena_v1.rs)" = 219e8c434df77849b9603c5b3ac16ace69b3cd45
+          test "$(git hash-object src/error_root_arena_v1.rs)" = 6b0b35de0500a8c321152a99038f3365d1be5b2f
           test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
-          grep -F '3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
+          grep -F '5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"
           cargo +1.85.1 test --locked --offline --test preview_defer_recover -- --nocapture | tee "$RUNNER_TEMP/error-compile.log"
           grep -F 'test caught_error_identity_is_nominal_and_lexically_scoped ... ok' "$RUNNER_TEMP/error-compile.log"
           grep -F 'test checked_exception_operands_reject_non_error_carriers ... ok' "$RUNNER_TEMP/error-compile.log"
