@@ -2,7 +2,6 @@
 //! Not enabled in attoc. This closed scalar profile is deliberately much smaller
 //! than the production IR; no inferred effects, ownership or exported ABI claims.
 use atto_compiler::{ast::Type, check::{self, TExpr, TProgram, TStmt, TE}, lexer, parser, wasm};
-use std::collections::BTreeSet;
 
 fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool) }
 
@@ -50,17 +49,39 @@ fn edges(p: &TProgram) -> Option<Vec<Option<usize>>> {
             _ => return None,
         }
     }
-    // Preserve the logical recursive stack contract. Reject any cycle, rather
-    // than altering the emitter's SCC/stack accounting.
-    for start in 0..result.len() {
-        let mut seen = BTreeSet::new();
-        let mut i = start;
-        loop {
-            if !seen.insert(i) { return None; }
-            match result[i] { Some(next) => i = next, None => break }
+    Some(result)
+}
+
+// Rank is the remaining path length to a terminal. No recursion or guessed
+// source annotations; compute from resolved typed edges. The original rank
+// remains a certificate for the rewritten graph, not a recomputed substitute.
+fn certify_rank(graph: &[Option<usize>]) -> Option<Vec<usize>> {
+    if graph.is_empty() || graph.len() > 64 { return None; }
+    let mut ranks = vec![None; graph.len()];
+    for (i, edge) in graph.iter().enumerate() {
+        if edge.is_none() { ranks[i] = Some(0usize); }
+        else if edge.is_some_and(|t| t >= graph.len()) { return None; }
+    }
+    for _ in 0..graph.len() {
+        for (i, edge) in graph.iter().enumerate() {
+            if let Some(t) = edge {
+                if let Some(r) = ranks[*t] {
+                    if ranks[i].is_none() { ranks[i] = Some(r.checked_add(1)?); }
+                }
+            }
         }
     }
-    Some(result)
+    let ranks: Vec<usize> = ranks.into_iter().collect::<Option<_>>()?;
+    if rank_preserved(graph, &ranks) { Some(ranks) } else { None }
+}
+
+fn rank_preserved(graph: &[Option<usize>], ranks: &[usize]) -> bool {
+    !graph.is_empty() && graph.len() == ranks.len() &&
+        ranks.iter().all(|r| *r < graph.len()) &&
+        graph.iter().enumerate().all(|(i, edge)| match edge {
+            None => true,
+            Some(t) => ranks.get(*t).is_some_and(|r| ranks[i] > *r),
+        })
 }
 
 fn identity_edge(p: &TProgram, i: usize, target: usize) -> bool {
@@ -78,6 +99,7 @@ fn rewrite_main(p: &TProgram, allow_frame_elision: bool) -> Option<(TProgram, us
     // The typed IR alone does not prove source-level frame unobservability.
     if !allow_frame_elision { return None; }
     let graph = edges(p)?;
+    let ranks = certify_rank(&graph)?;
     let caller = p.main as usize;
     let mut target = graph[caller]?;
     let original = target;
@@ -87,13 +109,14 @@ fn rewrite_main(p: &TProgram, allow_frame_elision: bool) -> Option<(TProgram, us
         target = next;
         count += 1;
     }
-    if count == 0 { return None; }
+    if count == 0 || ranks[caller] <= ranks[target] { return None; }
     let mut q = p.clone();
     let [TStmt::Return(Some(TE { e: TExpr::Call(idx, _), .. }))] =
         q.funcs[caller].body.as_mut_slice() else { return None; };
     if *idx as usize != original { return None; }
     *idx = target as u32;
-    edges(&q)?;
+    let changed = edges(&q)?;
+    if !rank_preserved(&changed, &ranks) { return None; }
     Some((q, count))
 }
 
@@ -189,4 +212,56 @@ fn malformed_checked_graphs_are_never_emitted() {
         assert!(rewrite_main(&q, true).is_none(), "defect {defect} admitted");
     }
     assert_eq!(guest_result(&wasm::emit(&p)), "42");
+}
+
+#[test]
+fn exhaustive_rank_certificate_and_shortcuts() {
+    // All functional graphs on one through five vertices, including null
+    // targets and self loops. Independent path-walking cycle oracle.
+    let mut cases = 0;
+    let mut accepted = 0;
+    let mut shortcuts = 0;
+    for n in 1usize..=5 {
+        for encoded in 0..(n+1).pow(n as u32) {
+            let mut k = encoded;
+            let graph: Vec<Option<usize>> = (0..n).map(|_| {
+                let v = k % (n+1); k /= n+1;
+                if v == n { None } else { Some(v) }
+            }).collect();
+            let acyclic = (0..n).all(|start| {
+                let mut seen = vec![false; n];
+                let mut i = start;
+                loop {
+                    if seen[i] { break false; }
+                    seen[i] = true;
+                    match graph[i] { Some(t) => i = t, None => break true }
+                }
+            });
+            cases += 1;
+            let cert = certify_rank(&graph);
+            assert_eq!(cert.is_some(), acyclic, "graph {graph:?}");
+            if let Some(ranks) = cert {
+                accepted += 1;
+                assert!(rank_preserved(&graph, &ranks));
+                for caller in 0..n {
+                    let Some(mut t) = graph[caller] else { continue; };
+                    while let Some(next) = graph[t] {
+                        t = next;
+                        let mut changed = graph.clone();
+                        changed[caller] = Some(t);
+                        assert!(rank_preserved(&changed, &ranks));
+                        shortcuts += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 8476);
+    assert_eq!(accepted, 1441);
+    assert_eq!(shortcuts, 3150);
+    assert!(certify_rank(&[Some(1)]).is_none());
+    assert!(!rank_preserved(&[Some(0)], &[0]));
+    assert!(!rank_preserved(&[Some(1), None], &[0, 1]));
+    assert!(!rank_preserved(&[Some(1), None], &[1]));
+    println!("RANK_CERTIFICATE cases={cases} admitted={accepted} shortcuts={shortcuts}");
 }
