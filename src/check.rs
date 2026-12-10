@@ -645,7 +645,7 @@ struct FnCx<'a> {
     /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
     return_divisor: Option<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
-    /// If joins retain only unanimous origins; match joins forget provenance.
+    /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
     /// Directly constructed class roots, never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
@@ -4278,7 +4278,8 @@ impl<'a> FnCx<'a> {
         // run before any branch body. Do not use this for ADT payloads:
         // their reads require a proven matching variant tag.
         let mut match_setup = vec![TStmt::Set(tmp, subj)];
-        let mut after: BTreeMap<u32, Option<Pos>> = BTreeMap::new();
+        let preserve_origins = arms.iter().all(|arm| arm.guard.is_none());
+        let mut after = None;
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(
@@ -4481,7 +4482,7 @@ impl<'a> FnCx<'a> {
                 let at_arm = self.moved.clone();
                 body.extend(self.stmts(&arm.body)?);
                 if !returns(&body) {
-                    after.extend(self.moved.keys().map(|&slot| (slot, None)));
+                    join_moved_predecessor(&mut after, &self.moved);
                 }
                 self.moved = at_arm;
                 let truth = TE {
@@ -4532,7 +4533,10 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        self.moved = after;
+        self.moved = after.unwrap_or_default();
+        // Guard effects are conditional on pattern selection. Until their CFG
+        // is independently qualified, retain denial without exact provenance.
+        if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
         match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
         Ok(TStmt::Block(match_setup))
     }
@@ -4619,7 +4623,8 @@ impl<'a> FnCx<'a> {
             TStmt::Set(tmp, subj),
             TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
         ];
-        let mut after: BTreeMap<u32, Option<Pos>> = BTreeMap::new();
+        let preserve_origins = arms.iter().all(|arm| arm.guard.is_none());
+        let mut after = None;
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH",
@@ -4687,7 +4692,7 @@ impl<'a> FnCx<'a> {
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
                 if !exits {
-                    after.extend(self.moved.keys().map(|&slot| (slot, None)));
+                    join_moved_predecessor(&mut after, &self.moved);
                 }
                 self.moved = at_arm;
                 let mut chosen_body = vec![TStmt::Set(selected, TE {
@@ -4733,7 +4738,10 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
-        self.moved = after;
+        self.moved = after.unwrap_or_default();
+        // Guard effects are conditional on pattern selection. Until their CFG
+        // is independently qualified, retain denial without exact provenance.
+        if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
         // The static exhaustiveness proof guarantees selection.  When
         // every chosen arm definitely exits, reaching the end is impossible,
         // and the unconditional trap also preserves the function-level
