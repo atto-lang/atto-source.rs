@@ -1,0 +1,14 @@
+define enum Work as
+  Ready = 1
+  Run: int = 2
+end
+define actor Worker receives Work sends never as
+  receive(ActorMail<Work> mail): void {
+    match mail.value over
+      on Work.Ready -> { stdio.println(-7); }
+      on Work.Run(number) -> { stdio.println(number); }
+    end
+    return;
+  }
+end
+pub fnc main(): int { val worker = spawn Worker(); return 0; }
