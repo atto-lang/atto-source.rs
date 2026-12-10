@@ -8,6 +8,7 @@ on:
       - 'tests/typed-braced-return-match-guest.mjs'
       - 'formal/quorum-majority-i64.smt2'
       - 'formal/checked-i32-interval-restrict-soundness.smt2'
+      - 'formal/checked-i32-lazy-join.smt2'
       - '.github/workflows/dispatch-return-match-result.yml'
 permissions:
   contents: read
@@ -50,4 +51,6 @@ jobs:
           z3 -smt2 formal/checked-i32-interval-restrict-soundness.smt2 > "$RUNNER_TEMP/interval.log"
           diff -u <(printf 'unsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/quorum.log"
           diff -u <(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/interval.log"
+          z3 -smt2 formal/checked-i32-lazy-join.smt2 > "$RUNNER_TEMP/lazy-join.log"
+          diff -u <(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n') "$RUNNER_TEMP/lazy-join.log"
           git diff --exit-code HEAD --
