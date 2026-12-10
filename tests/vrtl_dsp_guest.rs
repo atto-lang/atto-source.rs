@@ -93,3 +93,19 @@ fn explicit_local_set_uses_existing_checked_assignment() {
         assert!(err.to_string().contains(diagnostic), "{source}: {err}");
     }
 }
+
+// Preserve the historical exact fixture as provenance, not as an admission
+// requirement for retired binding syntax. Real guest tests above execute the
+// canonical source unchanged. This regression detects unintended algorithm
+// changes during the explicit binding migration.
+#[test]
+fn historical_fixture_migrates_exactly_to_canonical_source() {
+    let historical = include_str!("vrtl-dsp/moving_average.atto");
+    assert_eq!(historical.matches("val remaining").count(), 1);
+    assert_eq!(historical.matches("then q =").count(), 16);
+    assert_eq!(
+        historical.replace("val remaining", "const remaining").replace("then q =", "then set q ="),
+        CANONICAL,
+        "historical and canonical DSP algorithms must differ only in binding spelling"
+    );
+}

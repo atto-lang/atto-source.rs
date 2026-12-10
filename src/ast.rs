@@ -541,7 +541,11 @@ pub enum LambdaBody {
 
 /// Explicit Atto ownership operators, not pointer address syntax.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnershipOp { Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop }
+pub enum OwnershipOp {
+    Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop,
+    /// Contextual `<-` in a let/set binding. Distinct from legacy take semantics.
+    BindingTransfer,
+}
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
@@ -591,6 +595,9 @@ pub enum ExprKind {
     /// callable values until closure capture and runtime types are implemented.
     Lambda {
         params: Vec<String>,
+        /// One source type spelling (or inference marker) per parameter.
+        /// The checker rejects malformed lengths rather than truncating zip.
+        parameter_types: Vec<Option<String>>,
         return_type: Option<String>,
         body: LambdaBody,
     },
