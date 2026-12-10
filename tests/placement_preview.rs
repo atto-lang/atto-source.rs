@@ -30,3 +30,44 @@ fn closed_fields_and_full_input_consumption() {
         assert!(preview(source, true).is_err(), "{source}");
     }
 }
+
+#[test]
+fn placement_nominal_type_product() {
+    use atto_compiler::task_actor_scheduling_policy_v1::{
+        check_placement, PlacementKind as K, PlacementTypingError as E,
+    };
+    let kinds = [K::Affinity, K::Bool, K::Parallelism, K::TaskPolicy, K::ActorPolicy, K::Other];
+    let mut cases = 0;
+    for actor in [false, true] {
+        let policy = preview("with policy", actor).unwrap();
+        for kind in kinds {
+            assert_eq!(check_placement(&policy, actor, |_| Some(kind)).is_ok(),
+                kind == if actor { K::ActorPolicy } else { K::TaskPolicy });
+            cases += 1;
+        }
+        for (source, expected) in [
+            ("with { affinity: p }", K::Affinity),
+            ("with { telemetry: p }", K::Bool),
+            ("with { max_parallelism: p }", K::Parallelism),
+        ] {
+            let syntax = preview(source, true).unwrap();
+            for kind in kinds {
+                let checked = check_placement(&syntax, actor, |_| Some(kind));
+                assert_eq!(checked.is_ok(), kind == expected && (actor || expected != K::Parallelism));
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 48);
+    let syntax = preview("with { telemetry: p, affinity: q }", true).unwrap();
+    let mut kinds = [K::Bool, K::Affinity].into_iter();
+    assert!(check_placement(&syntax, true, |_| kinds.next()).is_ok());
+    assert!(kinds.next().is_none());
+    let named = preview("with policy", false).unwrap();
+    assert!(matches!(check_placement(&named, false, |_| None), Err(E::Type)));
+    let PlacementSyntax::Fields(mut fields) = preview("with { telemetry: p, affinity: q }", true).unwrap() else {
+        panic!("expected fields");
+    };
+    fields[1].0 = PlacementField::Telemetry;
+    assert!(matches!(check_placement(&PlacementSyntax::Fields(fields), true, |_| Some(K::Bool)), Err(E::Duplicate)));
+}
