@@ -1,6 +1,7 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
 pub mod cfg;
 mod checked_i32_admission;
+mod checked_i64_admission;
 pub mod codegen;
 pub mod effects;
 pub mod flow;
@@ -10,6 +11,7 @@ pub mod profile;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
+mod scalar_wrapper_elision;
 pub mod static_facts;
 pub mod tiering;
 
@@ -64,6 +66,39 @@ pub fn compile_checked_i64_with_ref_layout(
     // checked overflow edges and must not be published as a certificate.
     let _ = effects::export_effect_ir_checked(&module)?;
     codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in rejection of statically proven signed-i64 overflow, followed by
+/// the existing runtime-checked emitter for all remaining operations.
+/// This is intentionally incomplete, not full-domain static certification.
+/// Ordinary wrapping, unsigned, i32 and effect-certificate paths are unchanged.
+pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let _ = effects::export_effect_ir_checked(&module)?;
+    checked_i64_admission::admit(&module)?;
+    codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in straight-line mutable scalar SSA profile with explicit set.
+/// Reuse the static overflow gate and checked i64 native emitter.
+/// No effect certificate, implicit assignment, or control-flow joins.
+pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
+    let ast = frontend::parse_explicit_ssa_i64(source).map_err(|e| e.to_string())?;
+    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let _ = effects::export_effect_ir_checked(&module)?;
+    checked_i64_admission::admit(&module)?;
+    codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in checked-i64 native identity wrapper elimination. Returns the object
+/// and number of rewritten MIR call sites, not a certificate or speedup claim.
+/// Ordinary compilation, symbols, exports and other arithmetic modes remain unchanged.
+pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usize), String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let mut module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let count = scalar_wrapper_elision::elide(&mut module)?;
+    Ok((codegen::emit_object_checked_i64(&module)?, count))
 }
 
 /// Compile the admitted scalar subset using the default managed-reference layout.
