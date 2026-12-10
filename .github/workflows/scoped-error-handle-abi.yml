@@ -10,6 +10,7 @@ on:
       - 'formal/error-lifetime-reference.mjs'
       - 'formal/error-root-arena-v1.smt2'
       - 'formal/error-scope-settlement-v1.smt2'
+      - 'formal/error-owned-message-v1.smt2'
       - '.github/workflows/scoped-error-handle-abi.yml'
 permissions:
   contents: read
@@ -56,8 +57,13 @@ jobs:
           test ! -s "$RUNNER_TEMP/error-exit-smt.err"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-exit-smt.log"
           cat "$RUNNER_TEMP/error-exit-smt.log"
+          test "$(git hash-object formal/error-owned-message-v1.smt2)" = f8ab8cd3dcabefde430a1f2aced0da8caf3091c6
+          timeout 30 z3 -smt2 formal/error-owned-message-v1.smt2 > "$RUNNER_TEMP/error-owned-smt.log" 2> "$RUNNER_TEMP/error-owned-smt.err"
+          test ! -s "$RUNNER_TEMP/error-owned-smt.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/error-owned-smt.log"
+          cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
-          test "$(git hash-object src/error_root_arena_v1.rs)" = 5374f35ff85e5f671ac1950ea30b9d2ef5065426
+          test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
           test "$(git hash-object src/lib.rs)" = ec8fbd7ee21fb7d894d8607bc667c7d887517109
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"

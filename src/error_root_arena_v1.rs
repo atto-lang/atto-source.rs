@@ -273,7 +273,7 @@ mod tests {
             a.release_scope(&[root]).unwrap();
             assert_eq!(a.bytes, [[0; 4]; 1]);
         }
-        assert!(matches!(OwnedErrorArena::<4096, 1, 4096>::new(), Err(ArenaError::Capacity)));
+        assert!(matches!(OwnedErrorArena::<1, 1, 4097>::new(), Err(ArenaError::Capacity)));
     }
     #[test]
     fn error_root_arena_reuse_and_exception_pin() {
