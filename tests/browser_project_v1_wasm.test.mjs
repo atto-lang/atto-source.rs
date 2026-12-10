@@ -346,3 +346,35 @@ test('mixed local namespace and function selectors execute and reject atomically
   }
   assert.deepEqual([guests,denials],[44,28]);
 });
+
+
+test('manifest module aliases preserve distinct class identities in either import order', async()=>{
+  const alpha='export pub module Alpha; define module Alpha as pub define class Point as pub int x: 42; end pub fnc origin(): Point { return new Point(); } end';
+  const beta='export pub module Beta; define module Beta as pub define class Point as pub int x: 7; end pub fnc origin(): Point { return new Point(); } end';
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const build=(header,body,reverse)=>{
+    const root=header+' pub fnc main(): int { '+body+' }';
+    const files=[['src/main.atto',root],['src/alpha.atto',alpha],['src/beta.atto',beta]];
+    if(reverse)files.reverse();
+    return compile(Buffer.concat([h,manifest,pack(files,reverse?2:0)]),api.compile_project_package_v1);
+  };
+  const first="import module Alpha as Beta from './alpha.atto';";
+  const second="import module Beta as Gamma from './beta.atto';";
+  const body='let Beta.Point p = Beta.origin(); let Gamma.Point q = Gamma.origin(); return p.x+q.x;';
+  let guests=0,denials=0;
+  for(const header of [first+' '+second,second+' '+first])for(const reverse of [false,true]){
+    const run=async()=>{
+      const bytes=build(header,body,reverse);assert.ok(bytes);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),49n);
+      assert.equal(instance.exports.panic_code.value,0);guests++;
+    };
+    await run();
+    assert.equal(build(header,'let Beta.Point p = Gamma.origin(); return p.x;',reverse),null);
+    assert.equal(api.result_length(),0);denials++;
+    await run();
+  }
+  assert.deepEqual([guests,denials],[8,4]);
+});
