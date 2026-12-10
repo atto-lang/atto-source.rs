@@ -704,7 +704,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -817,6 +817,12 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,return_origin,None)
+}
+fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,coverage:bool,
+    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    -> Result<Vec<u8>,Diagnostic>{
     reject_unlowered_ensemble_publication(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -1126,7 +1132,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     }
     // Only an unchanged ordinary token stream may carry the direct source
     // declaration projection. Transformations require explicit provenance.
-    if direct.is_some(){
+    if let Some((source,_))=&direct{
         let raw=lexer::lex(source)?;
         if target||raw.len()!=toks.len()||raw.iter().zip(&toks).any(|(a,b)|a.tok!=b.tok||a.pos!=b.pos){
             return Err(error_path_census::denied("direct declaration token correspondence unavailable"));
@@ -1214,7 +1220,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             "generated module exceeds 1 MiB",
         ));
     }
-    if let Some(slot)=direct { *slot=direct_expected; }
+    if let Some((_,slot))=direct { *slot=direct_expected; }
     if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
