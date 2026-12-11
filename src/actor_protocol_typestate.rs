@@ -55,6 +55,17 @@ pub struct ScopedState {
     protocol: String,
     state: String,
 }
+impl ScopedState {
+    pub fn protocol(&self) -> &str { &self.protocol }
+    pub fn name(&self) -> &str { &self.state }
+}
+/// Compiler-local state-indexed transition result, not an executable handle.
+/// Package-qualified identities and actual type/borrow checking remain gated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSendProof {
+    pub response: Response,
+    pub next_states: Vec<ScopedState>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SessionNode {
     State(ScopedState),
@@ -395,6 +406,25 @@ fn validate_protocol(p: &Protocol) -> R<()> {
     Ok(())
 }
 impl Protocol {
+    pub fn scoped_state(&self, name: &str) -> R<ScopedState> {
+        if !self.states.contains(name) {
+            return Err(Diagnostic::new(self.pos, "E_PROTOCOL_UNPROVEN_STATE",
+                "unknown protocol-local state"));
+        }
+        Ok(ScopedState { protocol: self.name.clone(), state: name.into() })
+    }
+    pub fn check_scoped_send(&self, possible: &[ScopedState], message: &str) -> R<ScopedSendProof> {
+        if possible.is_empty() || possible.len() > MAX_STATES ||
+            possible.iter().any(|s| s.protocol != self.name) {
+            return Err(Diagnostic::new(self.pos, "E_PROTOCOL_UNPROVEN_STATE",
+                "state proof belongs to another protocol or is unbounded"));
+        }
+        let names: Vec<_> = possible.iter().map(|s| s.state.clone()).collect();
+        let proof = self.check_send(&names, message)?;
+        let next_states = proof.next_states.iter()
+            .map(|s| self.scoped_state(s)).collect::<R<Vec<_>>>()?;
+        Ok(ScopedSendProof { response: proof.response, next_states })
+    }
     pub fn check_send(&self, possible: &[String], message: &str) -> R<SendProof> {
         if possible.is_empty() || possible.len() > MAX_STATES {
             return Err(Diagnostic::new(self.pos, "E_PROTOCOL_UNPROVEN_STATE",
@@ -484,12 +514,12 @@ fn bindings(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
 #[derive(Clone, Debug)]
 struct Handle {
     protocol: String,
-    states: Vec<String>,
+    states: Vec<ScopedState>,
 }
 #[derive(Clone, Debug)]
 struct Pending {
     protocol: String,
-    successor: Vec<String>,
+    successor: Vec<ScopedState>,
     response: Response,
 }
 /// A bounded sequential proof checker for the proposal's call/await syntax.
@@ -626,7 +656,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 }
                 let constructor_end = group_end(t, i+6)?;
                 check_payload(t, i+6, constructor_end, &ever_named)?;
-                let initial = index.protocols[contract].initial.clone();
+                let protocol = &index.protocols[contract];
+                let initial = protocol.scoped_state(&protocol.initial)?;
                 ever_named.insert(handle.clone());
                 handles.insert(handle, Handle {protocol:contract.clone(), states:vec![initial]});
                 steps += 1;
@@ -655,7 +686,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     return Err(err(t, i, "E_PROTOCOL_SYNTAX", "call requires nominal message"));
                 }
                 let message = match at(t, i+7) {Some(Tok::Ident(v)) => v.clone(), _ => unreachable!()};
-                let next = index.protocols[&handle.protocol].check_send(&handle.states, &message)
+                let next = index.protocols[&handle.protocol].check_scoped_send(&handle.states, &message)
                     .map_err(|mut diagnostic| {
                         diagnostic.pos = t[i+7].pos;
                         diagnostic
@@ -700,7 +731,9 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     return Err(err(t, i, "E_PROTOCOL_AFFINE_HANDLE", "consumed handle reused"));
                 }
                 if let Some(handle) = handles.remove(h) {
-                    if handle.states.iter().any(|s| !index.protocols[&handle.protocol].terminal.contains(s)) {
+                    if handle.states.is_empty() || handle.states.iter().any(|s|
+                        s.protocol != handle.protocol ||
+                        !index.protocols[&handle.protocol].terminal.contains(&s.state)) {
                         return Err(err(t, i, "E_PROTOCOL_TERMINAL_INCOMPLETE",
                             "protocol completion requires a terminal state"));
                     }

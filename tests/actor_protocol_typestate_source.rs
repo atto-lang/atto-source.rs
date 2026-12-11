@@ -543,3 +543,32 @@ fn unary_graph_normalizes_legacy_and_rejects_unsupported_or_ambiguous_rules() {
     duplicate.transitions.push(duplicate.transitions[0].clone());
     assert_eq!(duplicate.unary_session_graph().unwrap_err().code, "E_PROTOCOL_DUPLICATE");
 }
+
+#[test]
+fn scoped_transition_proof_preserves_identity_and_rejects_foreign_states() {
+    let src = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let index = inspect_source(src).unwrap().unwrap();
+    let p = &index.protocols["FileSession"];
+    let initial = p.scoped_state("Unopened").unwrap();
+    assert_eq!(initial.protocol(), "FileSession");
+    let opened = p.check_scoped_send(&[initial], "OpenFile").unwrap();
+    assert_eq!(opened.next_states[0].name(), "Opened");
+    assert_eq!(opened.response, Response::Unary("OpenResult".into()));
+    let read = p.check_scoped_send(&opened.next_states, "ReadFile").unwrap();
+    assert_eq!(opened.next_states, read.next_states);
+    let closed = p.check_scoped_send(&read.next_states, "CloseFile").unwrap();
+    assert_eq!(closed.next_states[0].name(), "Closed");
+    assert_eq!(p.check_scoped_send(&closed.next_states, "ReadFile").unwrap_err().code,
+        "E_PROTOCOL_ILLEGAL_MESSAGE_STATE");
+
+    let mut foreign = p.clone();
+    foreign.name = "OtherSession".into();
+    let foreign_opened = foreign.scoped_state("Opened").unwrap();
+    assert_eq!(p.check_scoped_send(&[foreign_opened.clone()], "ReadFile").unwrap_err().code,
+        "E_PROTOCOL_UNPROVEN_STATE");
+    assert_eq!(p.check_scoped_send(&[opened.next_states[0].clone(), foreign_opened], "ReadFile").unwrap_err().code,
+        "E_PROTOCOL_UNPROVEN_STATE");
+    assert_eq!(p.scoped_state("Unknown").unwrap_err().code, "E_PROTOCOL_UNPROVEN_STATE");
+    assert_eq!(p.check_scoped_send(&[], "ReadFile").unwrap_err().code, "E_PROTOCOL_UNPROVEN_STATE");
+    rejects(src, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
