@@ -572,3 +572,35 @@ fn scoped_transition_proof_preserves_identity_and_rejects_foreign_states() {
     assert_eq!(p.check_scoped_send(&[], "ReadFile").unwrap_err().code, "E_PROTOCOL_UNPROVEN_STATE");
     rejects(src, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
 }
+
+
+#[test]
+fn unary_session_graph_matches_shared_role_vectors() {
+    use atto_compiler::actor_protocol_typestate::{SessionDirection, SessionNode};
+    fn encode(node: &SessionNode) -> String {
+        match node {
+            SessionNode::State(s) => format!("state:{}:{}", s.protocol(), s.name()),
+            SessionNode::Pending { from, message } => {
+                format!("pending:{}:{}:{}", from.protocol(), from.name(), message)
+            }
+        }
+    }
+    let source = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let index = inspect_source(source).unwrap().unwrap();
+    let client = index.protocols["FileSession"].unary_session_graph().unwrap();
+    let server = client.dual();
+    let mut rows = Vec::new();
+    for (role, graph) in [("client", client), ("server", server)] {
+        for e in graph.edges {
+            let direction = match e.direction {
+                SessionDirection::Send => "send",
+                SessionDirection::Receive => "receive",
+            };
+            rows.push(format!("{role}\t{}\t{direction}\t{}\t{}", encode(&e.from), e.message, encode(&e.to)));
+        }
+    }
+    rows.sort();
+    assert_eq!(rows.len(), 12);
+    let expected = include_str!("fixtures/actor-protocol-typestate-v1/file-session-unary-graph-v1.tsv");
+    assert_eq!(rows.join("\n") + "\n", expected);
+}
