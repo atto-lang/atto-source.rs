@@ -1,0 +1,9 @@
+// expect-error: E_STATE_BORROW
+// A write lease cannot be bypassed by returning from the enclosing routine.
+define state container Counter as
+  state { let int count: 0; }
+  pub bad(): void {
+    handle_state(critical-write |current| -> { current.count = 1; return; });
+  }
+end
+pub fnc main(): int { return 0; }
