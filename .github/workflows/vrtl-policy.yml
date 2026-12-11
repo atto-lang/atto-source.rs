@@ -1,0 +1,30 @@
+name: Exact Atto supervisor and clock Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-policy/**'
+      - 'tests/vrtl_policy_guest.rs'
+      - '.github/workflows/vrtl-policy.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-policy/restart.atto)" = "78c5a8202cbd360bbd18959bf86bcc47a47097f3"
+          test "$(git hash-object tests/vrtl-policy/clock.atto)" = "283459214b3d0dfcf4ebfed7972693de96736bd5"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+      - name: Execute actual compiled Wasm policy fixtures
+        run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_policy_guest -- --nocapture

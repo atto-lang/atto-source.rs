@@ -1,0 +1,19 @@
+name: Managed cleanup inline allocation probe
+on:
+  pull_request:
+    paths: ['verification/task-settlement-cas/**','.github/workflows/managed-cleanup-inline-allocation.yml']
+  push:
+    branches: [main]
+    paths: ['verification/task-settlement-cas/**','.github/workflows/managed-cleanup-inline-allocation.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: bash verification/task-settlement-cas/check-managed-inline-allocation.sh

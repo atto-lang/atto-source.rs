@@ -30,20 +30,28 @@ impl From<PlanError> for StorageError {
 pub struct I64RecordArray {
     plan: Plan,
     words: Vec<i64>,
+    initialized: u64,
 }
 impl I64RecordArray {
     pub fn new(layout: Storage, field_count: usize, len: u64) -> Result<Self, StorageError> {
+        Self::with_initialized_length(layout, field_count, len, len)
+    }
+
+    /// Reserve physical capacity but publish only the initialized prefix.
+    /// Existing fixed-size callers continue to use new().
+    pub fn with_initialized_length(layout: Storage, field_count: usize, capacity: u64, initialized: u64) -> Result<Self, StorageError> {
+        if initialized > capacity { return Err(StorageError::Bounds); }
         // Prevent an untrusted field_count from allocating before Plan checks it.
         if field_count == 0 || field_count > MAX_FIELDS {
             return Err(StorageError::Plan(PlanError::InvalidField));
         }
-        let plan = Plan::new(layout, vec![ScalarField { size: 8, align: 8 }; field_count], len)?;
-        if plan.total_bytes > MAX_STORAGE_BYTES { return Err(StorageError::Capacity); }
-        let count = usize::try_from(plan.total_bytes / 8).map_err(|_| StorageError::Capacity)?;
+        let plan = Plan::new(layout, vec![ScalarField { size: 8, align: 8 }; field_count], capacity)?;
+        if plan.total_bytes() > MAX_STORAGE_BYTES { return Err(StorageError::Capacity); }
+        let count = usize::try_from(plan.total_bytes() / 8).map_err(|_| StorageError::Capacity)?;
         let mut words = Vec::new();
         words.try_reserve_exact(count).map_err(|_| StorageError::Capacity)?;
         words.resize(count, 0);
-        Ok(Self { plan, words })
+        Ok(Self { plan, words, initialized })
     }
 
     /// Transpose evaluated logical rows exactly once in row-major input order.
@@ -60,11 +68,23 @@ impl I64RecordArray {
         Ok(array)
     }
 
+    /// Physical capacity geometry, not initialized-row authority.
     pub fn plan(&self) -> &Plan { &self.plan }
-    pub fn len(&self) -> u64 { self.plan.len }
-    pub fn is_empty(&self) -> bool { self.plan.len == 0 }
+    pub fn len(&self) -> u64 { self.initialized }
+    pub fn capacity(&self) -> u64 { self.plan.len() }
+    pub fn is_empty(&self) -> bool { self.initialized == 0 }
+
+    /// Append publishes one already-zeroed row, without allocation or history.
+    /// Exclusive &mut self excludes live row and column projections.
+    pub fn append_zeroed_row(&mut self) -> Result<u64, StorageError> {
+        if self.initialized >= self.capacity() { return Err(StorageError::Capacity); }
+        let row = self.initialized;
+        self.initialized = row.checked_add(1).ok_or(StorageError::Overflow)?;
+        Ok(row)
+    }
 
     fn word_index(&self, row: u64, field: usize) -> Result<usize, StorageError> {
+        if row >= self.initialized { return Err(StorageError::Bounds); }
         let offset = self.plan.offset(row, field).ok_or(StorageError::Bounds)?;
         usize::try_from(offset / 8).map_err(|_| StorageError::Bounds)
     }
@@ -93,21 +113,22 @@ impl I64RecordArray {
         Ok(RowMut { owner: self, row })
     }
     pub fn column(&self, field: usize) -> Result<Column<'_>, StorageError> {
-        if field >= self.plan.fields.len() { return Err(StorageError::Bounds); }
+        if field >= self.plan.fields().len() { return Err(StorageError::Bounds); }
         Ok(Column { owner: self, field })
     }
     pub fn column_mut(&mut self, field: usize) -> Result<ColumnMut<'_>, StorageError> {
-        if field >= self.plan.fields.len() { return Err(StorageError::Bounds); }
+        if field >= self.plan.fields().len() { return Err(StorageError::Bounds); }
         Ok(ColumnMut { owner: self, field })
     }
 
-    /// Internal inspection only. Not a safe AttoLang-level raw-storage API.
+    /// Internal inspection of physical capacity, including zero padding/tail.
+    /// Not a safe AttoLang-level raw-storage API.
     pub fn physical_words(&self) -> &[i64] { &self.words }
 
     fn soa_range(&self, field: usize) -> Option<std::ops::Range<usize>> {
-        if !matches!(self.plan.layout, Storage::Soa) { return None; }
-        let begin = usize::try_from(self.plan.field_offsets.get(field)?.checked_div(8)?).ok()?;
-        let len = usize::try_from(self.plan.len).ok()?;
+        if !matches!(self.plan.layout(), Storage::Soa) { return None; }
+        let begin = usize::try_from(self.plan.field_offsets().get(field)?.checked_div(8)?).ok()?;
+        let len = usize::try_from(self.initialized).ok()?;
         let end = begin.checked_add(len)?;
         (end <= self.words.len()).then_some(begin..end)
     }
@@ -218,6 +239,45 @@ mod tests {
         assert!(matches!(I64RecordArray::new(Storage::Soa, 3, 200_000), Err(StorageError::Capacity)));
         assert!(matches!(I64RecordArray::new(Storage::Aosoa(0), 3, 1), Err(StorageError::Plan(PlanError::InvalidBlock))));
         assert!(matches!(I64RecordArray::new(Storage::Soa, usize::MAX, 1), Err(StorageError::Plan(PlanError::InvalidField))));
+    }
+
+    #[test]
+    fn initialized_prefix_is_fenced_across_layouts() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            let mut a = I64RecordArray::with_initialized_length(layout, 3, 8193, 0).unwrap();
+            assert_eq!(a.capacity(), 8193);
+            assert!(a.is_empty());
+            assert_eq!(a.get(0, 0), Err(StorageError::Bounds));
+            assert_eq!(a.set(0, 0, 1), Err(StorageError::Bounds));
+            assert_eq!(a.add_checked(0, 0, 1), Err(StorageError::Bounds));
+            assert!(a.row(0).is_err());
+            assert!(a.row_mut(0).is_err());
+            if layout == Storage::Soa {
+                assert_eq!(a.column(0).unwrap().as_contiguous_slice().unwrap().len(), 0);
+            }
+            for i in 0..8193 {
+                assert_eq!(a.append_zeroed_row(), Ok(i));
+                for f in 0..3 {
+                    assert_eq!(a.get(i, f), Ok(0));
+                    a.set(i, f, (i * 3 + f as u64) as i64).unwrap();
+                }
+                assert_eq!(a.get(i + 1, 0), Err(StorageError::Bounds));
+                if layout == Storage::Soa {
+                    assert_eq!(a.column_mut(1).unwrap().as_contiguous_slice_mut().unwrap().len() as u64, i + 1);
+                }
+            }
+            for i in 0..16384 {
+                let row = i % 8193;
+                assert_eq!(a.get(row, 2), Ok((row * 3 + 2) as i64));
+            }
+            assert_eq!(a.append_zeroed_row(), Err(StorageError::Capacity));
+            assert_eq!(a.len(), 8193);
+            assert_eq!(a.get(8193, 0), Err(StorageError::Bounds));
+            assert_eq!(a.clone().len(), a.len());
+        }
+        assert!(matches!(I64RecordArray::with_initialized_length(Storage::Soa, 1, 2, 3), Err(StorageError::Bounds)));
+        let mut empty = I64RecordArray::new(Storage::Aos, 1, 0).unwrap();
+        assert_eq!(empty.append_zeroed_row(), Err(StorageError::Capacity));
     }
 
     #[test]

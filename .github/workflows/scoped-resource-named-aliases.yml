@@ -1,0 +1,19 @@
+name: Closed scoped resource named aliases
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/v2_scoped_resources.rs'
+      - '.github/workflows/scoped-resource-named-aliases.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --test v2_scoped_resources --test scoped_using_timeout_gate
+      - run: cargo test --locked --test fixtures

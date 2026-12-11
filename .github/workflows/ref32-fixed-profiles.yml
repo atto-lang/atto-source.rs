@@ -1,0 +1,35 @@
+name: Fixed Ref32 storage reference
+on:
+  pull_request:
+    paths: ['src/ref_layout.rs','src/control_ref32.rs','src/lib.rs','formal/ref32_fixed_profiles.smt2','formal/ref32_fixed_profiles.expected','.github/workflows/ref32-fixed-profiles.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check fixed profiles and actual Rust host codec
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 90s z3 -smt2 formal/ref32_fixed_profiles.smt2 > "$RUNNER_TEMP/ref32.out" 2> "$RUNNER_TEMP/ref32.err"
+          test ! -s "$RUNNER_TEMP/ref32.err"
+          diff -u formal/ref32_fixed_profiles.expected "$RUNNER_TEMP/ref32.out"
+          cat "$RUNNER_TEMP/ref32.out"
+          for opt in 0 3; do
+            for name in ref_layout control_ref32; do
+              rustc --edition=2021 --test -D warnings -C opt-level="$opt" "src/$name.rs" -o "$RUNNER_TEMP/$name"
+              "$RUNNER_TEMP/$name" --nocapture
+            done
+          done
+          cargo test --locked --test hybrid_memory_compiler_admission --test actor_memory_contract

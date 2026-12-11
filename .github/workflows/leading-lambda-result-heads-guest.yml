@@ -1,0 +1,41 @@
+name: Shared leading lambda result Rust to Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/fixtures/leading-lambda-result-heads-v1/**'
+      - 'tests/leading_lambda_result_heads_guest.mjs'
+      - '.github/workflows/leading-lambda-result-heads-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Build real Rust compiler
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --release --bin attoc
+          sha256sum target/release/attoc
+      - name: Execute all pinned source cases
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          set -euo pipefail
+          node --check tests/leading_lambda_result_heads_guest.mjs
+          node tests/leading_lambda_result_heads_guest.mjs
+          git diff --exit-code
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

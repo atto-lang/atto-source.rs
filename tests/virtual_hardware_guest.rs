@@ -150,3 +150,35 @@ fn switch_guest() {
 fn modem_guest() {
     run_exact_guest("modem", MODEM, MODEM_MAIN, 44);
 }
+
+#[test]
+fn shared_vrtl_admission_guest() {
+    run_exact_guest(
+        "vrtl_admission",
+        include_str!("virtual-hardware/vrtl_admission.atto"),
+        "return vrtl_fixture();",
+        42,
+    );
+}
+
+#[test]
+fn shared_vrtl_lifecycle_guest() {
+    let fixture = include_str!("virtual-hardware/vrtl_lifecycle.atto");
+    run_exact_guest("vrtl_lifecycle", fixture, "return lifecycle_fixture();", 42);
+    let mut body = String::new();
+    let mut count = 0;
+    for state in -1..=4 {
+        for event in -1..=4 {
+            let expected = match (state, event) {
+                (1, 1) => 2,
+                (1, 3) | (2, 2) | (2, 3) => 3,
+                _ => 0,
+            };
+            count += 1;
+            body.push_str(&format!("if !(lifecycle_transition({state}, {event}) eq {expected}) then return {count}; fi\n"));
+        }
+    }
+    assert_eq!(count, 36);
+    body.push_str("return 42;");
+    run_exact_guest("vrtl_lifecycle_matrix", fixture, &body, 42);
+}

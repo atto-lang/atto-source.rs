@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    const offset = 2;
+    const f = <int> |int x| -> x + offset;
+    return f(40);
+}

@@ -1,0 +1,17 @@
+// expect-exit: 5
+define struct Particle {
+    x: int;
+    y: int;
+    velocity: int;
+}
+
+fnc main() -> int {
+    let particles: Array<Particle, layout=aosoa(4)> = [
+        make {x=1, y=10, velocity=100},
+        make {x=2, y=20, velocity=200},
+        make {x=3, y=30, velocity=300},
+        make {x=4, y=40, velocity=400},
+        make {x=5, y=50, velocity=500}
+    ];
+    return particles.columns.x[4];
+}

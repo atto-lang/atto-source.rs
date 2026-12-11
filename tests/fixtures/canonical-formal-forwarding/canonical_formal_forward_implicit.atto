@@ -1,0 +1,11 @@
+// expect-exit: 42
+define class Data as
+  pub let int x = 20;
+  pub let int y = 22;
+end
+fnc calculate(borrow! Data data) -> int { return data.x + data.y; }
+fnc process(borrow! Data data) -> int { return calculate(data); }
+pub fnc main() -> int {
+  let Data data = new Data();
+  return process(borrow! data);
+}

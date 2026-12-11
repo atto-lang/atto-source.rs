@@ -76,7 +76,83 @@ pub struct FixedActorArena<T, const N: usize> {
     live: usize,
 }
 
+/// Admission and constructor failures remain distinguishable. A failed
+/// constructor never publishes a slot or consumes a generation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConstructError<E> {
+    Admission(ArenaError),
+    Constructor(E),
+}
+
+/// Exclusive, non-Copy, non-Send scoped host capability. Binding does not
+/// reserve storage. The actual mutable borrow is the authority; numeric IDs
+/// are an additional identity check, not authentication.
+///
+/// This is a fixed-slot host substrate, not a guest ABI or in-place constructor.
+/// A user-provided constructor may itself allocate. No scheduler or suspension
+/// is implemented here.
+///
+/// ```compile_fail
+/// use atto_compiler::actor_arena::FixedActorArena;
+/// let factory = {
+///     let mut arena = FixedActorArena::<u64, 1>::new(1, 1, 1).unwrap();
+///     arena.bind_context(1, 1, 1).unwrap()
+/// };
+/// drop(factory);
+/// ```
+/// ```compile_fail
+/// use atto_compiler::actor_arena::FixedActorArena;
+/// let mut arena = FixedActorArena::<u64, 1>::new(1, 1, 1).unwrap();
+/// let factory = arena.bind_context(1, 1, 1).unwrap();
+/// std::thread::scope(|s| { s.spawn(move || drop(factory)); });
+/// ```
+/// ```compile_fail
+/// use atto_compiler::actor_arena::FixedActorArena;
+/// let mut arena = FixedActorArena::<u64, 1>::new(1, 1, 1).unwrap();
+/// let factory = arena.bind_context(1, 1, 1).unwrap();
+/// let moved = factory;
+/// drop(factory);
+/// drop(moved);
+/// ```
+pub struct ArenaContext<'a, T, const N: usize> {
+    arena: &'a mut FixedActorArena<T, N>,
+    local_only: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl<T, const N: usize> ArenaContext<'_, T, N> {
+    /// Check quota before invoking the constructor exactly once. Exclusive
+    /// access reserves the free slot logically for this synchronous call.
+    /// The slot is untouched until a complete value has been returned.
+    pub fn try_make<E>(&mut self, ctor: impl FnOnce() -> Result<T, E>) -> Result<ArenaHandle, ConstructError<E>> {
+        let index = self.arena.slots.iter().position(|slot|
+            slot.value.is_none() && slot.generation != u64::MAX)
+            .ok_or(ConstructError::Admission(ArenaError::CapacityExhausted))?;
+        let value = ctor().map_err(ConstructError::Constructor)?;
+        let slot = &mut self.arena.slots[index];
+        slot.value = Some(value);
+        self.arena.live += 1;
+        Ok(ArenaHandle {
+            actor_id: self.arena.actor_id,
+            incarnation: self.arena.incarnation,
+            arena_id: self.arena.arena_id,
+            slot: index,
+            generation: slot.generation,
+        })
+    }
+
+    pub fn take(&mut self, handle: ArenaHandle) -> Result<T, ArenaError> {
+        self.arena.take(handle)
+    }
+}
+
 impl<T, const N: usize> FixedActorArena<T, N> {
+    pub fn bind_context(&mut self, actor_id: u64, incarnation: u64, arena_id: u64) -> Result<ArenaContext<'_, T, N>, ArenaError> {
+        if actor_id != self.actor_id { return Err(ArenaError::WrongOwner); }
+        if incarnation != self.incarnation { return Err(ArenaError::WrongIncarnation); }
+        if arena_id != self.arena_id { return Err(ArenaError::WrongArena); }
+        Ok(ArenaContext { arena: self, local_only: std::marker::PhantomData })
+    }
+
     pub fn new(actor_id: u64, incarnation: u64, arena_id: u64) -> Result<Self, ArenaError> {
         if actor_id == 0 || incarnation == 0 {
             return Err(ArenaError::InvalidOwner);
@@ -189,6 +265,28 @@ mod tests {
         assert_eq!(arena.take(handle), Ok(42));
         assert_eq!(arena.slots[0].generation, u64::MAX);
         assert_eq!(arena.try_insert(7), Err((ArenaError::CapacityExhausted, 7)));
+    }
+
+    #[test]
+    fn contextual_constructor_never_uses_retired_slot() {
+        let mut arena = FixedActorArena::<u64, 2>::new(10, 1, 1).unwrap();
+        arena.slots[0].generation = u64::MAX - 1;
+        let old = arena.try_insert(17).unwrap();
+        assert_eq!(arena.take(old), Ok(17));
+        let mut ctx = arena.bind_context(10, 1, 1).unwrap();
+        let live = ctx.try_make(|| Ok::<_, ()>(42)).unwrap();
+        assert_eq!(live.slot(), 1);
+        assert_eq!(ctx.try_make::<()>(|| panic!("retired slot cannot admit")),
+            Err(ConstructError::Admission(ArenaError::CapacityExhausted)));
+        assert_eq!(ctx.take(old), Err(ArenaError::StaleGeneration));
+        assert_eq!(ctx.take(live), Ok(42));
+        let next = ctx.try_make(|| Ok::<_, ()>(9)).unwrap();
+        assert_eq!(next.slot(), 1);
+        assert_eq!(next.generation(), live.generation() + 1);
+        assert_eq!(ctx.take(live), Err(ArenaError::StaleGeneration));
+        assert_eq!(ctx.take(next), Ok(9));
+        assert_eq!(arena.len(), 0);
+        assert_eq!(arena.slots[0].generation, u64::MAX);
     }
 
     #[test]
