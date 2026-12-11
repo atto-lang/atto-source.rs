@@ -475,3 +475,35 @@ fn nested_define_is_not_the_protocol_local_state_spelling() {
     rejects(&explicit_connection().replace("state Disconnected as", "define state Disconnected as"),
         "E_PROTOCOL_SYNTAX");
 }
+
+#[test]
+fn shared_filesession_explicit_and_legacy_source_have_same_graph() {
+    let explicit = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let legacy = include_str!("fixtures/actor-protocol-typestate-v1/file-session-legacy-equivalent.atto");
+    let a = inspect_source(explicit).unwrap().unwrap();
+    let b = inspect_source(legacy).unwrap().unwrap();
+    assert_eq!(a.completed_handles, 1);
+    assert_eq!(b.completed_handles, 1);
+    let p = &a.protocols["FileSession"];
+    let q = &b.protocols["FileSession"];
+    assert_eq!(p.initial, q.initial);
+    assert_eq!(p.states, q.states);
+    assert_eq!(p.terminal, q.terminal);
+    assert_eq!(p.transitions, q.transitions);
+    rejects(explicit, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    rejects(legacy, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn shared_filesession_invalid_source_never_emits_guest_artifacts() {
+    for (source, expected) in [
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-read-before-open.atto"), "E_PROTOCOL_ILLEGAL_MESSAGE_STATE"),
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-read-after-close.atto"), "E_PROTOCOL_ILLEGAL_MESSAGE_STATE"),
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-header-mismatch.atto"), "E_PROTOCOL_HEADER_MISMATCH"),
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-terminal-outgoing.atto"), "E_PROTOCOL_STATE"),
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-foreign-target.atto"), "E_PROTOCOL_STATE"),
+        (include_str!("fixtures/actor-protocol-typestate-v1/file-session-consumed-handle.atto"), "E_PROTOCOL_AFFINE_HANDLE"),
+    ] {
+        rejects(source, expected);
+    }
+}
