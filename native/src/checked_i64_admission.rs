@@ -9,7 +9,9 @@ const MAX_DEPTH: usize = 128;
 const MAX_NODES: usize = 100_000;
 
 fn checked(value: Option<i64>) -> Result<Option<i64>, String> {
-    value.map(Some).ok_or_else(|| "checked_overflow: statically proven signed i64 overflow".into())
+    value
+        .map(Some)
+        .ok_or_else(|| "checked_overflow: statically proven signed i64 overflow".into())
 }
 
 fn eval(
@@ -24,7 +26,9 @@ fn eval(
     *fuel -= 1;
     match expr {
         Expr::Integer(v) => Ok(Some(*v)),
-        Expr::Name(name) => env.get(name.as_str()).copied()
+        Expr::Name(name) => env
+            .get(name.as_str())
+            .copied()
             .ok_or_else(|| "checked_i64_invalid: unresolved MIR name".into()),
         Expr::Call { args, .. } => {
             for arg in args {
@@ -85,8 +89,19 @@ mod regression {
 
     #[test]
     fn arithmetic_boundaries_match_widened_mathematical_oracle() {
-        let values = [i64::MIN, i64::MIN + 1, -3037000500, -2, -1, 0, 1, 2,
-                      3037000500, i64::MAX - 1, i64::MAX];
+        let values = [
+            i64::MIN,
+            i64::MIN + 1,
+            -3037000500,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            3037000500,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
         for a in values {
             let e = Expr::Negate(Box::new(Expr::Integer(a)));
             let expected = i64::try_from(-i128::from(a));
@@ -98,13 +113,25 @@ mod regression {
                 let x = Box::new(Expr::Integer(a));
                 let y = Box::new(Expr::Integer(b));
                 for (e, wide) in [
-                    (Expr::Add(x.clone(), y.clone()), i128::from(a) + i128::from(b)),
-                    (Expr::Subtract(x.clone(), y.clone()), i128::from(a) - i128::from(b)),
-                    (Expr::Multiply(x.clone(), y.clone()), i128::from(a) * i128::from(b)),
+                    (
+                        Expr::Add(x.clone(), y.clone()),
+                        i128::from(a) + i128::from(b),
+                    ),
+                    (
+                        Expr::Subtract(x.clone(), y.clone()),
+                        i128::from(a) - i128::from(b),
+                    ),
+                    (
+                        Expr::Multiply(x.clone(), y.clone()),
+                        i128::from(a) * i128::from(b),
+                    ),
                 ] {
                     match i64::try_from(wide) {
                         Ok(v) => assert_eq!(evaluate(&e).unwrap(), Some(v), "{e:?}"),
-                        Err(_) => assert!(evaluate(&e).unwrap_err().starts_with("checked_overflow:"), "{e:?}"),
+                        Err(_) => assert!(
+                            evaluate(&e).unwrap_err().starts_with("checked_overflow:"),
+                            "{e:?}"
+                        ),
                     }
                 }
             }
@@ -124,13 +151,36 @@ mod regression {
             Expr::Multiply(Box::new(overflow.clone()), Box::new(unknown.clone())),
             Expr::Multiply(Box::new(zero.clone()), Box::new(overflow.clone())),
             Expr::Multiply(Box::new(overflow.clone()), Box::new(zero)),
-            Expr::Call { name: "opaque".into(), args: vec![unknown.clone(), overflow.clone()] },
-            Expr::Call { name: "opaque".into(), args: vec![overflow, unknown.clone()] },
+            Expr::Call {
+                name: "opaque".into(),
+                args: vec![unknown.clone(), overflow.clone()],
+            },
+            Expr::Call {
+                name: "opaque".into(),
+                args: vec![overflow, unknown.clone()],
+            },
         ] {
-            assert!(evaluate(&e).unwrap_err().starts_with("checked_overflow:"), "{e:?}");
+            assert!(
+                evaluate(&e).unwrap_err().starts_with("checked_overflow:"),
+                "{e:?}"
+            );
         }
-        assert_eq!(evaluate(&Expr::Add(Box::new(unknown.clone()), Box::new(Expr::Integer(1)))).unwrap(), None);
-        assert_eq!(evaluate(&Expr::Call { name: "opaque".into(), args: vec![Expr::Integer(42)] }).unwrap(), None);
+        assert_eq!(
+            evaluate(&Expr::Add(
+                Box::new(unknown.clone()),
+                Box::new(Expr::Integer(1))
+            ))
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            evaluate(&Expr::Call {
+                name: "opaque".into(),
+                args: vec![Expr::Integer(42)]
+            })
+            .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -138,12 +188,17 @@ mod regression {
         let env = HashMap::new();
         let mut empty = 0;
         assert!(eval(&Expr::Integer(0), &env, 0, &mut empty)
-            .unwrap_err().starts_with("checked_i64_budget:"));
+            .unwrap_err()
+            .starts_with("checked_i64_budget:"));
         let mut fuel = 1;
-        assert_eq!(eval(&Expr::Integer(0), &env, MAX_DEPTH, &mut fuel).unwrap(), Some(0));
+        assert_eq!(
+            eval(&Expr::Integer(0), &env, MAX_DEPTH, &mut fuel).unwrap(),
+            Some(0)
+        );
         assert_eq!(fuel, 0);
         let mut fuel = 1;
         assert!(eval(&Expr::Integer(0), &env, MAX_DEPTH + 1, &mut fuel)
-            .unwrap_err().starts_with("checked_i64_budget:"));
+            .unwrap_err()
+            .starts_with("checked_i64_budget:"));
     }
 }

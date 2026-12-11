@@ -1,4 +1,6 @@
-use oreslang_source_rs::{compile_explicit_ssa_i64, compile_static_admitted_i64, compile_checked_i64};
+use oreslang_source_rs::{
+    compile_checked_i64, compile_explicit_ssa_i64, compile_static_admitted_i64,
+};
 
 #[test]
 fn explicit_versions_preserve_old_values_and_call_arguments() {
@@ -32,8 +34,13 @@ fn explicit_set_denies_invalid_authority_and_preserves_old_profile() {
         let source = format!("pub fnc main(): int {{ {src} }}");
         assert!(compile_explicit_ssa_i64(&source).is_err(), "{src}");
     }
-    assert!(compile_explicit_ssa_i64("pub fnc main(int a): int { set a = 42; return a; }").is_err());
-    assert!(compile_checked_i64("pub fnc main(): int { mut int x = 40; set x += 2; return x; }").is_err());
+    assert!(
+        compile_explicit_ssa_i64("pub fnc main(int a): int { set a = 42; return a; }").is_err()
+    );
+    assert!(
+        compile_checked_i64("pub fnc main(): int { mut int x = 40; set x += 2; return x; }")
+            .is_err()
+    );
 }
 
 #[test]
@@ -53,12 +60,24 @@ fn eager_checked_updates_cannot_disappear() {
 #[cfg(target_os = "linux")]
 #[test]
 fn explicit_set_native_guest_executes() {
-    use std::{fs, process::Command, time::{SystemTime, UNIX_EPOCH}};
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("atto-explicit-ssa-{}-{nonce}", std::process::id()));
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("atto-explicit-ssa-{}-{nonce}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     struct Clean(std::path::PathBuf);
-    impl Drop for Clean { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     let _clean = Clean(dir.clone());
     let object = dir.join("guest.o");
     let guest = dir.join("guest");
@@ -66,7 +85,16 @@ fn explicit_set_native_guest_executes() {
     let bytes = compile_explicit_ssa_i64(src).unwrap();
     assert!(bytes.starts_with(b"\x7fELF"));
     fs::write(&object, bytes).unwrap();
-    let result = Command::new("cc").arg(&object).arg("-o").arg(&guest).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result = Command::new("cc")
+        .arg(&object)
+        .arg("-o")
+        .arg(&guest)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert_eq!(Command::new(&guest).status().unwrap().code(), Some(42));
 }
