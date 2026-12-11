@@ -338,6 +338,49 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             });
             continue;
         }
+        // Match the narrow Java pilot; GT and LBrace remain parser-sensitive.
+        if c == '|' && out.last().is_none_or(|token| {
+            matches!(&token.tok, Tok::Assign | Tok::LParen | Tok::Comma)
+                || matches!(&token.tok, Tok::Ident(word) if word == "return")
+        }) {
+            let mut quote_at = i;
+            while chars.get(quote_at) == Some(&'|') { quote_at += 1; }
+            if let Some(&quote) = chars.get(quote_at).filter(|&&q| matches!(q, '\'' | '"' | '`')) {
+                let count = quote_at - i;
+                if count > 32 {
+                    return Err(Diagnostic::new(pos, "E_RAW_FENCE_LIMIT", "raw fence exceeds 32 pipes"));
+                }
+                let mut at = quote_at + 1;
+                let mut value = String::new();
+                let mut end = None;
+                while at < chars.len() {
+                    let ch = chars[at];
+                    if ch == quote {
+                        let mut next = at + 1;
+                        while chars.get(next) == Some(&'|') { next += 1; }
+                        if next - at - 1 == count {
+                            end = Some(next);
+                            break;
+                        }
+                        if next - at > MAX_STRING_BYTES - value.len() {
+                            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "raw string literal is too long"));
+                        }
+                        value.extend(chars[at..next].iter().copied());
+                        at = next;
+                    } else {
+                        if ch.len_utf8() > MAX_STRING_BYTES - value.len() {
+                            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "raw string literal is too long"));
+                        }
+                        value.push(ch);
+                        at += 1;
+                    }
+                }
+                let end = end.ok_or_else(|| Diagnostic::new(pos, "E_UNTERMINATED_RAW_STRING", "unterminated raw string"))?;
+                while i < end { bump!(); }
+                out.push(Token { tok: Tok::Str(value), pos });
+                continue;
+            }
+        }
         if c == '"' || c == '\'' {
             let quote = c;
             bump!();
@@ -641,5 +684,40 @@ mod lexical_refinement_tests {
             assert_eq!(tokens[2].pos, Pos { line: 2, col: 1 });
             assert_eq!(tokens[3].tok, Tok::Eof);
         }
+    }
+}
+
+#[cfg(test)]
+mod raw_fence_v1_tests {
+    use super::*;
+    #[test]
+    fn raw_payload_and_position() {
+        for quote in ['\'', '"', '`'] {
+            let body = format!("{quote}| mixed ' \" ` \\n\r\né😀 ${{x}}");
+            let source = format!("let x = ||{quote}{body}{quote}||;\nreturn x;");
+            let tokens = lex(&source).unwrap();
+            assert_eq!(tokens[3].tok, Tok::Str(body));
+            assert_eq!(tokens[3].pos, Pos { line: 1, col: 9 });
+            assert_eq!(tokens[5].pos, Pos { line: 3, col: 1 });
+        }
+    }
+    #[test]
+    fn unchanged_pipe_contexts() {
+        let tokens = lex("x |> f").unwrap();
+        assert_eq!(tokens[1].tok, Tok::PipeGt);
+        let tokens = lex("|x| -> x").unwrap();
+        assert_eq!(tokens[0].tok, Tok::Pipe);
+        let tokens = lex("{|'key'=1|}").unwrap();
+        assert_eq!(tokens[1].tok, Tok::Pipe);
+        let tokens = lex("x > |'a'|").unwrap();
+        assert_eq!(tokens[2].tok, Tok::Pipe);
+    }
+    #[test]
+    fn errors_and_utf8_budget() {
+        assert_eq!(lex("||'a'|").unwrap_err().code, "E_UNTERMINATED_RAW_STRING");
+        assert_eq!(lex(&format!("{}'a'", "|".repeat(33))).unwrap_err().code, "E_RAW_FENCE_LIMIT");
+        assert_eq!(lex(&format!("|'{}'|", "é".repeat(2048))).unwrap()[0].tok, Tok::Str("é".repeat(2048)));
+        assert_eq!(lex(&format!("|'{}'|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
+        assert_eq!(lex("|'a\0b'|").unwrap_err().code, "E_NUL");
     }
 }
