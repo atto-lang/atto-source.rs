@@ -76,6 +76,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.i32c(frame_bytes);
     e.call(l.helper(H_ALLOC));
     e.set(2);
+    // Allocation-start provenance: a frame records its own arena offset.
+    // Stamped once at allocation; recycled frames must still carry it.
+    e.get(2); e.get(2); e.store_i32(28);
     e.i32c(1);
     e.set(3);
     e.op(0x05); // reuse a CLOSED equal-sized generator frame
@@ -84,6 +87,12 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     // Only a CLOSED frame may be recycled. An invalid free-list node
     // must trap rather than acquiring a forged or still-live frame.
     e.get(2); e.load_i32(8); e.i32c(5); e.op(0x47);
+    e.open(0x04, 0x40, Frame::Other);
+    e.invalid_gen();
+    e.close();
+    // A recycled frame must still prove it is a real frame start. This
+    // rejects a free-list entry whose provenance word was corrupted.
+    e.get(2); e.load_i32(28); e.get(2); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other);
     e.invalid_gen();
     e.close();
@@ -152,6 +161,11 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(2); e.op(0x45); // zero epoch invalid
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1); e.load_i32(12); e.get(2); e.op(0x47);
+    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
+    // Allocation-start provenance: a well-formed frame stores its own arena
+    // offset at header+28. An interior or forged pointer fails here even when
+    // it is aligned, in bounds and carries a matching generation.
+    e.get(1); e.load_i32(28); e.get(1); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1);
     e.op(0x0B);

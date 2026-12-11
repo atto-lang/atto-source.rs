@@ -217,6 +217,27 @@ for (const [path, expectedPanic] of [
   console.log('PASS disjoint yield slots and nested 64-byte frame spacing');
 }
 
+{
+  // Allocation-start provenance: every frame stamps its own arena offset at
+  // header+28, and checked_ptr refuses a handle that is aligned, in bounds and
+  // generation-correct but points into the middle of a live or recycled frame.
+  const path = 'tests/fixtures/pass/148-generator-disjoint-yield-slots.atto';
+  const native = viaNativeCompiler(path);
+  assert.equal(native.rejected,false,native.diagnostic);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(native.wasm),{});
+  assert.equal(instance.exports.main(),21n);
+  const view = new DataView(instance.exports.memory.buffer);
+  for (const offset of [8,72]) {
+    assert.equal(view.getUint32(offset+28,true),offset,'frame stamps its own start');
+  }
+  // Recycle the head frame with a forged interior start word, then re-enter
+  // main. The reused frame must trap instead of aliasing its own slot area.
+  view.setUint32(8+28,8+56,true);
+  assert.throws(() => instance.exports.main(), WebAssembly.RuntimeError,
+    'forged interior frame start must trap');
+  console.log('PASS allocation-start provenance rejects forged frame start');
+}
+
 // Measured frame-class sweep. The emitter sizes the module-wide frame from the
 // largest simultaneous yield-live set, so class k is 56 + 8*k bytes. Build a
 // child with k locals all live across the first suspension, delegate to it so

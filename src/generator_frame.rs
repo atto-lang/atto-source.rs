@@ -13,7 +13,7 @@
 //!   12 u32 generation
 //!   16 i64 last yielded value
 //!   24 u32 free-list next offset (meaningful only after cleanup)
-//!   28 u32 reserved
+//!   28 u32 self arena offset (allocation-start provenance)
 //!   32 ... per-generator immutable parameter, legacy local, delegated child
 //!   56 ... dense persistent typed i64 slots (56–184 bytes per module)
 //!
