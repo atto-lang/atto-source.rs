@@ -53,6 +53,9 @@ pub struct Site {
     pub function_index: u32,
     pub event: usize,
     pub statement: Option<usize>,
+    /// Shared guard ordinal for branch-arm probes: semantic id `<fn>/g<n>`
+    /// (atto.tool-hooks.v1, branch.arm). `None` for every other obligation.
+    pub guard: Option<u32>,
     pub kind: &'static str,
     pub detail: String,
     pub pos: Pos,
@@ -140,6 +143,7 @@ fn semantic_id(unit: &str, s: &Site) -> String {
     if let Some(ordinal) = s.statement {
         return format!("{unit}::{}", crate::index_export::site_key(&s.func, ordinal));
     }
+    if let Some(g) = s.guard { return format!("{unit}::{}/g{g}", s.func); }
     format!("{unit}::{}/coverage/{}", s.func, s.event)
 }
 
@@ -193,7 +197,7 @@ pub(crate) fn is_counter(g: u32) -> bool {
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
-pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize>, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
+pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize>, guard: Option<u32>, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
@@ -204,7 +208,7 @@ pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize
         if let Some(&o) = st.by_key.get(&key) {
             let old = &st.sites[o as usize];
             // Rechecked bodies must not silently alias different obligations.
-            if old.kind != kind || old.detail != detail || old.pos != pos || old.statement != statement {
+            if old.kind != kind || old.detail != detail || old.pos != pos || old.statement != statement || old.guard != guard {
                 st.invalid = true;
                 return None;
             }
@@ -215,7 +219,7 @@ pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize
             return None;
         };
         let o = st.sites.len() as u32;
-        st.sites.push(Site { func: func.to_string(), function_index: index, event, statement, kind, detail: detail.to_string(), pos });
+        st.sites.push(Site { func: func.to_string(), function_index: index, event, statement, guard, kind, detail: detail.to_string(), pos });
         st.by_key.insert(key, o);
         Some(slot)
     })
@@ -271,6 +275,11 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
             if !matches!(s.kind, "region" | "error") ||
                 r.ix.sites.get(ordinal).map(|(p, _)| *p) != Some(s.pos) {
                 return Err("coverage statement differs from static inventory");
+            }
+        } else if let Some(g) = s.guard {
+            // Branch-arm probe keyed by the index guard: same ordinal, same position.
+            if s.kind != "branch" || r.ix.guards.get(g as usize).map(|x| x.pos) != Some(s.pos) {
+                return Err("coverage branch guard differs from static inventory");
             }
         }
         let id = semantic_id(unit, s);

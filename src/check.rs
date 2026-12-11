@@ -621,6 +621,10 @@ struct FnCx<'a> {
     cov_fn: Option<(u32, String)>,
     cov_next_statement: usize,
     cov_next_event: usize,
+    /// Guard ordinal shared with AttoIndex (`<fn>/g<n>`), counted with or
+    /// without indexing so branch-arm probe keys match (atto.tool-hooks.v1).
+    guard_seq: u32,
+    last_guard: Option<u32>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -3147,6 +3151,8 @@ impl<'a> FnCx<'a> {
             cov_fn: None,
             cov_next_statement: 0,
             cov_next_event: 0,
+            guard_seq: 0,
+            last_guard: None,
             suspending: false,
             consuming_future: false,
             project_return_mismatch: None,
@@ -3461,7 +3467,7 @@ impl<'a> FnCx<'a> {
                 crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0).and_then(|p| {
                     let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
                     let ordinal = Some(self.cov_next_statement);
-                    self.cov_hit_at(kind, "", p, ordinal)
+                    self.cov_hit_at(kind, "", p, ordinal, None)
                 })
             } else { None };
             let fact = self.positive_parameter_after(checked.last(), stmt);
@@ -3590,7 +3596,11 @@ impl<'a> FnCx<'a> {
         if self.cov_fn.is_some() && crate::index_export::stmt_pos(s).is_some_and(|p| p.line != 0) {
             self.cov_next_statement += 1;
         }
-        if self.ix.is_none() { return self.stmt_checked(s); }
+        if self.ix.is_none() {
+            // ix_stmt counts the match-subject guard; keep guard ordinals identical.
+            if matches!(s, Stmt::Match { .. }) { self.guard_seq += 1; }
+            return self.stmt_checked(s);
+        }
         self.ix_stmt(s)
     }
 
@@ -3936,7 +3946,7 @@ impl<'a> FnCx<'a> {
                     let at_cond = self.moved.clone();
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let mut body = self.scoped(b)?;
-                    if let Some(h) = self.cov_hit("branch", &format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
+                    if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -3950,7 +3960,7 @@ impl<'a> FnCx<'a> {
                     Some(b) => {
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
                         let mut body = self.scoped(b)?;
-                        if let Some(h) = self.cov_hit("branch", "else", *if_pos) { body.insert(0, h); }
+                        if let Some(h) = self.cov_branch("else", *if_pos) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
@@ -7309,6 +7319,7 @@ impl FnCx<'_> {
         };
         // A match is indexed as one guard on its subject (arms are a gap).
         let match_guard = if let Stmt::Match { subject, pos, .. } = s {
+            self.guard_seq += 1;
             let (reads, _) = self.ix_slots(subject);
             self.ix.as_mut().map(|ix| {
                 ix.gap("match arms are guarded by the subject only");
@@ -7387,6 +7398,8 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Enter a guarded region (no-op unless indexing).
     fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        self.last_guard = Some(self.guard_seq);
+        self.guard_seq += 1;
         self.ix.as_ref()?;
         let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
         let pos = cond.map(|c| c.pos).unwrap_or(pos);
@@ -7402,14 +7415,20 @@ impl FnCx<'_> {
     /// Saturating coverage counter increment for a new (or re-checked) site;
     /// `None` unless `--coverage` is active for this body.
     fn cov_hit(&mut self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
-        self.cov_hit_at(kind, detail, pos, None)
+        self.cov_hit_at(kind, detail, pos, None, None)
     }
 
-    fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>) -> Option<TStmt> {
+    /// Branch-arm probe keyed by the guard just entered (`<fn>/g<n>`).
+    fn cov_branch(&mut self, detail: &str, pos: Pos) -> Option<TStmt> {
+        let g = self.last_guard;
+        self.cov_hit_at("branch", detail, pos, None, g)
+    }
+
+    fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>, guard: Option<u32>) -> Option<TStmt> {
         let (index, f) = self.cov_fn.as_ref()?;
         let event = self.cov_next_event;
         self.cov_next_event += 1;
-        let g = crate::coverage_export::site(*index, f, event, statement, kind, detail, pos)?;
+        let g = crate::coverage_export::site(*index, f, event, statement, guard, kind, detail, pos)?;
         let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
         let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
         let one = TE { e: TExpr::I64(1), ty: Type::Int };
