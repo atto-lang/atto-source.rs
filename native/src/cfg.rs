@@ -19,7 +19,7 @@ fn valid_identifier(s: &str) -> bool {
 
 /// Independently validate public caller-supplied MIR before emitting a complete
 /// effect manifest. Merely being stored in a Module does NOT prove provenance.
-fn validate(module: &Module) -> Result<(), String> {
+pub(crate) fn validate(module: &Module) -> Result<(), String> {
     use std::collections::{HashMap, HashSet};
     if module.functions.is_empty() || module.functions.len() > MAX_FUNCTIONS {
         return Err("empty or oversized MIR module".into());
