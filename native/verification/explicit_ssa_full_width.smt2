@@ -1,0 +1,37 @@
+(set-logic QF_BV)
+(set-option :timeout 10000)
+; Sequential checked update of x, followed by checked subtraction of saved x.
+; This is an abstract scalar model, not a refinement proof of the compiler.
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(define-fun x1 () (_ BitVec 64) (bvadd a b))
+(define-fun wide1 () (_ BitVec 65) (bvadd ((_ sign_extend 1) a) ((_ sign_extend 1) b)))
+(define-fun addFail () Bool (distinct wide1 ((_ sign_extend 1) x1)))
+(define-fun delta () (_ BitVec 64) (bvsub x1 a))
+(define-fun wideDelta () (_ BitVec 65) (bvsub ((_ sign_extend 1) x1) ((_ sign_extend 1) a)))
+(define-fun deltaFail () Bool (distinct wideDelta ((_ sign_extend 1) delta)))
+; If the first checked update succeeds, subtracting the saved original yields b without overflow.
+(push)
+(assert (not addFail))
+(assert (or deltaFail (distinct delta b)))
+(check-sat)
+(pop)
+; The same observable low byte does not imply equality of full-width results.
+(push)
+(assert (not addFail))
+(assert (= ((_ extract 7 0) x1) ((_ extract 7 0) a)))
+(assert (distinct x1 a))
+(check-sat)
+(pop)
+; Mutation: use the current version for both reads rather than saved original.
+(push)
+(assert (not addFail))
+(assert (distinct delta (bvsub x1 x1)))
+(check-sat)
+(pop)
+; Mutation: algebraic cancellation removes an eager overflow.
+(push)
+(assert addFail)
+(assert (= (bvsub x1 a) b))
+(check-sat)
+(pop)

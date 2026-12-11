@@ -215,6 +215,13 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
             if depth == 0 {
                 open = i;
             }
+            if depth >= 64 {
+                return Err(ParseError {
+                    offset: i,
+                    class: "resource_limit",
+                    message: "block comment nesting exceeds 64".into(),
+                });
+            }
             depth += 1;
             bytes[i] = b' ';
             bytes[i + 1] = b' ';
@@ -402,6 +409,35 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+// This scalar backend has no typed ownership-bang lowering.
+fn is_ownership_bang(source: &str, offset: usize) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.get(offset) != Some(&b'!') {
+        return false;
+    }
+    let mut start = offset;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if !matches!(&source[start..offset], "copy" | "take" | "borrow" | "share") {
+        return false;
+    }
+    let suffix = &source[offset + 1..];
+    if suffix.starts_with('=') {
+        return false;
+    }
+    if let Some(tail) = suffix.strip_prefix("eq") {
+        if !tail
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
     parse_scalar(source, false, false, false, false).map(|p| p.0)
 }
@@ -439,6 +475,26 @@ fn parse_scalar(
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
         });
     }
+    // Preserve the first invalid byte before comments can erase it.
+    if let Some((offset, byte)) = source
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| matches!(*byte, 0 | 0x1b | 0x7f))
+    {
+        let (class, message) = if byte == 0 {
+            ("source_admission", "source contains NUL byte")
+        } else {
+            (
+                "invalid_source_control",
+                "source contains terminal control byte",
+            )
+        };
+        return Err(ParseError {
+            offset,
+            class,
+            message: message.into(),
+        });
+    }
     let prepared = without_block_comments(source)?;
     let mut tokens = Vec::new();
     let mut paren_depth = 0_usize;
@@ -451,6 +507,13 @@ fn parse_scalar(
                 // scalar lexer (e.g. ActorMail<int>). Only the already lexed
                 // prefix is inspected, never raw source or fabricated tokens.
                 reject_http_actor_declarations(&tokens)?;
+                if is_ownership_bang(&prepared, range.start) {
+                    return Err(ParseError {
+                        offset: range.start,
+                        class: "ownership_bang_unsupported",
+                        message: "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: checked native ownership MIR required".into(),
+                    });
+                }
                 return Err(ParseError {
                     offset: range.start,
                     class: "syntax_error",
@@ -856,14 +919,20 @@ impl Parser {
         let mut current: HashMap<String, (bool, String)> = HashMap::new();
         for name in params {
             if matches!(name.as_str(), "mut" | "set")
-                || current.insert(name.clone(), (false, name.clone())).is_some()
+                || current
+                    .insert(name.clone(), (false, name.clone()))
+                    .is_some()
             {
-                return Err(self.ssa_error("duplicate_declaration", "invalid or repeated parameter"));
+                return Err(
+                    self.ssa_error("duplicate_declaration", "invalid or repeated parameter")
+                );
             }
         }
         // Include all source identifiers, even forward references and
         // function names. A generated version is never source-addressable.
-        let mut reserved: HashSet<String> = self.tokens.iter()
+        let mut reserved: HashSet<String> = self
+            .tokens
+            .iter()
             .filter(|t| t.kind == Kind::Identifier)
             .map(|t| t.text.clone())
             .collect();
@@ -873,10 +942,13 @@ impl Parser {
             if self.word("set") {
                 self.require_word("set")?;
                 let target = self.expect(Kind::Identifier)?;
-                let (mutable, previous) = current.get(&target.text).cloned()
-                    .ok_or_else(|| self.ssa_error("unknown_name", "set requires an existing scalar"))?;
+                let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
+                    self.ssa_error("unknown_name", "set requires an existing scalar")
+                })?;
                 if !mutable {
-                    return Err(self.ssa_error("immutable_binding", "set requires a mutable scalar"));
+                    return Err(
+                        self.ssa_error("immutable_binding", "set requires a mutable scalar")
+                    );
                 }
                 let compound = match self.peek() {
                     Some(Kind::Plus) | Some(Kind::Minus) => {
@@ -892,7 +964,9 @@ impl Parser {
                 Self::ssa_reads(&mut value, &current, target.start)?;
                 value = match compound {
                     Some(Kind::Plus) => Expr::Add(Box::new(Expr::Name(previous)), Box::new(value)),
-                    Some(Kind::Minus) => Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value)),
+                    Some(Kind::Minus) => {
+                        Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value))
+                    }
                     _ => value,
                 };
                 self.expect(Kind::Semicolon)?;
@@ -903,7 +977,10 @@ impl Parser {
                         break candidate;
                     }
                 };
-                locals.push(Local { name: version.clone(), value });
+                locals.push(Local {
+                    name: version.clone(),
+                    value,
+                });
                 current.insert(target.text, (true, version));
             } else {
                 let mutable = self.word("mut");
@@ -918,11 +995,17 @@ impl Parser {
                 } else if self.scalar_type_ahead() {
                     self.scalar_type()?;
                 } else {
-                    return Err(self.ssa_error("syntax_error", "expected scalar declaration, explicit set, or return"));
+                    return Err(self.ssa_error(
+                        "syntax_error",
+                        "expected scalar declaration, explicit set, or return",
+                    ));
                 }
                 let name = self.expect(Kind::Identifier)?;
                 if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
-                    return Err(self.ssa_error("duplicate_declaration", "scalar shadowing is outside this profile"));
+                    return Err(self.ssa_error(
+                        "duplicate_declaration",
+                        "scalar shadowing is outside this profile",
+                    ));
                 }
                 if !mutable && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
@@ -932,7 +1015,10 @@ impl Parser {
                 let mut value = self.expression()?;
                 Self::ssa_reads(&mut value, &current, name.start)?;
                 self.expect(Kind::Semicolon)?;
-                locals.push(Local { name: name.text.clone(), value });
+                locals.push(Local {
+                    name: name.text.clone(),
+                    value,
+                });
                 current.insert(name.text.clone(), (mutable, name.text));
             }
         }
@@ -943,7 +1029,11 @@ impl Parser {
     }
 
     fn ssa_error(&self, class: &'static str, message: &str) -> ParseError {
-        ParseError { offset: self.pos(), class, message: message.into() }
+        ParseError {
+            offset: self.pos(),
+            class,
+            message: message.into(),
+        }
     }
 
     fn ssa_reads(

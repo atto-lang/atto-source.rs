@@ -1,5 +1,7 @@
 //! Actual native crate regression for the historical static-i64 admission slice.
-use oreslang_source_rs::{compile_checked_i64, compile_preflight_checked_i64, compile_static_admitted_i64};
+use oreslang_source_rs::{
+    compile_checked_i64, compile_preflight_checked_i64, compile_static_admitted_i64,
+};
 
 #[test]
 fn proven_overflow_is_rejected_before_emission() {
@@ -43,8 +45,8 @@ fn safe_and_dynamic_operands_retain_runtime_checked_emission() {
 
 #[test]
 fn normal_name_validation_still_precedes_preflight() {
-    let error = compile_preflight_checked_i64("pub fnc main(): int { return missing + 1; }")
-        .unwrap_err();
+    let error =
+        compile_preflight_checked_i64("pub fnc main(): int { return missing + 1; }").unwrap_err();
     assert!(error.starts_with("unknown_name:"), "{error}");
 }
 
@@ -57,6 +59,10 @@ fn both_api_spellings_share_exact_results() {
         "fnc id(int a): int { return a; } pub fnc main(): int { return id(42); }",
         "pub fnc main(): int { const x: int = 40; return x + 2; }",
     ] {
-        assert_eq!(compile_preflight_checked_i64(source), compile_static_admitted_i64(source), "{source}");
+        assert_eq!(
+            compile_preflight_checked_i64(source),
+            compile_static_admitted_i64(source),
+            "{source}"
+        );
     }
 }

@@ -24,9 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object native/verification/static_admission_model.py)" = 5169a22f2fbeafdfa792241cceb235b2da19e3f0
+          test "$(git hash-object native/verification/static_admission_model.mjs)" = a042f9ea6285b6e74f731923b6afc92b8fc6cf15
           test "$(git hash-object native/verification/static_admission_v1.smt2)" = 1c923ecb9bbbc7a50a642f0f352c8a3bf227461d
-          python3 native/verification/static_admission_model.py | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
+          node native/verification/static_admission_model.mjs | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
       - name: Replay backend-neutral checked multiplication reference and proof
         shell: bash
         run: |
