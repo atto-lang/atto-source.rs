@@ -378,6 +378,16 @@ impl Emit<'_> {
             self.set(self.uw.expect("try needs unwind slots").2);
             self.depth_restore(saved);
             self.stmts(handler);
+            // Forward-port #275: a non-ordinary guest tag bypasses this
+            // handler, but must not leave its caller-catch registration live.
+            // A surrounding finally already restores the saved depth.
+            if finally.is_none() && self.l.catch_depth.is_some() {
+                self.op(0x19); // catch_all
+                self.landing();
+                self.depth_restore(saved);
+                self.op(0x09); // rethrow the original tag/payload
+                uleb(&mut self.code, 0);
+            }
             self.close();
             self.depth_restore(saved);
         } else {
@@ -972,6 +982,15 @@ impl Emit<'_> {
                 self.i32c(0); // None
                 field_op(&mut self.code, Type::Bool, 0, true);
                 self.op(0x20); uleb(&mut self.code, *none_tmp as u64);
+                // Restore this trap's registration on escaping non-ordinary
+                // guest tags. Never synthesize None or consume the payload.
+                if self.l.catch_depth.is_some() {
+                    self.op(0x19); // catch_all
+                    self.landing();
+                    self.depth_add(-1);
+                    self.op(0x09); // rethrow unchanged; polymorphic stack
+                    uleb(&mut self.code, 0);
+                }
                 self.close(); // end try: one i32 Option record on stack
             }
             TExpr::AdtNew { tag, payload, tmp } => {

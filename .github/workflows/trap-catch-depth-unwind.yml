@@ -1,0 +1,40 @@
+name: Trap catch depth unwind (exact-head compiled guests)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/defer_recover_guest.mjs'
+      - '.github/workflows/trap-catch-depth-unwind.yml'
+permissions:
+  contents: read
+jobs:
+  guests:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact native compiler and execute unwind guests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/wasm.rs)" = d3053ef2b0be7d55613ae5b70eb216bd02e65e18
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = 3089fadaa1ac438b691d45bee76330b624c23c87
+          rustup toolchain install 1.85.1 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-unwind-build"
+          cargo +1.85.1 build --locked --offline --bin attoc
+          ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/defer_recover_guest.mjs | tee "$RUNNER_TEMP/unwind-guest.log"
+          grep -Fx 'PASS unwind guest: catch-only raise bypass followed by independent ordinary recovery' "$RUNNER_TEMP/unwind-guest.log"
+          grep -Fx 'PASS unwind guest: legacy trap raise bypass followed by independent ordinary recovery' "$RUNNER_TEMP/unwind-guest.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
