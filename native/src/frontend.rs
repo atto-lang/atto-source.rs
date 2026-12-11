@@ -215,6 +215,13 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
             if depth == 0 {
                 open = i;
             }
+            if depth >= 64 {
+                return Err(ParseError {
+                    offset: i,
+                    class: "resource_limit",
+                    message: "block comment nesting exceeds 64".into(),
+                });
+            }
             depth += 1;
             bytes[i] = b' ';
             bytes[i + 1] = b' ';
@@ -402,6 +409,35 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+// This scalar backend has no typed ownership-bang lowering.
+fn is_ownership_bang(source: &str, offset: usize) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.get(offset) != Some(&b'!') {
+        return false;
+    }
+    let mut start = offset;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if !matches!(&source[start..offset], "copy" | "take" | "borrow" | "share") {
+        return false;
+    }
+    let suffix = &source[offset + 1..];
+    if suffix.starts_with('=') {
+        return false;
+    }
+    if let Some(tail) = suffix.strip_prefix("eq") {
+        if !tail
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
     parse_scalar(source, false, false, false, false).map(|p| p.0)
 }
@@ -439,6 +475,26 @@ fn parse_scalar(
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
         });
     }
+    // Preserve the first invalid byte before comments can erase it.
+    if let Some((offset, byte)) = source
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| matches!(*byte, 0 | 0x1b | 0x7f))
+    {
+        let (class, message) = if byte == 0 {
+            ("source_admission", "source contains NUL byte")
+        } else {
+            (
+                "invalid_source_control",
+                "source contains terminal control byte",
+            )
+        };
+        return Err(ParseError {
+            offset,
+            class,
+            message: message.into(),
+        });
+    }
     let prepared = without_block_comments(source)?;
     let mut tokens = Vec::new();
     let mut paren_depth = 0_usize;
@@ -451,6 +507,13 @@ fn parse_scalar(
                 // scalar lexer (e.g. ActorMail<int>). Only the already lexed
                 // prefix is inspected, never raw source or fabricated tokens.
                 reject_http_actor_declarations(&tokens)?;
+                if is_ownership_bang(&prepared, range.start) {
+                    return Err(ParseError {
+                        offset: range.start,
+                        class: "ownership_bang_unsupported",
+                        message: "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: checked native ownership MIR required".into(),
+                    });
+                }
                 return Err(ParseError {
                     offset: range.start,
                     class: "syntax_error",
