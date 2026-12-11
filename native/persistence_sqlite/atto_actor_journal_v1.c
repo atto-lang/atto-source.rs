@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "atto_actor_journal_v1.h"
+#include "atto_actor_journal_v1_proof.h"
 #include <limits.h>
 #include <openssl/sha.h>
 #include <sqlite3.h>
@@ -106,6 +107,9 @@ int atto_event_journal_open(const char *path, atto_event_journal **out) {
         "PRIMARY KEY(actor_id,state_slot,operation_id,item_index),"
         "FOREIGN KEY(actor_id,state_slot,operation_id) REFERENCES "
         "atto_event_stream_operations(actor_id,state_slot,operation_id));")) goto fail;
+    if(!exec_sql(journal->db,ATTO_PROOF_SCHEMA
+       "CREATE TRIGGER IF NOT EXISTS immutable_batch_proof_update BEFORE UPDATE ON atto_event_stream_batch_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_BATCH_PROOF'); END;"
+       "CREATE TRIGGER IF NOT EXISTS immutable_batch_proof_delete BEFORE DELETE ON atto_event_stream_batch_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_BATCH_PROOF'); END;"))goto fail;
     *out = journal;
     return ATTO_EVENT_OK;
 fail:
@@ -163,11 +167,11 @@ static int check_epoch(sqlite3 *db, const char *actor, uint64_t epoch) {
 }
 static int prior_receipt(sqlite3 *db, const char *actor, const char *slot,
                          const char *operation, const unsigned char digest[32],
-                         uint64_t expected, atto_event_receipt *out) {
+                         uint64_t expected, const atto_event_command *attempt, atto_event_receipt *out) {
     sqlite3_stmt *s = NULL;
-    if (!prepared(db, "SELECT command_sha256,expected_version,from_version,to_version FROM "
-                      "atto_event_stream_operations WHERE actor_id=?1 AND state_slot=?2 "
-                      "AND operation_id=?3;", &s)) return ATTO_EVENT_IO;
+    if (!prepared(db, "SELECT o.command_sha256,o.expected_version,o.from_version,o.to_version,h.head_version FROM "
+                      "atto_event_stream_operations o LEFT JOIN atto_event_stream_heads h ON h.actor_id=o.actor_id AND h.state_slot=o.state_slot "
+                      "WHERE o.actor_id=?1 AND o.state_slot=?2 AND o.operation_id=?3;", &s)) return ATTO_EVENT_IO;
     if (!actor_slot(s, actor, slot) || !text_at(s, 3, operation)) {
         sqlite3_finalize(s); return ATTO_EVENT_IO;
     }
@@ -179,12 +183,14 @@ static int prior_receipt(sqlite3 *db, const char *actor, const char *slot,
     sqlite3_int64 from = sqlite3_column_int64(s, 2);
     sqlite3_int64 to = sqlite3_column_int64(s, 3);
     int valid = sqlite3_column_bytes(s, 0) == 32 && stored && exp >= 0 &&
-        from >= 0 && to > from && to <= INT64_MAX;
+        from >= 0 && exp == from && to > from && sqlite3_column_type(s,4)==SQLITE_INTEGER && to<=sqlite3_column_int64(s,4);
     int same = valid && memcmp(stored, digest, 32) == 0 &&
-        exp == (sqlite3_int64)expected;
+        (expected==UINT64_MAX || exp == (sqlite3_int64)expected);
     sqlite3_finalize(s);
     if (!valid) return ATTO_EVENT_CORRUPT;
     if (!same) return ATTO_EVENT_OPERATION_CONFLICT;
+    int proof=atto_verify_batch_proof(db,actor,slot,operation,(uint64_t)from,(uint64_t)to,attempt);
+    if(proof!=ATTO_EVENT_OK)return proof;
     out->from_version = (uint64_t)from;
     out->to_version = (uint64_t)to;
     out->replayed = 1;
@@ -213,9 +219,9 @@ int atto_event_journal_append(atto_event_journal *j, const atto_event_command *c
     int status = check_epoch(db, c->actor_id, c->epoch);
     if (status != ATTO_EVENT_OK) return rollback(db, status);
     status = prior_receipt(db, c->actor_id, c->state_slot, c->operation_id,
-                           digest, c->expected_version, receipt);
+                           digest, c->expected_version, c, receipt);
     if (status == ATTO_EVENT_OK) {
-        if (!exec_sql(db, "COMMIT;")) return rollback(db, ATTO_EVENT_IO);
+        if (!exec_sql(db, "COMMIT;")) {memset(receipt,0,sizeof(*receipt));return rollback(db, ATTO_EVENT_IO);}
         return ATTO_EVENT_OK;
     }
     if (status != ATTO_EVENT_ABSENT) return rollback(db, status);
@@ -283,6 +289,8 @@ int atto_event_journal_append(atto_event_journal *j, const atto_event_command *c
         }
         sqlite3_finalize(s);
     }
+    status=atto_write_batch_proof(db,c);
+    if(status!=ATTO_EVENT_OK)return rollback(db,status);
     if (!exec_sql(db, "COMMIT;")) return rollback(db, ATTO_EVENT_IO);
     receipt->from_version = head;
     receipt->to_version = next;
@@ -299,21 +307,12 @@ int atto_event_journal_resolve(atto_event_journal *j, const char *actor,
     unsigned char digest[32];
     if (!sha256_of(command, n, digest)) return ATTO_EVENT_INVALID;
     memset(receipt, 0, sizeof(*receipt));
-    /* Exact operation ID and original command digest, no guess from timeout. */
-    sqlite3_stmt *s = NULL;
-    if (!prepared(j->db, "SELECT expected_version FROM atto_event_stream_operations "
-                         "WHERE actor_id=?1 AND state_slot=?2 AND operation_id=?3;", &s))
-        return ATTO_EVENT_IO;
-    if (!actor_slot(s, actor, slot) || !text_at(s, 3, operation)) {
-        sqlite3_finalize(s); return ATTO_EVENT_IO;
-    }
-    int rc = sqlite3_step(s);
-    if (rc == SQLITE_DONE) { sqlite3_finalize(s); return ATTO_EVENT_ABSENT; }
-    if (rc != SQLITE_ROW) { sqlite3_finalize(s); return ATTO_EVENT_IO; }
-    sqlite3_int64 exp = sqlite3_column_int64(s, 0);
-    sqlite3_finalize(s);
-    if (exp < 0) return ATTO_EVENT_CORRUPT;
-    return prior_receipt(j->db, actor, slot, operation, digest, (uint64_t)exp, receipt);
+    /* Trusted host-only lookup; ABI v1 has no epoch argument. Coherent read. */
+    if(!exec_sql(j->db,"BEGIN;"))return ATTO_EVENT_IO;
+    int status=prior_receipt(j->db,actor,slot,operation,digest,UINT64_MAX,NULL,receipt);
+    if(status!=ATTO_EVENT_OK)return rollback(j->db,status);
+    if(!exec_sql(j->db,"COMMIT;")){memset(receipt,0,sizeof(*receipt));return rollback(j->db,ATTO_EVENT_IO);}
+    return ATTO_EVENT_OK;
 }
 
 void atto_event_journal_free_records(atto_event_record *records, size_t n) {
