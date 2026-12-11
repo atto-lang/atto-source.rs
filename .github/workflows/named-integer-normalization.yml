@@ -1,10 +1,10 @@
 name: Named integer normalization proof
 on:
   pull_request:
-    paths: ['verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
+    paths: ['formal/NamedIntegerNormalization.smt2', 'formal/NamedIntegerNormalizationBV.smt2', 'verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
   push:
     branches: [main]
-    paths: ['verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
+    paths: ['formal/NamedIntegerNormalization.smt2', 'formal/NamedIntegerNormalizationBV.smt2', 'verification/named_integer_normalization.smt2', 'verification/named_integer_normalization_bv.smt2', '.github/workflows/named-integer-normalization.yml']
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmp formal/NamedIntegerNormalization.smt2 verification/named_integer_normalization.smt2
+          cmp formal/NamedIntegerNormalizationBV.smt2 verification/named_integer_normalization_bv.smt2
           test "$(git hash-object verification/named_integer_normalization.smt2)" = ae8b4b17414d1592501e8493c68a764a320ef004
           sudo apt-get update -qq
           sudo apt-get install -y z3
