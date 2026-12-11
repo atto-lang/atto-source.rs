@@ -1,6 +1,214 @@
-# atto-source.rs: AttoLang browser compiler
+> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
-A Rust compiler from `.atto` source to WebAssembly. It is built for `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
+# atto-source.rs: AttoLang Rust compiler
+
+## WebAssembly architecture and repository relationships
+
+AttoLang uses **one shared Rust compiler for WebAssembly and multiple execution hosts**, not a separate compiler for each JavaScript engine.
+
+| Repository | Responsibility |
+| --- | --- |
+| [atto-source.rs](https://github.com/atto-lang/atto-source.rs) | Rust-authored AttoLang compiler: parses and checks `.atto` source and emits WebAssembly among its supported targets. The compiler itself can run natively or as Wasm (including in a browser). |
+| [atto-source.wasm](https://github.com/atto-lang/atto-source.wasm) | JavaScript-hosted Wasm runtime: loads and executes compiled guests, provides worker/actor infrastructure and bridges to host-native APIs. Browser and Node.js integration exists in bounded profiles; Bun and Deno are intended host profiles, not claims of complete support. |
+| [atto-source.wasmtime](https://github.com/atto-lang/atto-source.wasmtime) | Native Rust/Wasmtime execution host: runs compatible WebAssembly without a JavaScript engine, with an offline AOT precompiler and a separate compiler-free runner. Currently experimental, not production-enabled. |
+
+```text
+AttoLang (.atto)
+    |
+    v
+atto-source.rs (shared compiler)
+    |
+    v
+WebAssembly (.wasm) + host ABI / binding requirements
+    |
+    +--> atto-source.wasm
+    |      Browser / Node.js / Bun / Deno host adapters
+    |
+    +--> atto-source.wasmtime
+           Native Wasmtime / strict AOT
+```
+
+The same portable Wasm artifact can run on compatible hosts when their Wasm features, ABI, imports and capabilities match. Host-specific imports may require a different target profile or binding metadata, not a fork of the compiler. Compiler deployment (native or Wasm) is distinct from guest deployment. Existing LLVM-to-Wasm integration is another producer of compatible artifacts, not a second source compiler in the runtime repository.
+
+### Host-native imports and portability (design target)
+
+The following proposed AttoLang package imports describe the intended interoperability interface; they are **not a claim of implemented syntax, package availability or full API coverage**.
+
+```atto
+import bun from pkg 'bun';
+import nodejs from pkg 'nodejs';
+import deno from pkg 'deno';
+import browser from pkg 'browser';
+```
+
+These packages should expose typed bindings to the **actual** host APIs (e.g. `Bun.serve`, `node:fs/promises`, `Deno.readFile`, browser DOM and Web APIs), not reimplement those environments in AttoLang. Package names are AttoLang namespaces, not necessarily literal JavaScript module specifiers. Bindings may use AttoLang snake_case names while forwarding to original host functions. Bun/Deno Node.js compatibility must be checked per API/version rather than assumed.
+
+- **Compiler:** generic foreign-import resolution, type/ownership/effect checking, host-profile and capability validation, and lowering to Wasm imports/binding metadata. Unsupported or unauthorized imports must fail closed.
+- **JavaScript host:** host-specific typed package declarations and adapters in atto-source.wasm (proposed `library/pkg/{browser,nodejs,bun,deno}` and `src/hosts/{browser,nodejs,bun,deno}`), native API dispatch, JS/Wasm value conversion, promises/suspension, exceptions, callbacks and foreign handle lifetimes. No separate browser/Node.js/Bun/Deno compiler repos are needed.
+- **Native host:** atto-source.wasmtime implements compatible native/WASI host capabilities where supported; it does not supply JavaScript globals or JS package imports by default.
+- **Portable code:** prefer portable AttoLang standard-library APIs where available. Explicit host-specific imports should be checked against the chosen host; reject incompatible combinations rather than silently emulate them.
+- **Shared contracts:** coordinate the normative foreign-import, ownership and capability semantics with [atto-spec](https://github.com/atto-lang/atto-spec), target profiles with [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles), and exact guest tests with [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Coordinate reusable host declarations with the direct JavaScript code-generation backend [atto-source.js](https://github.com/atto-lang/atto-source.js).
+
+Foreign imports must preserve actor isolation, ownership/lifetime constraints, permission checks, error semantics and AOT restrictions. Host-unit tests, compiler acceptance and executed guest tests are distinct evidence; roadmap statements do not establish parity or release readiness.
+
+## Bounded relative-file constant import guest candidate (not CI-verified)
+
+This branch implements a first **scalar-literal-only** executable import path:
+
+```atto
+// config.atto
+define pub const int status_valid = 200;
+
+// main.atto
+import const status_valid as ok from "./config.atto";
+pub fnc main(): int { return ok; }
+```
+
+`src/const_import_link.rs` accepts only directly declared public/private
+`int`, `bool`, and `string` literal values in bounded one-hop relative
+`.atto` files. It checks declared type against the literal, visibility,
+duplicate aliases, assignment attempts, caller-supplied path normalization,
+and other unsupported uses. Proven scalar literals enter the existing
+production type checker and Wasm emitter, with no runtime mutable global.
+
+**Remaining unsupported:** package selector `"std.http"`, mixed kinds of
+import, initializer expressions, and runtime-once `std.env.read_env` /
+legacy `os.read_env`. In particular, the build host environment must
+**never** be substituted for a guest startup environment. These forms
+fail closed rather than producing an unverified guest executable.
+The native CLI must separately canonicalize the actual file it loads.
+
+The added Rust `tests/const_import_link.rs` and Node
+`tests/constant_import_guest.mjs` tests cover a Wasm guest and negative
+no-artifact paths, including symlink escape denial. Once source-owned CI
+admits a real runner, verify with:
+
+```sh
+cargo test --locked --test const_import_link
+cargo test --locked --test constant_import_syntax
+cargo build --locked --release --bin attoc
+ATTOC=target/release/attoc node tests/constant_import_guest.mjs
+```
+
+**Evidence:** not executed on exact head, no positive guest CI claim.
+The source repository's private-source export allowlist currently has
+zero destinations approved; do not use cross-org Git-tree mirroring
+without a separately authenticated, reviewed authorization and active
+export guard.
+
+## Named callable return annotations (strict target)
+
+Under the new strict named-callable rule, every function, routine, class/actor method (including static and out-of-line methods) and actor `receive` handler must explicitly specify a result. Write `-> int`, `-> void`, or opt into `-> infer`. The `: T` / `: infer` spelling is also legal; concrete types are preferred. Missing annotations produce `E_RETURN_ANNOTATION`, never a silently inferred `void`. Constructors and contextual lambdas are separate grammar categories.
+
+The browser compiler branch implements conservative return inference for simple literal, parameter and arithmetic returns, with `E_RETURN_INFER` on opaque or conflicting results. It does **not** provide complete typed whole-program inference. This is a source-breaking change: existing fixtures and examples that omit a return result need an individually checked migration. Do not blindly rewrite omissions to `void`. CI execution and native/other-backend parity are **not verified** by this README.
+
+## Experimental source-compiled scalar collection guest (draft PR #320)
+
+A strictly bounded `define struct` + `Array<T, layout=aos|soa|aosoa(N)>`
+profile lowers one fixed-length `int`-field collection in `fnc main() -> int`
+into the existing typed IR and **actual guest Wasm linear memory**. It admits
+constant struct field literals, checked constant-index row `+=` mutation,
+and checked column reads; it does **not** admit general-purpose indexing,
+borrow escaping, copy/transfer, actor messaging, dynamic sizes or SIMD.
+Unsupported syntax fails closed; this is not the general production Array type.
+
+To verify the first executable milestone with a real native compiler:
+
+```sh
+cargo test --locked collection_layout_guest
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release --bin attoc
+ATTOC=target/release/attoc node tests/collection-layout-guest-execution.mjs
+```
+
+The JS test invokes `attoc` on `.atto` source, instantiates emitted Wasm,
+checks `main() == 15`, and inspects guest memory for physical SoA columns
+`[15,30,20,40,1,2]`. A Rust host-storage unit test alone is not evidence.
+Current CI is not verified until a job with nonzero executed steps succeeds.
+See spec #77, Rust #312/#315/#320 and conformance #71.
+
+
+## Explicit deep-copy operator (bounded generated-class AOT milestone)
+
+The production Rust/Wasm frontend recognizes contiguous `copy!!` as a
+separate ownership operator. The separated spelling `copy! !expr` remains
+a shallow scalar copy of logical negation. The source operand is evaluated
+**exactly once** and the sender's original local remains valid.
+
+- Scalars (`int`, `bool`, `float`, immutable `string`, nominal `enum`) are
+  copied by value without a heap allocation.
+- **Ordinary flat classes** whose full stored field inventory consists only
+  of these identity-free values now receive a compiler-generated, private
+  AOT function. It bump-allocates a fresh class object, then performs typed
+  load/store of every field. It does not invoke the class constructor or
+  re-run field initializers. Each invocation allocates a separate root.
+- `copy!` on classes is **not** enabled by this milestone; it still requires
+  its own separately verified shallow Copyable witness.
+- Classes with nested class/actor/collection/resource references, state
+  containers, and erased/unproved types fail closed with
+  `E_COPY_DEEP_UNSUPPORTED`. A class with an explicit `copy_deep` method is
+  rejected for this operator with `E_COPY_OVERRIDE` until verified hook
+  chaining is implemented. Exclusive mutable loans reject with `E_BORROW`.
+
+This is **not yet a general graph copier**. The current Wasm object format
+has no general dynamic-subtype tag, and the baseline browser frontend does
+not lower mutable `Array<int>` or inherited class layouts. Graph cycles,
+nested reference identity, memoized copy contexts, native AOT targets,
+`Object.copy_deep()` methods, actor mailmen, and cross-actor Sendable/
+Serializable provenance all remain separate implementation milestones.
+
+Pass/fail `.atto` fixtures are consumed by the native Rust compiler test
+harness and the existing guest Wasm execution harness. The newly added
+`tests/copy_doublebang.rs` checks actual compiler-produced Wasm bytes;
+it does not alone prove runtime isolation. **Only a test run whose job steps
+executed on the exact branch commit can be reported as PASS.** Source-org
+GitHub Actions currently failed with zero recorded steps; those jobs are
+`NOT_EXECUTED`, not compiler or guest failures.
+
+The compiler now imports the canonical closed-world copy-plan preflight
+directly from the borrow-checker. `src/copy_graph_v1.rs` has **identical Git
+blob SHA** `3008a139cfba41131839de3567a263163152cf00` to the
+Rustfmt-hardened borrow-checker model. The compiler constructs copy
+descriptors from actual resolved class field types and authenticates the
+concrete flat class before **both** emitting generated copy code and lowering
+a `copy!!` call. The source CI hashes the vendored module to detect drift.
+This cannot authenticate dynamic mutable Array graphs or prove actor Sendable.
+
+A full **728-blob source-tree** mirror passed funded alternate-org CI:
+Rust 1.85.1 full Cargo tests, 492 AttoLang conformance assertions, 444
+native-versus-Wasm compiler comparisons, and native/Wasm compiler builds
+([CI run #44137504046](https://github.com/gha-indie-worker/atto-ci/actions/runs/44137504046)).
+Whole-project formatting and strict Clippy still have pre-existing drift;
+no green whole-project lint claim is made. The bounded actor graph copying
+model has its own 196-test Rust receipt, but does not lower `Array<T>`
+or actor messages in this compiler.
+
+Candidate normative contract: atto-lang/atto-spec PR #39. Canonical
+type-graph admission and the nonproduction GraphCopyContext model:
+ores-truffle-oreslang/atto-borrow-checker.rs PR #32 (historical Oreslang provenance; current project: [atto-lang/atto-borrow-checker.rs](https://github.com/atto-lang/atto-borrow-checker.rs)).
+Shared conformance candidates: atto-lang/atto-platform-conformance PR #64.
+
+A Rust compiler from `.atto` source to WebAssembly. Its browser compiler build targets `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
+
+## Canonical AttoLang naming and specification
+
+This is the canonical [atto-source.rs](https://github.com/atto-lang/atto-source.rs) home. Use `.atto` source, `atto-*` names, and `https://github.com/atto-lang/atto-source.rs.git` for Git remotes. AttoLang (formerly Oreslang / ores-lang) is the current name; use `attoc` for this compiler and `atto` for the developer CLI. Historical names are provenance or explicit compatibility identifiers only.
+
+- **Normative contract:** [atto-spec](https://github.com/atto-lang/atto-spec), including the versioned ownership, borrowing, equality, lifetime, effects and module-constant contracts. New implementation work must use these specs, not old backend examples.
+- **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin the exact source/tree and toolchain; distinguish passed, failed, unsupported and not-executed outcomes.
+- **Shared and target requirements:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Parser-only acceptance and host-only tests do not prove guest execution.
+
+## Identity-free value class admission (NOT EXECUTABLE)
+
+The proposed `define value class` and visibility variants are recognized before product/nominal lowering and fail with `E_VALUE_UNSUPPORTED`, without guest Wasm output. The current compiler's class-backed struct/record profile is **not** an identity-free value representation. This is a safety gate only, not value construction, recursive equality, copying, inline layout or AOT performance support. See [atto-spec #60](https://github.com/atto-lang/atto-spec/pull/60) and [conformance #57](https://github.com/atto-lang/atto-platform-conformance/pull/57).
+
+## Out-of-line class constructors and guarded state proposal (PARTIAL)
+
+See [atto-spec PR #98](https://github.com/atto-lang/atto-spec/pull/98) for the target cross-backend class/struct receiver, `constructor (Type)(args): self`, and `define state on class Type as { ... }` contract.
+
+The browser compiler admits `declare class Name;` followed by exactly one local concrete `define class Name as ... end`; an out-of-line `constructor (Name)(args): self { ... }` is lowered into that class's existing checked constructor path. Existing **immutable class** `mtd` receiver methods remain executable only within their restricted supported subset. The new code has **not** yet received executed exact-head compiler/guest CI evidence, so it remains a draft implementation.
+
+Protected `define state on class` is recognized as a bounded nominal attachment but fails closed with `E_UNSUPPORTED`, because no per-instance guard runtime has been proven for this construct. Struct receiver methods/custom constructors are also rejected before the scalar-shape preview could represent them as identity-bearing classes. `declare struct` is a nominal forward marker, not an executable value layout. Actor constructors remain forbidden; this change does not introduce synchronous `ActorRef` method dispatch. No Java/LLVM/.NET/Forge parity is claimed.
 
 ## Namespace and out-of-line receiver syntax (parse-only)
 
@@ -9,8 +217,14 @@ header, multiple declare actor statements in one file, and typed mtd receivers
 such as (mut self: Foo1) and (self: Foo2), as well as the nominal
 spelling (Foo1 self), unnamed (Foo1), and (Foo1 _) receivers.
 The parser finds target declarations anywhere at file scope, while the
-namespace header must still occur first. Explicit module imports of the form
-import module math from "./math.atto" can follow that header. The parser rejects duplicate actor
+namespace header must still occur first. The target-only parser now accepts
+`import * as math from "./math.atto";`, `import * as telemetry from pkg "core.telemetry";`,
+and comma-separated names/aliases such as `import span, tracer as make_tracer from pkg "core.telemetry";`.
+Dotted public export selectors such as `import telemetry.span as span from pkg "core";`
+are parsed with bounded path length; brace-style named imports are not canonical.
+Legacy `import module math from "./math.atto";` and `import pkg p from "+/pkg";`
+remain parseable for migration. Imports are **not linked or executable** in this profile.
+The parser rejects duplicate imported local bindings and duplicate actor
 names, same-owner/name/arity receiver signatures, unknown receiver owners,
 misplaced namespace headers, malformed signatures and excessive body nesting.
 
@@ -220,9 +434,9 @@ pinned separately and has not been replaced or relabeled by this change.
 
 The compiler does not define any syntax of its own:
 
-- **Syntax** follows `docs/grammar.ebnf` and `Parser.java` in `oreslang-source.java`. That includes binding forms, the `const mut` / `let mut` referent qualifier, statement terminators with implicit newline termination, condition `,` / `|`, and arity overloading.
+- **Syntax** follows the current AttoLang language specification and checked-in parser grammar. That includes binding forms, the `const mut` / `let mut` referent qualifier, statement terminators with implicit newline termination, condition `,` / `|`, and arity overloading.
 - **`int`** is a signed 64-bit integer with checked arithmetic. Overflow is a panic, never a silent wrap. This matches the LLVM backend's trap and spec chapter 17 (TARGET, decided).
-- **Spec** decisions come from the AttoLang spec chapters 01, 16 and 17.
+- **Spec:** normative language decisions are maintained in the current [atto-spec](https://github.com/atto-lang/atto-spec), including versioned feature contracts. The table here reports only this compiler profile, not a frozen cross-backend specification.
 
 ## Admitted subset
 
@@ -241,7 +455,7 @@ The compiler does not define any syntax of its own:
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
 | Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
-| Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from the oreslang-source.llvm v1 design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
+| Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
 
@@ -292,11 +506,12 @@ The following are rejected, with the code shown:
 
 - Removed `%`, `^` and `^^` give `E_UNSUPPORTED` with no artifact emitted.
 - Condition `,` / `|` evaluate **both** boolean operands left-to-right (eager), including observable side effects.
-- `int / int` gives `E_UNSUPPORTED`. Its result type is undecided (spec S-25): Java yields `float` and LLVM rejects it.
-- `|>` is functional composition only: receiver stages, actor pipelines and computed callees remain `E_UNSUPPORTED`; stage call arity and types are checked normally. `|` outside a condition gives `E_UNSUPPORTED`. Java treats it as bitwise, and the grammar has no bitwise operators.
+- `int / int` gives `E_UNSUPPORTED` here. Consult atto-spec for the current language contract, without assuming other compiler behavior.
+- `|>` is functional composition only: receiver stages, actor pipelines and computed callees remain `E_UNSUPPORTED`; stage call arity and types are checked normally. `|` outside a condition gives `E_UNSUPPORTED`. Other backends must follow the current bitwise and stream operator specification.
 - `int / int` stays `E_UNSUPPORTED` (S-25, below); write a float operand.
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
+- `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
 - Match patterns other than the admitted scalar/enum patterns and v1 ADT constructor variants (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) give `E_UNSUPPORTED`. Tuple and type patterns remain unsupported; wrong-family or non-exhaustive ADT patterns fail with typed diagnostics. Negative literal patterns, `1 | 4` alternatives and `name when …` remain `E_SYNTAX`.
 - `switch`, value `match<T>`, imports, lambdas, non-v1 generic ADT instantiations, `for … of`, `try`, `defer`, abstract classes, inheritance, generic classes, static fields, enum payloads and values, `spawn` inside actors, and calling actor methods directly all give `E_UNSUPPORTED`.
 - Comparing object or actor references, a `self` value (`return self`), ternaries choosing between objects, and class-typed fields give `E_UNSUPPORTED`. Fields need an initializer, and field initializers must be constant expressions.
@@ -309,7 +524,7 @@ These are recorded in fixtures and checked by the differential run:
 - Conditions. `,` and `|` are eager here (PR #4); Java short-circuits. Fixtures pin Java's output with `// java: diverges` and `// java-stdout:` lines.
 - An `int` where a `float` is required (`val f: float = 3;`, a float parameter). Java keeps the int and prints `3`; here it is `E_TYPE`.
 - `let s = "";` then `s = s + "x"`. Java infers the singleton literal type `""` and rejects the assignment; here the binding has type `string`.
-- Integer overflow. Java wraps silently. Here it panics, following spec 17 and the LLVM backend.
+- Integer overflow. This subset panics on overflow; verify other backend behavior through executed parity tests.
 - Object references. Java compares them by identity, but here comparison is not admitted yet.
 - Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap that is never freed, and exhausting it panics with code 3.
 - Cross-actor output order. Different actors run concurrently in both runtimes, so lines from different actors may interleave in any order. Within one actor, mail is processed in FIFO order.
@@ -318,10 +533,39 @@ These are recorded in fixtures and checked by the differential run:
 
 v2 extends v1. Every v1 guest is still a valid v2 guest.
 
-- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
-- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. There are no other capabilities.
+- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
+- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
 - **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
+
+### Synchronous scoped spans
+
+`using telemetry.span("checkout") as span { ... }` accepts one nonempty
+string literal in a synchronous top-level function. The operation bytes are
+passed to the host using the guest's exported `memory`. The compiler keeps
+the token private and closes recorded scopes on fallthrough, return, `?`,
+or escaping guest exceptions. Scope observers, suspension and control
+transfers across an enclosing loop boundary require further lowering.
+
+Bind a recorder per instance using the reference host
+`runtime/scoped-telemetry.mjs`:
+
+```js
+import { createScopedTelemetry } from './runtime/scoped-telemetry.mjs';
+
+const telemetry = createScopedTelemetry();
+const guest = new WebAssembly.Instance(module, { atto: telemetry.imports });
+telemetry.bindMemory(guest.exports.memory);
+telemetry.setEnabled(true);
+const result = telemetry.invoke(guest.exports.main);
+const spans = telemetry.drain();
+```
+
+Hosts can supply the guest's other imports alongside the recorder. Recording
+starts disabled. A disabled begin returns token zero, and end accepts zero
+as a no-op. The host's `invoke` boundary retires any remaining frames after
+a fatal Wasm trap, preserving the trap. The reference host records bounded
+carrier-local receipts with parent token IDs.
 
 ## Compiler ABI v2 (wasm32 build)
 
@@ -366,7 +610,7 @@ cargo build --locked --release --bin attoc
 cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
 ATTOC=target/release/attoc node tests/conformance.mjs
 # Optional Java reference differential (local only; the reference is private):
-ATTO_JAVA=/path/to/oreslang-java-launcher ATTOC=target/release/attoc node tests/conformance.mjs
+ATTO_JAVA=/absolute/path/to/verified/java-compiler-launcher ATTOC=target/release/attoc node tests/conformance.mjs
 ```
 
 The fixture corpus is in `tests/fixtures/`:
@@ -388,15 +632,56 @@ The fixture corpus is in `tests/fixtures/`:
 - With `ATTOC` set, it requires byte-identical native output.
 - With `ATTO_JAVA` set, it requires the Java reference to agree on exit status, stdout and acceptance for each fixture.
 
+
+## Source-free actual guest execution receipt (experimental)
+
+The repository's own CI already builds the real Rust compiler for WebAssembly,
+compiles the positive and panic fixtures using that Wasm compiler, and
+**executes their generated Wasm guests**. To make the evidence inspectable
+without exporting source, the CI additionally:
+
+- resolves its own numeric GitHub Actions **job ID** through the authenticated,
+  fixed-repository GitHub API and generates a fresh attempt-specific nonce;
+- requires every fixture to have passed before producing a receipt with the
+  exact source HEAD/tree, run and attempt, job ID, SHA-256 of compiler Wasm,
+  each source fixture and each emitted guest binary, plus observed output hashes;
+- executes a concrete Wasm guest which prints `42` and returns `42`;
+- starts a **separate Node process** that loads the exact compiler Wasm again,
+  recompiles and re-executes that guest, and compares all witness digests/results;
+- uploads only three files in a private GitHub Actions artifact named
+  `atto-guest-evidence-<head>`: `guest-receipt.json`,
+  `fixture-set.json` (case names and digests, no source), and
+  `guest-stdout.bin` (the literal `42\n` witness).
+  
+The v1 guest receipt is shaped for the canonical Rust verifier in
+`atto-compilers-parity-testing`: `run_id`, `run_attempt`,
+`job_id`, `source_sha`, `tree_sha`, `case_sha256`,
+`backend=wasm`, `feature=browser.compiler.guest.v1` and guest
+execution counts.
+
+**Evidence distinction:** this is a *source-owned executed guest test* with
+a source-free **self-reported claim**. The second process proves that the test
+runner really can execute the witness with the compiler bytes it built, but
+does not independently attest the identity or integrity of the runner.
+The artifact must be downloaded and hashed by an independent, authenticated
+read-only verifier, with signed provenance and durable replay enforcement.
+Therefore **NOT_CERTIFIED** is mandatory until those additional gates pass.
+It is **not** five-backend parity; Java, LLVM, Forge, and .NET remain unproven by
+this browser compiler CI alone.
+
+CI fails closed if run/job identity resolution, witness execution, exact
+checkout, or artifact upload fails. It does not mirror any private source
+outside this repository.
+
 ## Repository ownership and contribution routing
 
 **Belongs in this repository:** The Rust-authored compiler frontend/backend, its documented .atto subset, source-to-Wasm generation, native Rust tests, and wasm32-unknown-unknown compiler artifact for the playground.
 
-**Belongs elsewhere:** The JavaScript transpiler (atto-source.js), the host-independent Wasm backend/runtime contract (atto-source.wasm), or the website/deployment (atto-playground / atto-lang.github.io).
+**Belongs elsewhere:** JavaScript-hosted Wasm execution and native JavaScript API bindings (atto-source.wasm); native Wasmtime execution and strict AOT hosting (atto-source.wasmtime); direct JavaScript lowering (atto-source.js); website/deployment (atto-playground / atto-lang.github.io).
 
 **Safety and verification boundary:** A compiler compiled to browser Wasm is not proof that its emitted guests use Wasmtime in a browser. Browser guests use WebAssembly APIs/Workers; native Wasmtime claims require separate native execution receipts.
 
-Keep canonical AttoLang (.atto) semantics consistent with the language specification, while treating Oreslang-named tooling and .ores as compatibility surfaces.
+Keep canonical AttoLang (`.atto`) semantics consistent with the language specification; migration-era behavior is not a feature-readiness claim.
 
 Changes asserting compiler/runtime support must identify the exact source head, target, toolchain, executed positive and negative guest tests, and failure/unsupported status; an empty CI step list is **not executed**. Documentation records responsibility, **not** a claim of feature completion.
 
@@ -425,3 +710,60 @@ commit, source/private-carrier Actions have not reported executed test steps;
 treat guest conformance as **NOT_EXECUTED** until a real run succeeds.
 See [language spec](https://github.com/atto-lang/atto-spec/pull/32) and
 [remaining implementation tracker](https://github.com/atto-lang/atto-source.rs/issues/180).
+
+
+## Restricted source-compiled List<int> pattern guest candidate (draft PR #415)
+
+This deliberately restricted Rust/Wasm backend profile compiles one immutable, locally declared fixed-size List<int> literal into an owned **guest heap allocation** with a checked length header and i64 cells. A single return match<int> on that local List supports leading/trailing bare rests, exact integer literals, underscores, immutable typed integer captures, a simple scalar capture guard, and an int addition result with required wildcard fallback. The checker enumerates no more than 32 statically bounded candidate starts; generated Wasm performs the actual comparisons and element loads. First matching witness is leftmost-shortest. A failed guard does not retry a later witness.
+
+This is a **separate List<int> guest ABI** from draft immutable Array<int> work in Rust #111/#178. They must be reconciled before promoting general collections. No dynamic List, arbitrary iterator, mutation, actor transfer, borrow-view lifetime, pattern.of<T> compiler intrinsic, counted repetition, multiple internal rest wildcards, custom extractor, runtime interpreter, or library integration is implied. The standalone typed template parser remains **host reference only**; imported std.pattern templates still fail closed. This profile permits only a single source-local main with literal data and no user-defined List declarations/imports.
+
+**Normal source checkout**: pin the 40-character original PR head before
+running the proof. This mode requires the actual Git commit SHA to match:
+
+```sh
+ATTO_EXPECT_HEAD=<40-character-PR-head-SHA> bash scripts/verify-list-pattern-guest.sh
+```
+
+**Token-free private whole-tree carrier**: GitHub creates a *different commit
+SHA* when source blobs are recreated in another repository. Record the original
+source commit and its tree SHA **from the trusted source repository**, before
+mirroring. Compare the carrier's entire Git tree (including paths, modes and
+blobs) against that independently recorded original tree, not against a SHA
+read back from the carrier itself:
+
+```sh
+ATTO_VERIFY_MODE=mirror \
+ATTO_EXPECT_HEAD=<40-character-original-source-commit-SHA> \
+ATTO_EXPECT_TREE=<40-character-original-source-Git-tree-SHA> \
+  bash scripts/verify-list-pattern-guest.sh
+```
+
+Missing/malformed source provenance, a mismatched complete tree, an untracked
+or ignored in-tree build input, an unverified gitlink/submodule, or a dirty
+checkout fails **before** any compiler run. Run on a fresh checkout: even an
+ignored prior `target/` directory is rejected by this proof mode. Mirror mode prints both the pinned
+source commit and the distinct carrier commit; it never presents carrier commit
+identity as a source commit proof. `ATTO_EXPECT_TREE` may also be set in
+normal mode for defense-in-depth. Verify that the externally supplied tree SHA
+really belongs to the declared original source commit; the isolated carrier
+cannot independently authenticate a private upstream repository. **Do not copy
+the upstream GitHub Actions workflow unchanged and let it check its own carrier
+`github.sha`**: that source-mode workflow intentionally rejects runs outside
+`atto-lang/atto-source.rs`. Create a separate restricted carrier workflow that
+checks out the exact mirrored tree and invokes the script in mirror mode with
+the previously trusted original source HEAD/tree SHA values. No tokens or
+cross-repository checkout are needed.
+
+`node --test tests/verify-list-pattern-proof.test.mjs` executes only negative
+provenance guards in disposable repositories and deliberately makes Cargo
+unavailable. It cannot establish compiler or guest success. The real proof
+requires the clean exact commit or tree, executes all four Rust test binaries,
+strict Clippy, the release `attoc` build, and compiled guest Wasm including
+overflow/negative tests. If toolchain or test execution fails, there is no
+PASS. See [List ABI reconciliation #434](https://github.com/atto-lang/atto-source.rs/issues/434)
+before combining this matcher with the incompatible `List.of` factory/typed
+empty storage in #425/#429.
+
+Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Prior exact-head guest proof passed at f49283ac; current-main integration requires fresh qualification.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
+

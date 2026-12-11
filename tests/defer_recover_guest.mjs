@@ -12,6 +12,466 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
+  // Every proper prefix of a four-field capture constructor fails before
+  // registration. Successful full construction is the nonvacuity control.
+  ...Array.from({length:5},(_,fail)=>({
+    name: "four-capture partial initialization prefix "+fail,
+    src: `fnc capture(int n): int {
+      stdio.println(n);
+      if n eq ${fail} then raise Error("capture failure"); fi
+      return n + 10;
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("prior"); };
+      defer (|int a, int b, int c, int d| -> _ -> {
+        stdio.println(a); stdio.println(b); stdio.println(c); stdio.println(d);
+      })(capture(0),capture(1),capture(2),capture(3));
+      return 7;
+    }`,
+    stdout: Array.from({length:Math.min(fail+1,4)},(_,i)=>i+"\n").join("")+
+      (fail<4?"prior\ncapture failure\n":"10\n11\n12\n13\nprior\n"),
+    value: fail<4?42n:7n,
+  })),
+
+  {
+    name: "accepted inner recovery retires remaining inner handlers and resumes caller",
+    src: "fnc inner(int n): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED older\"); return 99; };\n  recover (|int v| -> |err, cursor| -> { stdio.println(v); return v; })(n);\n  defer { stdio.println(\"inner cleanup\"); };\n  raise Error(\"inner\");\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  const v = inner(20);\n  stdio.println(\"caller resumed\");\n  return v + inner(22);\n}",
+    stdout: "inner cleanup\n20\ncaller resumed\ninner cleanup\n22\nouter cleanup\n", value: 42n,
+  },
+  {
+    name: "outer catch suppresses both intermediate and inner recovery",
+    src: "fnc inner(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED inner\"); return 99; };\n  defer { stdio.println(\"inner cleanup\"); };\n  throw Error(\"nested\");\n}\nfnc middle(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED middle\"); return 98; };\n  defer { stdio.println(\"middle cleanup\"); };\n  return inner();\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  try { return middle(); }\n  catch (Error e) { stdio.println(e.message); return 42; }\n}",
+    stdout: "inner cleanup\nmiddle cleanup\nnested\nouter cleanup\n", value: 42n,
+  },
+  {
+    name: "second factory argument fails without publishing new handler",
+    src: "fnc first(): int { stdio.println(\"first argument\"); return 7; }\nfnc second(): int { stdio.println(\"second argument\"); raise Error(\"failed capture\"); }\npub fnc main(): int {\n  recover |err, cursor| -> { stdio.println(err.message); return 42; };\n  defer { stdio.println(\"prior cleanup\"); };\n  defer (|int a, int b| -> || -> { stdio.println(a + b); })(first(), second());\n  return 99;\n}",
+    stdout: "first argument\nsecond argument\nprior cleanup\nfailed capture\n", value: 42n,
+  },
+  // Supported synchronous stage-scope cases from #935. The separate ordinary
+  // throw delegation target still fails (see #935 and conformance #781).
+  {
+    name: 'pipeline early exit only drops committed registration slots',
+    src: `fnc stage(bool early): int {
+  defer || -> { stdio.println("first"); };
+  if early then return 20; fi
+  defer 22 |> (|int captured| -> || -> { stdio.println(captured); });
+  return 22;
+}
+pub fnc main(): int {
+  const a = true |> stage;
+  stdio.println("between");
+  const b = false |> stage;
+  return a + b;
+}`,
+    stdout: "first\nbetween\n22\nfirst\n", value: 42n,
+  },
+  {
+    name: 'stage and caller recovery retain separate captures after cleanup and raise bypasses catch',
+    src: `fnc stage(int input): int {
+  recover input |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    cursor.next();
+  });
+  defer { stdio.println("stage cleanup"); };
+  raise Error("stage failure");
+}
+pub fnc main(): int {
+  recover 42 |> (|int captured| -> |err, cursor| -> {
+    stdio.println(captured);
+    stdio.println(err.message);
+    return captured;
+  });
+  defer { stdio.println("caller cleanup"); };
+  try { return 7 |> stage; }
+  catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
+}`,
+    // Raise bypasses catches: unwind and recover in the stage before delegation
+    // to the caller; caller cleanup must not run before stage recovery.
+    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+  },
+  {
+    name: 'stage pending return is immutable across finally and defer before caller resumes',
+    src: `fnc stage(int input): int {
+  let int selected = input;
+  defer { stdio.println("stage defer"); };
+  recover |err, cursor| -> { stdio.println("UNEXPECTED recovery"); return 99; };
+  try { return selected; }
+  finally { selected = 99; stdio.println("stage finally"); }
+}
+pub fnc main(): int {
+  defer { stdio.println("caller defer"); };
+  const result = 42 |> stage;
+  stdio.println(result);
+  return result;
+}`,
+    stdout: "stage finally\nstage defer\n42\ncaller defer\n", value: 42n,
+  },
+  {
+    name: 'outer caller catch outranks pipeline-stage recovery',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      try { return 5 |> stage; }
+      catch (Error e) { stdio.println(e.message); return 42; }
+      finally { stdio.println("caller finally"); }
+    }`,
+    stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
+  },
+  {
+    name: 'function pipeline defer belongs to the invoked stage, never its caller',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      stdio.println("stage body");
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer { stdio.println("caller cleanup"); };
+      const result = 41 |> stage;
+      stdio.println("caller resumes");
+      return result;
+    }`,
+    stdout: 'stage body\nstage cleanup\ncaller resumes\ncaller cleanup\n', value: 42n,
+  },
+  {
+    name: 'normal stage exit retires recovery before subsequent caller raise',
+    src: `fnc stage(int x): int {
+      recover |err, cursor| -> { stdio.println("UNEXPECTED stage recovery"); return 99; };
+      defer { stdio.println("stage cleanup"); };
+      return x;
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      const result = 5 |> stage;
+      stdio.println(result);
+      raise Error("caller error");
+    }`,
+    stdout: 'stage cleanup\n5\ncaller error\n', value: 42n,
+  },
+  {
+    name: 'prefix factory registers in caller only after invoked stage has exited',
+    src: `fnc stage(int x): int {
+      defer { stdio.println("stage cleanup"); };
+      return x + 1;
+    }
+    pub fnc main(): int {
+      defer 40 |> stage |> (|int x| -> || -> { stdio.println(x); });
+      stdio.println("caller resumes");
+      return 42;
+    }`,
+    stdout: 'stage cleanup\ncaller resumes\n41\n', value: 42n,
+  },
+
+
+  ...[
+    ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
+    ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
+  ].map(([name, defer, recover]) => ({
+    name: 'prefix spelling equivalence: ' + name,
+    src: `fnc seed(): int { stdio.println("seed"); return 5; }
+      pub fnc main(): int {
+        ${recover}
+        ${defer}
+        defer { stdio.println("last"); };
+        stdio.println("body");
+        raise Error("original");
+      }`,
+    stdout: 'seed\nbody\nlast\n5\noriginal\n', value: 42n,
+  })),
+  {
+    name: 'prefix capture fails before registration',
+    src: `fnc seed(): int { raise Error("capture"); }
+      pub fnc main(): int {
+        recover 42 |> |int x| -> |err, context| -> {
+          stdio.println(err.message); return x;
+        };
+        defer { stdio.println("prior"); };
+        defer seed() |> |int x| -> || -> { stdio.println("UNEXPECTED"); };
+        return 99;
+      }`,
+    stdout: 'prior\ncapture\n', value: 42n,
+  },
+  {
+    name: 'prefix recover is not invoked on normal exit',
+    src: `pub fnc main(): int {
+      recover 42 |> |int x| -> |err, context| -> {
+        stdio.println("UNEXPECTED"); return x;
+      };
+      defer 5 |> |int x| -> || -> { stdio.println(x); };
+      return 7;
+    }`,
+    stdout: '5\n', value: 7n,
+  },
+
+  {
+    name: 'chained cleanup pipeline stages evaluate left to right once and defer only the callback',
+    src: `fnc seed(): int { stdio.println("seed"); return 5; }
+      fnc extra(): int { stdio.println("extra"); return 2; }
+      fnc plus(int a, int b): int { stdio.println("plus"); return a + b; }
+      fnc twice(int x): int { stdio.println("twice"); return x * 2; }
+      pub fnc main(): int {
+        defer seed() |> plus(extra()) |> twice |> (|int x| -> || -> { stdio.println(x); });
+        stdio.println("body");
+        return 42;
+      }`,
+    stdout: 'seed\nextra\nplus\ntwice\nbody\n14\n', value: 42n,
+  },
+  {
+    name: 'failed intermediate stage leaves prior cleanup and recovery intact',
+    src: `fnc fail(int n): int { raise Error("intermediate"); }
+      pub fnc main(): int {
+        recover 42 |> (|int n| -> |err, cursor| -> { stdio.println(err.message); return n; });
+        defer { stdio.println("prior"); };
+        defer 5 |> fail |> (|int x| -> || -> { stdio.println("UNEXPECTED"); });
+        return 99;
+      }`,
+    stdout: 'prior\nintermediate\n', value: 42n,
+  },
+  {
+    name: 'direct defer pipeline captures once at registration and executes LIFO',
+    src: `fnc seed(): int { stdio.println("seed"); return 5; }
+      pub fnc main(): int {
+        let int current = 7;
+        defer seed() |> (|int x| -> || -> { stdio.println(x); });
+        defer (current, "tuple") |> (|int x, string msg| -> _ -> {
+          stdio.println(msg); stdio.println(x);
+        });
+        current = 9;
+        stdio.println("body");
+        return current;
+      }`,
+    stdout: 'seed\nbody\ntuple\n7\n5\n', value: 9n,
+  },
+  {
+    name: 'recover pipeline binds fallback now and runs only on unwind',
+    src: `fnc seed(): int { stdio.println("seed"); return 42; }
+      pub fnc main(): int {
+        recover seed() |> (|int fallback| -> |ErrorView err, RecoveryCursor cursor| -> {
+          stdio.println(err.message); return fallback;
+        });
+        defer 5 |> (|int x| -> || -> { stdio.println(x); });
+        stdio.println("body");
+        raise Error("original");
+      }`,
+    stdout: 'seed\nbody\n5\noriginal\n', value: 42n,
+  },
+  {
+    name: 'pipeline capture failure cannot install a partial registration',
+    src: `fnc fail_capture(): int { raise Error("capture failed"); }
+      pub fnc main(): int {
+        recover 61 |> (|int fallback| -> |err, cursor| -> {
+          stdio.println(err.message); return fallback;
+        });
+        defer { stdio.println("prior cleanup"); };
+        defer fail_capture() |> (|int x| -> || -> { stdio.println("UNEXPECTED"); });
+        return 99;
+      }`,
+    stdout: 'prior cleanup\ncapture failed\n', value: 61n,
+  },
+
+
+  {
+    name: 'annotated caught throw is safe in defer and preserves normal result',
+    src: `fnc fail(): int throws(Error) { throw Error("inner"); }
+      fnc safe(): int raises(Error) {
+        try { return fail(); }
+        catch (Error e) { stdio.println("handled"); return 9; }
+      }
+      fnc f(): int {
+        defer { stdio.println(safe()); };
+        return 35;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'handled\n9\n', value: 35n,
+  },
+  {
+    name: 'dead throw after terminal return cannot poison cleanup effect',
+    src: `fnc safe(): int raises(Error) {
+        return 8;
+        throw Error("unreachable");
+      }
+      fnc f(): int {
+        defer { stdio.println(safe()); };
+        return 36;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: '8\n', value: 36n,
+  },
+  {
+    name: 'catch body with no possible ordinary throw is unreachable',
+    src: `fnc safe(): int raises(Error) {
+        try { return 12; }
+        catch (Error e) { throw Error("never"); }
+      }
+      fnc f(): int {
+        defer { stdio.println(safe()); };
+        return 37;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: '12\n', value: 37n,
+  },
+  {
+    name: 'defer accepts a callee whose ordinary throw is caught locally',
+    src: `fnc fail(): int { throw Error("inner"); }
+      fnc safe(): int {
+        try { return fail(); }
+        catch (Error e) { stdio.println("handled"); return 9; }
+      }
+      fnc f(): int {
+        defer { stdio.println(safe()); };
+        return 30;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'handled\n9\n', value: 30n,
+  },
+  {
+    name: 'defer accepts a transitive call whose throw is wrapped in trap',
+    src: `fnc fail(): int { throw Error("inner"); }
+      fnc safe(): int {
+        val Option<int> caught = trap fail();
+        stdio.println("trapped");
+        return 8;
+      }
+      fnc helper(): int { return safe() + 1; }
+      fnc f(): int {
+        defer { stdio.println(helper()); };
+        return 31;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'trapped\n9\n', value: 31n,
+  },
+  {
+    name: 'finally accepts locally caught transitive throw',
+    src: `fnc fail(): int { throw Error("inner"); }
+      fnc safe(): int {
+        try { return fail(); }
+        catch (Error e) { return 12; }
+      }
+      fnc f(): int {
+        try { return 32; }
+        finally { stdio.println(safe()); }
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: '12\n', value: 32n,
+  },
+  {
+    name: 'recovery handler may call a function with internally handled throw',
+    src: `fnc fail(): int { throw Error("inner"); }
+      fnc safe(): int {
+        try { return fail(); }
+        catch (Error e) { stdio.println("safe catch"); return 17; }
+      }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          return safe();
+        };
+        raise Error("outer original");
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'outer original\nsafe catch\n', value: 17n,
+  },
+  {
+    name: 'an unhandled ordinary throw reaches recovery with is_raise false',
+    src: `fnc fail(): int { throw Error("ordinary"); }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          stdio.println(err.is_raise);
+          return 44;
+        };
+        return fail();
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'ordinary\nfalse\n', value: 44n,
+  },
+  {
+    name: 'failed defer factory capture does not register half-initialized cleanup',
+    src: `fnc fail_capture(): int { raise Error("capture failed"); }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          return 61;
+        };
+        defer { stdio.println("prior cleanup"); };
+        defer (|int value| -> _ -> { stdio.println("UNEXPECTED cleanup"); })(fail_capture());
+        return 99;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'prior cleanup\ncapture failed\n', value: 61n,
+  },
+  {
+    name: 'safe transitive user calls in defer retain correct return snapshot',
+    src: `fnc one(int n): int { return n + 1; }
+      fnc two(int n): int { return one(n) + 1; }
+      fnc f(): int {
+        defer (|int value| -> _ -> { stdio.println(two(value)); })(5);
+        return 31;
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: '7\n', value: 31n,
+  },
+  {
+    name: 'all three ordinary defer spellings execute LIFO exactly once',
+    src: `fnc f(): int {
+      defer { stdio.println("block"); };
+      defer _ -> { stdio.println("underscore"); };
+      defer || -> { stdio.println("lambda"); };
+      return 12;
+    }
+    pub fnc main(): int { return f(); }`,
+    stdout: 'lambda\nunderscore\nblock\n', value: 12n,
+  },
+  {
+    name: 'defer factory captures a scalar once at registration, before mutation',
+    src: `fnc capture(): int { stdio.println("evaluate"); return 7; }
+    fnc f(): int {
+      let int current = 1;
+      defer (|int value| -> _ -> { stdio.println(value); })(capture());
+      current = 99;
+      stdio.println("body");
+      return current;
+    }
+    pub fnc main(): int { return f(); }`,
+    stdout: 'evaluate\nbody\n7\n', value: 99n,
+  },
+  {
+    name: 'canonical recover exposes the original raise message and kind',
+    src: `fnc fail(): int raises(Error) { raise Error("the original error"); }
+    fnc f(): int {
+      recover |ErrorView err, RecoveryCursor cursor| -> {
+        stdio.println(err.message);
+        stdio.println(err.is_raise);
+        return 23;
+      };
+      defer { stdio.println("cleanup"); };
+      return fail();
+    }
+    pub fnc main(): int { return f(); }`,
+    stdout: 'cleanup\nthe original error\ntrue\n', value: 23n,
+  },
+  {
+    name: 'recover delegation sees unchanged error and honors LIFO',
+    src: `fnc f(): int {
+      recover |original, cursor| -> {
+        stdio.println(original.message);
+        stdio.println(original.is_raise);
+        return 31;
+      };
+      recover |err, next| -> {
+        stdio.println(err.message);
+        next.next();
+      };
+      raise Error("same error");
+    }
+    pub fnc main(): int { return f(); }`,
+    stdout: 'same error\nsame error\ntrue\n', value: 31n,
+  },
   {
     name: 'normal return runs two defers LIFO after snapshotting the value',
     src: `fnc f(): int {

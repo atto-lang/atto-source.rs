@@ -16,6 +16,8 @@ pub enum Tok {
     Int(Option<u64>),
     /// Float literal, stored as `f64::to_bits` so `Tok` stays `Eq`.
     Float(u64),
+    /// Duration literal normalized to milliseconds: `100ms`, `2s`.
+    Duration(u64),
     Str(String),
     LParen,
     RParen,
@@ -28,8 +30,14 @@ pub enum Tok {
     Colon,
     ColonColon,
     Arrow,
+    /// Exact contiguous return-first callable delimiter `<-`.
+    LeftArrow,
+    /// U+2022 return-first signature delimiter, never a binding transfer.
+    SignatureBullet,
     FatArrow,
     Dot,
+    /// Exact contiguous `...` token. Interpretation is restricted to pattern context.
+    Ellipsis,
     Assign,
     EqEq,
     NotEq,
@@ -47,11 +55,19 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    UnicodeNot,
     Question,
     Pipe,
     PipeGt,
+    /// Right-associative functional application: f <| value.
+    PipeLt,
     Amp,
+    Caret,
+    Tilde,
     At,
+    /// Compiler-generated proof marker. The lexer never emits this token;
+    /// only a validated file-export directive can create it.
+    CheckedFileExport,
     Eof,
 }
 
@@ -65,6 +81,26 @@ pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    // Scan raw source before comments or quoted literals can hide controls.
+    let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    for c in source.chars() {
+        // Report the first prohibited raw scalar before comment/string elision.
+        let raw_pos = Pos { line: raw_line, col: raw_col };
+        if c == '\0' {
+            return Err(Diagnostic::new(raw_pos, "E_NUL", "NUL characters are not allowed in source"));
+        }
+        if matches!(c, '\u{001b}' | '\u{007f}') {
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "source contains terminal control"));
+        }
+        if matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}') {
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "unsupported Unicode line separator in source"));
+        }
+        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
+                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
+        }
+        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
+    }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
@@ -85,7 +121,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == '\0' {
             return Err(Diagnostic::new(pos, "E_NUL", "NUL characters are not allowed in source"));
         }
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+        if matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c') {
             bump!();
             continue;
         }
@@ -103,6 +139,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
                 if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
                     depth += 1;
+                    if depth > 64 {
+                        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "block comment nesting exceeds 64"));
+                    }
                     bump!();
                     bump!();
                 } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
@@ -121,11 +160,27 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
         }
-        if c.is_alphabetic() || c == '_' {
+        if matches!(c, '⧖' | '∂') {
+            bump!();
+            out.push(Token { tok: Tok::Ident("suspends".to_owned()), pos });
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' || c == '〇' {
             let mut s = String::new();
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                 s.push(chars[i]);
                 bump!();
+            }
+            // Transfer aliases have exactly the same source separator rule.
+            // Preserve comparison spellings and ordinary longer identifiers.
+            if matches!(s.as_str(), "take" | "move") && chars.get(i) == Some(&'!')
+                && chars.get(i + 1) != Some(&'=')
+                && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
+                    && chars.get(i + 3).is_none_or(|c| !(c.is_alphanumeric() || *c == '_' || *c == '〇')))
+                && !chars.get(i + 1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c'))
+            {
+                return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
+                    "whitespace required after the complete transfer keyword bang"));
             }
             // Generator delegation is a single contiguous lexical spelling.
             // Do not consume a separated star: `yield *value` is not `yield*`.
@@ -133,7 +188,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(s)
+                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
             };
             out.push(Token { tok, pos });
             continue;
@@ -146,11 +201,36 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
                 bump!();
             }
-            if i < chars.len() && (chars[i] == 'x' || chars[i] == 'X' || chars[i] == 'b' || chars[i] == 'o') && digits == "0" {
-                return Err(Diagnostic::new(
+            // Flags/masks in the public bitwise preview use binary literals.
+            // Keep exactly the signed i64 range and decimal underscore rules;
+            // other radix prefixes remain explicitly unsupported.
+            if digits == "0" && i > 0 && chars[i - 1] == '0' &&
+                chars.get(i).is_some_and(|c| *c == 'b' || *c == 'B') {
+                bump!();
+                let mut bits = String::new();
+                while i < chars.len() && matches!(chars[i], '0' | '1' | '_') {
+                    if chars[i] != '_' { bits.push(chars[i]); }
+                    bump!();
+                }
+                if bits.is_empty() || i < chars.len() &&
+                    (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
+                    return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL",
+                        "malformed binary integer literal"));
+                }
+                let value = u64::from_str_radix(&bits, 2).ok()
+                    .filter(|v| *v <= (1_u64 << 63))
+                    .ok_or_else(|| Diagnostic::new(pos, "E_INTEGER_RANGE",
+                        "integer literal does not fit in a signed 64-bit int"))?;
+                out.push(Token {
+                    tok: Tok::Int(if value == (1_u64 << 63) { None } else { Some(value) }),
                     pos,
-                    "E_INTEGER_LITERAL",
-                    "only decimal integer literals are supported",
+                });
+                continue;
+            }
+            if i < chars.len() && matches!(chars[i], 'x' | 'X' | 'b' | 'B' | 'o' | 'O') && digits == "0" {
+                return Err(Diagnostic::new(
+                    pos, "E_INTEGER_LITERAL",
+                    "only decimal and binary integer literals are supported",
                 ));
             }
             // Float literals follow the Java lexer exactly: digits '.' digits,
@@ -185,14 +265,29 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     bump!();
                 }
             }
-            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_') {
+            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_' || *d == '〇') {
                 return Err(Diagnostic::new(
                     pos,
                     "E_UNSUPPORTED_TYPE",
                     "imaginary literals are not supported by the browser compiler yet",
                 ));
             }
-            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_') {
+            // Duration literal: decimal digits immediately followed by ms or s.
+            if !floating && i < chars.len() && (chars[i] == 'm' || chars[i] == 's') {
+                let unit_len = if chars[i] == 'm' && chars.get(i + 1) == Some(&'s') { 2 }
+                    else if chars[i] == 's' { 1 } else { 0 };
+                let after = i + unit_len;
+                if unit_len > 0 && !(after < chars.len() && (chars[after].is_alphanumeric() || chars[after] == '_')) {
+                    let scale: u64 = if unit_len == 2 { 1 } else { 1000 };
+                    let ms = digits.parse::<u64>().ok().and_then(|v| v.checked_mul(scale))
+                        .filter(|v| *v <= i64::MAX as u64)
+                        .ok_or_else(|| Diagnostic::new(pos, "E_INTEGER_RANGE", "duration literal out of range"))?;
+                    for _ in 0..unit_len { bump!(); }
+                    out.push(Token { tok: Tok::Duration(ms), pos });
+                    continue;
+                }
+            }
+            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_' || chars[i] == '〇') {
                 return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL", "malformed integer literal"));
             }
             if floating {
@@ -266,6 +361,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                         }
                         other => s.push(other), // spec 16: unknown escape keeps the character
                     }
+                    // Escaped characters, including Unicode scalar escapes,
+                    // must obey the same decoded UTF-8 byte budget as plain
+                    // characters. Without this check repeated \\u{...} could
+                    // bypass MAX_STRING_BYTES and inflate tuple source data.
+                    if s.len() > MAX_STRING_BYTES {
+                        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT",
+                            "string literal is too long"));
+                    }
                     bump!();
                     continue;
                 }
@@ -296,25 +399,39 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('+', Some('+')) => (Tok::PlusPlus, 2),
             ('+', Some('=')) => (Tok::PlusAssign, 2),
             ('+', _) => (Tok::Plus, 1),
+            ('.', Some('.')) if chars.get(i + 2) == Some(&'.') => (Tok::Ellipsis, 3),
             ('.', _) => (Tok::Dot, 1),
             ('=', Some('=')) => (Tok::EqEq, 2),
             ('=', Some('>')) => (Tok::FatArrow, 2),
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('!', _) => (Tok::Bang, 1),
+            ('¬', _) => (Tok::UnicodeNot, 1),
+            // Keep the last bracket of '<<<=' / '>>>=' separate from
+            // '='. This also protects unspaced triple generic closers
+            // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
+            ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
+                (Tok::Lt, 1),
+            ('<', Some('-')) => (Tok::LeftArrow, 2),
+            ('•', _) => (Tok::SignatureBullet, 1),
+            ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
+            ('>', Some('=')) if i >= 2 && chars[i - 1] == '>' && chars[i - 2] == '>' =>
+                (Tok::Gt, 1),
             ('>', Some('=')) => (Tok::Ge, 2),
             ('>', _) => (Tok::Gt, 1),
             ('*', _) => (Tok::Star, 1),
             ('/', _) => (Tok::Slash, 1),
-            ('%', _) | ('^', _) => {
+            ('%', _) => {
                 return Err(Diagnostic::new(
                     pos,
                     "E_UNSUPPORTED",
                     "removed arithmetic operator is not part of AttoLang",
                 ));
             }
+            ('^', _) => (Tok::Caret, 1),
+            ('~', _) => (Tok::Tilde, 1),
             ('?', _) => (Tok::Question, 1),
             ('|', Some('>')) => (Tok::PipeGt, 2),
             ('|', _) => (Tok::Pipe, 1),
@@ -346,4 +463,46 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         pos: Pos { line, col },
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod suspension_alias_lex_tests {
+    use super::*;
+    #[test]
+    fn exact_aliases_share_the_existing_effect_word() {
+        for spelling in ["suspends", "susp", "⧖", "∂"] {
+            let source = format!("{spelling} fnc");
+            let tokens = lex(&source).expect("valid alias");
+            assert_eq!(tokens[0].tok, Tok::Ident("suspends".into()));
+            assert_eq!(tokens[1].tok, Tok::Ident("fnc".into()));
+            assert_eq!(tokens[0].pos.col, 1);
+            assert_eq!(tokens[1].pos.col, spelling.chars().count() as u32 + 2);
+        }
+        let tokens = lex("suspension susp2 π \"⧖ ∂ susp\" // ⧖ ∂").unwrap();
+        for (i, name) in ["suspension", "susp2", "π"].iter().enumerate() {
+            assert_eq!(tokens[i].tok, Tok::Ident((*name).into()));
+        }
+        assert_eq!(tokens[3].tok, Tok::Str("⧖ ∂ susp".into()));
+        assert_eq!(tokens[4].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod ownership_arrow_lex_tests {
+    use super::*;
+
+    #[test]
+    fn bullet_and_contiguous_arrow_are_distinct() {
+        let tokens = lex("<- • < - -> <=").unwrap();
+        let actual: Vec<_> = tokens.into_iter().map(|t| t.tok).collect();
+        assert_eq!(actual, vec![Tok::LeftArrow, Tok::SignatureBullet, Tok::Lt, Tok::Minus, Tok::Arrow, Tok::Le, Tok::Eof]);
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_produce_arrows() {
+        let tokens = lex("\"<- •\" // <- •\n42").unwrap();
+        assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(tokens[2].tok, Tok::Eof);
+    }
 }

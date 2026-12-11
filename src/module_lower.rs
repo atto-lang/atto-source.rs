@@ -16,14 +16,31 @@ const MAX_MODULES: usize = 64;
 const MAX_MEMBERS: usize = 128;
 const MAX_NAME: usize = 64;
 
+pub(crate) fn member_name(owner: &str, name: &str) -> String {
+    format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
     public: bool,
+    class: bool,
 }
 #[derive(Default)]
 struct Module {
     members: BTreeMap<String, Member>,
+}
+/// Checked file-local module symbol collected before lowering removes its body.
+/// This is NOT a cross-file export or linker grant.
+#[derive(Clone, Debug)]
+pub struct ModuleDecl {
+    pub name: String,
+    pub inline_public: bool,
+    pub pos: Pos,
+}
+pub struct Lowered {
+    pub tokens: Vec<Token>,
+    pub modules: Vec<ModuleDecl>,
 }
 
 fn word(tokens: &[Token], i: usize, expected: &str) -> bool {
@@ -31,13 +48,18 @@ fn word(tokens: &[Token], i: usize, expected: &str) -> bool {
 }
 fn ident(tokens: &[Token], i: usize, what: &str) -> R<String> {
     match tokens.get(i) {
-        Some(Token { tok: Tok::Ident(s), pos }) if !s.is_empty() && s.len() <= MAX_NAME
-            && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") =>
-            Ok(s.clone()),
-        Some(token) => Err(Diagnostic::new(token.pos, "E_SYNTAX",
-            format!("invalid {what} (maximum {MAX_NAME} UTF-8 bytes)"))),
-        None => Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_EOF",
-            format!("missing {what}"))),
+        Some(Token {
+            tok: Tok::Ident(s),
+            pos: _,
+        }) if !s.is_empty() && s.len() <= MAX_NAME && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
+            Ok(s.clone())
+        }
+        Some(token) => Err(Diagnostic::new(
+            token.pos,
+            "E_SYNTAX",
+            format!("invalid {what} (maximum {MAX_NAME} UTF-8 bytes)"),
+        )),
+        None => Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_EOF", format!("missing {what}"))),
     }
 }
 fn unsupported(pos: Pos, message: &str) -> Diagnostic {
@@ -47,40 +69,57 @@ fn unsupported(pos: Pos, message: &str) -> Diagnostic {
 /// Return token text with file-local declarations flattened, retaining each
 /// original token's source position for normal parser/typechecker diagnostics.
 pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
+    Ok(lower_with_manifest(toks)?.tokens)
+}
+
+/// Returns exact checked module declarations alongside flattened member tokens,
+/// so exports cannot accidentally bind an imported or forged module name.
+pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     if !toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "module")) {
-        return Ok(toks);
+        return Ok(Lowered {
+            tokens: toks,
+            modules: vec![],
+        });
     }
     // Mangled declarations cannot be impersonated by user code, including
     // declarations that occur before the modules themselves.
     for token in &toks {
         if let Tok::Ident(name) = &token.tok {
             if name.starts_with(PREFIX) {
-                return Err(Diagnostic::new(token.pos, "E_RESERVED",
-                    "reserved internal module symbol cannot appear in source"));
+                return Err(Diagnostic::new(
+                    token.pos,
+                    "E_RESERVED",
+                    "reserved internal module symbol cannot appear in source",
+                ));
             }
         }
     }
 
     let mut modules = BTreeMap::<String, Module>::new();
+    let mut declarations: Vec<ModuleDecl> = vec![];
     let mut expanded = Vec::<(Token, Option<String>)>::new();
     let (mut i, mut braces) = (0usize, 0usize);
 
     while i < toks.len() {
-        if braces == 0 && word(&toks, i, "define") && word(&toks, i + 1, "module") {
+        let inline_public = braces == 0 && word(&toks, i, "define") && word(&toks, i + 1, "pub") && word(&toks, i + 2, "module");
+        if braces == 0 && word(&toks, i, "define") && (word(&toks, i + 1, "module") || inline_public) {
             let pos = toks[i].pos;
+            let name_index = if inline_public { i + 3 } else { i + 2 };
             if modules.len() >= MAX_MODULES {
                 return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many modules"));
             }
-            let owner = ident(&toks, i + 2, "module name")?;
-            if !word(&toks, i + 3, "as") {
-                return Err(Diagnostic::new(toks[i + 2].pos, "E_SYNTAX",
-                    "file-local module must start with 'define module Name as'"));
+            let owner = ident(&toks, name_index, "module name")?;
+            if !word(&toks, name_index + 1, "as") {
+                return Err(Diagnostic::new(
+                    toks[name_index].pos,
+                    "E_SYNTAX",
+                    "file-local module must start with 'define [pub] module Name as'",
+                ));
             }
             if modules.contains_key(&owner) {
-                return Err(Diagnostic::new(pos, "E_DUPLICATE",
-                    format!("duplicate module '{owner}'")));
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate module '{owner}'")));
             }
-            i += 4;
+            i = name_index + 2;
             let mut module = Module::default();
             while !word(&toks, i, "end") {
                 let Some(current) = toks.get(i) else {
@@ -89,61 +128,148 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
                 if current.tok == Tok::Eof {
                     return Err(Diagnostic::new(pos, "E_EOF", "unterminated module"));
                 }
+                if current.tok == Tok::CheckedFileExport {
+                    return Err(Diagnostic::new(current.pos, "E_SCOPE", "export directives must be file-level"));
+                }
                 if module.members.len() >= MAX_MEMBERS {
-                    return Err(Diagnostic::new(current.pos, "E_SOURCE_LIMIT",
-                        "module member budget exceeded"));
+                    return Err(Diagnostic::new(current.pos, "E_SOURCE_LIMIT", "module member budget exceeded"));
                 }
                 let member_start = i;
+                // `define [pub] class Name as ... end`: flattened to a mangled
+                // top-level class; references are rewritten below.
+                // Both `define pub class` and `pub define class` spellings.
+                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub")
+                    && word(&toks, i + 2, "class");
+                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define")
+                    && word(&toks, i + 2, "class");
+                let class_public = define_pub || pub_define;
+                if class_public || (word(&toks, i, "define") && word(&toks, i + 1, "class")) {
+                    let name_at = if class_public { i + 3 } else { i + 2 };
+                    let class_name = ident(&toks, name_at, "module class name")?;
+                    if module.members.contains_key(&class_name) {
+                        return Err(Diagnostic::new(
+                            toks[name_at].pos,
+                            "E_DUPLICATE",
+                            format!("duplicate module member '{owner}.{class_name}'"),
+                        ));
+                    }
+                    let (mut close, mut depth) = (name_at + 1, 0usize);
+                    loop {
+                        match toks.get(close).map(|t| &t.tok) {
+                            Some(Tok::LBrace) => depth += 1,
+                            Some(Tok::RBrace) => depth = depth.saturating_sub(1),
+                            Some(Tok::Eof) | None => {
+                                return Err(Diagnostic::new(toks[name_at].pos, "E_EOF", "unterminated module class"))
+                            }
+                            _ => {}
+                        }
+                        if depth == 0 && word(&toks, close, "end") {
+                            close += 1;
+                            break;
+                        }
+                        close += 1;
+                    }
+                    let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, class_name.len(), class_name);
+                    // Emit the frontend's canonical `pub define class` order.
+                    let mut head: Vec<Token> = toks[member_start..name_at].to_vec();
+                    if define_pub {
+                        head.swap(0, 1);
+                    }
+                    for token in head {
+                        expanded.push((token, Some(owner.clone())));
+                    }
+                    for (index, original) in toks[name_at..close].iter().enumerate() {
+                        let mut token = original.clone();
+                        if index == 0 {
+                            token.tok = Tok::Ident(generated.clone());
+                        }
+                        expanded.push((token, Some(owner.clone())));
+                    }
+                    module.members.insert(class_name, Member { generated, public: class_public, class: true });
+                    i = close;
+                    continue;
+                }
                 let public = word(&toks, i, "pub");
-                if public { i += 1; }
+                if public {
+                    i += 1;
+                }
                 if !word(&toks, i, "fnc") {
-                    return Err(unsupported(toks[i].pos,
-                        "file-local module profile permits only fnc member declarations"));
+                    return Err(unsupported(
+                        toks[i].pos,
+                        "file-local module profile permits only fnc member declarations",
+                    ));
                 }
                 i += 1;
                 let name_at = i;
                 let name = ident(&toks, i, "module function name")?;
                 i += 1;
+                // A generic parameter list stays attached to the flattened
+                // function; the ordinary frontend checks and instantiates it.
+                if toks.get(i).map(|t| &t.tok) == Some(&Tok::Lt) {
+                    let mut depth = 0usize;
+                    while let Some(token) = toks.get(i) {
+                        match token.tok {
+                            Tok::Lt => depth += 1,
+                            Tok::Gt => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            Tok::LParen | Tok::LBrace | Tok::Semi | Tok::Eof => break,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
                 if toks.get(i).map(|t| &t.tok) != Some(&Tok::LParen) {
-                    return Err(unsupported(toks[i.min(toks.len()-1)].pos,
-                        "generic or non-function module members need a full module linker"));
+                    return Err(unsupported(
+                        toks[i.min(toks.len() - 1)].pos,
+                        "generic or non-function module members need a full module linker",
+                    ));
                 }
                 if module.members.contains_key(&name) {
-                    return Err(Diagnostic::new(toks[name_at].pos, "E_DUPLICATE",
-                        format!("duplicate module member '{owner}.{name}'")));
+                    return Err(Diagnostic::new(
+                        toks[name_at].pos,
+                        "E_DUPLICATE",
+                        format!("duplicate module member '{owner}.{name}'"),
+                    ));
                 }
                 // Only brace-bodied methods in this first executable module
                 // profile: no false assumption about nested end-delimiters.
                 let mut header = i;
-                while header < toks.len() &&
-                    toks[header].tok != Tok::LBrace &&
-                    toks[header].tok != Tok::Eof &&
-                    toks[header].tok != Tok::RBrace &&
-                    !word(&toks, header, "end") {
+                while header < toks.len()
+                    && toks[header].tok != Tok::LBrace
+                    && toks[header].tok != Tok::Eof
+                    && toks[header].tok != Tok::RBrace
+                    && !word(&toks, header, "end")
+                {
                     header += 1;
                 }
                 if toks.get(header).map(|t| &t.tok) != Some(&Tok::LBrace) {
-                    return Err(unsupported(toks[i].pos,
-                        "only braced module function bodies are executable"));
+                    return Err(unsupported(toks[i].pos, "only braced module function bodies are executable"));
                 }
                 let (mut close, mut depth) = (header + 1, 1usize);
                 while depth > 0 {
                     match toks.get(close).map(|t| &t.tok) {
                         Some(Tok::LBrace) => depth += 1,
                         Some(Tok::RBrace) => depth -= 1,
-                        Some(Tok::Eof) | None =>
-                            return Err(Diagnostic::new(toks[header].pos, "E_EOF",
-                                "unterminated module function body")),
+                        Some(Tok::Eof) | None => {
+                            return Err(Diagnostic::new(toks[header].pos, "E_EOF", "unterminated module function body"))
+                        }
                         _ => {}
                     }
                     if depth > 128 {
-                        return Err(Diagnostic::new(toks[header].pos, "E_NESTING",
-                            "module function nesting exceeds 128"));
+                        return Err(Diagnostic::new(
+                            toks[header].pos,
+                            "E_NESTING",
+                            "module function nesting exceeds 128",
+                        ));
                     }
                     close += 1;
                 }
-                let generated = format!("{PREFIX}{}_{}_{}_{}",
-                    owner.len(), owner, name.len(), name);
+                let generated = member_name(&owner, &name);
                 for (index, original) in toks[member_start..close].iter().enumerate() {
                     let mut token = original.clone();
                     if member_start + index == name_at {
@@ -151,10 +277,15 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
                     }
                     expanded.push((token, Some(owner.clone())));
                 }
-                module.members.insert(name, Member { generated, public });
+                module.members.insert(name, Member { generated, public, class: false });
                 i = close;
             }
             i += 1; // consume module's own 'end'
+            declarations.push(ModuleDecl {
+                name: owner.clone(),
+                inline_public,
+                pos,
+            });
             modules.insert(owner, module);
             continue;
         }
@@ -167,12 +298,48 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
         i += 1;
     }
     if modules.is_empty() {
-        return Ok(toks); // Normal class/actor syntax remains untouched.
+        return Ok(Lowered {
+            tokens: toks,
+            modules: vec![],
+        }); // Normal class/actor syntax remains untouched.
     }
 
     let mut out = Vec::with_capacity(expanded.len());
     let mut i = 0;
     while i < expanded.len() {
+        // Unqualified reference to a sibling class inside its own module.
+        if let (Tok::Ident(name), Some(scope)) = (&expanded[i].0.tok, expanded[i].1.as_ref()) {
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            if !after_dot {
+                if let Some(member) = modules.get(scope).and_then(|m| m.members.get(name)).filter(|m| m.class) {
+                    out.push(Token { tok: Tok::Ident(member.generated.clone()), pos: expanded[i].0.pos });
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        // `Owner.Class` in a type, constructor or static position.
+        if let (Tok::Ident(owner), Some(Tok::Dot), Some(Tok::Ident(member))) = (
+            &expanded[i].0.tok,
+            expanded.get(i + 1).map(|x| &x.0.tok),
+            expanded.get(i + 2).map(|x| &x.0.tok),
+        ) {
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            if let Some(found) = modules.get(owner).and_then(|m| m.members.get(member)).filter(|m| m.class) {
+                if !after_dot {
+                    if !found.public && expanded[i].1.as_deref() != Some(owner.as_str()) {
+                        return Err(Diagnostic::new(
+                            expanded[i].0.pos,
+                            "E_PRIVATE",
+                            format!("private module class '{owner}.{member}' is not externally accessible"),
+                        ));
+                    }
+                    out.push(Token { tok: Tok::Ident(found.generated.clone()), pos: expanded[i].0.pos });
+                    i += 3;
+                    continue;
+                }
+            }
+        }
         if let Tok::Ident(owner) = &expanded[i].0.tok {
             if let Some(module) = modules.get(owner) {
                 let pos = expanded[i].0.pos;
@@ -182,19 +349,31 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
                 let member = match (
                     expanded.get(i + 1).map(|x| &x.0.tok),
                     expanded.get(i + 2).map(|x| &x.0.tok),
-                    expanded.get(i + 3).map(|x| &x.0.tok)
+                    expanded.get(i + 3).map(|x| &x.0.tok),
                 ) {
                     (Some(Tok::Dot), Some(Tok::Ident(member)), Some(Tok::LParen)) => member,
-                    _ => return Err(unsupported(pos,
-                        "file-local modules support direct qualified calls only, not module values or shadowed bindings")),
+                    _ => {
+                        return Err(unsupported(
+                            pos,
+                            "file-local modules support direct qualified calls only, not module values or shadowed bindings",
+                        ))
+                    }
                 };
-                let found = module.members.get(member).ok_or_else(|| Diagnostic::new(
-                    pos, "E_UNBOUND", format!("unknown module member '{owner}.{member}'")))?;
+                let found = module
+                    .members
+                    .get(member)
+                    .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", format!("unknown module member '{owner}.{member}'")))?;
                 if !found.public && expanded[i].1.as_deref() != Some(owner.as_str()) {
-                    return Err(Diagnostic::new(pos, "E_PRIVATE",
-                        format!("private module member '{owner}.{member}' is not externally accessible")));
+                    return Err(Diagnostic::new(
+                        pos,
+                        "E_PRIVATE",
+                        format!("private module member '{owner}.{member}' is not externally accessible"),
+                    ));
                 }
-                out.push(Token { tok: Tok::Ident(found.generated.clone()), pos });
+                out.push(Token {
+                    tok: Tok::Ident(found.generated.clone()),
+                    pos,
+                });
                 i += 3;
                 continue;
             }
@@ -202,5 +381,8 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
         out.push(expanded[i].0.clone());
         i += 1;
     }
-    Ok(out)
+    Ok(Lowered {
+        tokens: out,
+        modules: declarations,
+    })
 }

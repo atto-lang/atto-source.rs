@@ -149,6 +149,16 @@ fn annotation(ty: Type, program: &Program, pos: Pos) -> Result<Option<LiteralTyp
                 Ok(None)
             }
         }
+        // Main's executable nominal Array carries an interned element
+        // spelling; structural builtins are handled by the sentinel
+        // `Type::Named("@builtin/Array<..>")` path above.
+        Type::Array(i) => {
+            let spec = program.array_types.get(i as usize)
+                .ok_or_else(|| diag(pos, "E_TYPE", "unknown Array specialization"))?;
+            let element = canonical_type(&spec.element, pos, 0)
+                .unwrap_or(LiteralType::Bottom);
+            Ok(Some(LiteralType::Array(Box::new(element))))
+        }
         _ => Ok(None),
     }
 }
@@ -381,6 +391,25 @@ fn starts_literal(e: &Expr) -> bool {
             || name.starts_with("@builtin/Entry.ascribe<"))
 }
 
+/// True when every leaf below `e` is statically literal. Names, calls,
+/// projections and other expressions need the ordinary checker, which owns
+/// lexical scope; this pre-pass must not guess at them (a bare identifier may
+/// be a shadowing local rather than a nominal type name).
+fn fully_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+        | ExprKind::Str(_) | ExprKind::EmptyBraces => true,
+        ExprKind::Unary(UnOp::Neg, v) | ExprKind::Unary(UnOp::Plus, v) => fully_literal(v),
+        ExprKind::Array(items) | ExprKind::Tuple(items) => items.iter().all(fully_literal),
+        ExprKind::Record(fields) => fields.iter().all(|(_, v)| fully_literal(v)),
+        ExprKind::Map(entries) => entries.iter().all(|(k, v)| fully_literal(k) && fully_literal(v)),
+        ExprKind::Call(name, args) if name == "@builtin/Entry.of"
+            || name.starts_with("@builtin/Entry.ascribe<") =>
+            args.iter().all(fully_literal),
+        _ => false,
+    }
+}
+
 /// Staged semantic preflight: checked declarations are *not* yet executable.
 /// Scalar-only statements remain the responsibility of the existing checker.
 fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
@@ -390,11 +419,12 @@ fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
         match stmt {
             Stmt::Bind {name, ty,init,pos,..} => {
                 let wanted = ty.map(|t| annotation(t,program,*pos)).transpose()?.flatten();
-                if wanted.as_ref().is_some_and(|t| matches!(t, LiteralType::Array(_) |
+                if (wanted.as_ref().is_some_and(|t| matches!(t, LiteralType::Array(_) |
                     LiteralType::List(_) | LiteralType::Map(_,_) | LiteralType::OpenRecord |
                     LiteralType::Record(_) | LiteralType::Tuple(_) | LiteralType::AnyTuple |
                     LiteralType::Entry(_,_)))
-                    || starts_literal(init)
+                    || starts_literal(init))
+                    && fully_literal(init)
                 {
                     let value = inferred(init,wanted.as_ref(),0)?;
                     if ty.is_none() && (matches!(&init.kind, ExprKind::EmptyBraces) ||
