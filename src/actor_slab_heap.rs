@@ -129,6 +129,25 @@ pub struct Stats {
     pub quarantined_handles: u32,
 }
 
+/// Exact slab-local logical payload charge and configured commitment budget.
+/// This is not total actor heap usage, a physical reservation, or process RSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlabLogicalChargeV1 {
+    pub committed_bytes: u64,
+    pub budget_bytes: u64,
+}
+
+/// Slab-local live-block and committed-capacity snapshot; not requested payload,
+/// physical RSS, allocator overhead, or whole-actor attribution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlabMemoryPressureV1 {
+    pub live_block_bytes: u64,
+    pub committed_bytes: u64,
+    pub budget_bytes: u64,
+    pub reserved_bytes: u64,
+    pub live_objects: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Unused,
@@ -394,6 +413,54 @@ impl ActorSlabHeap {
 
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Host-side primitive for a canonical private-heap adapter. The caller must
+    /// establish that this slab covers the entire private heap accounting domain
+    /// before mapping this pair to actor-wide used/limit. Retirement is not zero.
+    /// No allocation, cumulative ledger, RSS, or disjointness is inferred.
+    pub fn slab_logical_charge_v1(&self) -> Option<SlabLogicalChargeV1> {
+        if self.retired || self.stats.committed_bytes != self.mem.len()
+            || self.stats.committed_bytes > self.budget
+        {
+            return None;
+        }
+        let committed_bytes = u64::try_from(self.stats.committed_bytes).ok()?;
+        let budget_bytes = u64::try_from(self.budget).ok()?;
+        if budget_bytes > i64::MAX as u64 {
+            return None;
+        }
+        Some(SlabLogicalChargeV1 { committed_bytes, budget_bytes })
+    }
+    /// Explicit lifecycle state; do not infer retirement from zero counters.
+    pub fn is_retired(&self) -> bool { self.retired }
+
+    /// Single-owner snapshot; callers must synchronize against heap mutation.
+    /// Commitment may stay high after frees. Retired or inconsistent heaps
+    /// are unavailable, not healthy zeroes.
+    pub fn slab_memory_pressure_v1(&self) -> Option<SlabMemoryPressureV1> {
+        let charge = self.slab_logical_charge_v1()?;
+        let live = self.stats.live_block_bytes;
+        let objects = self.stats.live_objects;
+        if self.stats.reserved_bytes != self.reserve
+            || self.budget > self.reserve
+            || live > self.stats.committed_bytes
+            || (live == 0) != (objects == 0)
+            || objects > live
+        {
+            return None;
+        }
+        let reserved_bytes = u64::try_from(self.reserve).ok()?;
+        if reserved_bytes > i64::MAX as u64 {
+            return None;
+        }
+        Some(SlabMemoryPressureV1 {
+            live_block_bytes: u64::try_from(live).ok()?,
+            committed_bytes: charge.committed_bytes,
+            budget_bytes: charge.budget_bytes,
+            reserved_bytes,
+            live_objects: u64::try_from(objects).ok()?,
+        })
     }
     /// Reserved worst-case sidecar payload, excluding allocator overhead.
     pub fn ownership_metadata_reservation_bytes(&self) -> usize {
@@ -876,6 +943,79 @@ mod tests {
         ActorSlabHeap::new(Config::new(reserve, budget)).expect("config")
     }
 
+
+    #[test]
+    fn logical_charge_is_bounded_slab_local_and_retirement_is_unavailable() {
+        let mut c = Config::new(1 << 20, 1 << 18);
+        c.commit_granule = PAGE_BYTES;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        assert_eq!(h.slab_logical_charge_v1(), Some(SlabLogicalChargeV1 {
+            committed_bytes: 0, budget_bytes: 1 << 18,
+        }));
+        let r = h.allocate(100, 8).unwrap();
+        let charge = h.slab_logical_charge_v1().unwrap();
+        assert_eq!(charge.committed_bytes, h.mem.len() as u64);
+        assert_eq!(charge.budget_bytes, 1 << 18);
+        assert!(charge.committed_bytes >= 100);
+        assert_ne!(charge.committed_bytes, h.stats.live_block_bytes as u64);
+        h.free(r).unwrap();
+        assert_eq!(h.slab_logical_charge_v1().unwrap().committed_bytes, h.mem.len() as u64);
+        h.retire();
+        assert_eq!(h.slab_logical_charge_v1(), None);
+    }
+
+    #[test]
+    fn logical_charge_rejects_inconsistent_or_out_of_budget_stats() {
+        let mut h = heap(1 << 20, 1 << 20);
+        h.stats.committed_bytes = 1;
+        assert_eq!(h.slab_logical_charge_v1(), None);
+        h.stats.committed_bytes = 0;
+        assert!(h.slab_logical_charge_v1().is_some());
+        h.budget = 0;
+        h.mem.push(0);
+        h.stats.committed_bytes = 1;
+        assert_eq!(h.slab_logical_charge_v1(), None);
+    }
+
+    #[test]
+    fn pressure_distinguishes_live_blocks_from_retained_commitment() {
+        let mut c = Config::new(1 << 20, 1 << 18);
+        c.commit_granule = PAGE_BYTES;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        let empty = h.slab_memory_pressure_v1().unwrap();
+        assert_eq!(empty.live_block_bytes, 0);
+        assert_eq!(empty.live_objects, 0);
+        let a = h.allocate(100, 8).unwrap();
+        let b = h.allocate(4097, 8).unwrap();
+        let full = h.slab_memory_pressure_v1().unwrap();
+        assert_eq!(full.live_objects, 2);
+        assert!(full.live_block_bytes >= 4197);
+        assert!(full.live_block_bytes < full.committed_bytes);
+        assert!(full.committed_bytes <= full.budget_bytes);
+        assert_eq!(full.reserved_bytes, 1 << 20);
+        let before = full;
+        assert!(h.allocate(1 << 20, 8).is_err());
+        assert_eq!(h.slab_memory_pressure_v1(), Some(before));
+        h.free(a).unwrap();
+        assert_eq!(h.slab_memory_pressure_v1().unwrap().live_objects, 1);
+        h.free(b).unwrap();
+        let after = h.slab_memory_pressure_v1().unwrap();
+        assert_eq!(after.live_block_bytes, 0);
+        assert_eq!(after.live_objects, 0);
+        assert_eq!(after.committed_bytes, full.committed_bytes);
+        for _ in 0..1024 {
+            let r = h.allocate(100, 8).unwrap();
+            h.free(r).unwrap();
+            assert_eq!(h.slab_memory_pressure_v1(), Some(after));
+        }
+        h.stats.live_objects = 1;
+        assert_eq!(h.slab_memory_pressure_v1(), None);
+        h.stats.live_objects = 0;
+        h.stats.live_block_bytes = h.mem.len() + 1;
+        assert_eq!(h.slab_memory_pressure_v1(), None);
+        h.retire();
+        assert_eq!(h.slab_memory_pressure_v1(), None);
+    }
 
     #[test]
     fn mixed_release_authority_preserves_handle_and_raw_reuse() {
