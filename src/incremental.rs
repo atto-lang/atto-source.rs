@@ -221,7 +221,7 @@ fn encode_build_key(entry: &str, units: &[LinkUnit<'_>]) -> BuildKey {
 }
 
 // Reject ambiguous inventories before constructing the canonical key.
-// On invalid shape, use the original validator for diagnostic precedence.
+// On invalid shape, delegate to the linker for canonical diagnostic precedence.
 fn has_keyable_inventory(entry: &str, units: &[LinkUnit<'_>]) -> bool {
     if units.is_empty() || units.len() > MAX_UNITS {
         return false;
@@ -287,7 +287,7 @@ impl IncrementalCompiler {
         self.stats
     }
 
-    /// Count actual import-graph admission attempts (not linker-internal parsing).
+    /// Count cache graph admission attempts, including rejected inventory shapes.
     pub fn graph_validations(&self) -> u64 {
         self.graph_validations
     }
@@ -320,11 +320,9 @@ impl IncrementalCompiler {
         }
         if !has_keyable_inventory(entry, units) {
             self.graph_validations += 1;
-            // Preserve original admission diagnostics, including their order.
-            return match build_key(entry, units) {
-                Err(error) => Err(error),
-                Ok(_) => linker::compile_linked(entry, units),
-            };
+            // The editor/key validator has a different diagnostic contract.
+            // Invalid inventory must use the same precedence as a cold linker.
+            return linker::compile_linked(entry, units);
         }
         let key = encode_build_key(entry, units);
         let paths: Vec<String> = units.iter().map(|u| u.path.to_string()).collect();
@@ -339,7 +337,11 @@ impl IncrementalCompiler {
         // An exact hit is backed by prior full graph admission. A miss,
         // including an order-sensitive diagnostic miss, must validate anew.
         self.graph_validations += 1;
-        ImportGraph::build(units)?.reachable(entry)?;
+        if ImportGraph::build(units).and_then(|graph| graph.reachable(entry)).is_err() {
+            // A graph admission failure is not a canonical compiler diagnostic.
+            // Return the cold linker result without touching retained cache state.
+            return linker::compile_linked(entry, units);
+        }
         if let Some((_, _, bytes)) = self.entries.remove(&key) {
             self.retained_bytes -= bytes;
             self.order.retain(|old| old != &key);
