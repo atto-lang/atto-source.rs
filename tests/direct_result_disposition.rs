@@ -56,3 +56,18 @@ fn explicit_return_and_exhaustive_match_remain_admitted() {
     run_guest("fnc fallible(): Result<int,string> { return Err(\"bad\"); } fnc propagate(): Result<int,string> { return fallible(); } pub fnc main(): int { val result = propagate(); match result over on Ok(value) -> { return value; } on Err(message) -> { return 42; } end }");
     run_guest("fnc fallible(): Result<int,int> { return Ok(42); } pub fnc main(): int { val result = fallible(); match result over on Ok(value) -> { return value; } on Err(code) -> { return 0; } end }");
 }
+
+#[test]
+fn whole_underscore_binding_and_assignment_reject_but_pattern_remains() {
+    for (statement, code) in [
+        ("let _ = 1;", "E_WILDCARD_BINDING"),
+        ("val _ = fallible();", "E_WILDCARD_BINDING"),
+        ("const int _ = 7;", "E_WILDCARD_BINDING"),
+        ("_ = fallible();", "E_WILDCARD_ASSIGNMENT"),
+    ] {
+        let source = format!("{STR} pub fnc main(): int {{ {statement} return 42; }}");
+        let error = compile(&source).expect_err("bare underscore must reject");
+        assert_eq!(error.code, code, "{source}: {error}");
+    }
+    run_guest("pub fnc main(): int { val _ordinary = 42; match 0 over on 1 -> { return 7; } on _ -> { return _ordinary; } end }");
+}
