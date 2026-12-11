@@ -117,6 +117,20 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             i += 1;
             require_word(toks, &mut i, "as", pos)?;
             namespace = Some(take_ident(toks, &mut i, pos)?);
+        } else if word(toks.get(i), "namespace")
+            && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
+                if name != "from" && name != "as") {
+            // A direct source file exposes its checked public namespace view.
+            // Keep declared module/class kinds distinct; do not manufacture
+            // those declarations or extend the existing file resolver's authority.
+            i += 1;
+            let requested = take_ident(toks, &mut i, pos)?;
+            namespace = Some(if word(toks.get(i), "as") {
+                i += 1;
+                take_ident(toks, &mut i, pos)?
+            } else {
+                requested
+            });
         } else {
             loop {
                 if names.len() >= MAX_BINDINGS {
