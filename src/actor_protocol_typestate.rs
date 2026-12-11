@@ -187,10 +187,8 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
             if states.len() > MAX_STATES {
                 return Err(err(t, pos, "E_PROTOCOL_BUDGET", "too many protocol states"));
             }
-        } else if word(t, i, "state") || word(t, i, "define") {
-            let explicit = word(t, i, "define");
-            if explicit { i += 1; }
-            require_word(t, &mut i, "state")?;
+        } else if word(t, i, "state") {
+            i += 1;
             let state = name(t, &mut i)?;
             if !states.insert(state.clone()) {
                 return Err(err(t, i, "E_PROTOCOL_DUPLICATE", "duplicate protocol state"));
@@ -199,7 +197,7 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
                 return Err(err(t, i, "E_PROTOCOL_BUDGET", "too many protocol states"));
             }
             require_word(t, &mut i, "as")?;
-            if explicit && word(t, i, "terminal") {
+            if word(t, i, "terminal") {
                 i += 1;
                 if at(t, i) == Some(&Tok::Semi) { i += 1; }
                 if !word(t, i, "end") {
@@ -211,7 +209,7 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
             while i < t.len() && !word(t, i, "end") {
                 if word(t, i, "terminal") {
                     return Err(err(t, i, "E_PROTOCOL_STATE",
-                        "terminal marker must be the sole item of an explicit state"));
+                        "terminal marker must be the sole item of a state"));
                 }
                 require_word(t, &mut i, "on")?;
                 let message = name(t, &mut i)?;

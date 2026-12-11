@@ -406,9 +406,7 @@ fn explicit_connection() -> String {
             "  sends Connect, Close, Query, Subscribe\n",
             "  receives ConnectedAck, ClosedAck, QueryReply, DataEvent\n",
             "as"))
-        .replace("state Disconnected as", "define state Disconnected as")
-        .replace("state Connected as", "define state Connected as")
-        .replace("terminal state Closed", "define state Closed as\n    terminal\n  end")
+        .replace("terminal state Closed", "state Closed as\n    terminal\n  end")
 }
 
 #[test]
@@ -447,9 +445,9 @@ fn explicit_header_and_state_rejections_are_fail_closed() {
     for bad in [
         source.replace("sends Connect, Close", "sends Connect, Connect, Close"),
         source.replace("receives ConnectedAck, ClosedAck", "receives ConnectedAck, ConnectedAck, ClosedAck"),
-        source.replace("define state Closed as", "terminal state Closed\n  define state Closed as"),
-        source.replace("define state Closed as\n    terminal\n  end",
-            "define state Closed as\n    terminal\n  end\n  terminal state Closed"),
+        source.replace("state Closed as", "terminal state Closed\n  state Closed as"),
+        source.replace("state Closed as\n    terminal\n  end",
+            "state Closed as\n    terminal\n  end\n  terminal state Closed"),
     ] {
         rejects(&bad, "E_PROTOCOL_DUPLICATE");
     }
@@ -470,4 +468,10 @@ fn explicit_header_and_state_rejections_are_fail_closed() {
     }
     rejects(&source.replace("sends Connect, Close, Query, Subscribe",
         "sends Connect, Close, Subscribe"), "E_PROTOCOL_HEADER_MISMATCH");
+}
+
+#[test]
+fn nested_define_is_not_the_protocol_local_state_spelling() {
+    rejects(&explicit_connection().replace("state Disconnected as", "define state Disconnected as"),
+        "E_PROTOCOL_SYNTAX");
 }
