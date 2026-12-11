@@ -1,0 +1,42 @@
+name: Native scalar flow validation
+on:
+  pull_request:
+    paths:
+      - 'native/src/cfg.rs'
+      - 'native/src/flow.rs'
+      - 'native/verification/flow_*'
+      - '.github/workflows/native-scalar-flow-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and replay reference models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/src/cfg.rs)" = 1098dcb88f790145e3fac9c7865def7f55bedd6a
+          test "$(git hash-object native/src/flow.rs)" = 6dcb2fcebd9cd05bfda9e538eff81f369a4d5962
+          test "$(git hash-object native/verification/flow_order_model.py)" = 2db096f0d73d7acc31d0e0312806ad2bf72ca6f9
+          test "$(git hash-object native/verification/flow_budget_v1.smt2)" = 13e9624cf9a1cc26864de1acf948c96f60f66597
+          python3 native/verification/flow_order_model.py | grep -Fx 'FLOW_ORDER_PASS cases=68340 accepted=11974 rejected=56366 order_mutant=10450 budget_mutant=16151'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 native/verification/flow_budget_v1.smt2 > "$RUNNER_TEMP/flow.smt"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/flow.smt"
+      - name: Run native Rust regression tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib flow::tests
+          cargo test --locked --manifest-path native/Cargo.toml --lib cfg::tests
+          git diff --exit-code HEAD --
