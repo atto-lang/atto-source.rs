@@ -4151,6 +4151,12 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Expr(last_value));
                 }
                 let v = self.expr(e)?;
+                // Direct statement disposal is distinct from path-sensitive
+                // obligation tracking for stored/aggregate values.
+                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt) {
+                    return Err(Diagnostic::new(e.pos, "E_RESULT_DISPOSITION",
+                        "fallible Result cannot be discarded as an expression statement; handle or propagate it explicitly"));
+                }
                 if v.ty == Type::GeneratorInt {
                     return Err(Diagnostic::new(e.pos, "E_GENERATOR_OWNERSHIP",
                         "discarding an unclosed generator handle is prohibited"));
