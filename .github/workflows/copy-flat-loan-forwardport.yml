@@ -1,0 +1,32 @@
+name: Flat copy exclusive-loan actual guest forward-port
+on:
+  pull_request:
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tests/copy_flat_loan_forwardport.rs', 'tests/fixtures/**', '.github/workflows/copy-flat-loan-forwardport.yml']
+permissions:
+  contents: read
+jobs:
+  flat-copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Execute real compiler and guest; retain existing flat-copy tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/fixtures/fail/998-copy-shallow-exclusive-loan.atto)" = 'ebc7851cdafd6ddf851cdc32e1cb48ab16d8c839'
+          test "$(git hash-object tests/fixtures/pass/copy-flat-exclusive-loan-roundtrip.atto)" = '637532a73789283b229cccb0a6ce4f4504262169'
+          cargo test --locked --test copy_flat_loan_forwardport --test copy_doublebang
