@@ -174,3 +174,22 @@ export function createStateRuntime({
     observerFailureCount: () => observerFailures,
   });
 }
+// Trusted synchronous host boundary. No async guest or cross-worker authority.
+// The call and all host imports have physically unwound before abort is called.
+export function settleSynchronousTurn(state, invoke) {
+  let value;
+  try {
+    value = invoke();
+  } catch (error) {
+    state.abort();
+    return {ok:false, phase:'invoke', error};
+  }
+  try {
+    state.complete();
+    return {ok:true,value};
+  } catch (error) {
+    // A normal return is not successful settlement if a lease is outstanding.
+    state.abort();
+    return {ok:false,phase:'complete',error};
+  }
+}
