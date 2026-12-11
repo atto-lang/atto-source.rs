@@ -8,6 +8,8 @@
 
 pub mod ast;
 pub mod collection_types;
+/// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
+pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
 pub mod actor_adt_data_wire_v1;
 /// Serialized validated DATA copy-admission host mailbox.
@@ -1309,6 +1311,12 @@ mod abi {
         compile_mode(length, 1, 0)
     }
 
+    /// Explicit closed typed-recovery guest profile; ordinary compilation unchanged.
+    #[no_mangle]
+    pub extern "C" fn compile_typed_recovery_browser_v1(length: i32) -> i32 {
+        compile_mode(length, 7, 0)
+    }
+
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
         compile_mode(length, 2, 0)
@@ -1443,6 +1451,7 @@ mod abi {
                 }
             } else { "" };
             let result = match mode {
+                7 => super::typed_overflow_wasm_v1::compile_browser(source),
                 3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),
                 2 => super::compile_js(source).map(String::into_bytes),
