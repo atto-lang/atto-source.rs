@@ -1,7 +1,7 @@
 // Exhaustive four-bit abstraction; not execution of the Rust compiler.
 import assert from 'node:assert/strict';
 const LO=-8, HI=7, VALUES=Array.from({length:16},(_,i)=>i-8), OPS=['+','-','*'];
-function math(op,x,y){return op==='+'?x+y:op==='-'?x-y:x*y;}
+function math(op,x,y){const n=op==='+'?x+y:op==='-'?x-y:x*y;return n===0?0:n;}
 function oracle(op,x,y){const n=math(op,x,y);return n>=LO&&n<=HI?n:'overflow';}
 function abstract(op,x,y){
   if(x==='overflow'||y==='overflow')return 'overflow';
