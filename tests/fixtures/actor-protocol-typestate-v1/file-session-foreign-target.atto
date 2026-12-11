@@ -3,14 +3,14 @@ define protocol FileSession
     receives OpenResult, ReadResult, CloseResult
 as
     initial Unopened
-    define state Unopened as
+    state Unopened as
         on OpenFile -> ForeignState replies OpenResult
     end
-    define state Opened as
+    state Opened as
         on ReadFile -> Opened replies ReadResult
         on CloseFile -> Closed replies CloseResult
     end
-    define state Closed as
+    state Closed as
         terminal
     end
 end
