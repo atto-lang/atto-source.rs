@@ -7,6 +7,7 @@ on:
       - 'src/bin/attoc.rs'
       - 'tests/fixtures/sqlite-mutation-guest-v1.atto'
       - 'verification/sqlite-compiled-guest-v1.mjs'
+      - 'verification/sqlite-compiled-guest-recovery-v1.mjs'
       - 'verification/sqlite-dynamic-guard-mutants-v1.py'
       - 'verification/sqlite-compiler-mutants-v1.py'
       - 'formal/sqlite-revision-guard-v1.smt2'
@@ -38,6 +39,7 @@ jobs:
           cargo test --lib sqlite_mutation_guest_v1
           cargo build --bin attoc
           node verification/sqlite-compiled-guest-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto
+          node verification/sqlite-compiled-guest-recovery-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto
       - name: Compile and reject SQLite checker negative controls
         run: python3 verification/sqlite-compiler-mutants-v1.py .
       - name: Prove signed revision guard and overflow safety
