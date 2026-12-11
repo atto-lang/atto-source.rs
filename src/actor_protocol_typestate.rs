@@ -143,17 +143,23 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
     while word(t, i, "sends") || word(t, i, "receives") {
         let outgoing = word(t, i, "sends");
         i += 1;
-        let pos = i;
-        let message = name(t, &mut i)?;
-        if matches!(message.as_str(), "sends" | "receives") {
-            return Err(err(t, pos, "E_PROTOCOL_SYNTAX", "expected message name after direction"));
-        }
-        let inventory = if outgoing { &mut sends } else { &mut receives };
-        if !inventory.insert(message) {
-            return Err(err(t, pos, "E_PROTOCOL_DUPLICATE", "duplicate protocol header message"));
-        }
-        if sends.len() + receives.len() > 2 * MAX_TRANSITIONS {
-            return Err(err(t, pos, "E_PROTOCOL_BUDGET", "protocol header exceeds message budget"));
+        // Each direction accepts a comma-separated inventory, or repeated
+        // directional clauses for compatibility with the earlier proposal.
+        loop {
+            let pos = i;
+            let message = name(t, &mut i)?;
+            if matches!(message.as_str(), "sends" | "receives") {
+                return Err(err(t, pos, "E_PROTOCOL_SYNTAX", "expected message name after direction"));
+            }
+            let inventory = if outgoing { &mut sends } else { &mut receives };
+            if !inventory.insert(message) {
+                return Err(err(t, pos, "E_PROTOCOL_DUPLICATE", "duplicate protocol header message"));
+            }
+            if sends.len() + receives.len() > 2 * MAX_TRANSITIONS {
+                return Err(err(t, pos, "E_PROTOCOL_BUDGET", "protocol header exceeds message budget"));
+            }
+            if at(t, i) != Some(&Tok::Comma) { break; }
+            i += 1;
         }
         if at(t, i) == Some(&Tok::Semi) { i += 1; }
     }
@@ -174,15 +180,17 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
             let pos = i; i += 1;
             require_word(t, &mut i, "state")?;
             let state = name(t, &mut i)?;
-            if !terminal.insert(state.clone()) {
-                return Err(err(t, pos, "E_PROTOCOL_DUPLICATE", "duplicate terminal state"));
+            if !states.insert(state.clone()) {
+                return Err(err(t, pos, "E_PROTOCOL_DUPLICATE", "duplicate protocol state"));
             }
-            states.insert(state);
+            terminal.insert(state);
             if states.len() > MAX_STATES {
                 return Err(err(t, pos, "E_PROTOCOL_BUDGET", "too many protocol states"));
             }
-        } else if word(t, i, "state") {
-            i += 1;
+        } else if word(t, i, "state") || word(t, i, "define") {
+            let explicit = word(t, i, "define");
+            if explicit { i += 1; }
+            require_word(t, &mut i, "state")?;
             let state = name(t, &mut i)?;
             if !states.insert(state.clone()) {
                 return Err(err(t, i, "E_PROTOCOL_DUPLICATE", "duplicate protocol state"));
@@ -191,7 +199,20 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
                 return Err(err(t, i, "E_PROTOCOL_BUDGET", "too many protocol states"));
             }
             require_word(t, &mut i, "as")?;
+            if explicit && word(t, i, "terminal") {
+                i += 1;
+                if at(t, i) == Some(&Tok::Semi) { i += 1; }
+                if !word(t, i, "end") {
+                    return Err(err(t, i, "E_PROTOCOL_STATE",
+                        "terminal state must contain only its terminal marker"));
+                }
+                terminal.insert(state.clone());
+            }
             while i < t.len() && !word(t, i, "end") {
+                if word(t, i, "terminal") {
+                    return Err(err(t, i, "E_PROTOCOL_STATE",
+                        "terminal marker must be the sole item of an explicit state"));
+                }
                 require_word(t, &mut i, "on")?;
                 let message = name(t, &mut i)?;
                 if at(t, i) == Some(&Tok::LParen) {

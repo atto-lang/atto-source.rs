@@ -396,3 +396,78 @@ fn header_includes_stream_elements_without_changing_cardinality() {
         Response::Stream("DataEvent".into()));
     rejects(&source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
 }
+
+
+// Par-inspired spelling is normalized into the existing typestate graph;
+// this remains source preflight, not a new actor kind or runtime.
+fn explicit_connection() -> String {
+    GOOD.replace("define protocol ConnectionProtocol as",
+        concat!("define protocol ConnectionProtocol\n",
+            "  sends Connect, Close, Query, Subscribe\n",
+            "  receives ConnectedAck, ClosedAck, QueryReply, DataEvent\n",
+            "as"))
+        .replace("state Disconnected as", "define state Disconnected as")
+        .replace("state Connected as", "define state Connected as")
+        .replace("terminal state Closed", "define state Closed as\n    terminal\n  end")
+}
+
+#[test]
+fn par_explicit_states_normalize_to_legacy_graph_and_preserve_runtime_gate() {
+    let source = explicit_connection();
+    let explicit = inspect_source(&source).unwrap().unwrap();
+    let legacy = inspect_source(GOOD).unwrap().unwrap();
+    let p = &explicit.protocols["ConnectionProtocol"];
+    let q = &legacy.protocols["ConnectionProtocol"];
+    assert_eq!(p.initial, q.initial);
+    assert_eq!(p.states, q.states);
+    assert_eq!(p.terminal, q.terminal);
+    assert_eq!(p.transitions, q.transitions);
+    assert_eq!(explicit.completed_handles, 1);
+    rejects(&source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn explicit_state_repeated_reads_preserve_successor_and_terminal_obligation() {
+    let source = explicit_connection().replace(
+        "val closing = still_connected.call(Close());",
+        concat!("val second_query = still_connected.call(Query());\n",
+            "  val (more, after_read) = await second_query?;\n",
+            "  val closing = after_read.call(Close());"));
+    assert_eq!(inspect_source(&source).unwrap().unwrap().completed_handles, 1);
+    rejects(&source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    rejects(&source.replace("after_read.call(Close())", "still_connected.call(Close())"),
+        "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&source.replace("disconnected.call(Connect())", "disconnected.call(Query())"),
+        "E_PROTOCOL_ILLEGAL_MESSAGE_STATE");
+}
+
+#[test]
+fn explicit_header_and_state_rejections_are_fail_closed() {
+    let source = explicit_connection();
+    for bad in [
+        source.replace("sends Connect, Close", "sends Connect, Connect, Close"),
+        source.replace("receives ConnectedAck, ClosedAck", "receives ConnectedAck, ConnectedAck, ClosedAck"),
+        source.replace("define state Closed as", "terminal state Closed\n  define state Closed as"),
+        source.replace("define state Closed as\n    terminal\n  end",
+            "define state Closed as\n    terminal\n  end\n  terminal state Closed"),
+    ] {
+        rejects(&bad, "E_PROTOCOL_DUPLICATE");
+    }
+    for bad in [
+        source.replace("terminal\n  end", "terminal\n    on Close -> Closed replies ClosedAck\n  end"),
+        source.replace("terminal\n  end", "on Close -> Closed replies ClosedAck\n    terminal\n  end"),
+        source.replace("terminal\n  end", "end"),
+        source.replace("-> Connected replies ConnectedAck", "-> ForeignState replies ConnectedAck"),
+    ] {
+        rejects(&bad, "E_PROTOCOL_STATE");
+    }
+    for bad in [
+        source.replace("sends Connect, Close", "sends Connect,, Close"),
+        source.replace("receives ConnectedAck, ClosedAck, QueryReply, DataEvent",
+            "receives ConnectedAck, ClosedAck, QueryReply, DataEvent,"),
+    ] {
+        rejects(&bad, "E_PROTOCOL_SYNTAX");
+    }
+    rejects(&source.replace("sends Connect, Close, Query, Subscribe",
+        "sends Connect, Close, Subscribe"), "E_PROTOCOL_HEADER_MISMATCH");
+}
