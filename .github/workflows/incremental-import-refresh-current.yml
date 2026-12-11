@@ -35,6 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --test incremental_build
+          cargo test --locked --lib incremental::tests::target_scoped_edit_and_revert_cache_hits_execute_guests -- --exact --nocapture
           test -z "$(git status --porcelain --untracked-files=all)"
           echo 'RUST_INCREMENTAL_REFRESH_TESTS_PASS'
       - name: Verify target cache identity model and mutation controls
