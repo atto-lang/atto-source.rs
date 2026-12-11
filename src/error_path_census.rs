@@ -178,9 +178,19 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
         Some(TStmt::UnwindFrame { .. }) => return Err(denied("invalid pending error slot")),
         _ => None,
     };
-    fn walk(body: &[TStmt], outer: Option<usize>, depth: usize,
-        ordinal: &mut usize, out: &mut LexicalHandlers, params: &[Type], locals: &[Type],
-        pending: Option<u32>, active: &mut Vec<u32>, owners: &mut Vec<u32>) -> R<()> {
+    #[derive(Clone, Copy)]
+    struct WalkInput<'a> {
+        params: &'a [Type],
+        locals: &'a [Type],
+        pending: Option<u32>,
+    }
+    #[derive(Clone, Copy)]
+    struct WalkPosition { outer: Option<usize>, depth: usize }
+    fn walk(body: &[TStmt], position: WalkPosition,
+        ordinal: &mut usize, out: &mut LexicalHandlers, input: WalkInput<'_>,
+        active: &mut Vec<u32>, owners: &mut Vec<u32>) -> R<()> {
+        let WalkPosition { outer, depth } = position;
+        let WalkInput { params, locals, pending } = input;
         if depth >= 32 { return Err(denied("handler nesting budget")); }
         let owner_base = owners.len();
         for stmt in body {
@@ -188,16 +198,16 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
             let id = *ordinal;
             *ordinal += 1;
             match stmt {
-                TStmt::Block(inner) => walk(inner, outer, depth+1, ordinal, out, params, locals, pending, active, owners)?,
+                TStmt::Block(inner) => walk(inner, WalkPosition { outer, depth: depth+1 }, ordinal, out, input, active, owners)?,
                 TStmt::If(arms, otherwise) => {
                     // Visit syntactic arms, regardless of feasibility.
                     for (_, arm) in arms {
                         if *ordinal >= 4096 { return Err(denied("handler arm budget")); }
                         *ordinal += 1;
-                        walk(arm, outer, depth+1, ordinal, out, params, locals, pending, active, owners)?;
+                        walk(arm, WalkPosition { outer, depth: depth+1 }, ordinal, out, input, active, owners)?;
                     }
                     if let Some(arm) = otherwise {
-                        walk(arm, outer, depth+1, ordinal, out, params, locals, pending, active, owners)?;
+                        walk(arm, WalkPosition { outer, depth: depth+1 }, ordinal, out, input, active, owners)?;
                     }
                 }
                 TStmt::Try { saved, body, catch: Some(handler), finally: None, .. } => {
@@ -212,11 +222,11 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
                         _ => return Err(denied("missing checked catch snapshot")),
                     };
                     out.catches.push(CatchSite { ordinal: id, saved_slot: *saved, snapshot_slot, outer_catch: outer });
-                    walk(body, Some(id), depth+1, ordinal, out, params, locals, pending, active, owners)?;
+                    walk(body, WalkPosition { outer: Some(id), depth: depth+1 }, ordinal, out, input, active, owners)?;
                     // The current handler is not a candidate for its own errors,
                     // but its checked snapshot is available for lexical rethrow.
                     active.push(snapshot_slot);
-                    walk(handler, outer, depth+1, ordinal, out, params, locals, pending, active, owners)?;
+                    walk(handler, WalkPosition { outer, depth: depth+1 }, ordinal, out, input, active, owners)?;
                     active.pop();
                 }
                 TStmt::Set(dst, error @ TE { e: TExpr::ErrorNew { handle_tmp, .. }, .. }) => {
@@ -277,7 +287,8 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
     }
     let mut out = LexicalHandlers { catches: vec![], events: vec![], opaque_regions: 0 };
     let mut ordinal = 0;
-    walk(body, None, 0, &mut ordinal, &mut out, params, locals, pending, &mut vec![], &mut vec![])?;
+    walk(body, WalkPosition { outer: None, depth: 0 }, &mut ordinal, &mut out,
+        WalkInput { params, locals, pending }, &mut vec![], &mut vec![])?;
     Ok(out)
 }
 fn ensure_supported(p:&TProgram)->R<()>{
