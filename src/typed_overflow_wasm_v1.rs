@@ -226,8 +226,17 @@ impl Emit {
         }
     }
 }
-pub fn compile(source:&str)->R<Vec<u8>>{
+pub fn compile(source:&str)->R<Vec<u8>>{ compile_profile(source,false) }
+
+/// Closed guest with the existing browser main() / panic_code convention.
+/// All other source is rejected; the scalar-slot profile is unchanged.
+pub fn compile_browser(source:&str)->R<Vec<u8>>{
+    compile_profile(source,true).map_err(|mut diagnostic| { diagnostic.pos=Pos {line:1,col:1}; diagnostic })
+}
+
+fn compile_profile(source:&str,browser:bool)->R<Vec<u8>>{
     let functions=Parser::new(source)?.parse()?;
+    if browser && functions.last().unwrap().params!=0{return Err(error("browser entry must have zero arguments"))}
     let n=functions.len() as u64;
     let mut module=b"\0asm\x01\0\0\0".to_vec();
     let mut types=Vec::new();uleb(&mut types,n+1);
@@ -235,19 +244,26 @@ pub fn compile(source:&str)->R<Vec<u8>>{
         types.push(0x60);uleb(&mut types,f.params as u64);
         types.extend(std::iter::repeat_n(I64,f.params));types.extend([2,I64,I32]);
     }
-    types.extend([0x60,5,I64,I64,I64,I64,I32,1,I32]);
+    if browser{types.extend([0x60,0,1,I64]);}else{types.extend([0x60,5,I64,I64,I64,I64,I32,1,I32]);}
     section(&mut module,1,types);
     let mut funcs=Vec::new();uleb(&mut funcs,n+1);
     for i in 0..=n{uleb(&mut funcs,i)}
     section(&mut module,3,funcs);
-    section(&mut module,5,vec![1,1,1,1]); // fixed one-page memory, no memory.grow
-    let mut globals=vec![1,I32,0];i32_const(&mut globals,1024);globals.push(0x0b);
-    section(&mut module,6,globals);
-    let mut exports=vec![3];
-    name(&mut exports,"oreslang_scalar_entry");exports.push(0);uleb(&mut exports,n);
-    name(&mut exports,"memory");exports.extend([2,0]);
-    name(&mut exports,"__heap_base");exports.extend([3,0]);
-    section(&mut module,7,exports);
+    if browser{
+        let mut globals=vec![1,I32,1];i32_const(&mut globals,0);globals.push(0x0b);
+        section(&mut module,6,globals);
+        let mut exports=vec![2];name(&mut exports,"main");exports.push(0);uleb(&mut exports,n);
+        name(&mut exports,"panic_code");exports.extend([3,0]);section(&mut module,7,exports);
+    }else{
+        section(&mut module,5,vec![1,1,1,1]); // fixed one-page memory, no memory.grow
+        let mut globals=vec![1,I32,0];i32_const(&mut globals,1024);globals.push(0x0b);
+        section(&mut module,6,globals);
+        let mut exports=vec![3];
+        name(&mut exports,"oreslang_scalar_entry");exports.push(0);uleb(&mut exports,n);
+        name(&mut exports,"memory");exports.extend([2,0]);
+        name(&mut exports,"__heap_base");exports.extend([3,0]);
+        section(&mut module,7,exports);
+    }
     let mut code=Vec::new();uleb(&mut code,n+1);
     for f in &functions{
         let status=f.params as u32;
@@ -259,6 +275,17 @@ pub fn compile(source:&str)->R<Vec<u8>>{
         body(&mut code,locals,e.c);
     }
     let mut wrapper=Vec::new();
+    if browser{
+        // Reset the externally observable panic code at each invocation.
+        i32_const(&mut wrapper,0);op_index(&mut wrapper,0x24,0);
+        op_index(&mut wrapper,0x10,n as u32-1);
+        set(&mut wrapper,1);set(&mut wrapper,0);
+        get(&mut wrapper,1);wrapper.extend([0x04,0x40]);
+        get(&mut wrapper,1);op_index(&mut wrapper,0x24,0);
+        wrapper.extend([0x00,0x0b]); // typed terminal panic, then unreachable
+        get(&mut wrapper,0);wrapper.push(0x0b);
+        body(&mut code,vec![2,1,I64,1,I32],wrapper);
+    }else{
     for i in 0..functions.last().unwrap().params{get(&mut wrapper,i as u32)}
     op_index(&mut wrapper,0x10,n as u32-1);
     set(&mut wrapper,6);set(&mut wrapper,5);
@@ -267,6 +294,7 @@ pub fn compile(source:&str)->R<Vec<u8>>{
     wrapper.extend([0x37,3,0,0x0b]); // i64.store aligned caller-owned slot
     get(&mut wrapper,6);wrapper.push(0x0b);
     body(&mut code,vec![2,1,I64,1,I32],wrapper);
+    }
     section(&mut module,10,code);
     if module.len()>crate::wasm::MAX_OUTPUT{return Err(error("output budget"))}
     Ok(module)
