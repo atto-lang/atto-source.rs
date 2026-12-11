@@ -26,7 +26,7 @@ jobs:
           test "$(git hash-object formal/q31-merge-machine.smt2)" = 756496973b8ebb7878558e316d5b7e178d2a3c29
           test "$(git hash-object formal/q31-admission-machine.smt2)" = 7345cb37460cc15afc9a2d8cff4676b06326b44d
           test "$(git hash-object tests/q31-full-width-admission.c)" = 21a396e92cd50efb0d17389c8dbb59222902405c
-          test "$(git hash-object tests/q31-chunk-merge-reference.c)" = 5b2707979d6d5259075ccbdfc605ad1bf27ba4cd
+          test "$(git hash-object tests/q31-chunk-merge-reference.c)" = 93b885e3930f74e2da00327a49f5fa080dbb1f60
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 -version
