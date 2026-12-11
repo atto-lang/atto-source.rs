@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object native/tests/explicit_ssa_full_width.rs)" = 9065a4fa7ca8ec7f9be09b96c90ef1b0095a6b6c
+          test "$(git hash-object native/tests/explicit_ssa_full_width.rs)" = 0d6db66668d55b9e17039432b5e35564375fc634
           test "$(git hash-object native/tests/fixtures/ssa_full_width_driver.c)" = f53f0ca15429e0126015bd9882adaac179ed4245
           test "$(git hash-object native/verification/explicit_ssa_full_width.smt2)" = fdc9e661493def60d37a7620b50ab9f79554d32e
           z3 native/verification/explicit_ssa_full_width.smt2 > "$RUNNER_TEMP/explicit-ssa-full-width.solver"
