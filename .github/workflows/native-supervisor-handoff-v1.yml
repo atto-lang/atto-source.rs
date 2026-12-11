@@ -1,0 +1,30 @@
+name: Native supervisor handoff reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/supervisor_handoff_v1.rs'
+      - 'src/lib.rs'
+      - '.github/workflows/native-supervisor-handoff-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run exact-head native host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" src/supervisor_handoff_v1.rs -o "$RUNNER_TEMP/handoff-$opt"
+            timeout 180 "$RUNNER_TEMP/handoff-$opt" --test-threads=1
+          done
+          git diff --exit-code HEAD --
