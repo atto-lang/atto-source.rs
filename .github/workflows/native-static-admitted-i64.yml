@@ -1,0 +1,56 @@
+name: Native static admitted i64 qualification
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-static-admitted-i64.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact head and model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/verification/static_admission_model.mjs)" = a042f9ea6285b6e74f731923b6afc92b8fc6cf15
+          test "$(git hash-object native/verification/static_admission_v1.smt2)" = 1c923ecb9bbbc7a50a642f0f352c8a3bf227461d
+          node native/verification/static_admission_model.mjs | grep -Fx 'STATIC_ADMISSION_MODEL_PASS cases=294912 rejected=34816 known=15632 unknown=244464 mutants=[27168, 13584]'
+      - name: Replay backend-neutral checked multiplication reference and proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object native/verification/checked_mul_reference.cpp)" = 000620c982a8c3fef5ccf7a4db1febf997f4150d
+          test "$(git hash-object native/verification/checked_mul_wide_v1.smt2)" = ce3d09022cdc8be77e866c2210e0d3a766c737e3
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror native/verification/checked_mul_reference.cpp -o "$RUNNER_TEMP/checked-mul"
+            "$RUNNER_TEMP/checked-mul" | grep -Fx 'CHECKED_MUL_REFERENCE_PASS cases=265860 accepted=68396 rejected=197464'
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all native/verification/checked_mul_reference.cpp -o "$RUNNER_TEMP/checked-mul-san"
+          "$RUNNER_TEMP/checked-mul-san" | grep -Fx 'CHECKED_MUL_REFERENCE_PASS cases=265860 accepted=68396 rejected=197464'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 native/verification/checked_mul_wide_v1.smt2 > "$RUNNER_TEMP/mul-proof.out" 2> "$RUNNER_TEMP/mul-proof.err"
+          test ! -s "$RUNNER_TEMP/mul-proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/mul-proof.out"
+      - name: Execute real native compiler tests
+        working-directory: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version --verbose
+          cc --version
+          cargo test --locked --test static_admitted_i64 -- --nocapture | tee "$RUNNER_TEMP/static-i64.log"
+          grep -E '^test result: ok\. 4 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/static-i64.log"
+          cargo test --locked --all-targets
