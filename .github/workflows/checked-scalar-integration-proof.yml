@@ -1,0 +1,45 @@
+name: Checked scalar integration symbolic proof
+on:
+  pull_request:
+    paths:
+      - 'src/mir.rs'
+      - 'native/src/**'
+      - 'native/verification/*ssa*.smt2'
+      - 'native/verification/static_admission_v1.smt2'
+      - '.github/workflows/checked-scalar-integration-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and model identities
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/verification/explicit_ssa_v1.smt2)" = 42d1f81af15eff496cdc63f662570080e5be3c98
+          test "$(git hash-object native/verification/static_admission_v1.smt2)" = 1c923ecb9bbbc7a50a642f0f352c8a3bf227461d
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Replay full-width abstract obligations and counterexamples
+        run: |
+          set -euo pipefail
+          z3 --version
+          timeout 60s z3 native/verification/explicit_ssa_v1.smt2 > "$RUNNER_TEMP/ssa.log" 2> "$RUNNER_TEMP/ssa.err"
+          test ! -s "$RUNNER_TEMP/ssa.err"
+          cat "$RUNNER_TEMP/ssa.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/ssa.log"
+          timeout 60s z3 native/verification/static_admission_v1.smt2 > "$RUNNER_TEMP/static.log" 2> "$RUNNER_TEMP/static.err"
+          test ! -s "$RUNNER_TEMP/static.err"
+          cat "$RUNNER_TEMP/static.log"
+          printf '%s\n' unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/static.log"
+          git diff --exit-code HEAD --
+          echo 'CHECKED_SCALAR_ABSTRACT_PROOF_PASS unsat=6 sat=5'
