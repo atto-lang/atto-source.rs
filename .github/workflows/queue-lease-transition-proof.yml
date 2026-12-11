@@ -1,0 +1,62 @@
+name: Queue lease serialized transition proof (MODEL_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'contracts/queue-delivery-v1/lease-transition-bounds.smt2'
+      - 'contracts/queue-delivery-v1/lease-history-v1.smt2'
+      - 'contracts/queue-delivery-v1/lease-induction-v1.smt2'
+      - 'contracts/queue-delivery-v1/lease-commit-version-v1.smt2'
+      - '.github/workflows/queue-lease-transition-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and ordered solver outcomes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          model=contracts/queue-delivery-v1/lease-transition-bounds.smt2
+          test "$(git hash-object "$model")" = 5d1847888fa6c9f3d1ef662688d0e877d7d70885
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for ((i=0; i<14; i++)); do printf 'unsat\n'; done > "$tmp/expected"
+          for ((i=0; i<9; i++)); do printf 'sat\n'; done >> "$tmp/expected"
+          z3 -smt2 "$model" > "$tmp/actual"
+          diff -u "$tmp/expected" "$tmp/actual"
+          printf 'MODEL_ONLY queue_lease obligations=23 unsat=14 sat=9\n'
+          history=contracts/queue-delivery-v1/lease-history-v1.smt2
+          test "$(git hash-object "$history")" = 2a93710d9fc884675cff2cb3a503240311ee6fa2
+          for ((i=0; i<10; i++)); do printf 'unsat\n'; done > "$tmp/expected-history"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected-history"
+          z3 -smt2 "$history" > "$tmp/actual-history"
+          diff -u "$tmp/expected-history" "$tmp/actual-history"
+          printf 'MODEL_ONLY queue_lease_history obligations=15 unsat=10 sat=5\n'
+          induction=contracts/queue-delivery-v1/lease-induction-v1.smt2
+          test "$(git hash-object "$induction")" = ab05dfecf1a1f96dc4557da18510c0d0b8ad9e71
+          for ((i=0; i<6; i++)); do printf 'unsat\n'; done > "$tmp/expected-induction"
+          for ((i=0; i<6; i++)); do printf 'sat\n'; done >> "$tmp/expected-induction"
+          z3 -smt2 "$induction" > "$tmp/actual-induction"
+          diff -u "$tmp/expected-induction" "$tmp/actual-induction"
+          printf 'MODEL_ONLY queue_lease_induction obligations=12 unsat=6 sat=6\n'
+          versioned=contracts/queue-delivery-v1/lease-commit-version-v1.smt2
+          test "$(git hash-object "$versioned")" = 3f739fcd769b8232cf034cd0c52d7854689f4aee
+          for ((i=0; i<5; i++)); do printf 'unsat\n'; done > "$tmp/expected-versioned"
+          for ((i=0; i<5; i++)); do printf 'sat\n'; done >> "$tmp/expected-versioned"
+          z3 -smt2 "$versioned" > "$tmp/actual-versioned"
+          diff -u "$tmp/expected-versioned" "$tmp/actual-versioned"
+          printf 'MODEL_ONLY queue_lease_versioned obligations=10 unsat=5 sat=5\n'
