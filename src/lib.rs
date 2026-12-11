@@ -1480,6 +1480,9 @@ pub mod virtual_timer_host;
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
 
+/// Advisory carrier locality ranking; not guest placement.
+pub mod carrier_topology;
+
 /// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
 pub mod nominal_enum_local_dispatch_v1;
 
