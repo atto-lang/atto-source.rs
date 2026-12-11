@@ -13,6 +13,13 @@ description = "AttoLang subset compiler targeting browser WebAssembly, itself bu
 name = "atto_compiler"
 crate-type = ["cdylib", "rlib"]
 
+# Keep the complete integration-test/example matrix executable on bounded CI
+# runners. Debug info is not used as test evidence; assertions and overflow
+# checks remain enabled. This does not affect dev-fast or release artifacts.
+[profile.test]
+debug = 0
+incremental = false
+
 [profile.release]
 opt-level = "s"
 lto = true
