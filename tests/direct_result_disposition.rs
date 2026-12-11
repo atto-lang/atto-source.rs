@@ -48,7 +48,7 @@ fn run_guest(source: &str) {
 
 #[test]
 fn ordinary_scalar_and_void_statements_remain_admitted() {
-    run_guest("fnc scalar(): int { return 7; } fnc done(): void { return; } pub fnc main(): int { scalar(); done(); return 42; }");
+    run_guest("fnc scalar(): int { return 7; } fnc ordinary_void(): void { return; } pub fnc main(): int { scalar(); ordinary_void(); return 42; }");
 }
 
 #[test]
