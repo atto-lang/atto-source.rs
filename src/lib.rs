@@ -7,6 +7,8 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
+pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
 pub mod actor_adt_data_wire_v1;
 /// Serialized validated DATA copy-admission host mailbox.
