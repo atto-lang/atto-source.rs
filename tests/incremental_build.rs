@@ -282,7 +282,7 @@ fn exact_hits_skip_import_graph_validation_but_edits_and_invalid_inputs_do_not()
 
     let mut duplicate = graph3(MATH);
     duplicate[2].path = duplicate[1].path;
-    let want = build_key("src/main.atto", &duplicate).unwrap_err();
+    let want = compile_linked("src/main.atto", &duplicate).unwrap_err();
     assert_eq!(c.compile("src/main.atto", &duplicate).unwrap_err(), want);
     assert_eq!(c.graph_validations(), 3);
     assert_eq!(c.compile("src/main.atto", &u).unwrap(), clean);
@@ -420,4 +420,79 @@ fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
     let edited = graph3(MATH_TRIPLE);
     assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
     assert_eq!(planner.parsed_units(), attempts+1);
+}
+
+#[test]
+fn cold_warm_edit_invalid_rollback_differential_history() {
+    let mut cache = IncrementalCompiler::default();
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    let edited = graph3(MATH_TRIPLE);
+    let mut invalid = graph3(MATH_TRIPLE);
+    invalid[0].source = "import module";
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    let mut reordered = graph3(MATH);
+    reordered.reverse();
+    let mut rebound = graph3(MATH);
+    rebound[2].package = "acme@2.0.0";
+    let scenarios = [&initial[..], &edited[..], &invalid[..], &duplicate[..],
+        &reordered[..], &rebound[..], &initial[..2], &[][..]];
+    // Compare exact results including diagnostics; a failed editor update
+    // must leave the last admitted graph available for rollback.
+    for i in 0..scenarios.len() {
+        for j in 0..scenarios.len() {
+            for snapshot in [scenarios[i], scenarios[j], &initial[..], &initial[..]] {
+                let direct = compile_linked("src/main.atto", snapshot);
+                assert_eq!(cache.compile("src/main.atto", snapshot), direct,
+                    "cold/warm differential history {i},{j}");
+                let expected = ImportGraph::build(snapshot);
+                if snapshot.is_empty() {
+                    assert!(planner.update(snapshot).is_ok());
+                } else {
+                    match expected {
+                        Ok(_) => { planner.update(snapshot).unwrap(); },
+                        Err(e) => {
+                            assert_eq!(planner.update(snapshot).unwrap_err(), e);
+                        }
+                    }
+                }
+            }
+            assert!(planner.update(&initial).unwrap().is_empty());
+        }
+    }
+    println!("COLD_WARM_EDIT_ROLLBACK comparisons=256 histories=64");
+}
+
+#[test]
+fn invalid_inventory_uses_cold_linker_diagnostic_precedence() {
+    let mut cache = IncrementalCompiler::default();
+    let good = graph3(MATH);
+    let baseline = cache.compile("src/main.atto", &good).unwrap();
+    let mut duplicate_and_bad_header = graph3(MATH);
+    duplicate_and_bad_header[0].source = "import module";
+    duplicate_and_bad_header[2].path = duplicate_and_bad_header[1].path;
+    let mut bad_package = graph3(MATH);
+    bad_package[0].package = "";
+    let mut bad_path = graph3(MATH);
+    bad_path[0].path = "../main.atto";
+    let mut bad_header = graph3(MATH);
+    bad_header[0].source = "import module";
+    let scenarios = [
+        ("src/main.atto", &[][..]),
+        ("src/main.atto", &duplicate_and_bad_header[..]),
+        ("src/main.atto", &bad_package[..]),
+        ("src/main.atto", &bad_path[..]),
+        ("../main.atto", &good[..]),
+        ("src/absent.atto", &bad_header[..]),
+        ("src/main.atto", &bad_header[..]),
+    ];
+    for (entry, inventory) in scenarios {
+        let direct = compile_linked(entry, inventory);
+        assert!(direct.is_err());
+        for _ in 0..2 {
+            assert_eq!(cache.compile(entry, inventory), direct);
+        }
+        assert_eq!(cache.compile("src/main.atto", &good).unwrap(), baseline);
+    }
 }
