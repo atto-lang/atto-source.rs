@@ -135,6 +135,29 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
     if word(t, i, "pub") { i += 1; }
     require_word(t, &mut i, "protocol")?;
     let protocol_name = name(t, &mut i)?;
+    // Optional client-perspective message inventory, not a chronological trace.
+    // Legacy headerless graphs retain their existing interpretation.
+    let mut sends = BTreeSet::new();
+    let mut receives = BTreeSet::new();
+    let header_start = i;
+    while word(t, i, "sends") || word(t, i, "receives") {
+        let outgoing = word(t, i, "sends");
+        i += 1;
+        let pos = i;
+        let message = name(t, &mut i)?;
+        if matches!(message.as_str(), "sends" | "receives") {
+            return Err(err(t, pos, "E_PROTOCOL_SYNTAX", "expected message name after direction"));
+        }
+        let inventory = if outgoing { &mut sends } else { &mut receives };
+        if !inventory.insert(message) {
+            return Err(err(t, pos, "E_PROTOCOL_DUPLICATE", "duplicate protocol header message"));
+        }
+        if sends.len() + receives.len() > 2 * MAX_TRANSITIONS {
+            return Err(err(t, pos, "E_PROTOCOL_BUDGET", "protocol header exceeds message budget"));
+        }
+        if at(t, i) == Some(&Tok::Semi) { i += 1; }
+    }
+    let has_header = i != header_start;
     require_word(t, &mut i, "as")?;
     let mut initial = None;
     let mut states = BTreeSet::new();
@@ -210,6 +233,20 @@ fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
         pos:t[start].pos
     };
     validate_protocol(&protocol)?;
+    if has_header {
+        // A stream's declared element name is its receive inventory entry;
+        // stream vs unary cardinality remains checked by the graph.
+        let graph_sends: BTreeSet<_> = protocol.transitions.iter()
+            .map(|rule| rule.message.clone()).collect();
+        let graph_receives: BTreeSet<_> = protocol.transitions.iter()
+            .map(|rule| match &rule.response {
+                Response::Unary(name) | Response::Stream(name) => name.clone(),
+            }).collect();
+        if sends != graph_sends || receives != graph_receives {
+            return Err(err(t, header_start, "E_PROTOCOL_HEADER_MISMATCH",
+                "sends/receives inventory must exactly match client request/reply graph"));
+        }
+    }
     Ok((protocol, i))
 }
 fn validate_protocol(p: &Protocol) -> R<()> {
