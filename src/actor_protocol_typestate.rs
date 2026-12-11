@@ -47,6 +47,86 @@ pub struct SendProof {
     pub next_states: Vec<String>,
 }
 
+
+/// Compilation-unit-local nominal identity. Package/module resolution is
+/// intentionally deferred; these descriptors are not runtime authority.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScopedState {
+    protocol: String,
+    state: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SessionNode {
+    State(ScopedState),
+    Pending { from: ScopedState, message: String },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SessionDirection { Send, Receive }
+impl SessionDirection {
+    fn dual(self) -> Self {
+        match self { Self::Send => Self::Receive, Self::Receive => Self::Send }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SessionEdge {
+    pub from: SessionNode,
+    pub direction: SessionDirection,
+    pub message: String,
+    pub to: SessionNode,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnarySessionGraph {
+    pub initial: SessionNode,
+    pub terminals: BTreeSet<SessionNode>,
+    pub edges: Vec<SessionEdge>,
+}
+impl UnarySessionGraph {
+    pub fn dual(&self) -> Self {
+        let mut result = self.clone();
+        for edge in &mut result.edges { edge.direction = edge.direction.dual(); }
+        result.edges.sort();
+        result
+    }
+}
+impl Protocol {
+    /// Elaborate only the unary pilot into client request/reply edges.
+    /// Streaming graphs require distinct demand/EOF semantics and are not
+    /// silently reduced to unary graphs. No guest lowering consumes this yet.
+    pub fn unary_session_graph(&self) -> R<UnarySessionGraph> {
+        validate_protocol(self)?;
+        if self.states.len() > MAX_STATES || self.transitions.len() > MAX_TRANSITIONS {
+            return Err(Diagnostic::new(self.pos, "E_PROTOCOL_BUDGET", "protocol graph exceeds budget"));
+        }
+        let state = |s: &str| ScopedState { protocol: self.name.clone(), state: s.into() };
+        let mut seen = BTreeSet::new();
+        let mut responses = BTreeMap::new();
+        let mut edges = Vec::new();
+        for t in &self.transitions {
+            if !seen.insert((&t.from, &t.message)) {
+                return Err(Diagnostic::new(self.pos, "E_PROTOCOL_DUPLICATE", "duplicate state/message edge"));
+            }
+            let Response::Unary(reply) = &t.response else {
+                return Err(Diagnostic::new(self.pos, "E_PROTOCOL_REPLY_MISMATCH", "unary session graph cannot represent streaming response"));
+            };
+            if let Some(old) = responses.insert(&t.message, reply) {
+                if old != reply {
+                    return Err(Diagnostic::new(self.pos, "E_PROTOCOL_REPLY_MISMATCH", "request has inconsistent nominal reply names"));
+                }
+            }
+            let source = state(&t.from);
+            let pending = SessionNode::Pending { from: source.clone(), message: t.message.clone() };
+            edges.push(SessionEdge { from: SessionNode::State(source), direction: SessionDirection::Send, message: t.message.clone(), to: pending.clone() });
+            edges.push(SessionEdge { from: pending, direction: SessionDirection::Receive, message: reply.clone(), to: SessionNode::State(state(&t.to)) });
+        }
+        edges.sort();
+        Ok(UnarySessionGraph {
+            initial: SessionNode::State(state(&self.initial)),
+            terminals: self.terminal.iter().map(|s| SessionNode::State(state(s))).collect(),
+            edges,
+        })
+    }
+}
+
 fn at(t: &[Token], i: usize) -> Option<&Tok> { t.get(i).map(|v| &v.tok) }
 fn word(t: &[Token], i: usize, w: &str) -> bool {
     matches!(at(t, i), Some(Tok::Ident(v)) if v == w)
