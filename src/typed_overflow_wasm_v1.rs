@@ -230,7 +230,9 @@ pub fn compile(source:&str)->R<Vec<u8>>{ compile_profile(source,false) }
 
 /// Closed guest with the existing browser main() / panic_code convention.
 /// All other source is rejected; the scalar-slot profile is unchanged.
-pub fn compile_browser(source:&str)->R<Vec<u8>>{ compile_profile(source,true) }
+pub fn compile_browser(source:&str)->R<Vec<u8>>{
+    compile_profile(source,true).map_err(|mut diagnostic| { diagnostic.pos=Pos {line:1,col:1}; diagnostic })
+}
 
 fn compile_profile(source:&str,browser:bool)->R<Vec<u8>>{
     let functions=Parser::new(source)?.parse()?;
