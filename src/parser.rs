@@ -2308,11 +2308,21 @@ impl Parser {
         if self.is_word("private") {
             return Err(unsupported(self.pos(), "'private' visibility"));
         }
-        // Canonical `susp` and its `suspends` alias (susp-effect-shorthand-v1).
-        let is_suspending = self.eat_word("susp") || self.eat_word("suspends");
-        if is_suspending && (self.is_word("susp") || self.is_word("suspends")) {
-            return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
-                "'susp' and 'suspends' are the same effect; write it once"));
+        // Explicit negative suspension color, restricted to named fnc/routine
+        // headers in this pilot. Do not globally reserve these identifiers.
+        let positive = |w: Option<&str>| matches!(w, Some("susp" | "suspends"));
+        let negative = |w: Option<&str>| matches!(w, Some("nos" | "nosusp"));
+        let first = self.word_at(0);
+        let is_suspending = positive(first);
+        let explicit_negative = negative(first) &&
+            (matches!(self.word_at(1), Some("fnc" | "routine")) ||
+             positive(self.word_at(1)) || negative(self.word_at(1)));
+        if is_suspending || explicit_negative {
+            self.advance();
+            if positive(self.word_at(0)) || negative(self.word_at(0)) {
+                return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
+                    "suspension color must occur once; positive and negative markers cannot be combined"));
+            }
         }
         for m in [
             "async",
