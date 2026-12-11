@@ -507,3 +507,39 @@ fn shared_filesession_invalid_source_never_emits_guest_artifacts() {
         rejects(source, expected);
     }
 }
+
+#[test]
+fn unary_session_graph_has_dual_directions_and_scoped_identity() {
+    use atto_compiler::actor_protocol_typestate::SessionDirection;
+    let src = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let index = inspect_source(src).unwrap().unwrap();
+    let p = &index.protocols["FileSession"];
+    let client = p.unary_session_graph().unwrap();
+    let server = client.dual();
+    assert_eq!(client.edges.len(), 6);
+    assert_eq!(server.dual(), client);
+    assert_eq!(client.edges.iter().filter(|e| e.direction == SessionDirection::Send).count(), 3);
+    assert_eq!(server.edges.iter().filter(|e| e.direction == SessionDirection::Receive).count(), 3);
+    assert!(client.edges.iter().filter(|e| e.from == client.initial).all(|e| e.message == "OpenFile"));
+    assert!(client.edges.iter().all(|e| !client.terminals.contains(&e.from)));
+    let mut other = p.clone();
+    other.name = "DatabaseSession".into();
+    let other_graph = other.unary_session_graph().unwrap();
+    assert_ne!(other_graph.initial, client.initial);
+    assert!(other_graph.terminals.is_disjoint(&client.terminals));
+}
+
+#[test]
+fn unary_graph_normalizes_legacy_and_rejects_unsupported_or_ambiguous_rules() {
+    let explicit = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let legacy = include_str!("fixtures/actor-protocol-typestate-v1/file-session-legacy-equivalent.atto");
+    let a = inspect_source(explicit).unwrap().unwrap();
+    let b = inspect_source(legacy).unwrap().unwrap();
+    let p = &a.protocols["FileSession"];
+    assert_eq!(p.unary_session_graph().unwrap(), b.protocols["FileSession"].unary_session_graph().unwrap());
+    let stream = inspect_source(GOOD).unwrap().unwrap();
+    assert_eq!(stream.protocols["ConnectionProtocol"].unary_session_graph().unwrap_err().code, "E_PROTOCOL_REPLY_MISMATCH");
+    let mut duplicate = p.clone();
+    duplicate.transitions.push(duplicate.transitions[0].clone());
+    assert_eq!(duplicate.unary_session_graph().unwrap_err().code, "E_PROTOCOL_DUPLICATE");
+}
