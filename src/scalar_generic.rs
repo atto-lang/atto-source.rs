@@ -1018,6 +1018,18 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         let explicit = if base.get(args_at).map(|t| &t.tok) == Some(&Tok::Lt) {
             let mut chosen = Vec::<String>::new();
             args_at += 1;
+            // This first named profile binds exactly one declared scalar type
+            // slot. Preserve the existing multi-slot positional path.
+            let named = base.get(args_at + 1).map(|t| &t.tok) == Some(&Tok::Assign);
+            if named {
+                let template = &templates[tid];
+                if template.parameters.len() != 1
+                    || base.get(args_at).and_then(word) != Some(template.parameters[0].as_str())
+                {
+                    return Err(error(base[at].pos, "E_TYPE", "unknown or unsupported named generic parameter"));
+                }
+                args_at += 2;
+            }
             loop {
                 let ty = base.get(args_at).and_then(scalar).ok_or_else(|| {
                     error(base[at].pos, "E_UNSUPPORTED_TYPE", "generic type argument must be an admitted scalar")
@@ -1028,7 +1040,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 chosen.push(ty.into());
                 args_at += 1;
                 match base.get(args_at).map(|t| &t.tok) {
-                    Some(Tok::Comma) => args_at += 1,
+                    Some(Tok::Comma) if !named => args_at += 1,
                     Some(Tok::Gt) => { args_at += 1; break; }
                     _ => return Err(error(base[at].pos, "E_UNSUPPORTED", "expected generic type argument list")),
                 }
@@ -1498,5 +1510,38 @@ mod shared_selector_guest_tests {
         ] {assert!(crate::compile(&source(body)).is_err(),"{body}");}
         let good=source("val x = new C(); val y = new C(); val a = choose(true, x, y); return a.value;");
         assert!(crate::compile(&good.replace("if first { return x; }","if first { return y; }")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod named_single_slot_tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    #[test]
+    fn named_and_positional_calls_use_one_checked_specialization() {
+        let source = "fnc identity<T>(T x): T { return x; } pub fnc main(): int { return identity<T=int>(20) + identity<int>(22); }";
+        let lowered = lower(lex(source).unwrap()).unwrap();
+        assert_eq!(lowered.iter().filter(|t| word(t) == Some("__atto_generic_0_int")).count(), 3);
+        assert!(crate::compile(source).is_ok());
+        assert_eq!(crate::compile(source).unwrap(), crate::compile(source).unwrap());
+    }
+
+    #[test]
+    fn malformed_or_mixed_named_bindings_fail_closed() {
+        for expr in ["identity<U=int>(42)", "identity<t=int>(42)", "identity<T=3>(42)",
+            "identity<T=int,T=int>(42)", "identity<T=int,bool>(42)", "identity[T=int](42)",
+            "identity<T=int](42)", "identity<T=int>", "identity<T=int>(true)"] {
+            let source = format!("fnc identity<T>(T x): T {{ return x; }} pub fnc main(): int {{ return {expr}; }}");
+            assert!(crate::compile(&source).is_err(), "{expr}");
+        }
+    }
+
+    #[test]
+    fn named_slot_cannot_bypass_scope_or_multi_slot_gate() {
+        let shadow = "fnc identity<T>(T x): T { return x; } fnc other(int identity): int { return identity; } pub fnc main(): int { return identity<T=int>(42); }";
+        assert_eq!(lower(lex(shadow).unwrap()).unwrap_err().code, "E_DUPLICATE");
+        let multi = "fnc first<T,U>(T x,U y): T { return x; } pub fnc main(): int { return first<T=int,U=bool>(42,true); }";
+        assert!(crate::compile(multi).is_err());
     }
 }
