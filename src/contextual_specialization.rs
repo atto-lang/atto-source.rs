@@ -101,6 +101,19 @@ fn plan_capture<'a>(schema: &ContextSchema<'_>, parts: Vec<&'a [Token]>, anchor:
 }
 
 pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+    lower_with_limit(t, MAX_TOKENS)
+}
+
+// Account for both output buffers before cloning an expanded chunk.
+fn check_budget(out: usize, variants: usize, extra: usize, limit: usize, anchor: &Token) -> Result<(), Diagnostic> {
+    if out.checked_add(variants).and_then(|n| n.checked_add(extra)).is_some_and(|n| n <= limit) {
+        Ok(())
+    } else {
+        Err(err(anchor, "contextual lowering token budget exceeded"))
+    }
+}
+
+fn lower_with_limit(t: Vec<Token>, limit: usize) -> Result<Vec<Token>, Diagnostic> {
     if !present(&t) { return Ok(t); }
     let bad = |i: usize, msg: &str| err(&t[i.min(t.len()-1)], msg);
     if t.iter().any(|x| word(x).is_some_and(|s| s.starts_with(PREFIX))) {
@@ -168,6 +181,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     // Specialized private signatures accept evaluated actuals in lexical order.
     let member_end=out.len();
     out.extend_from_slice(&t[body_end+2..=main_at]);
+    check_budget(out.len(), 0, 0, limit, &t[0])?;
     let mut variants=BTreeMap::<Vec<usize>,String>::new();
     let mut variant_tokens=Vec::new();
     let mut aliases = BTreeMap::<String,Vec<String>>::new();
@@ -218,6 +232,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 for (j, ty, value) in plan.into_entries() {
                     plain(value,owner,&aliases,x,true)?;
                     let slot = format!("{PREFIX}slot_{}_{}",aliases.len(),j);
+                    check_budget(out.len(), variant_tokens.len(), 6 + value.len(), limit, x)?;
                     out.extend([x.clone(),ident(&t[i+1],&slot),token(x,Tok::Colon),ident(x,ty.name()),t[i+2].clone()]);
                     out.extend_from_slice(value);
                     out.push(t[end+1].clone());
@@ -273,6 +288,11 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                     else {
                         if variants.len()>=16{return Err(bad(i,"named invocation specialization budget"));}
                         target=format!("{PREFIX}order_{}",variants.len());
+                        // Three prefix tokens, 2 tokens per formal, separators,
+                        // optional ordinary-parameter separator, and the body suffix.
+                        let extra = 3 + 2 * order.len() + order.len().saturating_sub(1)
+                            + usize::from(params_end != params_at + 1) + (body_end - params_at);
+                        check_budget(out.len(), variant_tokens.len(), extra, limit, x)?;
                         variant_tokens.push(t[6].clone());
                         variant_tokens.extend([ident(x,&target),token(x,Tok::LParen)]);
                         for (k,j) in order.iter().enumerate(){
@@ -282,7 +302,7 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                         if params_end!=params_at+1{variant_tokens.push(token(x,Tok::Comma));}
                         variant_tokens.extend_from_slice(&t[params_at+1..=body_end]);
                         variants.insert(order,target.clone());
-                        if variant_tokens.len()>MAX_TOKENS{return Err(bad(i,"named specialization token budget"));}
+
                     }
                     (end+1,actual)
                 }else{
@@ -303,6 +323,8 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             let end=pair(&t,dot+2,Tok::LParen,Tok::RParen)?;
             if end>=main_end { return Err(bad(i,"context call crosses main boundary")); }
             plain(&t[dot+3..end],owner,&aliases,x,false)?;
+            let extra = 2 + context.len() + usize::from(end != dot+3) + (end - dot - 2);
+            check_budget(out.len(), variant_tokens.len(), extra, limit, x)?;
             out.extend([ident(&t[dot+1],&target),t[dot+2].clone()]);
             out.extend(context);
             if end!=dot+3 { out.push(token(x,Tok::Comma)); }
@@ -310,10 +332,11 @@ pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             i=end+1; continue;
         }
         if x.tok==Tok::ColonColon { return Err(bad(i,"unsupported contextual specialization")); }
+        check_budget(out.len(), variant_tokens.len(), 1, limit, x)?;
         out.push(x.clone()); i+=1;
     }
+    check_budget(out.len(), variant_tokens.len(), t.len() - main_end, limit, &t[main_end])?;
     out.extend_from_slice(&t[main_end..]);
-    if out.len()+variant_tokens.len()>MAX_TOKENS { return Err(bad(0,"contextual lowering token budget exceeded")); }
     out.splice(member_end..member_end,variant_tokens);
     Ok(out)
 }
@@ -348,6 +371,26 @@ mod tests {
     fn program(body: &str) -> String {
         format!("define class Scale as pub static fnc apply::(int factor)(int value) -> int {{ return factor * value; }} end fnc main() -> int {{ {body} }}")
     }
+    #[test] fn combined_expansion_budget_exact_boundary() {
+        for body in [
+            "return Scale::(2, 3).apply(7);",
+            "const cap = Scale::(offset=2,factor=3); const alias = cap; return alias.apply(7);",
+            "return Scale::(offset=1,factor=2).apply(3) + Scale::(offset=5,factor=4).apply(5) + Scale::(factor=2,offset=2).apply(4);",
+            "const cap = Scale::(2,2); return cap.apply(4) + Scale::(offset=1,factor=2).apply(3);",
+        ] {
+            let tokens = crate::lexer::lex(&multi_program(body)).unwrap();
+            let expected = lower(tokens.clone()).unwrap();
+            let exact = expected.len();
+            let bounded = lower_with_limit(tokens.clone(), exact).unwrap();
+            assert_eq!(bounded.into_iter().map(|t| t.tok).collect::<Vec<_>>(),
+                expected.into_iter().map(|t| t.tok).collect::<Vec<_>>());
+            assert!(lower_with_limit(tokens, exact - 1).is_err(), "{body}");
+        }
+        let anchor = crate::lexer::lex("42").unwrap().remove(0);
+        assert!(check_budget(usize::MAX, 1, 0, usize::MAX, &anchor).is_err());
+        assert!(check_budget(5, 6, 1, 11, &anchor).is_err());
+        assert!(check_budget(5, 6, 1, 12, &anchor).is_ok());
+    }
     #[test] fn ordinary_input_unchanged() {
         let t=crate::lexer::lex("fnc main() -> int { return 7; }").unwrap();
         assert!(!present(&t)); assert_eq!(lower(t.clone()).unwrap().len(),t.len());
@@ -381,6 +424,7 @@ mod tests {
             (multi_program("const x = Scale::(2, 3); const y = Scale::(4, 5); return x.apply(7) + y.apply(7);"), "50"),
             (multi_program("const x = Scale::(offset=7,factor=5); return x.apply(7);"), "42"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7);"), "42"),
+            (multi_program("const cap = Scale::(2,2); return Scale::(offset=1,factor=2).apply(3) + Scale::(offset=5,factor=4).apply(5) + cap.apply(4);"), "42"),
             (multi_program("return 1 + Scale::(offset=7,factor=5).apply(7);"), "43"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7) + 1;"), "43"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7) - Scale::(factor=2,offset=1).apply(5);"), "31"),
