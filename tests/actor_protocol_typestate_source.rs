@@ -318,3 +318,81 @@ fn union_state_send_rejects_mismatched_nominal_replies_and_cardinality() {
     assert_eq!(protocol.check_send(&both, "Close").unwrap_err().code,
         "E_PROTOCOL_REPLY_MISMATCH");
 }
+
+
+// Proposed sends/receives header, client perspective. Static preflight only.
+const FILE_SESSION: &str = r#"
+define protocol FileSession
+    sends OpenFile
+    receives OpenResult
+as
+    initial Unopened
+    state Unopened as
+        on OpenFile -> Opened replies OpenResult
+    end
+    terminal state Opened
+end
+define actor FileServer implements FileSession as end
+pub fnc main(): int {
+    val unopened = await spawn FileServer();
+    val opening = unopened.call(OpenFile());
+    val (result: OpenResult, opened) = await opening?;
+    opened.complete_protocol();
+    return 0;
+}
+"#;
+
+#[test]
+fn file_session_header_checks_same_graph_as_headerless_form() {
+    let proof = inspect_source(FILE_SESSION).unwrap().unwrap();
+    assert_eq!(proof.completed_handles, 1);
+    let headerless = FILE_SESSION.replace("    sends OpenFile\n    receives OpenResult\n", "");
+    let legacy = inspect_source(&headerless).unwrap().unwrap();
+    let p = &proof.protocols["FileSession"];
+    let q = &legacy.protocols["FileSession"];
+    assert_eq!(p.transitions, q.transitions);
+    assert_eq!(p.check_send(&["Unopened".into()], "OpenFile").unwrap().response,
+        Response::Unary("OpenResult".into()));
+    rejects(FILE_SESSION, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    rejects(&headerless, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn protocol_header_inventory_rejects_missing_extra_and_reversed_messages() {
+    for source in [
+        FILE_SESSION.replace("sends OpenFile", "sends ReadFile"),
+        FILE_SESSION.replace("receives OpenResult", "receives WrongResult"),
+        FILE_SESSION.replace("sends OpenFile", "sends OpenFile\n    sends ReadFile"),
+        FILE_SESSION.replace("receives OpenResult", ""),
+        FILE_SESSION.replace("sends OpenFile\n    receives OpenResult",
+            "receives OpenFile\n    sends OpenResult"),
+    ] {
+        rejects(&source, "E_PROTOCOL_HEADER_MISMATCH");
+    }
+}
+
+#[test]
+fn duplicate_or_malformed_header_is_rejected() {
+    rejects(&FILE_SESSION.replace("sends OpenFile", "sends OpenFile\n    sends OpenFile"),
+        "E_PROTOCOL_DUPLICATE");
+    rejects(&FILE_SESSION.replace("receives OpenResult", "receives"),
+        "E_PROTOCOL_SYNTAX");
+}
+
+#[test]
+fn header_does_not_bypass_affine_or_terminal_checks() {
+    rejects(&FILE_SESSION.replace("unopened.call(OpenFile())", "unopened.call(ReadFile())"),
+        "E_PROTOCOL_ILLEGAL_MESSAGE_STATE");
+    let end = FILE_SESSION.find("    opened.complete_protocol();").unwrap();
+    rejects(&format!("{}\n}}\n", &FILE_SESSION[..end]), "E_PROTOCOL_TERMINAL_INCOMPLETE");
+}
+
+#[test]
+fn header_includes_stream_elements_without_changing_cardinality() {
+    let source = GOOD.replace("define protocol ConnectionProtocol as",
+        "define protocol ConnectionProtocol sends Connect sends Close sends Query sends Subscribe receives ConnectedAck receives ClosedAck receives QueryReply receives DataEvent as");
+    let proof = inspect_source(&source).unwrap().unwrap();
+    assert_eq!(proof.protocols["ConnectionProtocol"].check_send(&["Connected".into()], "Subscribe").unwrap().response,
+        Response::Stream("DataEvent".into()));
+    rejects(&source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
