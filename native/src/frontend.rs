@@ -919,14 +919,20 @@ impl Parser {
         let mut current: HashMap<String, (bool, String)> = HashMap::new();
         for name in params {
             if matches!(name.as_str(), "mut" | "set")
-                || current.insert(name.clone(), (false, name.clone())).is_some()
+                || current
+                    .insert(name.clone(), (false, name.clone()))
+                    .is_some()
             {
-                return Err(self.ssa_error("duplicate_declaration", "invalid or repeated parameter"));
+                return Err(
+                    self.ssa_error("duplicate_declaration", "invalid or repeated parameter")
+                );
             }
         }
         // Include all source identifiers, even forward references and
         // function names. A generated version is never source-addressable.
-        let mut reserved: HashSet<String> = self.tokens.iter()
+        let mut reserved: HashSet<String> = self
+            .tokens
+            .iter()
             .filter(|t| t.kind == Kind::Identifier)
             .map(|t| t.text.clone())
             .collect();
@@ -936,10 +942,13 @@ impl Parser {
             if self.word("set") {
                 self.require_word("set")?;
                 let target = self.expect(Kind::Identifier)?;
-                let (mutable, previous) = current.get(&target.text).cloned()
-                    .ok_or_else(|| self.ssa_error("unknown_name", "set requires an existing scalar"))?;
+                let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
+                    self.ssa_error("unknown_name", "set requires an existing scalar")
+                })?;
                 if !mutable {
-                    return Err(self.ssa_error("immutable_binding", "set requires a mutable scalar"));
+                    return Err(
+                        self.ssa_error("immutable_binding", "set requires a mutable scalar")
+                    );
                 }
                 let compound = match self.peek() {
                     Some(Kind::Plus) | Some(Kind::Minus) => {
@@ -955,7 +964,9 @@ impl Parser {
                 Self::ssa_reads(&mut value, &current, target.start)?;
                 value = match compound {
                     Some(Kind::Plus) => Expr::Add(Box::new(Expr::Name(previous)), Box::new(value)),
-                    Some(Kind::Minus) => Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value)),
+                    Some(Kind::Minus) => {
+                        Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value))
+                    }
                     _ => value,
                 };
                 self.expect(Kind::Semicolon)?;
@@ -966,7 +977,10 @@ impl Parser {
                         break candidate;
                     }
                 };
-                locals.push(Local { name: version.clone(), value });
+                locals.push(Local {
+                    name: version.clone(),
+                    value,
+                });
                 current.insert(target.text, (true, version));
             } else {
                 let mutable = self.word("mut");
@@ -981,11 +995,17 @@ impl Parser {
                 } else if self.scalar_type_ahead() {
                     self.scalar_type()?;
                 } else {
-                    return Err(self.ssa_error("syntax_error", "expected scalar declaration, explicit set, or return"));
+                    return Err(self.ssa_error(
+                        "syntax_error",
+                        "expected scalar declaration, explicit set, or return",
+                    ));
                 }
                 let name = self.expect(Kind::Identifier)?;
                 if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
-                    return Err(self.ssa_error("duplicate_declaration", "scalar shadowing is outside this profile"));
+                    return Err(self.ssa_error(
+                        "duplicate_declaration",
+                        "scalar shadowing is outside this profile",
+                    ));
                 }
                 if !mutable && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
@@ -995,7 +1015,10 @@ impl Parser {
                 let mut value = self.expression()?;
                 Self::ssa_reads(&mut value, &current, name.start)?;
                 self.expect(Kind::Semicolon)?;
-                locals.push(Local { name: name.text.clone(), value });
+                locals.push(Local {
+                    name: name.text.clone(),
+                    value,
+                });
                 current.insert(name.text.clone(), (mutable, name.text));
             }
         }
@@ -1006,7 +1029,11 @@ impl Parser {
     }
 
     fn ssa_error(&self, class: &'static str, message: &str) -> ParseError {
-        ParseError { offset: self.pos(), class, message: message.into() }
+        ParseError {
+            offset: self.pos(),
+            class,
+            message: message.into(),
+        }
     }
 
     fn ssa_reads(
