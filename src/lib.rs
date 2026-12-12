@@ -83,6 +83,8 @@ pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
+/// Typed stage-plan admission for lazy iterator/stream APIs (no executable ABI).
+pub mod iterator_stream_admission;
 pub mod lexer;
 mod js_scalar;
 pub mod library;
@@ -859,6 +861,11 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    // No executable general iterator/stream ABI on the ordinary browser path.
+    if let Some(candidate) = iterator_stream_admission::inspect(&original_tokens)?.first() {
+        return Err(Diagnostic::new(candidate.pos, "E_UNSUPPORTED_TYPE",
+            "typed Iterable/Iterator/AsyncIterator/Stream protocol recognized, but lazy stages, owned cursors and cancellation-aware guest lowering are not implemented in this browser backend"));
+    }
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
