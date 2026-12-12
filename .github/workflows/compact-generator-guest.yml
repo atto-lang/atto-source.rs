@@ -34,7 +34,8 @@ jobs:
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
           grep -Fx 'PASS nested iterator deterministic close, generation bump, and frame scrub' /tmp/compact-guest.txt
           grep -Fx 'PASS compact one-slot generator output and scrub' /tmp/compact-guest.txt
-          grep -Fx 'PASS disjoint yield slots and nested 64-byte frame spacing' /tmp/compact-guest.txt
+          grep -Fx 'PASS mixed 0-slot (56B) and 1-slot (64B) classes in one module' /tmp/compact-guest.txt
           grep -Fx 'PASS allocation-start provenance rejects forged frame start' /tmp/compact-guest.txt
-          grep -Fx 'PASS measured frame class 0 live slots -> 56 bytes' /tmp/compact-guest.txt
+          grep -Fx 'PASS generator classes coexist with the task ABI globals' /tmp/compact-guest.txt
+          grep -Fx 'PASS measured frame class 0 live slots -> 56 bytes (reused in place)' /tmp/compact-guest.txt
           grep -Fx 'PASS measured frame class 16 live slots -> 184 bytes' /tmp/compact-guest.txt

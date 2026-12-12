@@ -205,16 +205,20 @@ for (const [path, expectedPanic] of [
   assert.equal(instance.exports.main(),21n);
   assert.equal(instance.exports.panic_code.value,0);
   const view = new DataView(instance.exports.memory.buffer);
-  // Module has a legacy outer and a typed child with two disjoint live
-  // locals. Both frames must use the one-slot class (64 bytes).
-  for (const offset of [8,72]) {
-    assert.equal(view.getUint32(offset+8,true),5);
-    assert.equal(view.getUint32(offset+12,true),1);
-    assert.equal(view.getBigInt64(offset+56,true),0n);
-  }
-  assert.equal(view.getUint32(8+24,true),72);
-  assert.equal(view.getUint32(72+24,true),0);
-  console.log('PASS disjoint yield slots and nested 64-byte frame spacing');
+  // The module has a legacy 0-slot outer and a typed child with one live
+  // slot. They are now in different size classes: the outer costs 56 bytes
+  // and the child 64 bytes, so the two frames are 56 bytes apart.
+  assert.equal(view.getUint32(8+8,true),5);
+  assert.equal(view.getUint32(8+12,true),1);
+  assert.equal(view.getUint32(64+8,true),5);
+  assert.equal(view.getUint32(64+12,true),1);
+  // Only the one-slot child has a persistent slot, and it is scrubbed.
+  assert.equal(view.getBigInt64(64+56,true),0n);
+  // Distinct classes have distinct free-list heads, so neither closed frame
+  // links to the other.
+  assert.equal(view.getUint32(8+24,true),0,'0-slot class head links to null');
+  assert.equal(view.getUint32(64+24,true),0,'1-slot class head links to null');
+  console.log('PASS mixed 0-slot (56B) and 1-slot (64B) classes in one module');
 }
 
 {
@@ -227,7 +231,7 @@ for (const [path, expectedPanic] of [
   const instance = new WebAssembly.Instance(new WebAssembly.Module(native.wasm),{});
   assert.equal(instance.exports.main(),21n);
   const view = new DataView(instance.exports.memory.buffer);
-  for (const offset of [8,72]) {
+  for (const offset of [8,64]) {
     assert.equal(view.getUint32(offset+28,true),offset,'frame stamps its own start');
   }
   // Recycle the head frame with a forged interior start word, then re-enter
@@ -238,10 +242,57 @@ for (const [path, expectedPanic] of [
   console.log('PASS allocation-start provenance rejects forged frame start');
 }
 
-// Measured frame-class sweep. The emitter sizes the module-wide frame from the
-// largest simultaneous yield-live set, so class k is 56 + 8*k bytes. Build a
-// child with k locals all live across the first suspension, delegate to it so
-// two frames are concurrently live, execute, and read the real arena stride.
+{
+  // Generator classes share the global section with the task runtime. Adding
+  // a class shifts the task globals, so drive a suspends main through the
+  // task ABI and require the correct result plus a real generator frame.
+  const scratch = mkdtempSync(join(tmpdir(), 'atto-gen-task-'));
+  const source = [
+    'fnc *gen g(): Generator<int> {',
+    '  yield 1;',
+    '  yield 2;',
+    '}',
+    'fnc work(): int {',
+    '  let s = 0;',
+    '  for v in g() do s += v; done',
+    '  return s;',
+    '}',
+    'pub suspends fnc main(): int {',
+    '  return work();',
+    '}',
+    '',
+  ].join('\n');
+  const file = join(scratch, 'gen-task.atto');
+  writeFileSync(file, source);
+  const native = viaNativeCompiler(file);
+  const browser = viaWasmCompiler(source);
+  assert.equal(native.rejected, false, native.diagnostic);
+  assert.equal(browser.rejected, false, 'task module rejected by wasm host');
+  assert.deepEqual(native.wasm, browser.wasm, 'task module byte parity');
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(native.wasm), {});
+  const handle = instance.exports.atto_task_main();
+  assert.notEqual(handle, 0n, 'task main handle');
+  assert.equal(instance.exports.atto_task_resume(handle, 0n), 0, 'finishes immediately');
+  assert.equal(instance.exports.atto_task_result(handle), 3n, 'generator sum through the task ABI');
+  instance.exports.atto_task_close(handle);
+  assert.equal(instance.exports.panic_code.value, 0);
+  const view = new DataView(instance.exports.memory.buffer);
+  let frames = 0;
+  for (let off = 8; off + 56 <= view.byteLength; off += 8) {
+    if (view.getUint32(off, true) < 2 && view.getUint32(off + 4, true) < 4096
+      && view.getUint32(off + 8, true) === 5 && view.getUint32(off + 28, true) === off) frames++;
+  }
+  assert.ok(frames >= 1, 'generator frame coexists with the task runtime');
+  rmSync(scratch, { recursive: true, force: true });
+  console.log('PASS generator classes coexist with the task ABI globals');
+}
+
+// Measured per-class frame sweep. Each class is 56 + 8*k bytes for its own
+// maximum simultaneous yield-live slot count. Build one module containing a
+// k-slot generator and a distinct 0-slot generator, run them sequentially so
+// the 0-slot frame is allocated after the k-slot frame, then read the real
+// arena offsets. The distance proves the k-slot class size on its own; a
+// module-wide maximum would have made both frames identical.
 {
   const scratch = mkdtempSync(join(tmpdir(), 'atto-frames-'));
   const measure = (wasm, expected) => {
@@ -249,30 +300,32 @@ for (const [path, expectedPanic] of [
     assert.equal(instance.exports.main(), BigInt(expected), 'main runs without trapping');
     const view = new DataView(instance.exports.memory.buffer);
     const offsets = [];
-    // A closed frame keeps status 5, generation 1 and a small type id.
-    // Zeroed arena words fail the generation test, so they are not counted.
+    // A frame is identified by its own allocation-start provenance word plus
+    // a closed status and a small type id, so recycled frames (generation 2)
+    // are still found.
     for (let off = 8; off + 56 <= view.byteLength; off += 8) {
       const type = view.getUint32(off, true);
       const pc = view.getUint32(off + 4, true);
       const status = view.getUint32(off + 8, true);
-      const gen = view.getUint32(off + 12, true);
-      if (type < 2 && pc < 4096 && status === 5 && gen === 1) offsets.push(off);
+      const prov = view.getUint32(off + 28, true);
+      if (type < 2 && pc < 4096 && status === 5 && prov === off) offsets.push(off);
     }
     return offsets;
   };
   for (const k of [0, 1, 2, 4, 8, 16]) {
     const lines = [
-      'fnc *gen child(): Generator<int> {',
+      'fnc *gen sized(): Generator<int> {',
       ...Array.from({ length: k }, (_, i) => `  let v${i} = 1;`),
       '  yield 1;',
       ...Array.from({ length: k }, (_, i) => `  yield v${i};`),
       '}',
-      'fnc *gen outer(): Generator<int> {',
-      '  yield* child();',
+      'fnc *gen probe(): Generator<int> {',
+      '  yield 2;',
       '}',
       'pub fnc main(): int {',
       '  let sum = 0;',
-      '  for value in outer() do sum += value; done',
+      '  for value in sized() do sum += value; done',
+      '  for value in probe() do sum += value; done',
       '  return sum;',
       '}',
       '',
@@ -285,10 +338,17 @@ for (const [path, expectedPanic] of [
     assert.equal(native.rejected, false, `k=${k}: ${native.diagnostic || ''}`);
     assert.equal(browser.rejected, false, `k=${k}: wasm host rejected`);
     assert.deepEqual(native.wasm, browser.wasm, `k=${k}: compiler byte parity`);
-    assert.equal(runGuest(native.wasm).value, BigInt(1 + k), `k=${k}: guest result`);
-    const offsets = measure(native.wasm, 1 + k);
-    assert.equal(offsets.length, 2, `k=${k}: exactly two live frames`);
+    assert.equal(runGuest(native.wasm).value, BigInt(3 + k), `k=${k}: guest result`);
+    const offsets = measure(native.wasm, 3 + k);
     assert.equal(offsets[0], 8, `k=${k}: first frame at arena offset 8`);
+    if (k === 0) {
+      // Both generators are the 0-slot class, so the closed frame is reused
+      // in place instead of a second bump allocation.
+      assert.equal(offsets.length, 1, `k=0: the shared 0-slot frame is reused`);
+      console.log('PASS measured frame class 0 live slots -> 56 bytes (reused in place)');
+      continue;
+    }
+    assert.equal(offsets.length, 2, `k=${k}: sized frame plus probe frame`);
     const stride = offsets[1] - offsets[0];
     assert.equal(stride, 56 + 8 * k, `k=${k}: measured frame class`);
     console.log(`PASS measured frame class ${k} live slots -> ${stride} bytes`);
