@@ -229,6 +229,34 @@ fn cached_compile_does_not_suppress_borrow_export() {
 }
 
 #[test]
+fn same_leaf_providers_keep_distinct_bindings_across_incremental_builds() {
+    let entry = "src/main.atto";
+    let mut units = [
+        LinkUnit { path: entry, package: "app@1", source: concat!(
+            "use namespace app;\n",
+            "import namespace math as billing from \"+billing/math.atto\";\n",
+            "import namespace math as metrics from \"+metrics/math.atto\";\n",
+            "pub fnc main(): int { return billing.answer() + metrics.answer(); }",
+        ) },
+        LinkUnit { path: "billing/math.atto", package: "billing@1",
+            source: "use namespace billing.math; pub fnc answer(): int { return 20; }" },
+        LinkUnit { path: "metrics/math.atto", package: "metrics@1",
+            source: "use namespace metrics.math; pub fnc answer(): int { return 22; }" },
+    ];
+    let mut compiler = IncrementalCompiler::default();
+    let cold = compiler.compile(entry, &units).unwrap();
+    units.swap(1, 2);
+    assert_eq!(compiler.compile(entry, &units).unwrap(), cold);
+    assert_eq!(compiler.stats().hits, 1);
+
+    units[2].source = "use namespace billing.math; pub fnc answer(): int { return 21; }";
+    let edited = compiler.compile(entry, &units).unwrap();
+    assert_ne!(edited, cold);
+    assert_eq!(edited, compile_linked(entry, &units).unwrap());
+    assert_eq!(compiler.stats().misses, 2);
+}
+
+#[test]
 fn byte_budget_bypasses_oversize_artifact_without_changing_compilation() {
     let u = graph3(MATH);
     let clean = compile_linked("src/main.atto", &u).unwrap();
