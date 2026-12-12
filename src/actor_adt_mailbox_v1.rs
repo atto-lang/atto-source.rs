@@ -67,6 +67,15 @@ impl Mailbox {
             PollOutcome::OpenEmpty | PollOutcome::ClosedDrained => None,
         }
     }
+    /// Terminal forced discard, distinct from graceful close().
+    /// This count describes discarded queued values, not processing receipts.
+    pub fn abort(&mut self) -> usize {
+        self.close();
+        let discarded = self.queued.len();
+        self.queued.clear();
+        self.bytes = 0;
+        discarded
+    }
     pub fn close(&mut self) {
         self.closed=true;
         self.bytes-=self.pending.values().map(|(n,_)|*n).sum::<usize>();
@@ -208,6 +217,23 @@ mod typed_poll_tests {
         assert_eq!(m.poll(), PollOutcome::ClosedDrained);
         assert_eq!(m.stats(), Stats { reserved: 0, queued: 0, bytes: 0, closed: true });
         assert_eq!(m.reserve(&encode(&Value::None).unwrap()).unwrap_err(), Error::Closed);
+    }
+
+    #[test]
+    fn forced_discard_refunds_committed_and_reserved_values() {
+        let mut m = Mailbox::new(3, 37).unwrap();
+        let a = m.reserve(&encode(&Value::SomeOk(7)).unwrap()).unwrap();
+        let b = m.reserve(&encode(&Value::None).unwrap()).unwrap();
+        let c = m.reserve(&encode(&Value::SomeErr("é".into())).unwrap()).unwrap();
+        m.commit(&a).unwrap();
+        m.commit(&b).unwrap();
+        assert_eq!(m.poll(), PollOutcome::Message(Value::SomeOk(7)));
+        assert_eq!(m.abort(), 1);
+        assert_eq!(m.abort(), 0);
+        assert_eq!(m.stats(), Stats { reserved: 0, queued: 0, bytes: 0, closed: true });
+        assert_eq!(m.poll(), PollOutcome::ClosedDrained);
+        assert_eq!(m.commit(&c), Err(Error::Closed));
+        assert_eq!(m.rollback(&c), Err(Error::Ticket));
     }
 
     #[test]
