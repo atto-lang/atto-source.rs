@@ -1,5 +1,5 @@
 # Concurrent receiver and retirement reference
 
-This test exercises the existing canonical actor-trace checker against independent interval-order predicates. It enumerates two-message serial and parallel delivery permutations, read/read, read/write and write/write intervals, distinct-actor overlap and two-generation retirement ordering. It compares both admission decisions and observed overlap/count witnesses, and rejects six explicit invalid retirement histories. Fixed prefixes/suffixes bound the domain: 13,080 permutations per execution; no unbounded proof or physical quiescence claim. It does not execute native guest code.
+The Rust typed checker and its JSON adapter are tested against independent interval-order predicates. The domain includes two-message serial and parallel delivery, read/read, read/write and write/write intervals, distinct-actor overlap, and two-generation retirement ordering. Tests compare admission decisions and overlap/count witnesses and reject six explicit invalid histories.
 
-Run `python3 tests/actor_trace_concurrent_model.py` and `python3 -O tests/actor_trace_concurrent_model.py`.
+Run `cargo test --locked --manifest-path tools/actor-trace-v2/Cargo.toml -- --nocapture` and the same command with `--release`. The bounded domain contains 13,080 permutations per invocation. The test does not execute native guest code or prove physical quiescence or unbounded correctness.

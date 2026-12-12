@@ -2,7 +2,7 @@
 // Expected compiler rejection E_BORROW with NO guest artifact.
 define class Meter as pub let int reading = 42; end
 pub fnc main(): int {
-  val m = new Meter();
+  let m = new Meter(); // mutable direct-new owner: reach the active-loan check
   val view = borrow! m;
   m.reading = 3; // conflicting owner mutation while view is live
   return view.reading;

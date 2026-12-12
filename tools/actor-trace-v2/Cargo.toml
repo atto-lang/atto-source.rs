@@ -1,0 +1,11 @@
+[package]
+name = "atto-trace-v2-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde = "=1.0.229"
+serde_json = "=1.0.154"
