@@ -1,0 +1,19 @@
+// expect-error: E_BORROW
+// java: rejects
+define enum Capability as
+    Stripped
+    Dynamic
+end
+define class Controller as
+    pub final Capability capability;
+    pub let int count = 40;
+    constructor(Capability initial) { self.capability = initial; }
+    pub get_count(): int { return self.count; }
+end
+
+pub fnc main(): int {
+    let c = new Controller(Capability.Dynamic);
+    val reader = borrow! c;
+    val writer = borrow! mut c;
+    return reader.count + writer.count;
+}
