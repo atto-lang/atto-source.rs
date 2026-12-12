@@ -158,12 +158,12 @@ mod mixed_trace_tests {
         let sizes=[7usize,15,11];
         let frames:Vec<_>=vals.iter().map(|v|encode(v).unwrap()).collect();
         for (slots,cap) in [(2,22),(3,21)] {
-            for start in 0..59049 {
+            for start in 0..100000 {
                 let mut code=start; let mut m=Mailbox::new(slots,cap).unwrap();
                 let mut tickets=Vec::new();let mut pending:Vec<(usize,usize)>=Vec::new();
                 let mut queue:VecDeque<usize>=VecDeque::new();let mut closed=false;
                 for _ in 0..5 {
-                    let op=code%9;code/=9;
+                    let op=code%10;code/=10;
                     let bytes=pending.iter().map(|(_,k)|sizes[*k]).sum::<usize>()+queue.iter().map(|k|sizes[*k]).sum::<usize>();
                     match op {
                         0..=2=>{
@@ -183,8 +183,21 @@ mod mixed_trace_tests {
                                 }else{assert!(r.is_err());}
                             }
                         }
-                        6=>assert_eq!(m.receive(),queue.pop_front().map(|k|vals[k].clone())),
+                        6=>{
+                            let expected=match queue.pop_front(){
+                                Some(k)=>PollOutcome::Message(vals[k].clone()),
+                                None if closed=>PollOutcome::ClosedDrained,
+                                None=>PollOutcome::OpenEmpty,
+                            };
+                            assert_eq!(m.poll(),expected);
+                        },
                         7=>{m.close();closed=true;pending.clear();}
+                        8=>{
+                            let discarded=queue.len();
+                            assert_eq!(m.abort(),discarded);
+                            closed=true;pending.clear();queue.clear();
+                            assert_eq!(m.poll(),PollOutcome::ClosedDrained);
+                        }
                         _=>assert!(m.reserve(b"bad").is_err()),
                     }
                     let used=pending.iter().map(|(_,k)|sizes[*k]).sum::<usize>()+queue.iter().map(|k|sizes[*k]).sum::<usize>();
@@ -192,7 +205,7 @@ mod mixed_trace_tests {
                 }
             }
         }
-        println!("MIXED_ADT_TRACE_PASS|traces=118098|transitions=590490");
+        println!("MIXED_ADT_TRACE_PASS|traces=200000|transitions=1000000");
     }
 }
 
@@ -234,6 +247,25 @@ mod typed_poll_tests {
         assert_eq!(m.poll(), PollOutcome::ClosedDrained);
         assert_eq!(m.commit(&c), Err(Error::Closed));
         assert_eq!(m.rollback(&c), Err(Error::Ticket));
+    }
+
+    #[test]
+    fn last_ticket_never_wraps_or_reuses_identity() {
+        let frame = encode(&Value::None).unwrap();
+        let mut m = Mailbox::new(2, 14).unwrap();
+        m.next = u64::MAX - 1;
+        let last = m.reserve(&frame).unwrap();
+        assert_eq!(last.serial, u64::MAX);
+        let before = m.stats();
+        assert_eq!(m.reserve(&frame).unwrap_err(), Error::Exhausted);
+        assert_eq!(m.stats(), before);
+        m.rollback(&last).unwrap();
+        let empty = m.stats();
+        assert_eq!(m.reserve(&frame).unwrap_err(), Error::Exhausted);
+        assert_eq!(m.stats(), empty);
+        assert_eq!(m.commit(&last), Err(Error::Ticket));
+        m.close();
+        assert_eq!(m.poll(), PollOutcome::ClosedDrained);
     }
 
     #[test]
