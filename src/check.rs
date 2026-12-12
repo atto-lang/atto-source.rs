@@ -2627,6 +2627,50 @@ struct ConstructorInitFlow {
     possible: BTreeSet<String>,
 }
 
+impl ConstructorInitFlow {
+    fn join(&mut self, other: &Self) {
+        self.definite.retain(|name| other.definite.contains(name));
+        self.possible.extend(other.possible.iter().cloned());
+    }
+}
+
+#[cfg(test)]
+mod constructor_flow_join_tests {
+    use super::*;
+    // Independently enumerate nonempty sets of three-field concrete paths.
+    fn abstract_paths(paths: u16) -> ConstructorInitFlow {
+        let mut definite = BTreeSet::new();
+        let mut possible = BTreeSet::new();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            if (0..8).filter(|s| paths & (1 << s) != 0).all(|s| s & (1 << i) != 0) {
+                definite.insert(name.to_string());
+            }
+            if (0..8).any(|s| paths & (1 << s) != 0 && s & (1 << i) != 0) {
+                possible.insert(name.to_string());
+            }
+        }
+        ConstructorInitFlow { definite, possible }
+    }
+
+    #[test]
+    fn exhaustive_constructor_join_matches_concrete_path_union() {
+        let states: Vec<_> = (1..=255).map(abstract_paths).collect();
+        let mut checked = 0;
+        for a in 1u16..=255 {
+            for b in 1u16..=255 {
+                let mut actual = states[(a - 1) as usize].clone();
+                actual.join(&states[(b - 1) as usize]);
+                let expected = &states[((a | b) - 1) as usize];
+                assert_eq!(actual.definite, expected.definite);
+                assert_eq!(actual.possible, expected.possible);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 65025);
+        println!("RUST_CONSTRUCTOR_JOIN_ORACLE_PASS path_sets=255 joins={checked}");
+    }
+}
+
 fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) -> R<()> {
     match &e.kind {
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } =>
@@ -2766,8 +2810,7 @@ fn ctor_init_stmts(
                 } else {
                     let mut merged = survivors[0].clone();
                     for branch in survivors.iter().skip(1) {
-                        merged.definite.retain(|name| branch.definite.contains(name));
-                        merged.possible.extend(branch.possible.iter().cloned());
+                        merged.join(branch);
                     }
                     *flow = merged;
                     true
