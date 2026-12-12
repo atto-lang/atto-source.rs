@@ -197,6 +197,11 @@ fn main() -> ExitCode {
             Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
         };
     }
+    let runtime_check_transport = matches!(
+        raw.as_slice(),
+        [policy, flag, entry]
+            if policy == "--permission-check=runtime" && flag == "--check" && !entry.starts_with('-')
+    );
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
@@ -294,6 +299,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
+        // The public atto launcher always supplies the default runtime-only
+        // policy. This exact check-only transport cannot execute a guest or
+        // grant permissions. Other policy modes, scope flags, duplicates and
+        // artifact-producing invocations remain unsupported (usage status 2).
+        [_, _, entry] if runtime_check_transport => (Input::Check(entry.clone()), None),
         [flag, entry] if flag == "--check" => (Input::Check(entry.clone()), None),
         [i] if !i.starts_with('-') => (Input::Single(i.clone()), None),
         [i, o, out] if !i.starts_with('-') && o == "-o" => (Input::Single(i.clone()), Some(out.clone())),
