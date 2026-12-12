@@ -1,0 +1,41 @@
+name: Current-main typed actor DATA contracts
+on:
+  pull_request:
+    paths:
+      - 'src/ast.rs'
+      - 'src/parser.rs'
+      - 'src/check.rs'
+      - 'src/lib.rs'
+      - 'src/actor_send_effect_graph.rs'
+      - 'tests/typed_actor_contract_mainline.rs'
+      - '.github/workflows/typed-actor-contract-mainline.yml'
+  push:
+    branches:
+      - 'integrate/typed-actor-contract-main-20261210'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          rustc --version
+      - name: Exhaustive reference graph
+        run: |
+          rustc --edition=2021 -D warnings --test src/actor_send_effect_graph.rs -O -o /tmp/actor-effect
+          /tmp/actor-effect
+      - name: Compile actual source and validate existing actor regressions
+        run: |
+          cargo test --locked --test typed_actor_contract_mainline --test typed_receive_mainline_merge
+          cargo build --locked --bin attoc

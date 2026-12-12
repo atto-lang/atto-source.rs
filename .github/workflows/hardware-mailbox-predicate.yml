@@ -1,0 +1,33 @@
+name: Hardware mailbox scalar predicates (compiled Wasm)
+on:
+  push:
+    branches: [parity/hardware-mailbox-wasm-20261210]
+  pull_request:
+    paths:
+      - tests/fixtures/hardware-mailbox-predicate-v1.json
+      - tests/hardware-mailbox-predicate-guest.mjs
+      - .github/workflows/hardware-mailbox-predicate.yml
+permissions:
+  contents: read
+jobs:
+  compiled-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact compiler head and real guest execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object --no-filters tests/fixtures/hardware-mailbox-predicate-v1.json)" = 97b232054b6c68675c1fe49a293754ff46f0a0b5
+          cargo --version
+          node --version
+          cargo build --locked --offline --bin attoc
+          ATTOC=target/debug/attoc node tests/hardware-mailbox-predicate-guest.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

@@ -46,6 +46,8 @@ pub enum Type {
     /// `Future<int>`: an opaque host-issued task token (atto.task.v1). It is
     /// only produced by `task { }` and only consumed by `await`.
     FutureInt,
+    /// Compiler-internal immutable Error identity; source value admission is gated.
+    Error,
 }
 
 impl Type {
@@ -64,6 +66,7 @@ impl Type {
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
+            Type::Error => "Error",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
             _ => "object",
@@ -259,6 +262,13 @@ pub struct ActorPersistenceHook {
     pub body_provided: bool,
 }
 
+/// Explicit application DATA effect; absence is legacy, not Never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorSendEffect {
+    Never,
+    Payload(Type),
+}
+
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
@@ -267,6 +277,8 @@ pub struct ActorDecl {
     pub kind: ActorKind,
     pub persistence: ActorPersistenceMode,
     pub persistence_hooks: Vec<ActorPersistenceHook>,
+    pub receives: Option<Type>,
+    pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,

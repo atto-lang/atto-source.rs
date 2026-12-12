@@ -17,13 +17,38 @@ function pack(files, entry=0) {
 }
 const main='use namespace demo; import * as math from "./math.atto"; import * as fee from "./fee.atto"; import * as tax from "./tax.atto"; import * as discount from "./discount.atto"; pub fnc main(): int { return math.double(20)+fee.amount()+tax.amount()-discount.amount(); }';
 const files=[['main.atto',main],['math.atto','use namespace math; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }'],['fee.atto','use namespace fee; pub fnc amount(): int { return 3; }'],['tax.atto','use namespace tax; pub fnc amount(): int { return 1; }'],['discount.atto','use namespace discount; pub fnc amount(): int { return 2; }']];
-function compile(bytes) {
+function compile(bytes, invoke = api.compile_project_v1) {
   assert.ok(bytes.length<=api.input_capacity());
   new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
-  const status=api.compile_project_v1(bytes.length);
+  const status=invoke(bytes.length);
   if(status!==0){assert.equal(api.result_length(),0);return null;}
   return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
 }
+test('editable package manifest selects the source provider and retires invalid results', async () => {
+  const invoke = api.compile_project_package_v1;
+  assert.equal(typeof invoke, 'function');
+  const project = pack([
+    ['main.atto', "import namespace math from pkg 'demo'; pub fnc main(): int { return math.answer(); }"],
+    ['math.atto', 'use namespace math; pub fnc answer(): int { return 42; }'],
+    ['other.atto', 'use namespace math; pub fnc answer(): int { return 43; }'],
+  ]);
+  function runPackage(provider) {
+    const manifest = Buffer.from(`[package]\nname = "demo"\nversion = "0.1.0"\n[namespaces]\nmath = "${provider}"\n`);
+    const header = Buffer.alloc(6);
+    header.write('ATM1');
+    header.writeUInt16LE(manifest.length, 4);
+    return compile(Buffer.concat([header, manifest, project]), invoke);
+  }
+  for (const [provider, value] of [['math.atto', 42n], ['other.atto', 43n]]) {
+    const guest = await WebAssembly.instantiate(runPackage(provider), {});
+    assert.equal(guest.instance.exports.main(), value);
+    assert.deepEqual(WebAssembly.Module.imports(guest.module), []);
+  }
+  assert.equal(runPackage('missing.atto'), null);
+  assert.equal(api.result_length(), 0);
+  assert.equal(api.project_error_file_v1(), 0);
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));
@@ -183,4 +208,51 @@ test('single explicit fnc selector executes; class selector remains unsupported'
   }
   assert.deepEqual([executions,denials],[28,16]);
   console.log('SINGLE_TYPED_IMPORT_PASS executions='+executions+' denials='+denials+' class_linking=NOT_IMPLEMENTED');
+});
+
+
+test('explicit local namespace imports execute identically to star aliases and retire rejected artifacts',async()=>{
+  const dep='use namespace helpers; fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }';
+  const make=(clause,body='math.double(21)')=>clause+' pub fnc main(): int { return '+body+'; }';
+  const roots=[
+    make("import * as math from './math.atto';"),
+    make("import namespace math from './math.atto';"),
+    make("import namespace helpers as math from './math.atto';")
+  ];
+  let guests=0,denials=0;
+  for(const invoke of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    assert.equal(typeof invoke,'function');
+    const records=root=>[['main.atto',root],['math.atto',dep]];
+    const expected=compile(pack(records(roots[0])),invoke);
+    assert.ok(expected);
+    for(const root of roots)for(const reverse of [false,true]){
+      const files=records(root);if(reverse)files.reverse();
+      const wasm=compile(pack(files,reverse?1:0),invoke);
+      assert.deepEqual(wasm,expected);
+      const {instance,module}=await WebAssembly.instantiate(wasm,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);
+      guests++;
+    }
+    for(const [root,code] of [
+      [make("import namespace math from './math.atto';",'math.hidden(42)'),'E_PRIVATE'],
+      [make("import namespace math from './math.atto';",'math.absent(42)'),'E_UNBOUND'],
+      [make("import namespace math from '../math.atto';",'42'),'E_IMPORT_PATH'],
+      [make("import namespace math from './missing.atto';",'42'),'E_IMPORT'],
+      [make("import namespace helpers as math from './math.atto'; import * as math from './math.atto';",'42'),'E_DUPLICATE']
+    ])for(const reverse of [false,true]){
+      const files=records(root);if(reverse)files.reverse();
+      assert.equal(compile(pack(files,reverse?1:0),invoke),null);
+      assert.equal(api.result_length(),0);
+      const message=new TextDecoder().decode(new Uint8Array(api.memory.buffer,api.error_ptr(),512)).split('\0')[0];
+      assert.ok(message.includes(code),message);denials++;
+      const recovered=compile(pack(records(roots[1])),invoke);
+      assert.deepEqual(recovered,expected);
+      assert.equal(api.project_error_file_v1(),0);
+      assert.equal((await WebAssembly.instantiate(recovered,{})).instance.exports.main(),42n);
+      guests++;
+    }
+  }
+  assert.deepEqual([guests,denials],[32,20]);
 });

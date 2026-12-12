@@ -142,7 +142,35 @@ impl<'a> FunctionEmitter<'a> {
                         };
                         Ok(self.checked_math(op_name, &a, &b))
                     }
-                    BinOp::Div => Err("E_UNSUPPORTED_NATIVE_DIV: integer division is not admitted".into()),
+                    BinOp::Div => {
+                        if ty != "i64" {
+                            return Err("E_UNSUPPORTED_NATIVE_DIV: expected int".into());
+                        }
+                        // LLVM sdiv is undefined on zero and MIN/-1. Check both
+                        // before executing it, preserving ordinary checked traps.
+                        let zero = self.id("div_zero");
+                        let min = self.id("div_min");
+                        let neg_one = self.id("div_neg_one");
+                        let overflow = self.id("div_overflow");
+                        let bad = self.id("div_bad");
+                        let trap = self.id("div_trap");
+                        let okay = self.id("div_ok");
+                        let result = self.id("v");
+                        self.instr(format!("%{zero} = icmp eq i64 {b}, 0"));
+                        self.instr(format!("%{min} = icmp eq i64 {a}, -9223372036854775808"));
+                        self.instr(format!("%{neg_one} = icmp eq i64 {b}, -1"));
+                        self.instr(format!("%{overflow} = and i1 %{min}, %{neg_one}"));
+                        self.instr(format!("%{bad} = or i1 %{zero}, %{overflow}"));
+                        self.instr(format!("br i1 %{bad}, label %{trap}, label %{okay}"));
+                        self.terminated = true;
+                        self.label(&trap);
+                        self.instr("call void @llvm.trap()");
+                        self.instr("unreachable");
+                        self.terminated = true;
+                        self.label(&okay);
+                        self.instr(format!("%{result} = sdiv i64 {a}, {b}"));
+                        Ok(format!("%{result}"))
+                    },
                     // The canonical frontend added typed bitwise/shifts since
                     // the old frozen frontend snapshot. Reject BEFORE any
                     // LLVM native guest artifact is published until their

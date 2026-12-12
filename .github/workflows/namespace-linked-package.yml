@@ -32,7 +32,7 @@ jobs:
           echo "ATTO_NAMESPACE_EXACT_HEAD=$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
       - name: Install pinned Rust
-        run: rustup toolchain install 1.85.1 --profile minimal
+        run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt
       - name: Test exact storefront namespace and import
         run: cargo +1.85.1 test --locked --test namespace_storefront -- --nocapture
       - name: Test package resolver, linked graph and CLI

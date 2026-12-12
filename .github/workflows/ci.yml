@@ -10,6 +10,11 @@ permissions:
   contents: read
   actions: read
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    with:
+      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      require_lock: true
   real-compiler:
     runs-on: ubuntu-24.04
     steps:
@@ -44,6 +49,14 @@ jobs:
         run: |
           cargo test --locked --test ownership_arrow_scalar
           cargo test --locked --test ownership_arrow_wasm_guest -- --ignored --nocapture
+      - name: Execute opt-in closed scalar metadata Wasm and ESM guests
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: |
+          node tests/callable_metadata_wasm_shape_v1.cjs --self-test
+          node tests/callable_metadata_esm_gate_v1.cjs --self-test
+          cargo test --locked --test callable_metadata_closed_guest_v1
+          cargo test --locked --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
       - name: Execute contextual specialization guests and verify captured scalar values
         env:
           RUST_MIN_STACK: "16777216"
@@ -52,6 +65,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build native attoc host
         run: cargo build --locked --release --bin attoc
+      - name: Verify pinned library sources and run Wasm library guests
+        run: |
+          node tests/atto_libraries.mjs target/release/attoc
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc
