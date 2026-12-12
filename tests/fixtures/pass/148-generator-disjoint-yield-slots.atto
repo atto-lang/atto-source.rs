@@ -1,0 +1,20 @@
+// expect-exit: 21
+// java: llvm-design
+// The two locals are live at disjoint yields; one backing slot suffices.
+fnc *gen disjoint(): Generator<int> {
+  let a = 7;
+  let b = 0;
+  yield 1;
+  yield a;
+  b = 11;
+  yield 2;
+  yield b;
+}
+fnc *gen outer(): Generator<int> {
+  yield* disjoint();
+}
+pub fnc main(): int {
+  let sum = 0;
+  for value in outer() do sum += value; done
+  return sum;
+}
