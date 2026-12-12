@@ -302,3 +302,47 @@ test('manifest browser compiler executes real module imports and module-owned no
   }
   assert.deepEqual([guests,denials],[18,12]);
 });
+
+
+test('mixed local namespace and function selectors execute and reject atomically',async()=>{
+  const provider='pub fnc double(int x): int { return x+x; } fnc hidden(int x): int { return x; }';
+  const body=' pub fnc main(): int { return math.double(10)+calc(11); }';
+  const headers=[
+    "import * as math from './lib.atto'; import fnc double as calc from './lib.atto';",
+    "import (namespace math, fnc double as calc) from './lib.atto';",
+    "import [fnc double as calc, namespace math] from './lib.atto';",
+    "import namespace math, fnc double as calc from './lib.atto';"
+  ];
+  let guests=0,denials=0;
+  for(const invoke of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    const build=(root,reverse=false)=>{
+      const records=[['main.atto',root],['lib.atto',provider]];
+      if(reverse)records.reverse();
+      return compile(pack(records,reverse?1:0),invoke);
+    };
+    const expected=build(headers[0]+body);assert.ok(expected);
+    const execute=async bytes=>{
+      assert.deepEqual(bytes,expected);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);
+      guests++;
+    };
+    for(const header of headers)for(const reverse of [false,true])await execute(build(header+body,reverse));
+    for(const clause of [
+      '(namespace math, fnc hidden as calc)',
+      '(namespace math, fnc absent as calc)',
+      '(namespace math, fnc double as math)',
+      '(namespace math, class Point)',
+      '(namespace math, module Lib)',
+      '(namespace math, namespace other)',
+      '(namespace math as dotted.alias, fnc double as calc)'
+    ])for(const reverse of [false,true]){
+      assert.equal(build("import "+clause+" from './lib.atto'; pub fnc main(): int { return 42; }",reverse),null);
+      assert.equal(api.result_length(),0);denials++;
+      await execute(build(headers[1]+body));
+    }
+  }
+  assert.deepEqual([guests,denials],[44,28]);
+});

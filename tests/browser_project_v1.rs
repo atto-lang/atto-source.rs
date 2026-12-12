@@ -391,3 +391,44 @@ fn package_browser_links_real_module_and_qualified_class() {
         }
     }
 }
+
+
+#[test]
+fn mixed_local_namespace_and_function_groups_use_one_checked_source_edge() {
+    use atto_compiler::browser_project_v1::{compile_request_located as direct, compile_request_transitive_located as transitive};
+    let provider = "pub fnc double(int x): int { return x+x; } fnc hidden(int x): int { return x; }";
+    let body = " pub fnc main(): int { return math.double(10)+calc(11); }";
+    let headers = [
+        "import * as math from './lib.atto'; import fnc double as calc from './lib.atto';",
+        "import (namespace math, fnc double as calc) from './lib.atto';",
+        "import [fnc double as calc, namespace math] from './lib.atto';",
+        "import namespace math, fnc double as calc from './lib.atto';",
+    ];
+    for compile in [direct as fn(&[u8]) -> _, transitive] {
+        let baseline = format!("{}{body}", headers[0]);
+        let expected = compile(&pack(&[("main.atto",&baseline),("lib.atto",provider)],0)).unwrap();
+        for header in &headers[1..] {
+            let root = format!("{header}{body}");
+            assert_eq!(expected,compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).unwrap());
+            assert_eq!(expected,compile(&pack(&[("lib.atto",provider),("main.atto",&root)],1)).unwrap());
+        }
+        let star = "import * as math from './lib.atto'; pub fnc main(): int { return math.double(21); }";
+        let expected = compile(&pack(&[("main.atto",star),("lib.atto",provider)],0)).unwrap();
+        for clause in ["namespace (math)", "namespace [math]", "(namespace math)", "[namespace math]"] {
+            let root = format!("import {clause} from './lib.atto'; pub fnc main(): int {{ return math.double(21); }}");
+            assert_eq!(expected,compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).unwrap());
+        }
+        for clause in [
+            "(namespace math, fnc hidden as calc)",
+            "(namespace math, fnc absent as calc)",
+            "(namespace math, fnc double as math)",
+            "(namespace math, class Point)",
+            "(namespace math, module Lib)",
+            "(namespace math, namespace other)",
+            "(namespace math as dotted.alias, fnc double as calc)",
+        ] {
+            let root = format!("import {clause} from './lib.atto'; pub fnc main(): int {{ return 42; }}");
+            assert!(compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).is_err(), "{root}");
+        }
+    }
+}
