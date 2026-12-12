@@ -1,10 +1,6 @@
 // Lexical slice only. This does not claim the compiler typechecks or lowers
 // sequence patterns, nor that any Atto guest has been executed.
-#![allow(dead_code)]
-#[path = "../src/diag.rs"] mod diag;
-#[path = "../src/lexer.rs"] mod lexer;
-
-use lexer::{lex, Tok};
+use atto_compiler::{diag, lexer::{lex, Tok}};
 
 fn kinds(source: &str) -> Vec<Tok> {
     lex(source).expect("lexing should succeed").into_iter().map(|t| t.tok).collect()

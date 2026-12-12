@@ -46,6 +46,8 @@ pub enum Type {
     /// `Future<int>`: an opaque host-issued task token (atto.task.v1). It is
     /// only produced by `task { }` and only consumed by `await`.
     FutureInt,
+    /// Compiler-internal immutable Error identity; source value admission is gated.
+    Error,
 }
 
 impl Type {
@@ -64,6 +66,7 @@ impl Type {
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
+            Type::Error => "Error",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
             _ => "object",

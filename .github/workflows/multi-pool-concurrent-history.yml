@@ -1,0 +1,32 @@
+name: Rust vector ledger concurrent histories
+on:
+  pull_request:
+    paths:
+      - 'src/multi_pool_reservation_ledger_v1.rs'
+      - 'verification/multi-pool-concurrent-history.rs'
+      - '.github/workflows/multi-pool-concurrent-history.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and run actual ledger
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/multi_pool_reservation_ledger_v1.rs)" = daba2476d41e4848806ed8cbd4138e05161856d2
+          test "$(git hash-object verification/multi-pool-concurrent-history.rs)" = 8f454d52e35a85c583e4ddfa73b727cc30f2a0c3
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/multi-pool-concurrent-history.rs -o "$RUNNER_TEMP/history-$opt"
+            timeout 90 "$RUNNER_TEMP/history-$opt" | grep -Fx 'RUST_LEDGER_HISTORY_PASS histories=1296 stale=2592 duplicate_races=1296 ordering_controls=2'
+          done
+          git diff --exit-code HEAD --

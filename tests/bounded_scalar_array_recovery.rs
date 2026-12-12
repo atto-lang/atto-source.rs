@@ -7,6 +7,7 @@ fn unchanged_corpus_uses_real_try_and_store_ir(){
     let ir=collection_layout_guest::try_lower(&lexer::lex(BASE).unwrap()).unwrap().unwrap();
     let main=&ir.funcs[1];
     assert_eq!(main.ret,Type::Void);
+    assert_eq!(main.locals, vec![Type::Array(0), Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool, Type::Bool, Type::Str, Type::Error]);
     assert!(ir.guest_eh);
     assert!(matches!(main.body.first(),Some(TStmt::UnwindFrame{ret:None,..})));
     let t=main.body.iter().find(|s|matches!(s,TStmt::Try{..})).unwrap();

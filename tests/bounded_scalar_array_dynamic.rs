@@ -5,6 +5,7 @@ fn dynamic_dispatch_has_one_call_and_one_store_per_admitted_arm() {
     let src="fnc selector(): int { return 1; } pub fnc main(): int { val Array<int> slots = [11,22,33]; val int i = selector(); slots[i] = 42; return slots[i]; }";
     let program=collection_layout_guest::try_lower(&lexer::lex(src).unwrap()).unwrap().unwrap();
     assert_eq!(program.main,1); assert!(program.guest_eh);
+    assert_eq!(program.funcs[1].locals, vec![atto_compiler::ast::Type::Array(0), atto_compiler::ast::Type::Int, atto_compiler::ast::Type::Str, atto_compiler::ast::Type::Error]);
     let body=&program.funcs[1].body;
     assert!(matches!(&body[5],TStmt::Set(1,v) if matches!(&v.e,TExpr::Call(0,a) if a.is_empty())));
     let TStmt::If(arms,Some(fallback))=&body[6] else {panic!("missing dynamic dispatch")};
