@@ -604,3 +604,125 @@ fn unary_session_graph_matches_shared_role_vectors() {
     let expected = include_str!("fixtures/actor-protocol-typestate-v1/file-session-unary-graph-v1.tsv");
     assert_eq!(rows.join("\n") + "\n", expected);
 }
+
+#[test]
+fn checked_file_session_plan_preserves_call_await_and_terminal_order() {
+    use atto_compiler::actor_protocol_typestate::SessionOperation::*;
+    let source = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let checked = inspect_source(source).unwrap().unwrap();
+    let steps = checked.session_steps();
+    assert_eq!(steps.len(), 10);
+    assert!(steps.iter().all(|step| step.site == steps[0].site));
+    assert!(steps.windows(2).all(|pair| pair[0].pos.line < pair[1].pos.line));
+    assert!(matches!(&steps[0].operation, Spawn { actor, initial }
+        if actor == "FileServer" && initial.protocol() == "FileSession" && initial.name() == "Unopened"));
+    for (pair, (request, from, response, next)) in steps[1..9].chunks_exact(2).zip([
+        ("OpenFile", "Unopened", "OpenResult", "Opened"),
+        ("ReadFile", "Opened", "ReadResult", "Opened"),
+        ("ReadFile", "Opened", "ReadResult", "Opened"),
+        ("CloseFile", "Opened", "CloseResult", "Closed"),
+    ]) {
+        assert!(matches!(&pair[0].operation, Call { message, states }
+            if message == request && states.len() == 1 && states[0].name() == from));
+        assert!(matches!(&pair[1].operation, Await { reply, successors }
+            if reply == response && successors.len() == 1 && successors[0].name() == next));
+    }
+    assert!(matches!(&steps[9].operation, Complete { states }
+        if states.len() == 1 && states[0].name() == "Closed"));
+    rejects(source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn source_plan_keeps_interleaved_spawns_of_the_same_actor_distinct() {
+    let declarations = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto")
+        .split_once("pub fnc main").unwrap().0;
+    let source = format!("{declarations}{}", r#"
+        pub fnc main(): int {
+            val left = await spawn FileServer();
+            val right = await spawn FileServer();
+            val left_request = left.call(OpenFile());
+            val right_request = right.call(OpenFile());
+            val (right_reply, right_opened) = await right_request?;
+            val (left_reply, left_opened) = await left_request?;
+            val left_close = left_opened.call(CloseFile());
+            val (left_result, left_closed) = await left_close?;
+            left_closed.complete_protocol();
+            val right_close = right_opened.call(CloseFile());
+            val (right_result, right_closed) = await right_close?;
+            right_closed.complete_protocol();
+            return 0;
+        }
+    "#);
+    let checked = inspect_source(&source).unwrap().unwrap();
+    let steps = checked.session_steps();
+    let left = steps[0].site;
+    let right = steps[1].site;
+    assert_ne!(left, right);
+    assert_eq!(steps.iter().map(|step| step.site).collect::<Vec<_>>(),
+        [left, right, left, right, right, left, left, left, left, right, right, right]);
+    assert_eq!(checked.completed_handles, 2);
+}
+
+
+#[test]
+fn source_plan_retains_operand_bindings_and_explicit_reply_discard() {
+    use atto_compiler::actor_protocol_typestate::SessionBindings::*;
+    let index = inspect_source(GOOD).unwrap().unwrap();
+    let steps = index.session_steps();
+    assert_eq!(steps.len(), 8);
+    assert!(matches!(&steps[0].bindings, Spawn { handle } if handle == "disconnected"));
+    assert!(matches!(&steps[1].bindings, Call { handle, ticket }
+        if handle == "disconnected" && ticket == "connecting"));
+    assert!(matches!(&steps[2].bindings, Await { ticket, reply, successor }
+        if ticket == "connecting" && reply == "ack" && successor == "connected"));
+    assert!(matches!(&steps[6].bindings, Await { ticket, reply, successor }
+        if ticket == "closing" && reply == "_" && successor == "closed"));
+    assert!(matches!(&steps[7].bindings, Complete { handle } if handle == "closed"));
+    rejects(GOOD, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn protocol_binding_names_are_distinct_in_the_sequential_plan() {
+    for replacement in [
+        "val (connected, connected) = await connecting?;",
+        "val (connecting, connected) = await connecting?;",
+        "val (disconnected, connected) = await connecting?;",
+        "val (ack, _) = await connecting?;",
+    ] {
+        rejects(&GOOD.replace("val (ack, connected) = await connecting?;", replacement),
+            "E_PROTOCOL_AFFINE_HANDLE");
+    }
+    rejects(&GOOD.replace("val (rows, still_connected) = await querying?;",
+        "val (ack, still_connected) = await querying?;"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val querying = connected.call(Query());",
+        "val ack = connected.call(Query());"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val disconnected = await spawn Connection();",
+        "val _ = await spawn Connection();"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val connecting = disconnected.call(Connect());",
+        "val _ = disconnected.call(Connect());"), "E_PROTOCOL_AFFINE_HANDLE");
+}
+
+#[test]
+fn source_plan_retains_scalar_argument_tokens_and_positions() {
+    use atto_compiler::lexer::Tok;
+    let src = GOOD.replace("Connection();", "Connection(7, true, \"seed\");")
+        .replace("Connect());", "Connect(42, 1.5, \"query\", null));")
+        .replace("Query());", "Query(ack));");
+    let index = inspect_source(&src).unwrap().unwrap();
+    let steps = index.session_steps();
+    let tokens = |i: usize| steps[i].arguments.iter().map(|a| a.token.clone()).collect::<Vec<_>>();
+    assert_eq!(tokens(0), vec![Tok::Int(Some(7)), Tok::Ident("true".into()), Tok::Str("seed".into())]);
+    assert_eq!(tokens(1), vec![Tok::Int(Some(42)), Tok::Float(1.5f64.to_bits()),
+        Tok::Str("query".into()), Tok::Ident("null".into())]);
+    assert_eq!(tokens(3), vec![Tok::Ident("ack".into())]);
+    for i in [2, 4, 5, 6, 7] { assert!(tokens(i).is_empty()); }
+    for i in [0, 1, 3] {
+        assert!(steps[i].arguments.iter().all(|a| a.pos.line == steps[i].pos.line));
+        assert!(steps[i].arguments.windows(2).all(|pair| pair[0].pos.col < pair[1].pos.col));
+        assert!(steps[i].arguments[0].pos.col > steps[i].pos.col);
+    }
+    // Argument syntax is retained but no actor payload is typed or lowered.
+    rejects(&src, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    rejects(&GOOD.replace("Query());", "Query(connected));"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("Query());", "Query(1 + 2));"), "E_PROTOCOL_CFG_UNSUPPORTED");
+}

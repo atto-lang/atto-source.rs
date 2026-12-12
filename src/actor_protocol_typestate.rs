@@ -40,7 +40,69 @@ pub struct ProtocolIndex {
     pub protocols: BTreeMap<String, Protocol>,
     pub actors: BTreeMap<String, String>,
     pub completed_handles: usize,
+    session_steps: Vec<SessionStep>,
 }
+
+impl ProtocolIndex {
+    /// Source-checked operations in the order accepted by the sequential pass.
+    /// This plan contains no runtime capabilities or payload lowering.
+    pub fn session_steps(&self) -> &[SessionStep] {
+        &self.session_steps
+    }
+}
+
+/// Identity of a spawn site within this checked source plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionSite(usize);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStep {
+    pub site: SessionSite,
+    pub pos: Pos,
+    pub operation: SessionOperation,
+    /// Source-local operand names; not runtime identities or capabilities.
+    pub bindings: SessionBindings,
+    /// Checked scalar argument syntax in source order, not resolved types or values.
+    pub arguments: Vec<SessionArgument>,
+}
+
+/// Retain the original scalar token and location for later typed lowering.
+/// In particular, an identifier is unresolved and must never be treated as a capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionArgument {
+    pub token: Tok,
+    pub pos: Pos,
+}
+
+/// Operand names for eventual typed lowering. "_" in the reply binder is
+/// a payload discard, never an authority discard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionBindings {
+    Spawn { handle: String },
+    Call { handle: String, ticket: String },
+    Await { ticket: String, reply: String, successor: String },
+    Complete { handle: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionOperation {
+    Spawn {
+        actor: String,
+        initial: ScopedState,
+    },
+    Call {
+        message: String,
+        states: Vec<ScopedState>,
+    },
+    Await {
+        reply: String,
+        successors: Vec<ScopedState>,
+    },
+    Complete {
+        states: Vec<ScopedState>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendProof {
     pub response: Response,
@@ -189,7 +251,8 @@ fn group_end(t: &[Token], open: usize) -> R<usize> {
 /// expressions. Only already-evaluated bare names and scalar literals are
 /// admissible; no nested calls, accessors, lambdas or protocol authorities.
 fn check_payload(t: &[Token], open: usize, close: usize,
-                 protected: &BTreeSet<String>) -> R<()> {
+                 protected: &BTreeSet<String>) -> R<Vec<SessionArgument>> {
+    let mut arguments = Vec::new();
     let mut need_value = true;
     for i in open+1..close {
         let item = at(t, i);
@@ -204,6 +267,7 @@ fn check_payload(t: &[Token], open: usize, close: usize,
                 _ => return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
                     "stateful call arguments require proven effect-free scalar values")),
             }
+            arguments.push(SessionArgument { token: t[i].tok.clone(), pos: t[i].pos });
             need_value = false;
         } else if item == Some(&Tok::Comma) {
             need_value = true;
@@ -216,7 +280,7 @@ fn check_payload(t: &[Token], open: usize, close: usize,
         return Err(err(t, close, "E_PROTOCOL_SYNTAX",
             "empty or trailing protocol argument"));
     }
-    Ok(())
+    Ok(arguments)
 }
 
 fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
@@ -513,14 +577,16 @@ fn bindings(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
 }
 #[derive(Clone, Debug)]
 struct Handle {
+    site: SessionSite,
     protocol: String,
     states: Vec<ScopedState>,
 }
 #[derive(Clone, Debug)]
 struct Pending {
+    site: SessionSite,
     protocol: String,
     successor: Vec<ScopedState>,
-    response: Response,
+    reply: String,
 }
 /// A bounded sequential proof checker for the proposal's call/await syntax.
 /// It deliberately does not prove CFG joins, arbitrary methods or actual
@@ -533,8 +599,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
     // A settled ticket or consumed handle name cannot be recycled as a
     // syntactic workaround for affine/replay checks.
     let mut ever_named = BTreeSet::<String>::new();
+    let mut reply_names = BTreeSet::<String>::new();
     let mut completed = 0;
-    let mut steps = 0;
     // This pass is not a CFG: do not linearize branches, exception edges,
     // loops, lambda callbacks or early returns and claim success.
     let mut returned = false;
@@ -542,6 +608,9 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
     while i < t.len() {
         if at(t, i) == Some(&Tok::Eof) {
             break;
+        }
+        if index.session_steps.len() > MAX_STEPS {
+            return Err(err(t, i, "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
         }
         if at(t, i) == Some(&Tok::RBrace) && (!pending.is_empty() || !handles.is_empty()) {
             return Err(err(t, i,
@@ -590,6 +659,10 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 at(t, i + 6 + shift) == Some(&Tok::Assign) &&
                 word(t, i + 7 + shift, "await")
             {
+                let reply_name = match at(t, i + 2) {
+                    Some(Tok::Ident(v)) => v.clone(),
+                    _ => unreachable!(),
+                };
                 let next_name = match at(t, i + 4 + shift) {
                     Some(Tok::Ident(v)) => v.clone(),
                     _ => return Err(err(t, i, "E_PROTOCOL_SYNTAX", "invalid successor binder"))
@@ -607,24 +680,44 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         return Err(err(t, i, "E_PROTOCOL_REPLY_REQUIRED",
                             "checked successful reply must precede next-state authority"));
                     }
-                    if typed_response.as_ref().is_some_and(|declared|
-                        ticket.response != Response::Unary(declared.clone())) {
+                    if typed_response.as_ref().is_some_and(|declared| declared != &ticket.reply) {
                         return Err(err(t, i + 4, "E_PROTOCOL_REPLY_MISMATCH",
                             "reply binder nominal type disagrees with declared protocol response"));
                     }
-                    if ever_named.contains(&next_name) || pending.contains_key(&next_name) {
+                    if next_name == "_" || ever_named.contains(&next_name) ||
+                        reply_names.contains(&next_name) || pending.contains_key(&next_name) {
                         return Err(err(t, i, "E_PROTOCOL_AFFINE_HANDLE",
                             "successor handle name reused"));
+                    }
+                    if reply_name != "_" && (reply_name == next_name ||
+                        ever_named.contains(&reply_name) || !reply_names.insert(reply_name.clone())) {
+                        return Err(err(t, i + 2, "E_PROTOCOL_AFFINE_HANDLE",
+                            "reply payload binder must not reuse a protocol binding"));
                     }
                     // Awaiting success is not proof of execution here: this
                     // checks static syntax only; the runtime must authenticate
                     // correlation and commit before minting a successor.
                     ever_named.insert(next_name.clone());
-                    settled_tickets.insert(ticket_name);
-                    handles.insert(next_name, Handle {
-                        protocol:ticket.protocol, states:ticket.successor
+                    settled_tickets.insert(ticket_name.clone());
+                    index.session_steps.push(SessionStep {
+                        site: ticket.site,
+                        pos: t[i].pos,
+                        arguments: Vec::new(),
+                        bindings: SessionBindings::Await {
+                            ticket: ticket_name,
+                            reply: reply_name,
+                            successor: next_name.clone(),
+                        },
+                        operation: SessionOperation::Await {
+                            reply: ticket.reply,
+                            successors: ticket.successor.clone(),
+                        },
                     });
-                    steps += 1;
+                    handles.insert(next_name, Handle {
+                        site: ticket.site,
+                        protocol: ticket.protocol,
+                        states: ticket.successor,
+                    });
                     i += 10 + shift; continue;
                 } else if !pending.is_empty() {
                     return Err(err(t, i + 8 + shift, "E_PROTOCOL_REPLY_REQUIRED",
@@ -645,8 +738,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
                         "protocol authority cannot be created after an earlier return"));
                 }
-                if word(t, i, "let") || ever_named.contains(&handle) ||
-                    pending.contains_key(&handle) {
+                if word(t, i, "let") || handle == "_" || ever_named.contains(&handle) ||
+                    reply_names.contains(&handle) || pending.contains_key(&handle) {
                     return Err(err(t, i, "E_PROTOCOL_AFFINE_HANDLE",
                         "protocol handle must use a unique immutable val binding"));
                 }
@@ -655,12 +748,23 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         "protocol actor spawn requires a parenthesized constructor"));
                 }
                 let constructor_end = group_end(t, i+6)?;
-                check_payload(t, i+6, constructor_end, &ever_named)?;
+                let arguments = check_payload(t, i+6, constructor_end, &ever_named)?;
                 let protocol = &index.protocols[contract];
                 let initial = protocol.scoped_state(&protocol.initial)?;
                 ever_named.insert(handle.clone());
-                handles.insert(handle, Handle {protocol:contract.clone(), states:vec![initial]});
-                steps += 1;
+                let site = SessionSite(index.session_steps.len());
+                index.session_steps.push(SessionStep {
+                    site,
+                    pos: t[i + 4].pos,
+                    arguments,
+                    bindings: SessionBindings::Spawn { handle: handle.clone() },
+                    operation: SessionOperation::Spawn { actor, initial: initial.clone() },
+                });
+                handles.insert(handle, Handle {
+                    site,
+                    protocol: contract.clone(),
+                    states: vec![initial],
+                });
                 i = constructor_end + 1; continue;
             }
         }
@@ -677,8 +781,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 return Err(err(t, i+3, "E_PROTOCOL_AFFINE_HANDLE", "consumed protocol handle reused"));
             }
             if let Some(handle) = handles.remove(&handle_name) {
-                if word(t, i, "let") || ever_named.contains(&ticket) ||
-                    pending.contains_key(&ticket) {
+                if word(t, i, "let") || ticket == "_" || ever_named.contains(&ticket) ||
+                    reply_names.contains(&ticket) || pending.contains_key(&ticket) {
                     return Err(err(t, i, "E_PROTOCOL_AFFINE_HANDLE",
                         "pending call must have a fresh immutable val binding"));
                 }
@@ -691,25 +795,34 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         diagnostic.pos = t[i+7].pos;
                         diagnostic
                     })?;
-                if !matches!(&next.response, Response::Unary(_)) {
+                let Response::Unary(reply) = next.response else {
                     return Err(err(t, i+7, "E_PROTOCOL_REPLY_MISMATCH",
                         "stream transition requires an EOF-checked stream lease, not call()"));
-                }
+                };
                 if at(t, i+8) != Some(&Tok::LParen) {
                     return Err(err(t, i+8, "E_PROTOCOL_SYNTAX", "message must be constructed"));
                 }
                 let close_inner = group_end(t, i+8)?;
-                check_payload(t, i+8, close_inner, &ever_named)?;
+                let arguments = check_payload(t, i+8, close_inner, &ever_named)?;
                 if at(t, close_inner+1) != Some(&Tok::RParen) {
                     return Err(err(t, close_inner+1, "E_PROTOCOL_SYNTAX",
                         "expected end of state-changing call"));
                 }
-                consumed.insert(handle_name);
+                consumed.insert(handle_name.clone());
                 ever_named.insert(ticket.clone());
-                pending.insert(ticket, Pending {
-                    protocol:handle.protocol, successor:next.next_states, response:next.response
+                index.session_steps.push(SessionStep {
+                    site: handle.site,
+                    pos: t[i + 7].pos,
+                    arguments,
+                    bindings: SessionBindings::Call { handle: handle_name, ticket: ticket.clone() },
+                    operation: SessionOperation::Call { message, states: handle.states },
                 });
-                steps += 1;
+                pending.insert(ticket, Pending {
+                    site: handle.site,
+                    protocol: handle.protocol,
+                    successor: next.next_states,
+                    reply,
+                });
                 i = close_inner + 2; continue;
             }
         }
@@ -741,8 +854,14 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         return Err(err(t, i, "E_PROTOCOL_SYNTAX", "complete_protocol takes no arguments"));
                     }
                     consumed.insert(h.clone());
+                    index.session_steps.push(SessionStep {
+                        site: handle.site,
+                        pos: t[i].pos,
+                        arguments: Vec::new(),
+                        bindings: SessionBindings::Complete { handle: h.clone() },
+                        operation: SessionOperation::Complete { states: handle.states },
+                    });
                     completed += 1;
-                    steps += 1;
                     i += 5; continue;
                 }
             }
@@ -803,11 +922,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
             ));
         }
         i += 1;
-        if steps > MAX_STEPS {
-            return Err(err(t, i.saturating_sub(1), "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
-        }
     }
-    if steps > MAX_STEPS {
+    if index.session_steps.len() > MAX_STEPS {
         return Err(Diagnostic::new(t.last().map_or(Pos::default(), |x| x.pos),
             "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
     }
