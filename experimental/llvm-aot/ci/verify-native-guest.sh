@@ -210,3 +210,25 @@ ATTO_NEGATIVES
 
 sha256sum "$compiler" "$work/positive.ll" "$work/positive.exe" "$work/actor.ll" "$work/actor.exe"
 echo 'PASS: typed frontend -> LLVM native AOT; scalar exit-42; sealed-state actor exit-0; native overflow SIGILL; 7 sealed-state fail-closed negatives; C actor compile'
+
+# Real native checked division and eager Boolean parity. All successful
+# results are compared at full i64 width in the guest before exiting 42.
+run_div_case() {
+  local name="$1" source="$2" expected="$3" actual
+  printf '%s\n' "$source" > "$work/$name.atto"
+  "$compiler" "$work/$name.atto" -o "$work/$name.exe"
+  set +e
+  timeout -k 3 20 "$work/$name.exe" > "$work/$name.out" 2> "$work/$name.err"
+  actual=$?
+  set -e
+  test "$actual" = "$expected" || { echo "$name: expected $expected got $actual" >&2; exit 1; }
+  test ! -s "$work/$name.out"
+  if [[ "$expected" == 42 ]]; then test ! -s "$work/$name.err"; fi
+}
+run_div_case div_trunc 'fnc q(int a, int b): int { return a / b; } pub fnc main(): int { return (q(-7, 3) == -2) ? 42 : 0; }' 42
+run_div_case div_min 'fnc q(int a, int b): int { return a / b; } pub fnc main(): int { return (q(-9223372036854775808, 1) == -9223372036854775808) ? 42 : 0; }' 42
+run_div_case div_zero 'fnc q(int a, int b): int { return a / b; } pub fnc main(): int { return q(42, 0); }' 132
+run_div_case div_overflow 'fnc q(int a, int b): int { return a / b; } pub fnc main(): int { return q(-9223372036854775808, -1); }' 132
+run_div_case eager_and 'fnc fault(int b): bool { return (42 / b) == 1; } pub fnc main(): int { if false, fault(0) then return 1; fi return 42; }' 132
+run_div_case eager_or 'fnc fault(int b): bool { return (42 / b) == 1; } pub fnc main(): int { if true | fault(0) then return 42; fi return 0; }' 132
+echo 'NATIVE_CHECKED_DIVISION_PASS cases=6 eager_boolean_controls=2'
