@@ -26,6 +26,12 @@ const cases = [
   ['duplicate', program(one, '    self.a = x;\n    self.a = y;', 'p.a'), /E_INIT_ONCE/],
   ['unknown', program(one, '    self.a = z;', 'p.a'), /E_UNBOUND/],
   ['missing', program(two, '    self.a = x;', 'p.a'), /E_INIT:/],
+  ['branch-then', program(two, '    if x eq 19 then self.a = x; else self.a = y; fi\n    self.b = y;', 'p.a + p.b'), null],
+  ['branch-else', program(two, '    if x eq 0 then self.a = y; else self.a = x; fi\n    self.b = y;', 'p.a + p.b'), null],
+  ['branch-partial', program(two, '    if x eq 19 then self.a = x; fi\n    self.b = y;', 'p.a + p.b'), /E_INIT:/],
+  ['branch-repeat', program(two, '    if x eq 19 then self.a = x; fi\n    self.a = x;\n    self.b = y;', 'p.a + p.b'), /E_INIT_ONCE/],
+  ['branch-read', program(two, '    if x eq 19 then self.a = x; fi\n    self.b = self.a;', 'p.a + p.b'), /E_INIT_READ/],
+  ['loop-fixed', program(one, '    while x eq 19 do self.a = x; done', 'p.a'), /E_INIT_FLOW/],
   // This is currently an unsupported runtime operation in the browser frontend;
   // its rejection is not evidence of full typed constructor effect checking.
   ['effect', program(one, '    self.a = x;\n    rt cooperate();', 'p.a'), /E_UNSUPPORTED/],
