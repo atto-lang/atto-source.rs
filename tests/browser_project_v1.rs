@@ -1,4 +1,7 @@
-use atto_compiler::{browser_project_v1::compile_request, compile_with_imports, SOURCE_CAP};
+use atto_compiler::{
+    browser_project_v1::{compile_package_request, compile_request},
+    compile_with_imports, SOURCE_CAP,
+};
 use std::{io, path::Path};
 
 fn pack(files: &[(&str, &str)], entry: u16) -> Vec<u8> {
@@ -15,6 +18,32 @@ fn pack(files: &[(&str, &str)], entry: u16) -> Vec<u8> {
 }
 const MAIN: &str = "use namespace demo; import * as math from \"./math.atto\"; pub fnc main(): int { return math.double(21); }";
 const MATH: &str = "use namespace helpers; fnc twice(int x): int { return x+x; } pub fnc double(int x): int { return twice(x); }";
+
+#[test]
+fn package_request_resolves_the_current_manifest_without_ambient_dependencies() {
+    let main = MAIN.replace(r#"import * as math from "./math.atto";"#,
+        "import namespace helpers from pkg 'demo';")
+        .replace("math.double", "helpers.double");
+    let math = "use namespace helpers; pub fnc double(int x): int { return x+x; }";
+    let project = pack(&[("main.atto", &main), ("math.atto", math)], 0);
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[namespaces]\nhelpers = \"math.atto\"\n";
+    let request = |manifest: &str| {
+        let mut bytes = b"ATM1".to_vec();
+        bytes.extend_from_slice(&(manifest.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(manifest.as_bytes());
+        bytes.extend_from_slice(&project);
+        bytes
+    };
+    let valid = request(manifest);
+    assert!(compile_package_request(&valid).unwrap().starts_with(b"\0asm\x01\0\0\0"));
+    for end in 0..valid.len() {
+        assert!(compile_package_request(&valid[..end]).is_err(), "accepted prefix {end}");
+    }
+    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "missing.atto"))).unwrap_err().code, "E_IMPORT_PATH");
+    assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "../math.atto"))).unwrap_err().code, "E_MANIFEST");
+    assert_eq!(compile_package_request(&request(&" ".repeat(8193))).unwrap_err().code, "E_MANIFEST");
+}
 
 #[test]
 fn project_transport_reuses_checked_linker_and_is_order_independent() {
@@ -295,6 +324,33 @@ fn single_typed_function_imports_reuse_checked_project_linker() {
         ] {
             let d=compile(&pack(&[("math.atto",dep),("main.atto",root)],1)).unwrap_err();
             assert_eq!((d.file_index,d.diagnostic.code),(Some(1),code),"{root}: {:?}", d);
+        }
+    }
+}
+
+#[test]
+fn explicit_local_namespace_is_the_checked_public_file_view() {
+    use atto_compiler::browser_project_v1::{compile_request_located as direct, compile_request_transitive_located as transitive};
+    let dep = "use namespace helpers; fnc hidden(int x): int { return x; } pub fnc double(int x): int { return x+x; }";
+    let star = "import * as math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    let explicit = "import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    let alias = "import namespace helpers as math from './math.atto'; pub fnc main(): int { return math.double(21); }";
+    for compile in [direct as fn(&[u8]) -> _, transitive] {
+        let expected = compile(&pack(&[("main.atto",star),("math.atto",dep)],0)).unwrap();
+        for main in [explicit, alias] {
+            assert_eq!(expected, compile(&pack(&[("main.atto",main),("math.atto",dep)],0)).unwrap());
+            assert_eq!(expected, compile(&pack(&[("math.atto",dep),("main.atto",main)],1)).unwrap());
+        }
+        for (main, code) in [
+            ("import namespace math from './math.atto'; pub fnc main(): int { return math.hidden(42); }", "E_PRIVATE"),
+            ("import namespace math from './math.atto'; pub fnc main(): int { return math.absent(42); }", "E_UNBOUND"),
+            ("import namespace math from '../math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_PATH"),
+            ("import namespace math from './missing.atto'; pub fnc main(): int { return 42; }", "E_IMPORT"),
+            ("import namespace helpers as math from './math.atto'; import * as math from './math.atto'; pub fnc main(): int { return 42; }", "E_DUPLICATE"),
+            ("import namespace math from pkg 'demo'; pub fnc main(): int { return 42; }", "E_UNSUPPORTED"),
+        ] {
+            let d = compile(&pack(&[("main.atto",main),("math.atto",dep)],0)).unwrap_err();
+            assert_eq!(d.diagnostic.code,code,"{main}: {d:?}");
         }
     }
 }

@@ -51,4 +51,3 @@ jobs:
           rustc --edition=2021 -D warnings verification/verify_state_admission_packed_refinement.rs -o "$RUNNER_TEMP/verify-refinement"
           "$RUNNER_TEMP/verify-refinement" "$RUNNER_TEMP/refinement.out"
           git diff --exit-code HEAD --
-          git diff --exit-code HEAD --

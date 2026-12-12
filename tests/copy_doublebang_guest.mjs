@@ -1,7 +1,7 @@
 // Compiles real .atto copy! and copy!! programs using native attoc and executes guest
 // WebAssembly. Bounded scalar, flat-class and immutable leaf cases; not a mutable graph proof.
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, rm, stat } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, lstat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,7 +79,7 @@ try {
     assert.equal(result.error, undefined, filename + ': compiler process failed');
     assert.equal(result.signal, null, filename + ': compiler terminated by signal');
     assert.equal(result.status, 1, filename + ': expected compiler diagnostic exit');
-    await assert.rejects(stat(output), { code: 'ENOENT' }, filename + ': rejected compiler produced output');
+    await assert.rejects(lstat(output), { code: 'ENOENT' }, filename + ': rejected compiler produced output');
     assert.ok(validRejection(source, expected, result, false), filename + ': expected exact diagnostic ' + expected + ', got: ' + result.stderr);
     console.log('PASS rejected guest', filename, expected);
   }

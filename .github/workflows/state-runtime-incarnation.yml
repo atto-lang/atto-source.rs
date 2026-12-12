@@ -1,0 +1,33 @@
+name: State runtime incarnation differential (host only)
+on:
+  pull_request:
+    paths:
+      - tests/state-runtime-incarnation.test.mjs
+      - tests/browser/state-runtime.mjs
+      - .github/workflows/state-runtime-incarnation.yml
+  push:
+    branches: [main]
+    paths:
+      - tests/state-runtime-incarnation.test.mjs
+      - tests/browser/state-runtime.mjs
+      - .github/workflows/state-runtime-incarnation.yml
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head host-runtime differential
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node --version
+          node --test tests/state-runtime-incarnation.test.mjs
+          git diff --exit-code HEAD --
