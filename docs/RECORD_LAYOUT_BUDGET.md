@@ -1,0 +1,3 @@
+# Per-shape type admission budget
+
+Charge all root types and scheduled children to a shared 32,768-node allowance, nested labels to 65,536 total bytes, and restrict accepted nesting to 128. This prevents per-field budget reset and large uncharged worklists before recursive Clone/Ord. It is not an aggregate interner memory budget or a bound on caller-owned type destruction. New tests cover exact/over-limit, depth, nested name bytes, wide tuples, and failure atomicity. Abstract SMT2 executed locally with libz3: expected unsat unsat unsat unsat sat unsat sat unsat sat. SAT checks deliberately remove/reset bounds. Independent abstract model ran 79,234 comparisons. Actual Rust tests NOT_EXECUTED pending CI. Preserve #277's current queued head; stack this follow-up on it.
