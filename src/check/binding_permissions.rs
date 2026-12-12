@@ -1,0 +1,55 @@
+//! Independent binding and direct referent-write permissions.
+//! The current parser still supplies the historical compatibility bit.
+//! Do not interpret this refactor as strict-profile source admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BindingPermissions {
+    rebind: bool,
+    write_referent: bool,
+}
+
+impl BindingPermissions {
+    const fn new(rebind: bool, write_referent: bool) -> Self {
+        Self { rebind, write_referent }
+    }
+
+    // Legacy direct field write permission followed name rebinding. Preserve
+    // this mapping until the entire source-profile migration is executable.
+    pub(super) const fn legacy(mutable: bool) -> Self {
+        Self::new(mutable, mutable)
+    }
+
+    pub(super) const fn can_rebind(self) -> bool {
+        self.rebind
+    }
+
+    // Permission request only. The checker still validates root provenance,
+    // move state, field visibility, final fields, state leases and live loans.
+    pub(super) const fn can_write_referent(self) -> bool {
+        self.write_referent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BindingPermissions;
+
+    #[test]
+    fn all_four_permission_pairs_remain_independent() {
+        for rebind in [false, true] {
+            for write_referent in [false, true] {
+                let permissions = BindingPermissions::new(rebind, write_referent);
+                assert_eq!(permissions.can_rebind(), rebind);
+                assert_eq!(permissions.can_write_referent(), write_referent);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_mapping_preserves_existing_behavior() {
+        for mutable in [false, true] {
+            let permissions = BindingPermissions::legacy(mutable);
+            assert_eq!(permissions.can_rebind(), mutable);
+            assert_eq!(permissions.can_write_referent(), mutable);
+        }
+    }
+}
