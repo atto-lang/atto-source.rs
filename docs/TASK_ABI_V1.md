@@ -59,12 +59,28 @@ Custom section `atto.task.v1` = one byte `01`. Exports (no new imports):
 | Export | Signature | Meaning |
 | --- | --- | --- |
 | `atto_task_main` | `() -> i64` | Frame handle of the root task (main). |
-| `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Run one turn; `wake` is the value the previous suspension resolved to. |
+| `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Ordinary ABI: run one turn with the resolved value. |
 | `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension on a LIVE frame (child frame handle, Future token or milliseconds). DONE/CLOSED/RUNNING handles trap. |
 | `atto_task_result` | `(i64 handle) -> i64` | Result of a DONE task (`bool` widened, `void` = 0). |
 | `atto_task_close` | `(i64 handle)` | Recycle a LIVE/DONE frame. |
+| `atto_task_wake_epoch` | `(i64 handle) -> i32` | Read the current checked-resume epoch on a LIVE frame. |
+| `atto_task_resume_checked` | `(i64 handle, i64 wake, i32 epoch) -> i32` | Consume the matching epoch and run one turn. |
 
-Step status from `atto_task_resume`:
+Build with `attoc --checked-task-wakes-v1 FILE -o OUTPUT.wasm` or call
+`compile_checked_task_wakes` to add the checked exports and the
+`atto.task.checked_wake.v1` marker. The ordinary compiler retains its existing
+exports. The optional checked path starts by resuming a new frame with epoch 0. After every
+suspension or cooperative yield, the host captures the full frame handle and the
+current wake epoch together when it registers a completion. The host supplies that
+pair on resume. Repeated or delayed notifications for an earlier turn trap before
+advancing the frame. The checked guest exports only the epoch-checked resume operation. Legacy hosts
+can continue using ordinary artifacts with `atto_task_resume`.
+At epoch `2147483647` the frame can be closed but cannot resume again. Recycling a
+frame clears its wake epoch and changes its handle generation. These are local
+scheduler checks and assume trusted access to guest memory and the host's callback
+registration. They do not cancel producers or replace select's retirement rules.
+
+Step status from either resume export:
 
 | Status | Name | Request | Host action |
 | --- | --- | --- | --- |
