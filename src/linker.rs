@@ -1053,6 +1053,7 @@ fn preflight_file_authority(
     source: &str,
     names: &BTreeMap<String, &str>,
     root_funcs: &BTreeMap<String, ()>,
+    root_preprocessed_names: &BTreeSet<String>,
     is_entry: bool,
 ) -> R<()> {
     let hdr = header(source, path)?;
@@ -1074,6 +1075,13 @@ fn preflight_file_authority(
                 token.pos,
                 "E_RESERVED",
                 "source must not forge a compiler-owned module identity",
+            ));
+        }
+        if !is_entry && root_preprocessed_names.contains(name) {
+            return Err(err(
+                token.pos,
+                "E_VISIBILITY",
+                format!("imported source cannot reference entry-local declaration '{name}'"),
             ));
         }
         // A direct call to a root-level function cannot become visible to an
@@ -1265,6 +1273,21 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
             k += 1;
         }
     }
+    // Record and generic lowering rewrite declarations before the parser.
+    // Keep their source names for the file-local authority check.
+    let has_records = pre.windows(2).any(|tokens| word(tokens, 0, "define") && word(tokens, 1, "record"));
+    let root_preprocessed_names: BTreeSet<_> = pre.windows(3)
+        .filter_map(|tokens| match &tokens[2].tok {
+            Tok::Ident(name) if word(tokens, 0, "define") && word(tokens, 1, "record") => Some(name.clone()),
+            Tok::Lt if word(tokens, 0, "fnc") => match &tokens[1].tok {
+                Tok::Ident(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let pre = crate::scalar_generic::lower(pre)?;
+    let pre = if has_records { crate::shape_lower::lower(pre)? } else { pre };
     let root_parsed = parser::Parser::new(pre).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
@@ -1274,7 +1297,7 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
     }
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &names, &root_funcs, *path == entry_path)?;
+            preflight_file_authority(path, unit.source, &names, &root_funcs, &root_preprocessed_names, *path == entry_path)?;
         }
     }
     // Translate source-owned qualified module identities to deterministic

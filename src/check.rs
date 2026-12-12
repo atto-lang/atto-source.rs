@@ -6360,6 +6360,24 @@ impl<'a> FnCx<'a> {
         Ok(())
     }
 
+    fn timer_suspend(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<(CheckedSuspension, Type)> {
+        self.arity(name, 1, args.len(), pos)?;
+        let duration = &args[0];
+        let ms = match &duration.kind {
+            ExprKind::Duration(ms) => TE { e: TExpr::I64(*ms as i64), ty: Type::Int },
+            _ if name == "sleeper" => {
+                let value = self.value(duration)?;
+                if value.ty != Type::Int {
+                    return Err(type_err(duration.pos, "sleeper expects a duration such as 100ms"));
+                }
+                value
+            }
+            _ => return Err(Diagnostic::new(duration.pos, "E_DURATION_TYPE",
+                "sleep expects a duration literal such as 100ms")),
+        };
+        Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
+    }
+
     fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
@@ -6369,25 +6387,23 @@ impl<'a> FnCx<'a> {
         // cannot establish a pinned-frame/cancellation proof for an active
         // lexical loan. Preserve the entry state as well as the checked state.
         let live_at_entry = !self.loans.is_empty();
+        let timer_namespace = |base: &Expr| match &base.kind {
+            ExprKind::Var(name) => name == "time" && self.lookup(name).is_none(),
+            ExprKind::Member(root, name) if name == "time" =>
+                matches!(&root.kind, ExprKind::Var(root) if root == "std" && self.lookup(root).is_none()),
+            _ => false,
+        };
         let checked: R<(CheckedSuspension, Type)> = match &e.kind {
             ExprKind::Await(op) => match &op.kind {
                 ExprKind::Call(name, args) if name == "sleeper"
-                    && !self.g.sigs.contains_key(&(name.clone(), args.len())) => {
-                    if args.len() != 1 {
-                        return Err(Diagnostic::new(op.pos, "E_ARITY", "sleeper expects one duration"));
-                    }
-                    let ms = match &args[0].kind {
-                        ExprKind::Duration(ms) => TE { e: TExpr::I64(*ms as i64), ty: Type::Int },
-                        _ => {
-                            let v = self.value(&args[0])?;
-                            if v.ty != Type::Int {
-                                return Err(type_err(args[0].pos, "sleeper expects a duration such as 100ms"));
-                            }
-                            v
-                        }
-                    };
-                    Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
-                }
+                    && !self.g.sigs.contains_key(&(name.clone(), args.len())) =>
+                    self.timer_suspend(name, args, op.pos),
+                ExprKind::Call(name, args) if name == "sleep"
+                    && self.lookup(name).is_none()
+                    && !self.g.sigs.keys().any(|(candidate, _)| candidate == name) =>
+                    self.timer_suspend(name, args, op.pos),
+                ExprKind::MethodCall(base, name, args) if name == "sleep" && timer_namespace(base) =>
+                    self.timer_suspend(name, args, op.pos),
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;

@@ -49,6 +49,148 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(api.project_error_file_v1(), 0);
 });
 
+test('hex literals, scalar generic defaults and entry-owned records execute across browser modes', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = (records, entry = 0) => compile(
+    Buffer.concat([header, manifest, pack(records, entry)]), api.compile_project_package_v1);
+  async function execute(bytes, value = 42n) {
+    const diagnostics = new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.error_ptr(), 512)).split('\0', 1)[0];
+    assert.ok(bytes, diagnostics || 'compilation did not emit a guest');
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), value);
+  }
+
+  const generic = 'fnc combine<A=int, B=A, C=bool>(A a, B b, C add): A { if add then return a + b; fi return a; }';
+  const choose = 'fnc identity<T=int>(T value): T { return value; }';
+  for (const root of [
+    'pub fnc main(): int { return 0x2a; }',
+    'pub fnc main(): int { return 0X2_0 + 0b1010; }',
+    `${generic} pub fnc main(): int { return combine<C=bool>(40, 2, true); }`,
+    `${generic} pub fnc main(): int { return combine<int, C=bool, B=int>(40, 2, true); }`,
+    `${choose} pub fnc main(): int { val n = 0x2a; return identity(n); }`,
+    `${choose} pub fnc main(): int { return identity(42); }`,
+  ]) {
+    const records = [['main.atto', root]];
+    await execute(compile(Buffer.from(root), api.compile));
+    await execute(compile(pack(records)));
+    await execute(compile(pack(records), api.compile_project_transitive_v1));
+    await execute(packageBuild(records));
+  }
+  const minimum = 'pub fnc main(): int { return -0x8000_0000_0000_0000; }';
+  await execute(compile(Buffer.from(minimum), api.compile), -9223372036854775808n);
+  for (const root of [
+    'pub fnc main(): int { return 0x_; }',
+    'pub fnc main(): int { return 0x2g; }',
+    'pub fnc main(): int { return 0x8000_0000_0000_0000; }',
+    'pub fnc main(): int { return -0x8000_0000_0000_0001; }',
+    `${generic} pub fnc main(): int { return combine<A=int,A=int>(40, 2, true); }`,
+    `${generic} pub fnc main(): int { return combine<A=int,int>(40, 2, true); }`,
+    'fnc forward<A=B, B=int>(A value): A { return value; } pub fnc main(): int { return forward(42); }',
+  ]) {
+    assert.equal(compile(Buffer.from(root), api.compile), null, root);
+    assert.equal(packageBuild([['main.atto', root]]), null, root);
+  }
+
+  const record = 'define record Reading as int value; end';
+  const root = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { let entry = Reading{value: 40}; return entry.value + amount(); }';
+  const records = [['main.atto', root], ['provider.atto', 'pub fnc amount(): int { return 2; }']];
+  const expected = packageBuild(records);
+  await execute(expected);
+  assert.deepEqual(packageBuild([...records].reverse(), 1), expected);
+  const capture = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { return 42; }';
+  assert.equal(packageBuild([
+    ['main.atto', capture], ['provider.atto', 'pub fnc amount(Reading item): int { return item.value; }'],
+  ]), null);
+  await execute(packageBuild(records));
+});
+
+test('standard sleep spellings emit one bounded task timer and preserve effect checks', async () => {
+  async function runPending(bytes, ms) {
+    assert.ok(bytes);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const task = instance.exports;
+    const handle = task.atto_task_main();
+    assert.equal(task.atto_task_resume(handle, 0n), 5);
+    assert.equal(task.atto_task_request(handle), ms);
+    assert.equal(task.atto_task_resume(handle, 0n), 0);
+    assert.equal(task.atto_task_result(handle), 42n);
+    task.atto_task_close(handle);
+  }
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  for (const [call, ms] of [['sleep(0ms)', 0n], ['time.sleep(1ms)', 1n], ['std.time.sleep(1s)', 1000n]]) {
+    const root = `pub susp fnc main(): int { await ${call}; return 42; }`;
+    const project = pack([['main.atto', root]]);
+    await runPending(compile(Buffer.from(root), api.compile), ms);
+    await runPending(compile(project), ms);
+    await runPending(compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1), ms);
+  }
+  for (const root of [
+    'pub fnc main(): int { await sleep(1ms); return 42; }',
+    'pub susp fnc main(): int { await sleep(1); return 42; }',
+    'pub susp fnc main(): int { val time = 1; await time.sleep(1ms); return 42; }',
+    'pub susp fnc main(): int { await std.time.sleep(); return 42; }',
+  ]) {
+    assert.equal(compile(Buffer.from(root), api.compile), null, root);
+  }
+  const shadow = 'susp fnc sleep(int value): int { return value; } pub susp fnc main(): int { return await sleep(42); }';
+  const {instance} = await WebAssembly.instantiate(compile(Buffer.from(shadow), api.compile), {});
+  const task = instance.exports;
+  const root = task.atto_task_main();
+  assert.equal(task.atto_task_resume(root, 0n), 1);
+  const child = task.atto_task_request(root);
+  assert.equal(task.atto_task_resume(child, 0n), 0);
+  const value = task.atto_task_result(child);
+  assert.equal(task.atto_task_resume(root, value), 0);
+  assert.equal(task.atto_task_result(root), 42n);
+  task.atto_task_close(child);
+  task.atto_task_close(root);
+});
+
+test('bounded local string-keyed map literals recall values and report missing keys', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = project => compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1);
+
+  for (const root of [
+    'pub fnc main(): int { val m: Map<string,int> = {"one" => 2, "answer" => 42}; return m.get_or("answer", 0); }',
+    'pub fnc main(): int { val Map<string,int> m = {"answer" => 42}; val string key = "answer"; return m.get(key).expect("missing answer"); }',
+    'pub fnc main(): int { val m: Map<string,int> = {}; return m.get("missing").is_none() ? 42 : 0; }',
+    'pub fnc main(): int { val m = Map.of(Entry.of("answer", 42)); return m.contains_key("answer") ? m.get_or("answer", 0) : 0; }',
+  ]) {
+    const project = pack([['main.atto', root]]);
+    for (const bytes of [
+      compile(Buffer.from(root), api.compile), compile(project),
+      compile(project, api.compile_project_transitive_v1), packageBuild(project),
+    ]) {
+      assert.ok(bytes, root);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), 42n);
+    }
+  }
+  for (const root of [
+    'pub fnc main(): int { val m: Map<string,int> = {"same" => 1, "same" => 42}; return m.len(); }',
+    'pub fnc main(): int { val m: Map<string,int> = {1 => 42}; return m.len(); }',
+    'pub fnc main(): int { val m: Map<string,int> = {"key" => 42}; return m.get_or(1, 0); }',
+    'pub fnc main(): int { val m: Map<string,int> = {"key" => 42}; return m; }',
+  ]) {
+    assert.equal(compile(Buffer.from(root), api.compile), null, root);
+    assert.equal(packageBuild(pack([['main.atto', root]])), null, root);
+  }
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));

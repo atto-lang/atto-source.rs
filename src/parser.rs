@@ -3911,7 +3911,37 @@ impl Parser {
                 kind = BindKind::Val;
             }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_))
+        let binding_annotation = *self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as");
+        let map_type_at = if binding_annotation { 2 } else { 0 };
+        let map_literal = if self.word_at(map_type_at) == Some("Map")
+            && *self.peek_at(map_type_at + 1) == Tok::Lt
+            && *self.peek_at(map_type_at + 3) == Tok::Comma
+            && self.word_at(map_type_at + 4) == Some("int")
+            && *self.peek_at(map_type_at + 5) == Tok::Gt
+        {
+            match self.word_at(map_type_at + 2) {
+                Some("int") => Some(crate::bounded_set_guest::INT_MAP_LITERAL),
+                Some("string" | "String") => Some(crate::bounded_set_guest::STRING_MAP_LITERAL),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (name, ty) = if map_literal.is_some() {
+            let before_type = if binding_annotation {
+                let (name, _) = self.ident("a variable name")?;
+                self.advance();
+                Some(name)
+            } else {
+                None
+            };
+            for _ in 0..6 { self.advance(); }
+            let name = match before_type {
+                Some(name) => name,
+                None => self.ident("a variable name")?.0,
+            };
+            (name, None)
+        } else if matches!(self.peek(), Tok::Ident(_))
             && (*self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as"))
         {
             let (name, _) = self.ident("a variable name")?;
@@ -3949,7 +3979,11 @@ impl Parser {
             }
             self.advance();
         }
-        let mut init = self.parse_expr()?;
+        let mut init = if let Some(marker) = map_literal {
+            self.parse_local_map_literal(marker)?
+        } else {
+            self.parse_expr()?
+        };
         if transfer {
             init = Expr { pos: init.pos, kind: ExprKind::Ownership(
                 OwnershipOp::BindingTransfer, false, Box::new(init)) };
@@ -3960,6 +3994,25 @@ impl Parser {
             }
         }
         Ok(Stmt::Bind { kind, name, ty, init, pos })
+    }
+
+    fn parse_local_map_literal(&mut self, marker: &'static str) -> R<Expr> {
+        let pos = self.pos();
+        self.expect(Tok::LBrace, "'{' for a typed map literal")?;
+        let mut entries = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            if entries.len() >= 16 {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many local map entries"));
+            }
+            entries.push(self.parse_expr()?);
+            self.expect(Tok::FatArrow, "'=>' between a map key and its value")?;
+            entries.push(self.parse_expr()?);
+            if !self.eat(&Tok::Comma) {
+                self.expect(Tok::RBrace, "'}' after a map entry")?;
+                break;
+            }
+        }
+        Ok(Expr { kind: ExprKind::Call(marker.to_owned(), entries), pos })
     }
 
     /// A guard is an else-free early-exit check. Its failure branch runs only
