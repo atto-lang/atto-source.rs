@@ -9,6 +9,21 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
+/// Closed scheduling field vocabulary. Syntax-only, not admission authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementField {
+    Affinity,
+    Telemetry,
+    MaxParallelism,
+}
+
+/// Ordered expressions are retained for later typing and caller evaluation.
+#[derive(Debug)]
+pub enum PlacementSyntax {
+    Fields(Vec<(PlacementField, Expr)>),
+    Policy(Expr),
+}
+
 pub const MAX_DEPTH: u32 = 128;
 /// Guard the much heavier recursive lambda-type / lambda-body frames on
 /// small Rust test-worker stacks before generic parser depth is exhausted.
@@ -3505,6 +3520,19 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
+            Some("do") if self.in_suspending && self.word_at(1) == Some("task")
+                && self.word_at(2) == Some("with") && *self.peek_at(3) == Tok::LBrace
+                && *self.peek_at(4) == Tok::RBrace => {
+                // Empty options evaluate nothing and preserve existing scope policy.
+                for _ in 0..5 { self.advance(); }
+                let body = self.parse_block()?;
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
+            }
+            Some("do") if self.word_at(1) == Some("task") && self.word_at(2) == Some("with") => {
+                Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
+                    "detached task scheduling options require typed admission and runtime lowering"))
+            }
             // `do task { }` is a detached atto.task.v1 task inside a susp callable.
             Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
                 self.advance();
@@ -5651,6 +5679,50 @@ impl Parser {
         Ok(left)
     }
 
+    /// Standalone syntax-only scheduling clause; never returns an executable
+    /// task or actor node. Expressions remain untyped and unevaluated.
+    pub fn parse_placement_preview(&mut self, actor: bool) -> R<PlacementSyntax> {
+        self.expect_word("with")?;
+        let result = if self.eat(&Tok::LBrace) {
+            let mut fields = Vec::with_capacity(3);
+            let mut seen = 0u8;
+            while *self.peek() != Tok::RBrace {
+                let (key, pos) = self.ident("a scheduling field")?;
+                let field = match key.as_str() {
+                    "affinity" => PlacementField::Affinity,
+                    "telemetry" => PlacementField::Telemetry,
+                    "max_parallelism" if actor => PlacementField::MaxParallelism,
+                    "max_parallelism" => return Err(Diagnostic::new(pos,
+                        "E_PLACEMENT_ACTOR_ONLY", "max_parallelism is actor-only")),
+                    _ => return Err(Diagnostic::new(pos, "E_PLACEMENT_FIELD",
+                        "unknown scheduling field")),
+                };
+                let bit = 1u8 << (field as u8);
+                if seen & bit != 0 {
+                    return Err(Diagnostic::new(pos, "E_PLACEMENT_DUPLICATE",
+                        "duplicate scheduling field"));
+                }
+                seen |= bit;
+                self.expect(Tok::Colon, "':' after scheduling field")?;
+                fields.push((field, self.parse_expr()?));
+                if !self.eat(&Tok::Comma) { break; }
+            }
+            self.expect(Tok::RBrace, "'}' after scheduling fields")?;
+            PlacementSyntax::Fields(fields)
+        } else if self.eat(&Tok::LParen) {
+            let policy = self.parse_expr()?;
+            self.expect(Tok::RParen, "')' after scheduling policy")?;
+            PlacementSyntax::Policy(policy)
+        } else {
+            let (name, pos) = self.ident("a typed scheduling policy")?;
+            PlacementSyntax::Policy(Expr { kind: ExprKind::Var(name), pos })
+        };
+        if *self.peek() != Tok::Eof {
+            return Err(self.expected("end of scheduling clause"));
+        }
+        Ok(result)
+    }
+
     pub fn parse_expr(&mut self) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
@@ -6286,6 +6358,17 @@ impl Parser {
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
             },
+            Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with")
+                && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
+                // Exactly empty options: no request, no expression or new authority.
+                for _ in 0..4 { self.advance(); }
+                let body = self.parse_block()?;
+                return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
+            }
+            Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
+                return Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
+                    "task scheduling options require typed admission and runtime lowering"));
+            }
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
                 let body = self.parse_block()?;
@@ -7065,11 +7148,15 @@ impl Parser {
                     // A grouped spawn request is not a plain actor spawn.
                     // Never emit the existing Spawn node while dropping the
                     // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace {
+                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace
+                        && *self.peek_at(2) == Tok::RBrace {
+                        // Empty profile is exactly the existing spawn request.
+                        for _ in 0..3 { self.advance(); }
+                    } else if self.is_word("with") {
                         return Err(Diagnostic::new(
                             self.pos(),
                             "E_SPAWN_OPTIONS_UNSUPPORTED",
-                            "grouped actor spawn requires typed initialization, resource admission and runtime lowering",
+                            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
                         ));
                     }
                     ExprKind::Spawn(actor)
