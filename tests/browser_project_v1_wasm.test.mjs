@@ -440,9 +440,15 @@ test('editable manifest links and executes every local import kind together',asy
   const math='use namespace math; fnc twice(int x): int { return x + x; } pub fnc double(int x): int { return twice(x); } pub fnc one(): int { return 1; }';
   const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 40; end fnc base(): int { return 21; } pub fnc twice(int x): int { return x + x; } pub fnc answer(): int { return twice(base()); } end';
   const shapes='use namespace shapes; pub define class Point as pub int x: 40; end';
+  const grouped = `use namespace grouped;
+    pub define class A as pub int x: 10; end
+    pub define class B as pub int y: 19; end
+    pub fnc four(): int { return 4; }
+    pub fnc nine(): int { return 9; }
+    fnc hidden(): int { return 99; }`;
   const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
   const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
-  const providers={'math.atto':math,'lib.atto':lib,'shapes.atto':shapes};
+  const providers={'math.atto':math,'lib.atto':lib,'shapes.atto':shapes,'grouped.atto':grouped};
   const build=(root,keep,reverse=false)=>{
     const records=[['main.atto','use namespace demo; '+root],...keep.map(p=>[p,providers[p]])];
     if(reverse)records.reverse();
@@ -454,7 +460,8 @@ test('editable manifest links and executes every local import kind together',asy
     assert.deepEqual(WebAssembly.Module.imports(module),[]);
     assert.equal(instance.exports.main(),42n);
   };
-  const M=['math.atto'],L=['lib.atto'],S=['shapes.atto'];
+  const M=['math.atto'],L=['lib.atto'],S=['shapes.atto'],G=['grouped.atto'];
+  const groupedMain = 'pub fnc main(): int { let a = new A(); let b = new B(); return a.x + b.y + four() + nine(); }';
   const cases=[
     ["import * as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
     ["import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }",M],
@@ -470,6 +477,9 @@ test('editable manifest links and executes every local import kind together',asy
     ["import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x + 2; }",L],
     ["import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x + 2; }",S],
     ["import class Point as P from './shapes.atto'; fnc get(P p): int { return p.x; } pub fnc main(): int { let p: P = new P(); return get(p) + 2; }",S],
+    [`import class (A, B), fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import (class A, B), [fnc four, nine] from './grouped.atto'; ${groupedMain}`,G],
+    [`import [class [A as First, B], fnc (four as get, nine),] from './grouped.atto'; ${groupedMain.replace('new A()', 'new First()').replace('four()', 'get()')}`,G],
     ["import module Lib as L from './lib.atto'; import namespace math from './math.atto'; import fnc one from './math.atto'; import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x - L.twice(1) + math.double(1) + one() + one(); }",[...L,...M,...S]],
   ];
   let guests=0,denials=0;
@@ -487,10 +497,15 @@ test('editable manifest links and executes every local import kind together',asy
     ["import namespace math from './math.atto'; pub fnc main(): int { return math.twice(21); }",M],
     ["import fnc one from '../math.atto'; pub fnc main(): int { return 42; }",M],
     ["import class Point, fnc one, module x, y from './math.atto'; pub fnc main(): int { return 42; }",M],
+    [`import class (A, B) fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine, hidden) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine, missing) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B, nine as WrongKind), fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine as A) from './grouped.atto'; ${groupedMain}`,G],
     ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.base(); }",L],
   ]){
     assert.equal(build(root,keep),null,root);assert.equal(api.result_length(),0);denials++;
     await run(build(cases[0][0],M));
   }
-  assert.deepEqual([guests,denials],[30,7]);
+  assert.deepEqual([guests,denials],[36,12]);
 });
