@@ -212,6 +212,18 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
 /// Parse after the import keyword, returning the offset just after ';'.
 /// No mutation or binding is published until the entire list is valid.
 pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
+    // Spec §2.1: the unbracketed homogeneous shorthand `import fnc a, b as c
+    // from source;` keeps one leading kind for every comma item. Only when the
+    // clause has no group delimiter and no second kind; otherwise it is a
+    // mixed list where every item must carry its own kind.
+    if kind_token(tokens.get(start)) && !is_mixed(tokens, start) {
+        let mut c = Cursor { tokens, i: start };
+        let kind = c.kind()?;
+        let mut selectors = Vec::new();
+        c.selector(kind, &mut selectors)?;
+        while c.take(&Tok::Comma) { c.selector(kind, &mut selectors)?; }
+        return finish(&mut c, selectors);
+    }
     match tokens.get(start).map(|t| &t.tok) {
         Some(Tok::LParen | Tok::LBracket) => {
             // A leading '(' or '[' can be an outer list or the first kind-inside

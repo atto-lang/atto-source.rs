@@ -419,19 +419,78 @@ test('editable manifest standalone class constructor selection executes and fail
     [direct,'define class Point as pub int x: 42; end'],
     [direct,'pub define class Other as pub int x: 42; end'],
     [direct,'pub fnc Point(): int { return 42; }'],
-    [direct,'pub define class Point as pub int x: 42; end pub fnc other(): int { return 0; }'],
     [direct,'pub define class Point as int x: 42; end'],
     ["import class Point from './missing.atto'; pub fnc main(): int { return 0; }",provider],
     ["import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }",provider],
     ["import class Point from './point.atto'; pub fnc main(): int { let Point p = 42; return 0; }",provider],
     ["import class Point from './point.atto'; pub fnc main(): int { let Point = 42; return 0; }",provider],
     ["import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.Point; }",provider],
-    ["import class Point from './point.atto'; pub fnc helper(Point p): int { return 0; } pub fnc main(): int { return 0; }",provider],
     ["import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }",provider],
     ["import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }",provider]
   ])for(const reverse of [false,true]){
     assert.equal(build(root,dep,reverse),null);assert.equal(api.result_length(),0);denials++;
     await execute(build(alias,provider));
   }
-  assert.deepEqual([guests,denials],[38,26]);
+  assert.deepEqual([guests,denials],[34,22]);
+});
+
+// Every spec v2 local import kind, alone and combined, through the one
+// editable-manifest lane the /play/create workbench compiles with.
+test('editable manifest links and executes every local import kind together',async()=>{
+  const math='use namespace math; fnc twice(int x): int { return x + x; } pub fnc double(int x): int { return twice(x); } pub fnc one(): int { return 1; }';
+  const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 40; end fnc base(): int { return 21; } pub fnc twice(int x): int { return x + x; } pub fnc answer(): int { return twice(base()); } end';
+  const shapes='use namespace shapes; pub define class Point as pub int x: 40; end';
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const providers={'math.atto':math,'lib.atto':lib,'shapes.atto':shapes};
+  const build=(root,keep,reverse=false)=>{
+    const records=[['main.atto','use namespace demo; '+root],...keep.map(p=>[p,providers[p]])];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([h,manifest,pack(records,reverse?records.length-1:0)]),api.compile_project_package_v1);
+  };
+  const run=async bytes=>{
+    assert.ok(bytes);assert.ok(WebAssembly.validate(bytes));
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+  };
+  const M=['math.atto'],L=['lib.atto'],S=['shapes.atto'];
+  const cases=[
+    ["import * as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }",M],
+    ["import namespace math as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import math from './math.atto'; pub fnc main(): int { return math.double(21); }",M],
+    ["import math as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import fnc double from './math.atto'; pub fnc main(): int { return double(21); }",M],
+    ["import fnc double as d, one from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }",M],
+    ["import fnc [double as d, one] from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }",M],
+    ["import namespace math, fnc one from './math.atto'; pub fnc main(): int { return math.double(20) + one() + one(); }",M],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",L],
+    ["import module Lib as L from './lib.atto'; pub fnc main(): int { return L.answer(); }",L],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x + 2; }",L],
+    ["import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x + 2; }",S],
+    ["import class Point as P from './shapes.atto'; fnc get(P p): int { return p.x; } pub fnc main(): int { let p: P = new P(); return get(p) + 2; }",S],
+    ["import module Lib as L from './lib.atto'; import namespace math from './math.atto'; import fnc one from './math.atto'; import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x - L.twice(1) + math.double(1) + one() + one(); }",[...L,...M,...S]],
+  ];
+  let guests=0,denials=0;
+  for(const [root,keep] of cases){
+    const bytes=build(root,keep);
+    await run(bytes);guests++;
+    const reordered=build(root,keep,true);
+    assert.deepEqual(reordered,bytes,root);
+    await run(reordered);guests++;
+  }
+  for(const [root,keep] of [
+    ["import fnc twice from './math.atto'; pub fnc main(): int { return twice(21); }",M],
+    ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import class double from './math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import namespace math from './math.atto'; pub fnc main(): int { return math.twice(21); }",M],
+    ["import fnc one from '../math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import class Point, fnc one, module x, y from './math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.base(); }",L],
+  ]){
+    assert.equal(build(root,keep),null,root);assert.equal(api.result_length(),0);denials++;
+    await run(build(cases[0][0],M));
+  }
+  assert.deepEqual([guests,denials],[30,7]);
 });
