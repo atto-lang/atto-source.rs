@@ -372,9 +372,9 @@ mod tests {
         begin("src/test.atto");
         set_base(2);
         let pos = |line| Pos { line, col: 1 };
-        assert_eq!(site(0, "f/0", 1, Some(0), "region", "", pos(2)), Some(2));
-        assert_eq!(site(0, "f/0", 2, None, "branch", "", pos(10)), Some(3));
-        assert_eq!(site(0, "f/0", 0, None, "function", "", pos(1)), Some(4));
+        assert_eq!(site(0, "f/0", 1, Some(0), None, "region", "", pos(2)), Some(2));
+        assert_eq!(site(0, "f/0", 2, None, None, "branch", "", pos(10)), Some(3));
+        assert_eq!(site(0, "f/0", 0, None, None, "function", "", pos(1)), Some(4));
         assert!(emission_plan(4).is_none());
         assert_eq!(emission_plan(5), Some((2, vec![2, 1, 0])));
         let (unit, sites) = finish();
@@ -387,10 +387,10 @@ mod tests {
         set_base(0);
         let p = Pos { line: 1, col: 1 };
         for index in [0, 1] {
-            site(index, "f/1", 0, None, "function", "", p);
-            site(index, "f/1", 1, Some(0), "region", "", p);
-            site(index, "f/1", 2, Some(1), "error", "", p);
-            site(index, "f/1", 3, None, "cleanup", "defer", p);
+            site(index, "f/1", 0, None, None, "function", "", p);
+            site(index, "f/1", 1, Some(0), None, "region", "", p);
+            site(index, "f/1", 2, Some(1), None, "error", "", p);
+            site(index, "f/1", 3, None, None, "cleanup", "defer", p);
         }
         assert!(emission_plan(8).is_some());
         let (unit, sites) = finish();
@@ -407,8 +407,8 @@ mod tests {
         begin("src/x.atto");
         set_base(0);
         let p = Pos { line: 1, col: 1 };
-        site(0, "f/0", 0, None, "function", "", p);
-        site(0, "f/0", 0, Some(0), "region", "", p);
+        site(0, "f/0", 0, None, None, "function", "", p);
+        site(0, "f/0", 0, Some(0), None, "region", "", p);
         assert!(emission_plan(1).is_none());
         assert!(finish().1.is_empty());
     }
@@ -418,8 +418,8 @@ mod tests {
             begin("src/x.atto");
             set_base(0);
             let p = Pos { line: 1, col: 1 };
-            site(0, "f/0", 0, None, "function", "", p);
-            site(0, "f/0", 1, Some(0), "region", "", p);
+            site(0, "f/0", 0, None, None, "function", "", p);
+            site(0, "f/0", 1, Some(0), None, "region", "", p);
             finish_body(0, "f/0", 2);
             finish_body(0, "f/0", count);
             assert!(emission_plan(2).is_none());
@@ -432,8 +432,8 @@ mod tests {
         set_base(0);
         let p = Pos { line: 1, col: 1 };
         for _ in 0..2 {
-            assert_eq!(site(0, "f/0", 0, None, "function", "", p), Some(0));
-            assert_eq!(site(0, "f/0", 1, Some(0), "region", "", p), Some(1));
+            assert_eq!(site(0, "f/0", 0, None, None, "function", "", p), Some(0));
+            assert_eq!(site(0, "f/0", 1, Some(0), None, "region", "", p), Some(1));
             finish_body(0, "f/0", 2);
         }
         assert_eq!(emission_plan(2), Some((0, vec![0, 1])));
@@ -444,13 +444,13 @@ mod tests {
         for unit in ["", "bad\nunit"] {
             begin(unit);
             set_base(0);
-            site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
+            site(0, "f/0", 0, None, None, "function", "", Pos { line: 1, col: 1 });
             assert!(emission_plan(1).is_none());
             assert!(finish().1.is_empty());
         }
         begin("src/x.atto");
         set_base(0);
-        site(0, "f/0", 0, None, "function", "", Pos { line: 0, col: 0 });
+        site(0, "f/0", 0, None, None, "function", "", Pos { line: 0, col: 0 });
         assert!(emission_plan(1).is_none());
         assert!(finish().1.is_empty());
     }
@@ -460,8 +460,8 @@ mod tests {
         for (kind, statement) in [("region", None), ("unknown", None), ("cleanup", Some(0)), ("branch", Some(0))] {
             begin("src/x.atto");
             set_base(0);
-            site(0, "f/0", 0, None, "function", "", p);
-            site(0, "f/0", 1, statement, kind, "", p);
+            site(0, "f/0", 0, None, None, "function", "", p);
+            site(0, "f/0", 1, statement, None, kind, "", p);
             assert!(emission_plan(2).is_none());
             assert!(finish().1.is_empty());
         }
@@ -470,7 +470,7 @@ mod tests {
     fn no_emission_no_map() {
         begin("src/test.atto");
         set_base(0);
-        site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
+        site(0, "f/0", 0, None, None, "function", "", Pos { line: 1, col: 1 });
         assert!(finish().1.is_empty());
         assert!(emission_plan(0).is_none());
     }
@@ -489,8 +489,8 @@ mod tests {
         begin("src/x.atto");
         set_base(0);
         for index in [0, 1] {
-            site(index, "f/1", 0, None, "function", "", entry);
-            site(index, "f/1", 1, Some(0), "region", "", stmt);
+            site(index, "f/1", 0, None, None, "function", "", entry);
+            site(index, "f/1", 1, Some(0), None, "region", "", stmt);
         }
         assert!(emission_plan(4).is_some());
         let (unit, sites) = finish();
@@ -559,7 +559,7 @@ mod bounded_reservation_tests {
         let p = Pos {line:1,col:1};
         begin("src/x.atto");
         set_base(u32::MAX);
-        assert_eq!(site(0,"f/0",0,None,"function","",p),None);
+        assert_eq!(site(0,"f/0",0,None, None, "function","",p),None);
         assert_eq!(count(),0);
         assert!(!is_counter(u32::MAX));
         assert!(emission_plan(0).is_none());
@@ -567,11 +567,11 @@ mod bounded_reservation_tests {
         for case in 0..3 {
             begin("src/x.atto");
             set_base(0);
-            assert_eq!(site(0,"f/0",0,None,"function","",p),Some(0));
+            assert_eq!(site(0,"f/0",0,None, None, "function","",p),Some(0));
             assert!(emission_plan(1).is_some());
             match case {
-                0 => { assert_eq!(site(0,"f/0",1,Some(0),"region","",p),Some(1)); }
-                1 => { assert_eq!(site(0,"f/0",0,None,"branch","",p),None); }
+                0 => { assert_eq!(site(0,"f/0",1,Some(0), None, "region","",p),Some(1)); }
+                1 => { assert_eq!(site(0,"f/0",0,None, None, "branch","",p),None); }
                 _ => { finish_body(0,"f/0",1); }
             }
             assert!(finish().1.is_empty(),"case {case} published stale map");
