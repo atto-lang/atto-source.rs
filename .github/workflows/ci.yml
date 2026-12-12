@@ -10,6 +10,12 @@ permissions:
   contents: read
   actions: read
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    with:
+      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-wave2-20261210
+      require_lock: true
   real-compiler:
     runs-on: ubuntu-24.04
     steps:
@@ -54,7 +60,6 @@ jobs:
         run: cargo build --locked --release --bin attoc
       - name: Verify pinned library sources and run Wasm library guests
         run: |
-          python3 tools/shared-stdlib.py check
           node tests/atto_libraries.mjs target/release/attoc
       - name: Execute constant import guests and fail-closed import checks
         env:
