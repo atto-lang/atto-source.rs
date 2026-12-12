@@ -86,14 +86,62 @@ fn match_pattern(p: &mut Cursor<'_>) -> R<(bool,bool,Vec<Fixed>)> {
     p.expect(Tok::Dot)?;
     p.expect_word("of")?;
     p.expect(Tok::LParen)?;
-    let mut seq = Vec::new();
+    let mut seq: Vec<Option<Fixed>> = Vec::new();
+    let mut source_items = 0usize;
     if !p.eat(Tok::RParen) {
         loop {
-            if seq.len() >= MAX_FIXED + 2 {
+            source_items += 1;
+            if source_items > MAX_FIXED + 2 || seq.len() >= MAX_FIXED + 2 {
                 return Err(err(p.pos(),"E_PATTERN_BUDGET","too many pattern items"));
             }
             let token = if p.eat(Tok::Ellipsis) {
-                if p.eat(Tok::LParen) { return Err(unsupported(p.pos())); }
+                if p.eat(Tok::LParen) {
+                    // Expand only closed scalar atoms; zero counts still
+                    // validate the complete atom. The ordinary fixed-width
+                    // lowering remains responsible for anchoring and loads.
+                    let mut segments = 0usize;
+                    loop {
+                        segments += 1;
+                        if segments > MAX_FIXED {
+                            return Err(err(p.pos(),"E_PATTERN_BUDGET","too many counted segments"));
+                        }
+                        let count = match p.peek().clone() {
+                            Tok::Int(Some(value)) if value <= MAX_FIXED as u64 => {
+                                p.at += 1;
+                                value as usize
+                            }
+                            Tok::Int(_) => return Err(err(p.pos(),"E_PATTERN_BUDGET","count exceeds fixed atom budget")),
+                            _ => return Err(err(p.pos(),"E_PATTERN_SOURCE","expected nonnegative repeat count")),
+                        };
+                        p.expect_word("of")?;
+                        let atom = if p.word("int") || p.word("_") {
+                            Fixed::Any
+                        } else if p.word("is") {
+                            p.expect_word("int")?;
+                            Fixed::Any
+                        } else if matches!(p.peek(), Tok::Int(_) | Tok::Minus) {
+                            Fixed::Literal(p.i64_literal()?)
+                        } else {
+                            return Err(unsupported(p.pos()));
+                        };
+                        if p.word("as") {
+                            return Err(err(p.pos(),"E_PATTERN_BINDING","repetition cannot capture a name"));
+                        }
+                        let fixed_count = seq.iter().filter(|item| item.is_some()).count();
+                        if count > MAX_FIXED.saturating_sub(fixed_count) {
+                            return Err(err(p.pos(),"E_PATTERN_BUDGET","expanded repeat exceeds fixed atom budget"));
+                        }
+                        for _ in 0..count { seq.push(Some(atom.clone())); }
+                        if p.eat(Tok::RParen) { break; }
+                        p.expect(Tok::Comma)?;
+                    }
+                    if p.eat(Tok::RParen) { break; }
+                    p.expect(Tok::Comma)?;
+                    if p.peek() == &Tok::RParen {
+                        return Err(err(p.pos(),"E_PATTERN_SOURCE","trailing pattern comma"));
+                    }
+                    continue;
+                }
                 None
             } else if p.word("_") {
                 Some(Fixed::Any)

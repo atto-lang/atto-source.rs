@@ -171,6 +171,35 @@ try {
   assert.equal(guardAccepted,90);
   assert.equal(guardRetryControls,42);
   console.log('LIST_PATTERN_GUARD_REFINEMENT=PASS cases='+guardCases+' accepted='+guardAccepted+' retry_counterexamples='+guardRetryControls);
+  // Counted segments are checked source and guest memory predicates.
+  const repeatCases=[
+    [[7,7,8],'...(2 of 7, 1 of int)',42n],
+    [[7,8,7],'...(2 of 7, 1 of int)',9n],
+    [[0,7,7,8],'..., ...(2 of 7), ...',42n],
+    [[0,7,8,7],'..., ...(2 of 7), ...',9n],
+    [[7,7,8,0],'...(2 of 7, 1 of int)',9n],
+    [[7,7,8],'...(0 of int), ...(3 of _)',42n],
+    [[], '...(0 of int)',42n],
+    [[1],'...(0 of int)',9n],
+    [[1,2,3],'...(3 of is int)',42n],
+    [Array(16).fill(1),'...(16 of int)',42n],
+    [Array(17).fill(1),'...(16 of int)',9n],
+  ];
+  for(const [i,[values,pattern,expected]] of repeatCases.entries()){
+    const input=join(root,'counted-'+i+'.atto'),output=join(root,'counted-'+i+'.wasm');
+    writeFileSync(input,'pub fnc main(): int { val items: List<int> = List.of('+values.join(', ')+'); return match<int> items over on List.of('+pattern+') -> 42, on _ -> 9 end; }');
+    const result=compile(input,output);
+    assert.equal(result.error,undefined,'counted compiler process');
+    assert.equal(result.status,0,result.stderr);
+    const bytes=readFileSync(output);
+    const module=new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest=new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,pattern);
+    assert.equal(guest.exports.panic_code.value,0);
+    assert.ok(guest.exports.memory instanceof WebAssembly.Memory);
+  }
+  console.log('LIST_PATTERN_COUNTED_GUEST=PASS cases='+repeatCases.length);
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
@@ -192,7 +221,10 @@ try {
     ['unbound-result',base.replace('a + b + c','a + missing + c'),'E_PATTERN_BINDING'],
     ['mismatched-element-type',base.replace('is int as val b','is bool as val b'),'E_UNSUPPORTED'],
     ['malformed-list',base.replace('10, 20, 30, 40, 50','10, 20,'),'E_PATTERN_SOURCE'],
-    ['unlowered-counted',base.replace('..., is int as val a','...(3 of int), is int as val a'),'E_UNSUPPORTED'],
+    ['unsupported-counted-type',base.replace('..., is int as val a','...(3 of bool), is int as val a'),'E_UNSUPPORTED'],
+    ['zero-count-invalid-type',base.replace('..., is int as val a','...(0 of bool), is int as val a'),'E_UNSUPPORTED'],
+    ['zero-count-binding',base.replace('..., is int as val a','...(0 of int as val x), is int as val a'),'E_PATTERN_BINDING'],
+    ['counted-budget',base.replace('..., is int as val a','...(17 of int), is int as val a'),'E_PATTERN_BUDGET'],
     ['unlowered-fragment',base.replace('..., is int as val a','pattern.of<int>("..."), is int as val a'),'E_UNSUPPORTED'],
     ['unlowered-nested-rest',base.replace('..., is int as val a','..., ..., is int as val a'),'E_PATTERN_SOURCE'],
     ['reserved-subject',base.replace('val items: List<int>','val match: List<int>').replace('match<int> items over','match<int> match over'),'E_RESERVED'],
