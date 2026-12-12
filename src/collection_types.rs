@@ -12,7 +12,7 @@ use crate::diag::{Diagnostic, Pos};
 pub const MAX_LITERAL_DEPTH: usize = 128;
 
 /// Distinct type constructors, not string aliases for guest heap pointers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LiteralType {
     Int,
     Bool,
@@ -41,6 +41,11 @@ pub struct TypedLiteral {
     pub ty: LiteralType,
     /// Evaluation order, including map keys before corresponding values.
     pub children: Vec<TypedLiteral>,
+    /// For a closed Record only: each source-evaluated child maps to its
+    /// canonical, name-sorted field slot. Never evaluate child expressions
+    /// in this canonical slot order; their order is always source order.
+    /// Empty for non-Record literals (and the zero-field Record).
+    pub source_to_record_slot: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +64,7 @@ fn builtin_name(name: &str) -> bool {
 }
 
 /// Split only on top-level commas. Generic nesting is bounded independently.
-fn type_args<'a>(input: &'a str, at: Pos, depth: usize) -> Result<Vec<&'a str>, Diagnostic> {
+fn type_args(input: &str, at: Pos, depth: usize) -> Result<Vec<&str>, Diagnostic> {
     if depth >= MAX_LITERAL_DEPTH {
         return Err(diag(at, "E_NESTING", "collection type nesting exceeds the limit"));
     }
@@ -115,6 +120,42 @@ fn canonical_type(name: &str, pos: Pos, depth: usize) -> Result<LiteralType, Dia
                 diag(pos, "E_UNSUPPORTED_TYPE", format!("collection element type '{name}' is not in this static typing profile")))?;
             let inner = rest.strip_suffix('>').ok_or_else(||
                 diag(pos, "E_TYPE", "collection type arguments must end with '>'"))?;
+            if head == "Record" {
+                let row = inner.strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .ok_or_else(|| diag(pos, "E_TYPE_ARITY",
+                        "Record's generic argument must be a closed {field: Type} row"))?;
+                let parts = if row.is_empty() { Vec::new() }
+                    else { type_args(row, pos, depth + 1)? };
+                let mut fields = Vec::with_capacity(parts.len());
+                for entry in parts {
+                    let (hex, ty) = entry.split_once(':').ok_or_else(|| diag(
+                        pos, "E_TYPE", "invalid compiler-owned closed Record field descriptor"
+                    ))?;
+                    if hex.len() % 2 != 0 || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+                        return Err(diag(pos, "E_TYPE",
+                            "invalid compiler-owned closed Record field name"));
+                    }
+                    let bytes = hex.as_bytes().chunks_exact(2).map(|pair| {
+                        let digits = std::str::from_utf8(pair).map_err(|_| diag(
+                            pos, "E_TYPE", "invalid Record field name encoding"
+                        ))?;
+                        u8::from_str_radix(digits, 16).map_err(|_| diag(
+                            pos, "E_TYPE", "invalid Record field name encoding"
+                        ))
+                    }).collect::<Result<Vec<_>, _>>()?;
+                    let name = String::from_utf8(bytes).map_err(|_| diag(
+                        pos, "E_TYPE", "Record field name must be valid UTF-8"
+                    ))?;
+                    fields.push((name, canonical_type(ty, pos, depth + 1)?));
+                }
+                fields.sort_by(|a, b| a.0.cmp(&b.0));
+                if fields.windows(2).any(|w| w[0].0 == w[1].0) {
+                    return Err(diag(pos, "E_DUPLICATE",
+                        "duplicate closed Record type field"));
+                }
+                return Ok(LiteralType::Record(fields));
+            }
             let parts = type_args(inner, pos, depth + 1)?;
             let args: Vec<_> = parts.iter().map(|p| canonical_type(p, pos, depth + 1))
                 .collect::<Result<_, _>>()?;
@@ -223,6 +264,7 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
         return Err(diag(e.pos, "E_NESTING", "literal expression nesting exceeds the limit"));
     }
     let mut children = Vec::new();
+    let mut source_to_record_slot = Vec::new();
     let ty = match &e.kind {
         ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Int,
         ExprKind::Int(_) => return Err(diag(e.pos, "E_INTEGER_RANGE",
@@ -275,6 +317,37 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
         }
         ExprKind::Unary(UnOp::Plus, v) if matches!(v.kind, ExprKind::Int(_)) =>
             inferred(v, Some(&Int), depth + 1)?.ty,
+        // Keep Array and List factories distinct even though both accept
+        // positional items. Rewriting both to bracket literals would infer
+        // List for an untyped Array.of(...) and violate the factory contract.
+        ExprKind::Call(name, args)
+            if matches!(name.as_str(), "@builtin/Array.of" | "@builtin/List.of") => {
+            let is_array = name == "@builtin/Array.of";
+            let element = match (is_array, expected) {
+                (true, Some(Array(item))) | (false, Some(List(item))) => (**item).clone(),
+                (_, None) => Bottom,
+                _ => return Err(diag(e.pos, "E_TYPE",
+                    "collection factory result does not match expected Array/List type")),
+            };
+            if args.is_empty() && element == Bottom {
+                return Err(diag(e.pos, "E_TYPE_INFERENCE",
+                    "empty Array.of/List.of requires a concrete generic element type"));
+            }
+            let target = if is_array {
+                Array(Box::new(element))
+            } else {
+                List(Box::new(element))
+            };
+            let literal = Expr {pos: e.pos, kind: ExprKind::Array(args.clone())};
+            return inferred(&literal, Some(&target), depth + 1).map_err(|err| {
+                if err.code == "E_TYPE" {
+                    diag(err.pos, "E_TYPE_INFERENCE",
+                        "Array.of/List.of elements have no checked common type")
+                } else {
+                    err
+                }
+            });
+        }
         ExprKind::Array(items) => {
             let (kind, element) = match expected {
                 Some(Array(element)) => (true, element.as_ref().clone()),
@@ -293,20 +366,45 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             if kind { Array(Box::new(element_ty)) } else { List(Box::new(element_ty)) }
         }
         ExprKind::Record(fields) => {
-            if matches!(expected, Some(Map(_,_) | Array(_) | List(_) | Tuple(_) | AnyTuple)) {
-                return Err(diag(e.pos,"E_TYPE", "record literal requires Record context"));
-            }
+            let expected_fields = match expected {
+                Some(Record(row)) => Some(row.as_slice()),
+                Some(OpenRecord) | None => None,
+                _ => return Err(diag(e.pos, "E_TYPE",
+                    "record literal requires Record context")),
+            };
             let mut typed_fields = Vec::new();
             for (field, value) in fields {
-                let child = inferred(value, None, depth + 1)?;
+                let wanted = expected_fields.and_then(|row|
+                    row.iter().find(|(name, _)| name == field).map(|(_, ty)| ty));
+                if expected_fields.is_some() && wanted.is_none() {
+                    return Err(diag(value.pos, "E_NO_FIELD",
+                        format!("closed Record type has no field '{field}'")));
+                }
+                let child = inferred(value, wanted, depth + 1)?;
                 typed_fields.push((field.clone(), child.ty.clone()));
                 children.push(child);
             }
-            // A Record is structurally keyed by its field-name/type set,
-            // not by the textual order of entries. Preserve *evaluation*
-            // order independently in `children`, but canonicalize the type
-            // shape for deterministic identity and AOT shape interning.
-            typed_fields.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            if let Some(row) = expected_fields {
+                for (name, _) in row {
+                    if !fields.iter().any(|(source, _)| source == name) {
+                        return Err(diag(e.pos, "E_NO_FIELD",
+                            format!("closed Record is missing required field '{name}'")));
+                    }
+                }
+            }
+            // Canonical structural identity is independent of source field
+            // order. Evaluate values in the original source order, then place
+            // each result into the corresponding canonical slot. A shared
+            // shape descriptor must NEVER reorder the initializer effects.
+            typed_fields.sort_by(|a,b| a.0.cmp(&b.0));
+            if typed_fields.windows(2).any(|w| w[0].0 == w[1].0) {
+                return Err(diag(e.pos,"E_DUPLICATE","duplicate static record field"));
+            }
+            for (name, _) in fields {
+                let slot = typed_fields.binary_search_by(|(field,_)| field.cmp(name))
+                    .expect("record field was inserted above");
+                source_to_record_slot.push(slot);
+            }
             Record(typed_fields)
         }
         ExprKind::Map(entries) => {
@@ -363,12 +461,11 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             "nonliteral collection elements require ownership-aware expression type checking")),
     };
     matches_expected(&ty,expected,e.pos)?;
-    Ok(TypedLiteral { pos: e.pos,ty,children })
+    Ok(TypedLiteral { pos: e.pos,ty,children,source_to_record_slot })
 }
 
-/// Static typed-record field lookup, separate from eventual guest indexing.
-/// Closed records reject a missing name; bare open Record needs a proven
-/// presence/type guard. This helper does not certify guest field access.
+/// Static type-only lookup. Guest field projection is separately checked
+/// by the typed compiler and never inferred from an unproved open Record.
 pub fn static_record_field_type(
     ty: &LiteralType, field: &str, at: Pos
 ) -> Result<LiteralType, Diagnostic> {
@@ -388,24 +485,27 @@ fn starts_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Array(_) | ExprKind::Record(_) |
         ExprKind::Map(_) | ExprKind::EmptyBraces | ExprKind::Tuple(_))
         || matches!(&e.kind, ExprKind::Call(name,_) if name == "@builtin/Entry.of"
-            || name.starts_with("@builtin/Entry.ascribe<"))
+            || name.starts_with("@builtin/Entry.ascribe<")
+            || matches!(name.as_str(), "@builtin/Array.of" | "@builtin/List.of"))
 }
 
-/// True when every leaf below `e` is statically literal. Names, calls,
-/// projections and other expressions need the ordinary checker, which owns
-/// lexical scope; this pre-pass must not guess at them (a bare identifier may
-/// be a shadowing local rather than a nominal type name).
-fn fully_literal(e: &Expr) -> bool {
+/// True when every leaf below `e` is statically literal or an unambiguously
+/// valued subexpression. Bare identifiers are deliberately excluded: a name
+/// may be a type (e.g. `[Parcel]`) or a shadowing local, and only the
+/// scope-aware checker can decide that. Calls, constructors and collection
+/// factories are values, so the pre-pass still records their enclosing
+/// collection and lets the checker/lowerer reject unsupported leaves with a
+/// precise diagnostic instead of losing the shape.
+fn registerable(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
         | ExprKind::Str(_) | ExprKind::EmptyBraces => true,
-        ExprKind::Unary(UnOp::Neg, v) | ExprKind::Unary(UnOp::Plus, v) => fully_literal(v),
-        ExprKind::Array(items) | ExprKind::Tuple(items) => items.iter().all(fully_literal),
-        ExprKind::Record(fields) => fields.iter().all(|(_, v)| fully_literal(v)),
-        ExprKind::Map(entries) => entries.iter().all(|(k, v)| fully_literal(k) && fully_literal(v)),
-        ExprKind::Call(name, args) if name == "@builtin/Entry.of"
-            || name.starts_with("@builtin/Entry.ascribe<") =>
-            args.iter().all(fully_literal),
+        ExprKind::Unary(UnOp::Neg, v) | ExprKind::Unary(UnOp::Plus, v) => registerable(v),
+        ExprKind::Var(_) => false,
+        ExprKind::Array(items) | ExprKind::Tuple(items) => items.iter().all(registerable),
+        ExprKind::Record(fields) => fields.iter().all(|(_, v)| registerable(v)),
+        ExprKind::Map(entries) => entries.iter().all(|(k, v)| registerable(k) && registerable(v)),
+        ExprKind::Call(_, args) | ExprKind::New(_, args) => args.iter().all(registerable),
         _ => false,
     }
 }
@@ -424,7 +524,7 @@ fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
                     LiteralType::Record(_) | LiteralType::Tuple(_) | LiteralType::AnyTuple |
                     LiteralType::Entry(_,_)))
                     || starts_literal(init))
-                    && fully_literal(init)
+                    && registerable(init)
                 {
                     let value = inferred(init,wanted.as_ref(),0)?;
                     if ty.is_none() && (matches!(&init.kind, ExprKind::EmptyBraces) ||
