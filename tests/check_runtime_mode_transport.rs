@@ -41,6 +41,8 @@ fn default_runtime_policy_is_check_only_and_preserves_source_verdict() {
         vec!["--permission-check=compile", "--check", "valid.atto"],
         vec!["--permission-check=runtime", "--permission-check=runtime", "--check", "valid.atto"],
         vec!["--permission-check=runtime", "--allow-all", "--check", "valid.atto"],
+        vec!["--verify=strict", "--permission-check=runtime", "--check", "valid.atto"],
+        vec!["--permission-check=runtime", "--check", "valid.atto", "--index", "unexpected.jsonl"],
         vec!["--permission-check=runtime", "--allow-read=*", "--check", "valid.atto"],
         vec!["--permission-check=runtime", "--deny-read=*", "--check", "valid.atto"],
         vec!["--permission-check=runtime", "valid.atto", "-o", "unexpected.wasm"],
