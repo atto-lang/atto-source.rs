@@ -52,7 +52,8 @@ The **intended** Wasm guest contract is stdout `49\n` and return value `0`. Thos
 - `use default namespace;` resolves to the containing source folder.
 - `use default namespace(2);` resolves to the two enclosing relative folder components in parent.child order, and fails if too shallow.
 - `import module math from "./math.atto";` is case-sensitive and never equates namespace declaration with import authority.
-- `./` resolves relative to the importing file; `+` resolves at the verified package root. Both reject traversal and aliases.
+- `./` resolves relative to the importing file and `+` resolves at the verified package root. Both require canonical source paths.
+- Import bindings belong to the importing file. Two packages can expose the same module name, or two namespaces can share a final component, when each import resolves to its own provider and uses a distinct binding in that file.
 - The dependency must own the imported module and explicitly export it (`define pub module` or matching `export pub module`). Package-private `pub[pkg]` imports require a matching authenticated package identity.
 - Module members must be `pub` to cross an import boundary. Import cycles, ambiguous source ownership, missing files, forged aliases, private members, and ambient re-exports fail closed.
 - The in-memory linker needs caller-authenticated package identities. Filesystem and locked snapshot entry points supply stronger source identity checks; they do not provide an authenticated remote package registry.

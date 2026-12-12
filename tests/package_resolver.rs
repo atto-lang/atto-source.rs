@@ -29,7 +29,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-pkg-{}-{id}", std::process::id()));
+        // Use the physical parent so discovery reaches the package being tested.
+        let temp_root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_root.join(format!("atto-pkg-{}-{id}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let f = Self { root };
         f.write(".atto.pkg.toml", "[package]\nname = \"storefront\"\nversion = \"1.2.3\"\n");
@@ -695,6 +697,7 @@ fn manifest_aliases_cannot_leak_natural_names_or_runtime_authority() {
         "pub fnc web(): int { return 0; } pub fnc main(): int { return 0; }",
         "pub fnc main(int web): int { return web.answer(); }",
         "pub fnc main(): int { return __atto_q_forged.answer(); }",
+        "pub fnc main(): int { return __atto_manifest_import_0.answer(); }",
     ] {
         f.write("src/main.atto", &format!("import http as web from pkg '@org/project/package'; {body}"));
         assert!(compile_package(f.root(), "src/main.atto").is_err(), "{body}");
@@ -729,8 +732,21 @@ fn manifest_qualified_root_selectors_resolve_exactly_or_fail_ambiguous() {
         f.write("src/main.atto", &format!("{clause} pub fnc main(): int {{ return http.answer(); }}"));
         assert!(compile_package(f.root(), "src/main.atto").is_ok(), "{clause}");
     }
-    f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() + other.answer(); }");
-    rejects(f.root(), "src/main.atto", "E_DUPLICATE");
+    f.write("src/main.atto", "import http as api.web, other.http as api.mirror from pkg '@org/project/package'; pub fnc main(): int { return api.web.answer() + api.mirror.answer(); }");
+    let both = compile_package(f.root(), "src/main.atto").unwrap();
+    let manifest = fs::read(f.root().join(".atto.pkg.toml")).unwrap();
+    let mut lock = format!("[lock]\nmanifest_sha256=\"{}\"\n[files]\n", hex_digest(&manifest));
+    for path in ["src/main.atto", "src/network/http/namespace.atto", "src/other.atto"] {
+        let bytes = fs::read(f.root().join(path)).unwrap();
+        lock.push_str(&format!("\"{path}\"=\"{}\"\n", hex_digest(&bytes)));
+    }
+    f.write(".atto.pkg.lock", &lock);
+    let trusted = hex_digest(lock.as_bytes());
+    assert_eq!(compile_package_locked(f.root(), "src/main.atto", &trusted).unwrap(), both);
+
+    f.write("src/other.atto", "use namespace other.http; pub fnc answer(): int { return 22; }");
+    assert_eq!(compile_package_locked(f.root(), "src/main.atto", &trusted).unwrap_err().code, "E_LOCK_HASH");
+    assert_ne!(compile_package(f.root(), "src/main.atto").unwrap(), both);
 }
 
 #[test]
