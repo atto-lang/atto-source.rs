@@ -1065,27 +1065,40 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
     }
     // Each file qualifies its own declarations plus its import bindings
     // (an `as` alias maps to the imported module's internal identity).
-    let file_aliases = |file_header: &Header| -> BTreeMap<String, String> {
-        let mut map = aliases.clone();
-        for imp in &file_header.imports {
-            if imp.local != imp.name {
-                map.remove(&imp.name);
-            }
-            if let Some(internal) = aliases.get(&imp.name) {
-                map.insert(imp.local.clone(), internal.clone());
+    let file_aliases = |file: &str, file_header: &Header| -> R<BTreeMap<String, String>> {
+        // Only a declaration owned by this file or a checked immediate
+        // import may participate in qualification. Build the local table
+        // from empty, so aliases cannot erase earlier bindings or inherit
+        // unrelated graph-wide names.
+        let mut map = BTreeMap::new();
+        for (name, owner) in &names {
+            if *owner == file {
+                let internal = aliases.get(name).ok_or_else(||
+                    err(Pos::default(), "E_UNBOUND", "owned module identity vanished"))?;
+                map.insert(name.clone(), internal.clone());
             }
         }
-        map
+        for imp in &file_header.imports {
+            if names.get(&imp.name).copied() != Some(imp.path.as_str()) {
+                return Err(err(imp.pos, "E_UNBOUND", "imported module owner mismatch"));
+            }
+            let internal = aliases.get(&imp.name).ok_or_else(||
+                err(imp.pos, "E_UNBOUND", "imported module identity vanished"))?;
+            if map.insert(imp.local.clone(), internal.clone()).is_some() {
+                return Err(err(imp.pos, "E_DUPLICATE", "module binding collides with an owned or imported identity"));
+            }
+        }
+        Ok(map)
     };
     let mut pieces: Vec<String> = Vec::with_capacity(ordered.len() + 1);
     for (path, data) in ordered {
         let unit = files
             .get(path.as_str())
             .ok_or_else(|| err(Pos::default(), "E_UNBOUND", "linked unit vanished"))?;
-        let map = file_aliases(&header_bound(unit.source, path.as_str(), &files)?);
+        let map = file_aliases(path.as_str(), &header_bound(unit.source, path.as_str(), &files)?)?;
         pieces.push(qualify_bound_modules(&data, &map)?);
     }
-    pieces.push(qualify_bound_modules(&hdr.body, &file_aliases(&hdr))?);
+    pieces.push(qualify_bound_modules(&hdr.body, &file_aliases(entry_path, &hdr)?)?);
     let linked = pieces.join("\n");
     if linked.len() > crate::SOURCE_CAP {
         return Err(err(
