@@ -9,7 +9,73 @@ import {join} from 'node:path';
 const attoc = process.env.ATTOC || 'target/release/attoc';
 const program = body => 'fnc f(Any v): int { ' + body +
   ' } pub fnc main(): int { val value: Any = 41; return f(value); }';
+// The `Any` proof is static, but the signed value and guard outcome must be
+// checked by executing the *compiled* guest, not merely by compiling source.
+const signedInt = literal => `
+  fnc classify(Any value): int {
+    match value over
+      on is int when value > 0 -> { return 0; }
+      on is int -> { return 42; }
+      on _ -> { return 0; }
+    end
+  }
+  pub fnc main(): int {
+    val value: Any = ${literal};
+    if value is int && value eq ${literal} then
+      return classify(value);
+    fi
+    return 0;
+  }`;
+const signedFloat = `
+  fnc classify(Any value): int {
+    match value over
+      on is float when value < 0 -> { return 42; }
+      on is float -> { return 0; }
+      on _ -> { return 0; }
+    end
+  }
+  pub fnc main(): int {
+    val value: Any = -3.5;
+    if value is float && value eq -3.5 then
+      return classify(value);
+    fi
+    return 0;
+  }`;
+const signedMismatch = `
+  fnc classify(Any value): int {
+    match value over
+      on is int when value > 0 -> { return 0; }
+      on is int -> { return 42; }
+      on _ -> { return 0; }
+    end
+  }
+  pub fnc main(): int {
+    val value: Any = -42;
+    if value is int && value eq 42 then
+      return 0;
+    fi
+    return classify(value);
+  }`;
+const invalidSigned = expr =>
+  'fnc classify(Any value): int { return 42; } ' +
+  'pub fnc main(): int { val value: Any = ' + expr + '; return classify(value); }';
+
 const pass = [
+  // Spec #242 and Rust #474 admit checked identity casts after scalar specialization.
+  ['checked-as-int-identity', program('return (v as int) + 1;')],
+  ['checked-as-int-negative-identity', 'fnc f(Any v): int { return (v as int) + 84; } pub fnc main(): int { val value: Any = -42; return f(value); }'],
+  ['type-list-hit', program('match v over is in [string, int] -> { return v + 1; } on _ -> { return 0; } end')],
+  ['type-list-miss', program('match v over is in [string, bool] -> { return 0; } is int -> { return v + 1; } end')],
+  ['type-list-guard-fallback', program('match v over is in [int, string] when v > 90 -> { return 0; } on is in [bool, int] as val n -> { return n + 1; } on _ -> { return 0; } end')],
+  ['type-list-singleton', program('match v over is in [int] -> { return v + 1; } end')],
+  ['signed-negative-int', signedInt('-42')],
+  ['signed-spaced-unary-minus', signedInt('- 42')],
+  ['signed-comment-separated-minus', signedInt('-/* comment */42')],
+  ['signed-not-equal-positive-42', signedMismatch],
+  ['signed-negative-zero', signedInt('-0')],
+  ['signed-i64-min', signedInt('-9223372036854775808')],
+  ['signed-negative-binary', signedInt('-0b101010')],
+  ['signed-negative-float', signedFloat],
   ['capture-when', program('match v over on is int as val n when n > 40 -> { return n + 1; } on is int -> { return 0; } on _ -> { return -1; } end')],
   ['negated-capture', program('match v over on is !string as val n when n > 40 -> { return n + 1; } on _ -> { return 0; } end')],
   ['negated-is-expression', program('if v is !string && v == 41 then return v + 1; fi return 0;')],
@@ -23,12 +89,26 @@ const pass = [
   ['guarded-wildcard-fallthrough', program('match v over on _ when v > 100 -> { return 0; } on is int as val n -> { return n + 1; } end')]
 ];
 const fail = [
+  ['type-list-empty', 'E_SYNTAX', program('match v over is in [] -> { return 42; } on _ -> { return 0; } end')],
+  ['type-list-alias-duplicate', 'E_MATCH', program('match v over is in [string, String] -> { return 42; } on _ -> { return 0; } end')],
+  ['type-list-not-a-type', 'E_UNSUPPORTED_TYPE', program('match v over is in [int, 42] -> { return 42; } on _ -> { return 0; } end')],
+  ['type-list-missing-comma', 'E_SYNTAX', program('match v over is in [int string] -> { return 42; } on _ -> { return 0; } end')],
+  ['type-list-covered', 'E_MATCH', program('match v over is in [int, string] -> { return 42; } is string -> { return 0; } end')],
+  ['type-list-no-coverage', 'E_MATCH', program('match v over is in [string, bool] -> { return 42; } end')],
+  ['signed-computation-must-remain-rejected', 'E_UNSUPPORTED_TYPE', invalidSigned('-42 + 1')],
+  ['signed-parentheses-must-remain-rejected', 'E_UNSUPPORTED_TYPE', invalidSigned('-(42)')],
+  ['signed-double-minus-must-remain-rejected', 'E_UNSUPPORTED_TYPE', invalidSigned('--42')],
+  ['signed-bool-must-remain-rejected', 'E_UNSUPPORTED_TYPE', invalidSigned('-true')],
+  ['signed-i64-underflow', 'E_INTEGER_RANGE', invalidSigned('-9223372036854775809')],
+  ['signed-mutable-any-rejected', 'E_UNSUPPORTED_TYPE',
+    'fnc classify(Any value): int { return 42; } pub fnc main(): int { let value: Any = -42; return classify(value); }'],
   ['missing-capture-qualifier', 'E_SYNTAX', program('match v over on is int as n -> { return n; } on _ -> { return 0; } end')],
   ['mutable-capture-not-proven', 'E_SYNTAX', program('match v over on is int as let n -> { return n; } on _ -> { return 0; } end')],
   ['unknown-runtime-type', 'E_UNSUPPORTED_TYPE', program('match v over on is Widget -> { return 0; } on _ -> { return 1; } end')],
   ['no-dynamic-any', 'E_UNSUPPORTED_TYPE', 'fnc f(Any v): int { return 42; } pub fnc main(): int { val value: Any = 40 + 1; return f(value); }'],
   ['using-is-not-cast', 'E_UNSUPPORTED', 'pub fnc main(): int { using 41 as r { return 42; } return 0; }'],
-  ['as-type-cast-not-admitted', 'E_UNSUPPORTED', program('return v as int;')],
+  ['unsupported-monomorphic-int-to-bool-cast', 'E_UNSUPPORTED_CAST', program('val b = v as bool; return 42;')],
+  ['unsupported-monomorphic-int-to-string-cast', 'E_UNSUPPORTED_CAST', program('val s = v as string; return 42;')],
   ['conditional-capture-no-implicit-qualifier', 'E_SYNTAX', program('if v is int as n then return n; fi return 0;')],
   ['conditional-capture-no-let-substitution', 'E_SYNTAX', program('if v is int as let n then return n; fi return 0;')],
   ['conditional-capture-fresh-name', 'E_UNSUPPORTED', program('if v is int as val v then return v; fi return 0;')],
