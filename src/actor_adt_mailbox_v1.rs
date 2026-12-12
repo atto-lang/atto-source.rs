@@ -8,6 +8,9 @@ pub struct Ticket { owner: Arc<()>, serial: u64 }
 pub enum Error { Bounds, Closed, Full, Invalid(WireError), Ticket, Exhausted }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stats { pub reserved: usize, pub queued: usize, pub bytes: usize, pub closed: bool }
+/// Polling reports dequeue, not handler completion or durable settlement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PollOutcome { Message(Value), OpenEmpty, ClosedDrained }
 pub struct Mailbox {
     owner: Arc<()>, next: u64, slots: usize, capacity: usize,
     bytes: usize, closed: bool, pending: BTreeMap<u64,(usize,Value)>,
@@ -45,9 +48,24 @@ impl Mailbox {
         self.bytes-=self.pending.remove(&t.serial).expect("verified ticket").0;
         Ok(())
     }
+    /// A closed mailbox drains committed values before reporting terminal closure.
+    /// Reserved but uncommitted values are refunded by close(), never delivered.
+    pub fn poll(&mut self)->PollOutcome {
+        if let Some((n,v))=self.queued.pop_front() {
+            self.bytes-=n;
+            PollOutcome::Message(v)
+        } else if self.closed {
+            PollOutcome::ClosedDrained
+        } else {
+            PollOutcome::OpenEmpty
+        }
+    }
+    /// Compatibility projection; use poll() to distinguish open-empty and closed-drained.
     pub fn receive(&mut self)->Option<Value> {
-        let (n,v)=self.queued.pop_front()?;
-        self.bytes-=n; Some(v)
+        match self.poll() {
+            PollOutcome::Message(v) => Some(v),
+            PollOutcome::OpenEmpty | PollOutcome::ClosedDrained => None,
+        }
     }
     pub fn close(&mut self) {
         self.closed=true;
@@ -166,5 +184,47 @@ mod mixed_trace_tests {
             }
         }
         println!("MIXED_ADT_TRACE_PASS|traces=118098|transitions=590490");
+    }
+}
+
+#[cfg(test)]
+mod typed_poll_tests {
+    use super::*;
+    use crate::actor_adt_data_wire_v1::encode;
+
+    #[test]
+    fn open_empty_full_and_closed_drained_are_distinct() {
+        let mut m = Mailbox::new(2, 22).unwrap();
+        assert_eq!(m.poll(), PollOutcome::OpenEmpty);
+        let a = m.reserve(&encode(&Value::SomeOk(42)).unwrap()).unwrap();
+        let b = m.reserve(&encode(&Value::None).unwrap()).unwrap();
+        assert_eq!(m.poll(), PollOutcome::OpenEmpty);
+        assert_eq!(m.reserve(&encode(&Value::None).unwrap()).unwrap_err(), Error::Full);
+        m.commit(&a).unwrap();
+        m.close();
+        assert_eq!(m.commit(&b), Err(Error::Closed));
+        assert_eq!(m.poll(), PollOutcome::Message(Value::SomeOk(42)));
+        assert_eq!(m.poll(), PollOutcome::ClosedDrained);
+        assert_eq!(m.poll(), PollOutcome::ClosedDrained);
+        assert_eq!(m.stats(), Stats { reserved: 0, queued: 0, bytes: 0, closed: true });
+        assert_eq!(m.reserve(&encode(&Value::None).unwrap()).unwrap_err(), Error::Closed);
+    }
+
+    #[test]
+    fn replacement_mailbox_does_not_accept_previous_incarnation_ticket() {
+        let frame = encode(&Value::None).unwrap();
+        let mut old = Mailbox::new(1, 7).unwrap();
+        let stale = old.reserve(&frame).unwrap();
+        old.close();
+        let mut replacement = Mailbox::new(1, 7).unwrap();
+        let fresh = replacement.reserve(&frame).unwrap();
+        let before = replacement.stats();
+        assert_eq!(replacement.commit(&stale), Err(Error::Ticket));
+        assert_eq!(replacement.rollback(&stale), Err(Error::Ticket));
+        assert_eq!(replacement.stats(), before);
+        replacement.commit(&fresh).unwrap();
+        assert_eq!(replacement.poll(), PollOutcome::Message(Value::None));
+        assert_eq!(replacement.poll(), PollOutcome::OpenEmpty);
+        assert_eq!(replacement.stats().bytes, 0);
     }
 }
