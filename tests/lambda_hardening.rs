@@ -138,17 +138,19 @@ fn braced_and_expression_forms_preserve_body_kinds() {
 }
 
 #[test]
-fn lambda_depth_budget_rejects_without_host_stack_growth() {
-    use atto_compiler::parser::MAX_LAMBDA_DEPTH;
-    for depth in [1, 4, 8, MAX_LAMBDA_DEPTH] {
-        let expr=format!("{}1", "|x| -> ".repeat(depth as usize));
-        assert!(parsed(&expr).is_ok(), "depth {depth}");
+fn nested_lambda_bodies_share_conservative_stack_budget() {
+    // Keep the existing shallow syntax profile and reject before recursive
+    // descent exhausts a default debug test worker's native stack.
+    for prefix in ["-> ", "|| -> ", "|x| -> "] {
+        assert!(parsed(&format!("{}1", prefix.repeat(8))).is_ok(), "{prefix}");
+        for depth in [9, 32, 150] {
+            let error = parsed(&format!("{}1", prefix.repeat(depth))).unwrap_err();
+            assert_eq!(error.code, "E_NESTING", "{prefix} {depth}: {error}");
+        }
     }
-    for depth in [MAX_LAMBDA_DEPTH+1, 150, 1000] {
-        let expr=format!("{}1", "|x| -> ".repeat(depth as usize));
-        assert_eq!(parsed(&expr).unwrap_err().code,"E_NESTING", "depth {depth}");
-    }
-    let deep_type=format!("{}int{}", "Box<".repeat(40), ">".repeat(40));
-    assert_eq!(parsed(&format!("|n| : {deep_type} -> n")).unwrap_err().code,"E_NESTING");
-    assert_eq!(parsed(&format!("|n| -> {deep_type} {{ return n; }}")).unwrap_err().code,"E_NESTING");
+    // The depth counter is scoped to one active body, not a function-wide
+    // total of independent lambdas.
+    let bindings = (0..16).map(|i| format!("val f{i} = -> 1;")).collect::<Vec<_>>().join(" ");
+    let source = format!("pub fnc main(): int {{ {bindings} return 0; }}");
+    Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
 }

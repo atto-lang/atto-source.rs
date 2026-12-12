@@ -1,0 +1,5 @@
+// expect-error: E_SYNTAX
+// `^^` is integer XOR only; it never begins a return statement.
+pub fnc main(): int {
+  ^^ 6;
+}

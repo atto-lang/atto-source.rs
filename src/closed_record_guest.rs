@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldMode, Param, Program, Stmt, Type,
+    BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldBinding, FieldMode,
+    FieldVisibility, Param, Program, Stmt, Type,
 };
 use crate::collection_types::{LiteralType, TypedBinding};
 use crate::diag::{Diagnostic, Pos};
@@ -64,11 +65,16 @@ fn generated_class(name: String, fields: &[FieldType], pos: Pos) -> Result<Class
             name: field.clone(),
             pos,
             ty,
-            public: true,
+            visibility: FieldVisibility::Public,
             mode: FieldMode::Constructor,
-            init: default_value(ty, pos),
+            binding: FieldBinding::Let,
+            referent_mutable: false,
+            init: Some(default_value(ty, pos)),
         });
         params.push(Param {
+            omittable: false,
+            none_default: None,
+            omission_default: None,
             name: param_name.clone(),
             ty,
             mutable: false,
@@ -120,6 +126,8 @@ fn rewrite_projection(expr: &mut Expr, record_locals: &BTreeSet<String>, depth: 
         ExprKind::Unary(_, inner)
         | ExprKind::Trap(inner)
         | ExprKind::Propagate(inner)
+        | ExprKind::Ascribe(inner, _, _)
+        | ExprKind::Await(inner)
         | ExprKind::Ownership(_, _, inner)
         | ExprKind::Member(inner, _) => rewrite_projection(inner, record_locals, depth + 1),
         ExprKind::Binary(_, left, right) => {
@@ -157,7 +165,11 @@ fn rewrite_projection(expr: &mut Expr, record_locals: &BTreeSet<String>, depth: 
         | ExprKind::Var(_)
         | ExprKind::SelfRef
         | ExprKind::StateRead(_)
-        | ExprKind::Spawn(_) => {}
+        | ExprKind::Spawn(_)
+        | ExprKind::Task { .. }
+        | ExprKind::SpawnTask { .. }
+        | ExprKind::Duration(_)
+        | ExprKind::SuspLambda { .. } => {}
     }
 }
 fn rewrite_statement(stmt: &mut Stmt, records: &BTreeSet<String>) {
@@ -196,6 +208,12 @@ pub fn lower(program: &mut Program, checked: &[TypedBinding]) -> Result<(), Diag
                 ));
             }
         }
+    }
+
+    if source_types.is_empty() {
+        // No admitted closed-Record binding: leave unrelated expressions
+        // untouched rather than walking them with the record rewriter.
+        return Ok(());
     }
 
     let mut classes = Vec::new();

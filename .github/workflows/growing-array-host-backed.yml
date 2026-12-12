@@ -1,0 +1,36 @@
+name: Host-backed growing Array guest
+on:
+  pull_request:
+    paths: ['src/sequence_index_guest.rs','src/lib.rs','src/bin/attoc.rs','tests/growing_array*','.github/workflows/growing-array-host-backed.yml']
+  push:
+    branches: [main]
+    paths: ['src/sequence_index_guest.rs','src/lib.rs','src/bin/attoc.rs','tests/growing_array*','.github/workflows/growing-array-host-backed.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual host-backed and private-page guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/sequence_index_guest.rs)" = c6957771ba5ce4da75f66ebe9bc30792bba59ca2
+          test "$(git hash-object src/lib.rs)" = 57a0882a451bca396e58f1984b3c679c3c215148
+          test "$(git hash-object src/bin/attoc.rs)" = 8ac7f452c8ccf54b7a42e056318060e098c44658
+          cargo test --locked --test growing_array_host_backed_guest --test growing_array_heap32_guest -- --nocapture | tee "$RUNNER_TEMP/guest.log"
+          grep -Fx 'HOST_BACKED_GUEST_PASS runs=48' "$RUNNER_TEMP/guest.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"
+          grep -F '5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"
+          cargo build --locked --bin attoc
+          echo 'fnc index():int{return 0;} pub fnc main():void{let mut Array<int> v = new Array<int>(); val int chosen=index(); v.add(42); stdio.println(v.get(chosen)); return;}' > "$RUNNER_TEMP/guest.atto"
+          target/debug/attoc --growing-array-host-backed-v1 "$RUNNER_TEMP/guest.atto" -o "$RUNNER_TEMP/guest.wasm"
+          node -e 'const fs=require("fs"),a=require("assert/strict"),m=new WebAssembly.Module(fs.readFileSync(process.argv[1])); a.equal(WebAssembly.Module.imports(m).filter(x=>x.kind==="memory"&&x.name==="sequence_heap32_memory").length,1);console.log("HOST_BACKED_CLI_PASS")' "$RUNNER_TEMP/guest.wasm"
