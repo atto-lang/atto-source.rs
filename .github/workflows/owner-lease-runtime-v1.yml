@@ -1,0 +1,39 @@
+name: Rust owner lease runtime adapter v1
+on:
+  pull_request:
+    paths:
+      - 'src/owner_arena.rs'
+      - 'src/owner_lease_runtime_v1.rs'
+      - 'tests/owner_lease_runtime_adapter_v1.rs'
+      - '.github/workflows/owner-lease-runtime-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/owner_arena.rs'
+      - 'src/owner_lease_runtime_v1.rs'
+      - 'tests/owner_lease_runtime_adapter_v1.rs'
+      - '.github/workflows/owner-lease-runtime-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-owner-lease-adapter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable exact source checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+      - name: Compile and execute OwnerArena plus owner lease runtime tests
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --edition=2021 --test -D warnings tests/owner_lease_runtime_adapter_v1.rs -o "$RUNNER_TEMP/owner-lease-adapter-tests"
+          timeout 15s "$RUNNER_TEMP/owner-lease-adapter-tests" --nocapture

@@ -1,0 +1,9 @@
+# Actor trace v2 evidence classification (proposed)
+
+The v2 contract is a finite conformance oracle, not a certification of any runtime. Keep the canonical 13-event vocabulary unchanged. Debugger summaries must not collapse successful admission, handler start, handler completion, closing and retirement into a proof of causality or physical quiescence.
+
+A candidate compiled-guest receipt requires independent evidence of actual execution, exact source tree, artifact binding, oracle success, completeness and nonempty observations. Self-reported flags are insufficient. The reference model enumerates these Boolean abstractions, not real receipts. Online compiled-guest observations can be candidates only. Reconstructed observations remain diagnostic-only: the existing Java and LLVM v2 validators explicitly reject a compiled_atto_guest subject combined with reconstructed_after_quiescence. This policy cannot override that rejection. Candidate status does not imply release readiness, full AOT, zero-GC, memory isolation, or parity for other fixtures.
+
+The existing producer enum names Java, LLVM, .NET, Rust, Wasm and Forge as compiler backends; Attomq and reference are separate subjects of study. JavaScript and Cranelift need an explicit shared contract revision before being admitted as new producer identities. Do not relabel those producers as another backend.
+
+For each compiler, require a real checked and compiled guest fixture, emitted trace, exact compiler/build/artifact receipts, an independent semantic oracle and negative controls. The model is deliberately not a runtime producer or an actual receipt verifier. Run `python3 tests/actor_trace_evidence_model.py` and `python3 -O tests/actor_trace_evidence_model.py`. The bounded domain contains 3,072 combinations and three deliberately weakened classifiers.

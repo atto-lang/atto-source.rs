@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 
 use crate::ast::{
-    BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldMode, Param, Program, Stmt, Type,
-    UnOp,
+    BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldBinding, FieldMode,
+    FieldVisibility, Param, Program, Stmt, Type, UnOp,
 };
 use crate::collection_types::{LiteralType, TypedBinding};
 use crate::diag::{Diagnostic, Pos};
@@ -22,7 +22,7 @@ use crate::diag::{Diagnostic, Pos};
 pub const PRIVATE_PREFIX: &str = "__atto_fixed_sequence_";
 const MAX_EXECUTABLE_ITEMS: usize = 8;
 const MAX_EXECUTABLE_BINDINGS: usize = 32;
-const MAX_REWRITE_DEPTH: usize = 64;
+const MAX_REWRITE_DEPTH: usize = 256;
 
 fn error(at: Pos, code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(at, code, message)
@@ -71,11 +71,16 @@ fn generated_class(name: String, types: &[LiteralType], at: Pos) -> Result<Class
             name: field_name.clone(),
             pos: at,
             ty,
-            public: true,
+            visibility: FieldVisibility::Public,
             mode: FieldMode::Constructor,
-            init: default_value(ty, at),
+            binding: FieldBinding::Let,
+            referent_mutable: false,
+            init: Some(default_value(ty, at)),
         });
         params.push(Param {
+            omittable: false,
+            none_default: None,
+            omission_default: None,
             name: param_name.clone(),
             ty,
             mutable: false,
@@ -155,6 +160,8 @@ fn rewrite_projection(
         ExprKind::Unary(_, inner)
         | ExprKind::Trap(inner)
         | ExprKind::Propagate(inner)
+        | ExprKind::Ascribe(inner, _, _)
+        | ExprKind::Await(inner)
         | ExprKind::Ownership(_, _, inner)
         | ExprKind::Member(inner, _) => rewrite_projection(inner, locals, depth + 1)?,
         ExprKind::Binary(_, lhs, rhs) => {
@@ -200,6 +207,10 @@ fn rewrite_projection(
         | ExprKind::SelfRef
         | ExprKind::StateRead(_)
         | ExprKind::Spawn(_)
+        | ExprKind::Task { .. }
+        | ExprKind::SpawnTask { .. }
+        | ExprKind::Duration(_)
+        | ExprKind::SuspLambda { .. }
         | ExprKind::Lambda { .. } => {}
     }
     Ok(())
@@ -243,6 +254,13 @@ pub fn lower(program: &mut Program, checked: &[TypedBinding]) -> Result<(), Diag
                 ));
             }
         }
+    }
+
+    if source_types.is_empty() {
+        // No admitted Tuple/Array factory binding anywhere: leave every
+        // expression untouched so unrelated deep arithmetic is bounded only
+        // by the parser's own tree-height budget.
+        return Ok(());
     }
 
     let mut emitted = Vec::new();

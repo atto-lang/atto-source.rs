@@ -1,0 +1,29 @@
+name: Actual cleanup prefix refinement and full-width proof
+on:
+  pull_request:
+    paths: ['src/check/task_plan.rs','src/check/task_plan/cleanup_slots.rs','formal/cleanup-init-prefix-v1.smt2','.github/workflows/cleanup-prefix-refinement.yml']
+  push:
+    branches: [main]
+    paths: ['src/check/task_plan.rs','src/check/task_plan/cleanup_slots.rs','formal/cleanup-init-prefix-v1.smt2','.github/workflows/cleanup-prefix-refinement.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          cargo test --locked --lib check::task_plan -- --nocapture | tee "$RUNNER_TEMP/unit"
+          grep -Fx 'CLEANUP_PREFIX_ACTUAL_PASS cases=1114112 accepted=153 denied=1113959 full_width=65' "$RUNNER_TEMP/unit"
+          grep -E '^test result: ok\. 8 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/unit"
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          actual="$(timeout 90 z3 -smt2 formal/cleanup-init-prefix-v1.smt2 | paste -sd ' ' -)"
+          echo "$actual"
+          test "$actual" = 'unsat unsat unsat unsat unsat unsat sat sat unsat sat'
+          git diff --exit-code HEAD --

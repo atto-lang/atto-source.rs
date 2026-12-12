@@ -190,6 +190,16 @@ fn annotation(ty: Type, program: &Program, pos: Pos) -> Result<Option<LiteralTyp
                 Ok(None)
             }
         }
+        // Main's executable nominal Array carries an interned element
+        // spelling; structural builtins are handled by the sentinel
+        // `Type::Named("@builtin/Array<..>")` path above.
+        Type::Array(i) => {
+            let spec = program.array_types.get(i as usize)
+                .ok_or_else(|| diag(pos, "E_TYPE", "unknown Array specialization"))?;
+            let element = canonical_type(&spec.element, pos, 0)
+                .unwrap_or(LiteralType::Bottom);
+            Ok(Some(LiteralType::Array(Box::new(element))))
+        }
         _ => Ok(None),
     }
 }
@@ -479,6 +489,27 @@ fn starts_literal(e: &Expr) -> bool {
             || matches!(name.as_str(), "@builtin/Array.of" | "@builtin/List.of"))
 }
 
+/// True when every leaf below `e` is statically literal or an unambiguously
+/// valued subexpression. Bare identifiers are deliberately excluded: a name
+/// may be a type (e.g. `[Parcel]`) or a shadowing local, and only the
+/// scope-aware checker can decide that. Calls, constructors and collection
+/// factories are values, so the pre-pass still records their enclosing
+/// collection and lets the checker/lowerer reject unsupported leaves with a
+/// precise diagnostic instead of losing the shape.
+fn registerable(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+        | ExprKind::Str(_) | ExprKind::EmptyBraces => true,
+        ExprKind::Unary(UnOp::Neg, v) | ExprKind::Unary(UnOp::Plus, v) => registerable(v),
+        ExprKind::Var(_) => false,
+        ExprKind::Array(items) | ExprKind::Tuple(items) => items.iter().all(registerable),
+        ExprKind::Record(fields) => fields.iter().all(|(_, v)| registerable(v)),
+        ExprKind::Map(entries) => entries.iter().all(|(k, v)| registerable(k) && registerable(v)),
+        ExprKind::Call(_, args) | ExprKind::New(_, args) => args.iter().all(registerable),
+        _ => false,
+    }
+}
+
 /// Staged semantic preflight: checked declarations are *not* yet executable.
 /// Scalar-only statements remain the responsibility of the existing checker.
 fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
@@ -488,11 +519,12 @@ fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
         match stmt {
             Stmt::Bind {name, ty,init,pos,..} => {
                 let wanted = ty.map(|t| annotation(t,program,*pos)).transpose()?.flatten();
-                if wanted.as_ref().is_some_and(|t| matches!(t, LiteralType::Array(_) |
+                if (wanted.as_ref().is_some_and(|t| matches!(t, LiteralType::Array(_) |
                     LiteralType::List(_) | LiteralType::Map(_,_) | LiteralType::OpenRecord |
                     LiteralType::Record(_) | LiteralType::Tuple(_) | LiteralType::AnyTuple |
                     LiteralType::Entry(_,_)))
-                    || starts_literal(init)
+                    || starts_literal(init))
+                    && registerable(init)
                 {
                     let value = inferred(init,wanted.as_ref(),0)?;
                     if ty.is_none() && (matches!(&init.kind, ExprKind::EmptyBraces) ||

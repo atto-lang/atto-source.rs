@@ -1,0 +1,41 @@
+name: Recur parallel-copy actual compiler differential
+on:
+  pull_request:
+    paths: ['tests/recur-parallel-copy-rust-wasm.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
+  push:
+    paths: ['tests/recur-parallel-copy-rust-wasm.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'Cargo.toml', 'Cargo.lock']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute exact source and actual guest differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object tests/recur-parallel-copy-rust-wasm.mjs)" = 9c3aba99ae2d324d2f1d68a0de8d58dabaa67dbf
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+          export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+          cargo +1.85.1 build --locked --offline --release --bin attoc
+          cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
+          export ATTO_RUST_WASM_COMPILER="$PWD/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_RUST_NATIVE_CLI="$PWD/target/release/attoc"
+          node tests/recur-parallel-copy-rust-wasm.mjs | tee "$RUNNER_TEMP/differential.log"
+          grep -Fx 'RUST_RECUR_COPY_PASS native=158 wasm32_compiler=158' "$RUNNER_TEMP/differential.log"
+          sha256sum "$ATTO_RUST_WASM_COMPILER" "$ATTO_RUST_NATIVE_CLI"
+          git diff --exit-code HEAD --

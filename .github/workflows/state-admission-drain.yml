@@ -1,0 +1,42 @@
+name: State admission physical drain
+on:
+  pull_request:
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+  push:
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+permissions:
+  contents: read
+jobs:
+  drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head physical drain and existing gate differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/state_admission_drain.rs)" = bf4cf209d21fa47c3e33aff1e1ea297c3b98531b
+          test "$(git hash-object src/state_admission.rs)" = 9c35ac850d7decb31981efaddf1b2b4f3cecff0c
+          rustc --version
+          for mode in debug optimized; do
+            flags=(-C opt-level=0 -C debug-assertions=yes)
+            if [ "$mode" = optimized ]; then flags=(-C opt-level=3 -C debug-assertions=no); fi
+            rustc --edition=2021 -D warnings "${flags[@]}" verification/state_admission_drain.rs -o "$RUNNER_TEMP/drain"
+            timeout 60 "$RUNNER_TEMP/drain" > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
+            test ! -s "$RUNNER_TEMP/$mode.err"
+            cat "$RUNNER_TEMP/$mode.out"
+            printf '%s\n' 'STATE_DRAIN_PASS cases=18 reader_releases=54' | diff - "$RUNNER_TEMP/$mode.out"
+            rustc --edition=2021 --test -D warnings "${flags[@]}" src/state_admission.rs -o "$RUNNER_TEMP/gate-tests"
+            timeout 120 "$RUNNER_TEMP/gate-tests" --test-threads=1 --nocapture | tee "$RUNNER_TEMP/gate-$mode.out"
+            grep -F 'STATE_ADMISSION_DIFFERENTIAL transitions=813615' "$RUNNER_TEMP/gate-$mode.out"
+            grep -E 'test result: ok\. 12 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/gate-$mode.out"
+          done
+          git diff --exit-code HEAD --
