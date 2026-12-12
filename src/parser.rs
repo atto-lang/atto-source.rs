@@ -3934,7 +3934,11 @@ impl Parser {
         } else {
             None
         };
-        let (name, ty) = if map_literal.is_some() {
+        let vector_binding = self.word_at(map_type_at) == Some("Vector")
+            && *self.peek_at(map_type_at + 1) == Tok::Lt
+            && self.word_at(map_type_at + 2) == Some("int")
+            && *self.peek_at(map_type_at + 3) == Tok::Gt;
+        let (name, ty) = if map_literal.is_some() || vector_binding {
             let before_type = if binding_annotation {
                 let (name, _) = self.ident("a variable name")?;
                 self.advance();
@@ -3942,7 +3946,7 @@ impl Parser {
             } else {
                 None
             };
-            for _ in 0..6 { self.advance(); }
+            for _ in 0..if vector_binding { 4 } else { 6 } { self.advance(); }
             let name = match before_type {
                 Some(name) => name,
                 None => self.ident("a variable name")?.0,
@@ -3989,7 +3993,10 @@ impl Parser {
         let mut init = if let Some(marker) = map_literal {
             self.parse_local_map_literal(marker)?
         } else {
-            self.parse_expr()?
+            let init = self.parse_expr()?;
+            if vector_binding {
+                Expr { pos: init.pos, kind: ExprKind::Call(crate::bounded_vector_guest::BINDING.into(), vec![init]) }
+            } else { init }
         };
         if transfer {
             init = Expr { pos: init.pos, kind: ExprKind::Ownership(
@@ -6684,7 +6691,20 @@ impl Parser {
                         };
                     }
                 }
-                Tok::LBracket => return Err(unsupported(self.pos(), "indexing")),
+                Tok::LBracket => {
+                    let index_pos = self.pos();
+                    self.advance();
+                    self.enter()?;
+                    let index = self.parse_expr();
+                    self.leave();
+                    let index = index?;
+                    self.expect(Tok::RBracket, "']' after index")?;
+                    self.grow(1)?;
+                    *chain += 1;
+                    e = Expr { pos: index_pos, kind: ExprKind::Call(
+                        crate::bounded_vector_guest::INDEX.into(), vec![e, index]),
+                    };
+                }
                 Tok::Question if !self.question_opens_ternary() => {
                     let question = self.pos();
                     self.advance();

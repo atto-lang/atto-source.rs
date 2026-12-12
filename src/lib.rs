@@ -92,6 +92,7 @@ pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
 mod bounded_set_guest;
+mod bounded_vector_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
@@ -1209,6 +1210,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     if visibility.exports.is_empty() {
+        bounded_vector_guest::lower(&mut program);
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }

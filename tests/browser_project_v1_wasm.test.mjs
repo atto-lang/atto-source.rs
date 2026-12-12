@@ -255,6 +255,40 @@ test('mutable scalar class methods require an exclusive caller and change the sa
   }
 });
 
+test('local persistent vectors retain earlier values after update and append', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = records => compile(
+    Buffer.concat([header, manifest, pack(records)]), api.compile_project_package_v1);
+  const root = `pub fnc main(): int {
+    const Vector<int> original = [20, 1];
+    val changed: Vector<int> = original.updated(1, 22);
+    val Vector<int> extended = changed.appended(original[1]);
+    return original[0] + changed[1] + extended[2] - 1;
+  }`;
+  const records = [['main.atto', root]];
+  for (const bytes of [
+    compile(Buffer.from(root), api.compile), compile(pack(records)),
+    compile(pack(records), api.compile_project_transitive_v1), packageBuild(records),
+  ]) {
+    assert.ok(bytes);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  for (const bad of [
+    root.replace('original.updated(1,', 'original.updated(2,'),
+    root.replace('extended[2]', 'extended[3]'),
+    root.replace('const Vector<int> original = [20, 1];', 'const Vector<int> original = [20, true];'),
+    root.replace('val changed:', 'let changed:'),
+    root.replace('return original[0] + changed[1] + extended[2] - 1;', 'return original;'),
+  ]) {
+    assert.equal(compile(Buffer.from(bad), api.compile), null, bad);
+  }
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));

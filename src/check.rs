@@ -7072,6 +7072,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(name, crate::bounded_vector_guest::BINDING | crate::bounded_vector_guest::INDEX) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "indexing and vector values require a bounded typed local Vector<int> with a static index"));
+        }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));
