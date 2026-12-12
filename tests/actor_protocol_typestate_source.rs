@@ -662,3 +662,42 @@ fn source_plan_keeps_interleaved_spawns_of_the_same_actor_distinct() {
         [left, right, left, right, right, left, left, left, left, right, right, right]);
     assert_eq!(checked.completed_handles, 2);
 }
+
+
+#[test]
+fn source_plan_retains_operand_bindings_and_explicit_reply_discard() {
+    use atto_compiler::actor_protocol_typestate::SessionBindings::*;
+    let index = inspect_source(GOOD).unwrap().unwrap();
+    let steps = index.session_steps();
+    assert_eq!(steps.len(), 8);
+    assert!(matches!(&steps[0].bindings, Spawn { handle } if handle == "disconnected"));
+    assert!(matches!(&steps[1].bindings, Call { handle, ticket }
+        if handle == "disconnected" && ticket == "connecting"));
+    assert!(matches!(&steps[2].bindings, Await { ticket, reply, successor }
+        if ticket == "connecting" && reply == "ack" && successor == "connected"));
+    assert!(matches!(&steps[6].bindings, Await { ticket, reply, successor }
+        if ticket == "closing" && reply == "_" && successor == "closed"));
+    assert!(matches!(&steps[7].bindings, Complete { handle } if handle == "closed"));
+    rejects(GOOD, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn protocol_binding_names_are_distinct_in_the_sequential_plan() {
+    for replacement in [
+        "val (connected, connected) = await connecting?;",
+        "val (connecting, connected) = await connecting?;",
+        "val (disconnected, connected) = await connecting?;",
+        "val (ack, _) = await connecting?;",
+    ] {
+        rejects(&GOOD.replace("val (ack, connected) = await connecting?;", replacement),
+            "E_PROTOCOL_AFFINE_HANDLE");
+    }
+    rejects(&GOOD.replace("val (rows, still_connected) = await querying?;",
+        "val (ack, still_connected) = await querying?;"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val querying = connected.call(Query());",
+        "val ack = connected.call(Query());"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val disconnected = await spawn Connection();",
+        "val _ = await spawn Connection();"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("val connecting = disconnected.call(Connect());",
+        "val _ = disconnected.call(Connect());"), "E_PROTOCOL_AFFINE_HANDLE");
+}
