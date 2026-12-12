@@ -62,6 +62,16 @@ pub struct SessionStep {
     pub operation: SessionOperation,
     /// Source-local operand names; not runtime identities or capabilities.
     pub bindings: SessionBindings,
+    /// Checked scalar argument syntax in source order, not resolved types or values.
+    pub arguments: Vec<SessionArgument>,
+}
+
+/// Retain the original scalar token and location for later typed lowering.
+/// In particular, an identifier is unresolved and must never be treated as a capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionArgument {
+    pub token: Tok,
+    pub pos: Pos,
 }
 
 /// Operand names for eventual typed lowering. "_" in the reply binder is
@@ -241,7 +251,8 @@ fn group_end(t: &[Token], open: usize) -> R<usize> {
 /// expressions. Only already-evaluated bare names and scalar literals are
 /// admissible; no nested calls, accessors, lambdas or protocol authorities.
 fn check_payload(t: &[Token], open: usize, close: usize,
-                 protected: &BTreeSet<String>) -> R<()> {
+                 protected: &BTreeSet<String>) -> R<Vec<SessionArgument>> {
+    let mut arguments = Vec::new();
     let mut need_value = true;
     for i in open+1..close {
         let item = at(t, i);
@@ -256,6 +267,7 @@ fn check_payload(t: &[Token], open: usize, close: usize,
                 _ => return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
                     "stateful call arguments require proven effect-free scalar values")),
             }
+            arguments.push(SessionArgument { token: t[i].tok.clone(), pos: t[i].pos });
             need_value = false;
         } else if item == Some(&Tok::Comma) {
             need_value = true;
@@ -268,7 +280,7 @@ fn check_payload(t: &[Token], open: usize, close: usize,
         return Err(err(t, close, "E_PROTOCOL_SYNTAX",
             "empty or trailing protocol argument"));
     }
-    Ok(())
+    Ok(arguments)
 }
 
 fn parse_protocol(t: &[Token], start: usize) -> R<(Protocol, usize)> {
@@ -690,6 +702,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     index.session_steps.push(SessionStep {
                         site: ticket.site,
                         pos: t[i].pos,
+                        arguments: Vec::new(),
                         bindings: SessionBindings::Await {
                             ticket: ticket_name,
                             reply: reply_name,
@@ -735,7 +748,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         "protocol actor spawn requires a parenthesized constructor"));
                 }
                 let constructor_end = group_end(t, i+6)?;
-                check_payload(t, i+6, constructor_end, &ever_named)?;
+                let arguments = check_payload(t, i+6, constructor_end, &ever_named)?;
                 let protocol = &index.protocols[contract];
                 let initial = protocol.scoped_state(&protocol.initial)?;
                 ever_named.insert(handle.clone());
@@ -743,6 +756,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 index.session_steps.push(SessionStep {
                     site,
                     pos: t[i + 4].pos,
+                    arguments,
                     bindings: SessionBindings::Spawn { handle: handle.clone() },
                     operation: SessionOperation::Spawn { actor, initial: initial.clone() },
                 });
@@ -789,7 +803,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     return Err(err(t, i+8, "E_PROTOCOL_SYNTAX", "message must be constructed"));
                 }
                 let close_inner = group_end(t, i+8)?;
-                check_payload(t, i+8, close_inner, &ever_named)?;
+                let arguments = check_payload(t, i+8, close_inner, &ever_named)?;
                 if at(t, close_inner+1) != Some(&Tok::RParen) {
                     return Err(err(t, close_inner+1, "E_PROTOCOL_SYNTAX",
                         "expected end of state-changing call"));
@@ -799,6 +813,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 index.session_steps.push(SessionStep {
                     site: handle.site,
                     pos: t[i + 7].pos,
+                    arguments,
                     bindings: SessionBindings::Call { handle: handle_name, ticket: ticket.clone() },
                     operation: SessionOperation::Call { message, states: handle.states },
                 });
@@ -842,6 +857,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     index.session_steps.push(SessionStep {
                         site: handle.site,
                         pos: t[i].pos,
+                        arguments: Vec::new(),
                         bindings: SessionBindings::Complete { handle: h.clone() },
                         operation: SessionOperation::Complete { states: handle.states },
                     });

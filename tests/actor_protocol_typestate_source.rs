@@ -701,3 +701,28 @@ fn protocol_binding_names_are_distinct_in_the_sequential_plan() {
     rejects(&GOOD.replace("val connecting = disconnected.call(Connect());",
         "val _ = disconnected.call(Connect());"), "E_PROTOCOL_AFFINE_HANDLE");
 }
+
+#[test]
+fn source_plan_retains_scalar_argument_tokens_and_positions() {
+    use atto_compiler::lexer::Tok;
+    let src = GOOD.replace("Connection();", "Connection(7, true, \"seed\");")
+        .replace("Connect());", "Connect(42, 1.5, \"query\", null));")
+        .replace("Query());", "Query(ack));");
+    let index = inspect_source(&src).unwrap().unwrap();
+    let steps = index.session_steps();
+    let tokens = |i: usize| steps[i].arguments.iter().map(|a| a.token.clone()).collect::<Vec<_>>();
+    assert_eq!(tokens(0), vec![Tok::Int(Some(7)), Tok::Ident("true".into()), Tok::Str("seed".into())]);
+    assert_eq!(tokens(1), vec![Tok::Int(Some(42)), Tok::Float(1.5f64.to_bits()),
+        Tok::Str("query".into()), Tok::Ident("null".into())]);
+    assert_eq!(tokens(3), vec![Tok::Ident("ack".into())]);
+    for i in [2, 4, 5, 6, 7] { assert!(tokens(i).is_empty()); }
+    for i in [0, 1, 3] {
+        assert!(steps[i].arguments.iter().all(|a| a.pos.line == steps[i].pos.line));
+        assert!(steps[i].arguments.windows(2).all(|pair| pair[0].pos.col < pair[1].pos.col));
+        assert!(steps[i].arguments[0].pos.col > steps[i].pos.col);
+    }
+    // Argument syntax is retained but no actor payload is typed or lowered.
+    rejects(&src, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+    rejects(&GOOD.replace("Query());", "Query(connected));"), "E_PROTOCOL_AFFINE_HANDLE");
+    rejects(&GOOD.replace("Query());", "Query(1 + 2));"), "E_PROTOCOL_CFG_UNSUPPORTED");
+}
