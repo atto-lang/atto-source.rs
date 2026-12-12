@@ -29,7 +29,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-pkg-{}-{id}", std::process::id()));
+        // Use the physical parent so discovery reaches the package being tested.
+        let temp_root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_root.join(format!("atto-pkg-{}-{id}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let f = Self { root };
         f.write(".atto.pkg.toml", "[package]\nname = \"storefront\"\nversion = \"1.2.3\"\n");
