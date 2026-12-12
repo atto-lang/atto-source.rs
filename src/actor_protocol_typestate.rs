@@ -794,11 +794,13 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
         // The source proof has no effect inference for unknown operations
         // that can revoke a state (timers, supervisor changes, callbacks).
         // Do not let arbitrary effects sit between live affine transitions.
-        if !handles.is_empty() || !pending.is_empty() {
-            if at(t, i) != Some(&Tok::Semi) {
-                return Err(err(t, i, "E_PROTOCOL_CFG_UNSUPPORTED",
-                    "unverified operation while protocol authority/reply is live"));
-            }
+        if (!handles.is_empty() || !pending.is_empty()) && at(t, i) != Some(&Tok::Semi) {
+            return Err(err(
+                t,
+                i,
+                "E_PROTOCOL_CFG_UNSUPPORTED",
+                "unverified operation while protocol authority/reply is live",
+            ));
         }
         i += 1;
         if steps > MAX_STEPS {
