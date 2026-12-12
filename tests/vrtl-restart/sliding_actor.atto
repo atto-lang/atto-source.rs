@@ -1,0 +1,56 @@
+// Bounded two-attempt sliding-window policy; no actual child restart or clock authority.
+// Window (t-10,t]; timestamps are nonnegative signed int. Observations are read-only.
+define serial actor VirtualSlidingRestartBudget as
+    let int oldest = 0;
+    let int newest = 0;
+    let int last = 0;
+    let int used = 0;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -1 then
+            stdio.println(self.used);
+            return;
+        fi
+        if mail.value == -2 then
+            stdio.println(self.last);
+            return;
+        fi
+        if mail.value == -3 then
+            stdio.println(self.oldest);
+            return;
+        fi
+        if mail.value < 0 then
+            stdio.println(-4);
+            return;
+        fi
+        if mail.value < self.last then
+            stdio.println(-2);
+            return;
+        fi
+        self.last = mail.value;
+        if self.used == 2 then
+            if mail.value - self.oldest >= 10 then
+                self.oldest = self.newest;
+                self.newest = 0;
+                self.used = 1;
+            fi
+        fi
+        if self.used == 1 then
+            if mail.value - self.oldest >= 10 then
+                self.oldest = 0;
+                self.used = 0;
+            fi
+        fi
+        if self.used == 2 then
+            stdio.println(-3);
+            return;
+        fi
+        if self.used == 0 then
+            self.oldest = mail.value;
+        else
+            self.newest = mail.value;
+        fi
+        self.used = self.used + 1;
+        stdio.println(self.used);
+        return;
+    }
+end

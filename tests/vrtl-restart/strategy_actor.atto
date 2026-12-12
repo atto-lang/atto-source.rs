@@ -1,0 +1,56 @@
+// Candidate three-child policy planner, no runtime lifecycle authority.
+// Commands 0..2 one_for_one, 3..5 one_for_all, 6..8 rest_for_one.
+// Roster order 0,1,2. Return selected bitmask, or -3 if full cost exceeds budget.
+// -1 observes remaining credit; -2 is a trusted abstract budget reset.
+// All children are eligible; no actual stop/start, clock or CONTROL delivery.
+define serial actor VirtualRestartStrategy as
+    let int remaining = 4;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -1 then
+            stdio.println(self.remaining);
+            return;
+        fi
+        if mail.value == -2 then
+            self.remaining = 4;
+            stdio.println(0);
+            return;
+        fi
+        if mail.value < 0 then
+            stdio.println(-4);
+            return;
+        fi
+        if mail.value > 8 then
+            stdio.println(-4);
+            return;
+        fi
+        let int mask = 7;
+        let int cost = 3;
+        if mail.value < 3 then
+            set cost = 1;
+            if mail.value == 0 then
+                set mask = 1;
+            fi
+            if mail.value == 1 then
+                set mask = 2;
+            fi
+            if mail.value == 2 then
+                set mask = 4;
+            fi
+        fi
+        if mail.value == 7 then
+            set mask = 6;
+            set cost = 2;
+        fi
+        if mail.value == 8 then
+            set mask = 4;
+            set cost = 1;
+        fi
+        if cost > self.remaining then
+            stdio.println(-3);
+            return;
+        fi
+        self.remaining = self.remaining - cost;
+        stdio.println(mask);
+        return;
+    }
+end
