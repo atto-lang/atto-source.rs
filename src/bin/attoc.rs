@@ -48,7 +48,11 @@ fn valid_pr_unit(s: &str) -> bool {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw.as_slice(), [f] if f == "--instrument-capabilities") {
+        print!("{}", instrument_capabilities());
+        return ExitCode::SUCCESS;
+    } 
     if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
@@ -577,4 +581,34 @@ mod pr_coverage_identity_tests {
             assert!(!valid_pr_unit(path), "{path:?}");
         }
     }
+}
+
+/// atto.tool-hooks.v1 capability manifest (atto-common-source
+/// docs/TOOL_HOOKS_V1.md §7). Every hook this backend does not generate is
+/// declared `unsupported` (invariant I8). Validate with
+/// `attoc --instrument-capabilities | atto-hooks-conform capabilities -`.
+fn instrument_capabilities() -> String {
+    // Hooks emitted for every tool that consumes them.
+    const SUPPORTED: &[&str] = &[
+        "fn.enter", "stmt", "branch.arm", "branch.else_implicit", "call",
+        "actor.spawn", "actor.send", "actor.receive",
+    ];
+    // Indexed as statement/guard sites, but the coverage profile refuses any
+    // program containing them (E_COVERAGE_UNSUPPORTED), so no coverage probe is
+    // ever emitted. I8: say so per tool instead of claiming them.
+    const INDEX_ONLY: &[&str] = &["error.throw", "error.raise"];
+    const COVERAGE_REFUSED: &[&str] = &["error.catch", "error.recover", "cleanup.defer", "cleanup.finally"];
+    const UNSUPPORTED: &[&str] = &[
+        "fn.exit.normal", "fn.exit.throw", "fn.exit.raise", "fn.exit.panic", "fn.exit.cancel",
+        "alloc", "free", "actor.exit", "actor.restart", "task.suspend", "task.resume",
+        "boundary.http", "boundary.tcp", "boundary.file", "boundary.db",
+    ];
+    let hooks: Vec<String> = SUPPORTED.iter().map(|h| format!("    \"{h}\": \"supported\""))
+        .chain(INDEX_ONLY.iter().map(|h| format!("    \"{h}\": {{\"index\": \"supported\", \"coverage\": \"unsupported\", \"*\": \"unsupported\"}}")))
+        .chain(COVERAGE_REFUSED.iter().map(|h| format!("    \"{h}\": \"unsupported\"")))
+        .chain(UNSUPPORTED.iter().map(|h| format!("    \"{h}\": \"unsupported\"")))
+        .collect();
+    format!(
+        "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage limited to the checked synchronous scalar Wasm profile: programs with throw/raise/trap/catch/defer/recover/finally fail closed with E_COVERAGE_UNSUPPORTED, so coverage is L1\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L1\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
+        env!("CARGO_PKG_VERSION"), hooks.join(",\n"))
 }

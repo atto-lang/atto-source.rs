@@ -3813,11 +3813,13 @@ impl<'a> FnCx<'a> {
                 self.unwind_frame(*pos, "recover")?;
                 let (sets, bound) = self.cleanup_factory_args(params, args, *pos, "recover")?;
                 let flag = self.temp(Type::Bool, *pos)?;
-                let body = self.isolated(bound, Some(cursor.clone()), Some(err.clone()), body)?;
+                let mut body = self.isolated(bound, Some(cursor.clone()), Some(err.clone()), body)?;
                 if !returns(&body) {
                     return Err(Diagnostic::new(*pos, "E_RETURN",
                         "a recovery handler must return a value or call the cursor's next() on every path"));
                 }
+                // atto.tool-hooks.v1 error.recover: the handler was entered.
+                if let Some(c) = self.cov_hit("error", "recover", *pos) { body.insert(0, c); }
                 TStmt::Recover { flag, args: sets, body, pos: *pos }
             }
             Stmt::Expr(e) => {
