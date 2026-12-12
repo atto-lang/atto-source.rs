@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
-    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
+    "commit": "d01f0d18c96e534d2b1bc6c58adc48f1b057f7a8",
+    "tree": "9138cfa41b360b03dcc69fb6fd796c8c8daae239"
   },
   "units": [
     {
@@ -58,6 +58,19 @@
       "output": "stdlib/std/path_windows.atto",
       "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
       "output_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47"
+    },
+    {
+      "source": "stdlib/alloc/policy/arena_lifecycle.atto",
+      "output": "stdlib/policy/alloc/arena_lifecycle.atto",
+      "source_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723",
+      "output_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723"
+    },
+    {
+      "source": "stdlib/core/atomic.atto",
+      "output": "stdlib/core/policy/atomic.atto",
+      "source_sha256": "4ba6c7b4c1ff43bd753d2fbae4181df5a4e986e2d48e42bbca4be49b28b706ee",
+      "module_wrap": true,
+      "output_sha256": "0a2424842c1c0296585aad7684dc167e6a9eacb9edcd353f44ff4eee6d80318c"
     }
   ]
 }

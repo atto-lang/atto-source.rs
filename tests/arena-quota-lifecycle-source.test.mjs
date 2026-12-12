@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 const pins={
  'core/arena_limits':'96d14731780b041d92ff518ca9c6c125bcd3d4c7',
- 'alloc/arena_lifecycle':'e4795c6d4bd561be3d913cdc617d103d0e2828c8'
+ 'alloc/arena_lifecycle':'fbd7346de30eecb8b92ec7fe53ea39a5e9907b81'
 };
 for(const [path,pin] of Object.entries(pins))test('exact reference '+path,()=>{
  const b=readFileSync(new URL('../stdlib/policy/'+path+'.atto',import.meta.url));
