@@ -40,7 +40,47 @@ pub struct ProtocolIndex {
     pub protocols: BTreeMap<String, Protocol>,
     pub actors: BTreeMap<String, String>,
     pub completed_handles: usize,
+    session_steps: Vec<SessionStep>,
 }
+
+impl ProtocolIndex {
+    /// Source-checked operations in the order accepted by the sequential pass.
+    /// This plan contains no runtime capabilities or payload lowering.
+    pub fn session_steps(&self) -> &[SessionStep] {
+        &self.session_steps
+    }
+}
+
+/// Identity of a spawn site within this checked source plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionSite(usize);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStep {
+    pub site: SessionSite,
+    pub pos: Pos,
+    pub operation: SessionOperation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionOperation {
+    Spawn {
+        actor: String,
+        initial: ScopedState,
+    },
+    Call {
+        message: String,
+        states: Vec<ScopedState>,
+    },
+    Await {
+        reply: String,
+        successors: Vec<ScopedState>,
+    },
+    Complete {
+        states: Vec<ScopedState>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendProof {
     pub response: Response,
@@ -513,14 +553,16 @@ fn bindings(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
 }
 #[derive(Clone, Debug)]
 struct Handle {
+    site: SessionSite,
     protocol: String,
     states: Vec<ScopedState>,
 }
 #[derive(Clone, Debug)]
 struct Pending {
+    site: SessionSite,
     protocol: String,
     successor: Vec<ScopedState>,
-    response: Response,
+    reply: String,
 }
 /// A bounded sequential proof checker for the proposal's call/await syntax.
 /// It deliberately does not prove CFG joins, arbitrary methods or actual
@@ -534,7 +576,6 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
     // syntactic workaround for affine/replay checks.
     let mut ever_named = BTreeSet::<String>::new();
     let mut completed = 0;
-    let mut steps = 0;
     // This pass is not a CFG: do not linearize branches, exception edges,
     // loops, lambda callbacks or early returns and claim success.
     let mut returned = false;
@@ -542,6 +583,9 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
     while i < t.len() {
         if at(t, i) == Some(&Tok::Eof) {
             break;
+        }
+        if index.session_steps.len() > MAX_STEPS {
+            return Err(err(t, i, "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
         }
         if at(t, i) == Some(&Tok::RBrace) && (!pending.is_empty() || !handles.is_empty()) {
             return Err(err(t, i,
@@ -607,8 +651,7 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         return Err(err(t, i, "E_PROTOCOL_REPLY_REQUIRED",
                             "checked successful reply must precede next-state authority"));
                     }
-                    if typed_response.as_ref().is_some_and(|declared|
-                        ticket.response != Response::Unary(declared.clone())) {
+                    if typed_response.as_ref().is_some_and(|declared| declared != &ticket.reply) {
                         return Err(err(t, i + 4, "E_PROTOCOL_REPLY_MISMATCH",
                             "reply binder nominal type disagrees with declared protocol response"));
                     }
@@ -621,10 +664,19 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                     // correlation and commit before minting a successor.
                     ever_named.insert(next_name.clone());
                     settled_tickets.insert(ticket_name);
-                    handles.insert(next_name, Handle {
-                        protocol:ticket.protocol, states:ticket.successor
+                    index.session_steps.push(SessionStep {
+                        site: ticket.site,
+                        pos: t[i].pos,
+                        operation: SessionOperation::Await {
+                            reply: ticket.reply,
+                            successors: ticket.successor.clone(),
+                        },
                     });
-                    steps += 1;
+                    handles.insert(next_name, Handle {
+                        site: ticket.site,
+                        protocol: ticket.protocol,
+                        states: ticket.successor,
+                    });
                     i += 10 + shift; continue;
                 } else if !pending.is_empty() {
                     return Err(err(t, i + 8 + shift, "E_PROTOCOL_REPLY_REQUIRED",
@@ -659,8 +711,17 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 let protocol = &index.protocols[contract];
                 let initial = protocol.scoped_state(&protocol.initial)?;
                 ever_named.insert(handle.clone());
-                handles.insert(handle, Handle {protocol:contract.clone(), states:vec![initial]});
-                steps += 1;
+                let site = SessionSite(index.session_steps.len());
+                index.session_steps.push(SessionStep {
+                    site,
+                    pos: t[i + 4].pos,
+                    operation: SessionOperation::Spawn { actor, initial: initial.clone() },
+                });
+                handles.insert(handle, Handle {
+                    site,
+                    protocol: contract.clone(),
+                    states: vec![initial],
+                });
                 i = constructor_end + 1; continue;
             }
         }
@@ -691,10 +752,10 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         diagnostic.pos = t[i+7].pos;
                         diagnostic
                     })?;
-                if !matches!(&next.response, Response::Unary(_)) {
+                let Response::Unary(reply) = next.response else {
                     return Err(err(t, i+7, "E_PROTOCOL_REPLY_MISMATCH",
                         "stream transition requires an EOF-checked stream lease, not call()"));
-                }
+                };
                 if at(t, i+8) != Some(&Tok::LParen) {
                     return Err(err(t, i+8, "E_PROTOCOL_SYNTAX", "message must be constructed"));
                 }
@@ -706,10 +767,17 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                 }
                 consumed.insert(handle_name);
                 ever_named.insert(ticket.clone());
-                pending.insert(ticket, Pending {
-                    protocol:handle.protocol, successor:next.next_states, response:next.response
+                index.session_steps.push(SessionStep {
+                    site: handle.site,
+                    pos: t[i + 7].pos,
+                    operation: SessionOperation::Call { message, states: handle.states },
                 });
-                steps += 1;
+                pending.insert(ticket, Pending {
+                    site: handle.site,
+                    protocol: handle.protocol,
+                    successor: next.next_states,
+                    reply,
+                });
                 i = close_inner + 2; continue;
             }
         }
@@ -741,8 +809,12 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
                         return Err(err(t, i, "E_PROTOCOL_SYNTAX", "complete_protocol takes no arguments"));
                     }
                     consumed.insert(h.clone());
+                    index.session_steps.push(SessionStep {
+                        site: handle.site,
+                        pos: t[i].pos,
+                        operation: SessionOperation::Complete { states: handle.states },
+                    });
                     completed += 1;
-                    steps += 1;
                     i += 5; continue;
                 }
             }
@@ -803,11 +875,8 @@ fn flow(t: &[Token], index: &mut ProtocolIndex) -> R<()> {
             ));
         }
         i += 1;
-        if steps > MAX_STEPS {
-            return Err(err(t, i.saturating_sub(1), "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
-        }
     }
-    if steps > MAX_STEPS {
+    if index.session_steps.len() > MAX_STEPS {
         return Err(Diagnostic::new(t.last().map_or(Pos::default(), |x| x.pos),
             "E_PROTOCOL_BUDGET", "too many protocol proof steps"));
     }

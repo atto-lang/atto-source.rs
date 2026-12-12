@@ -604,3 +604,61 @@ fn unary_session_graph_matches_shared_role_vectors() {
     let expected = include_str!("fixtures/actor-protocol-typestate-v1/file-session-unary-graph-v1.tsv");
     assert_eq!(rows.join("\n") + "\n", expected);
 }
+
+#[test]
+fn checked_file_session_plan_preserves_call_await_and_terminal_order() {
+    use atto_compiler::actor_protocol_typestate::SessionOperation::*;
+    let source = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let checked = inspect_source(source).unwrap().unwrap();
+    let steps = checked.session_steps();
+    assert_eq!(steps.len(), 10);
+    assert!(steps.iter().all(|step| step.site == steps[0].site));
+    assert!(steps.windows(2).all(|pair| pair[0].pos.line < pair[1].pos.line));
+    assert!(matches!(&steps[0].operation, Spawn { actor, initial }
+        if actor == "FileServer" && initial.protocol() == "FileSession" && initial.name() == "Unopened"));
+    for (pair, (request, from, response, next)) in steps[1..9].chunks_exact(2).zip([
+        ("OpenFile", "Unopened", "OpenResult", "Opened"),
+        ("ReadFile", "Opened", "ReadResult", "Opened"),
+        ("ReadFile", "Opened", "ReadResult", "Opened"),
+        ("CloseFile", "Opened", "CloseResult", "Closed"),
+    ]) {
+        assert!(matches!(&pair[0].operation, Call { message, states }
+            if message == request && states.len() == 1 && states[0].name() == from));
+        assert!(matches!(&pair[1].operation, Await { reply, successors }
+            if reply == response && successors.len() == 1 && successors[0].name() == next));
+    }
+    assert!(matches!(&steps[9].operation, Complete { states }
+        if states.len() == 1 && states[0].name() == "Closed"));
+    rejects(source, "E_PROTOCOL_RUNTIME_UNSUPPORTED");
+}
+
+#[test]
+fn source_plan_keeps_interleaved_spawns_of_the_same_actor_distinct() {
+    let declarations = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto")
+        .split_once("pub fnc main").unwrap().0;
+    let source = format!("{declarations}{}", r#"
+        pub fnc main(): int {
+            val left = await spawn FileServer();
+            val right = await spawn FileServer();
+            val left_request = left.call(OpenFile());
+            val right_request = right.call(OpenFile());
+            val (right_reply, right_opened) = await right_request?;
+            val (left_reply, left_opened) = await left_request?;
+            val left_close = left_opened.call(CloseFile());
+            val (left_result, left_closed) = await left_close?;
+            left_closed.complete_protocol();
+            val right_close = right_opened.call(CloseFile());
+            val (right_result, right_closed) = await right_close?;
+            right_closed.complete_protocol();
+            return 0;
+        }
+    "#);
+    let checked = inspect_source(&source).unwrap().unwrap();
+    let steps = checked.session_steps();
+    let left = steps[0].site;
+    let right = steps[1].site;
+    assert_ne!(left, right);
+    assert_eq!(steps.iter().map(|step| step.site).collect::<Vec<_>>(),
+        [left, right, left, right, right, left, left, left, left, right, right, right]);
+    assert_eq!(checked.completed_handles, 2);
+}
