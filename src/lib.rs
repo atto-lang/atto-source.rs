@@ -92,6 +92,7 @@ pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
 mod bounded_set_guest;
+mod bounded_vector_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
@@ -1164,11 +1165,11 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     } else if target {
         let headers = target_syntax::parse_target_declarations(&toks)?;
         if !headers.classes.is_empty() {
-            // Out-of-line *immutable class* mtd is executable: translate the
+            // Out-of-line class mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
             // reuse the full production parser, checker and guest Wasm emitter.
-            // Namespace, imports, actor receivers and mutable-self are gated
-            // inside the lowering helper, never silently compiled as classes.
+            // Namespace, imported and actor receivers still require their
+            // own linker and runtime authority.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
             parser::Parser::new(lowered).parse_program()?
         } else if headers.namespace.is_some()
@@ -1209,6 +1210,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     if visibility.exports.is_empty() {
+        bounded_vector_guest::lower(&mut program);
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }

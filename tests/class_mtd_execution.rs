@@ -1,5 +1,5 @@
 //! Class-only mtd linkage uses the production checked method path. Actor
-//! receivers, namespaces and mutable loans are still rejected without guest
+//! receivers, namespaces and unverified mutable loans still reject without guest
 //! artifacts; no caller may infer general actor mtd execution from these tests.
 use atto_compiler::compile;
 
@@ -13,9 +13,8 @@ fn concrete_immutable_class_mtd_emits_deterministic_guest_wasm() {
 }
 
 #[test]
-fn actor_namespace_and_mutable_receivers_remain_unlowered() {
+fn actor_and_namespace_receivers_remain_unlowered() {
     for (source, code) in [
-        ("define class C as end mtd (mut self: C) write() -> int :: 2 end pub fnc main(): int { return 0; }", "E_UNSUPPORTED"),
         ("use namespace x; define class C as end mtd (self: C) test() -> int :: 2 end pub fnc main(): int { return 0; }", "E_UNSUPPORTED"),
         ("declare actor A; mtd (self: A) read() -> int :: 2 end", "E_UNSUPPORTED"),
     ] {

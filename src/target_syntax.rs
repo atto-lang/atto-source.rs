@@ -997,10 +997,6 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
         }
     }
     for (receiver, site) in headers.receivers.iter().zip(&headers.receiver_sites) {
-        if receiver.mutable {
-            return Err(Diagnostic::new(receiver.pos, "E_UNSUPPORTED",
-                "mutable class mtd receivers require a verified mutable-self ownership ABI"));
-        }
         let owner = headers.class_definitions.iter().position(|c| c.name == receiver.owner)
             .ok_or_else(|| Diagnostic::new(receiver.pos, "E_UNBOUND",
                 "class receiver owner has no local definition"))?;
@@ -1010,23 +1006,20 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
             return Err(Diagnostic::new(receiver.pos, "E_SYNTAX",
                 "invalid out-of-line receiver source span"));
         }
-        // Keep this v1 profile *conservative* until effect/borrow lowering is
-        // available: an immutable receiver may observe scalar fields and call
-        // another immutable class mtd, but may not escape or invoke arbitrary
-        // inline methods with unproven effects. This check runs on original
-        // lexer tokens, so comments and strings cannot forge receiver syntax.
-        // The production parser/checker still validates the emitted AST.
+        // Only scalar field accesses and checked readonly receiver calls
+        // are allowed. The emitted method carries its receiver effect into
+        // the type checker, which checks call-site exclusivity.
         if headers.class_definitions[owner].fields.iter().any(|field|
             !matches!(field.ty, crate::ast::Type::Int | crate::ast::Type::Bool |
                 crate::ast::Type::Float | crate::ast::Type::Str)) {
             return Err(Diagnostic::new(receiver.pos, "E_UNSUPPORTED_TYPE",
-                "immutable mtd query mode requires scalar instance fields"));
+                "local class mtd requires scalar instance fields"));
         }
         for i in site.method_start..site.end {
             if !word_at(toks, i, "self") { continue; }
             if !at(toks, i + 1, &Tok::Dot) {
                 return Err(diagnostic(toks, i, "E_OWNERSHIP",
-                    "immutable class receiver cannot escape, alias or be reborrowed"));
+                    "class receiver cannot escape, alias or be reborrowed"));
             }
             let method = match toks.get(i + 2).map(|t| &t.tok) {
                 Some(Tok::Ident(name)) => name.as_str(),
@@ -1034,7 +1027,7 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
                     "invalid immutable class member access")),
             };
             match toks.get(i + 3).map(|t| &t.tok) {
-                Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) =>
+                Some(Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) if !receiver.mutable =>
                     return Err(diagnostic(toks, i, "E_OWNERSHIP",
                         "immutable class mtd cannot mutate instance fields")),
                 Some(Tok::LParen) => {
@@ -1055,6 +1048,14 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
                     "missing public receiver visibility token"));
             }
             insertions[owner].push(toks[site.declaration_start].clone());
+        }
+        if receiver.mutable {
+            // The lexer cannot produce this token from source. The class
+            // parser records the receiver effect in the ordinary method AST.
+            insertions[owner].push(Token {
+                tok: Tok::Ident("$atto_mutable_class_receiver".into()),
+                pos: receiver.pos,
+            });
         }
         insertions[owner].extend_from_slice(&toks[site.method_start..site.end]);
 

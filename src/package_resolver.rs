@@ -412,10 +412,24 @@ pub(crate) fn compile_local_snapshot(
 ) -> R<Vec<u8>> {
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
-    // Preserve the exact entry snapshot; never load it twice or reinterpret
-    // a failed class import as a different source-domain request.
+    // Resolve the entry's compiler-owned imports against the registry.
+    // Provider source must not gain access to the entry's builtin modules
+    // after the linker combines the graph.
+    let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
     let loaded = load_package_graph(metadata, entry, |path| {
-        if path == entry { Ok(source.clone()) } else { load(path) }
+        if path == entry {
+            return Ok(source.clone());
+        }
+        let provider = load(path)?;
+        if !builtin_modules.is_empty() {
+            for token in crate::lexer::lex(&provider)? {
+                if matches!(&token.tok, crate::lexer::Tok::Ident(name) if builtin_modules.contains(name)) {
+                    return Err(Diagnostic::new(token.pos, "E_VISIBILITY",
+                        "provider cannot access a builtin imported by the entry"));
+                }
+            }
+        }
+        Ok(provider)
     })?;
     compile_package_graph(metadata, entry, &loaded)
 }

@@ -1307,7 +1307,7 @@ impl Parser {
             if mutable_receiver {
                 out.mutable_methods.push(out.methods.len());
             }
-            out.methods.push(Method { name, pos, public, is_static: false, params, ret, body });
+            out.methods.push(Method { name, pos, public, is_static: false, mutable_receiver: false, params, ret, body });
         } else {
             return Err(self.expected("an attached constructor or mtd"));
         }
@@ -1783,6 +1783,12 @@ impl Parser {
                     let method = self.parse_method(public, false)?;
                     m.methods.push(method);
                 }
+                Some("$atto_mutable_class_receiver") if !actor => {
+                    self.advance();
+                    let mut method = self.parse_method(public, false)?;
+                    method.mutable_receiver = true;
+                    m.methods.push(method);
+                }
                 Some("mtd")
                     if (matches!(self.peek_at(1), Tok::Ident(_))
                         && matches!(self.peek_at(2), Tok::LParen | Tok::Lt))
@@ -2074,6 +2080,7 @@ impl Parser {
             pos,
             public,
             is_static,
+            mutable_receiver: false,
             params,
             ret,
             body,
@@ -3911,7 +3918,41 @@ impl Parser {
                 kind = BindKind::Val;
             }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_))
+        let binding_annotation = *self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as");
+        let map_type_at = if binding_annotation { 2 } else { 0 };
+        let map_literal = if self.word_at(map_type_at) == Some("Map")
+            && *self.peek_at(map_type_at + 1) == Tok::Lt
+            && *self.peek_at(map_type_at + 3) == Tok::Comma
+            && self.word_at(map_type_at + 4) == Some("int")
+            && *self.peek_at(map_type_at + 5) == Tok::Gt
+        {
+            match self.word_at(map_type_at + 2) {
+                Some("int") => Some(crate::bounded_set_guest::INT_MAP_LITERAL),
+                Some("string" | "String") => Some(crate::bounded_set_guest::STRING_MAP_LITERAL),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let vector_binding = self.word_at(map_type_at) == Some("Vector")
+            && *self.peek_at(map_type_at + 1) == Tok::Lt
+            && self.word_at(map_type_at + 2) == Some("int")
+            && *self.peek_at(map_type_at + 3) == Tok::Gt;
+        let (name, ty) = if map_literal.is_some() || vector_binding {
+            let before_type = if binding_annotation {
+                let (name, _) = self.ident("a variable name")?;
+                self.advance();
+                Some(name)
+            } else {
+                None
+            };
+            for _ in 0..if vector_binding { 4 } else { 6 } { self.advance(); }
+            let name = match before_type {
+                Some(name) => name,
+                None => self.ident("a variable name")?.0,
+            };
+            (name, None)
+        } else if matches!(self.peek(), Tok::Ident(_))
             && (*self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as"))
         {
             let (name, _) = self.ident("a variable name")?;
@@ -3949,7 +3990,14 @@ impl Parser {
             }
             self.advance();
         }
-        let mut init = self.parse_expr()?;
+        let mut init = if let Some(marker) = map_literal {
+            self.parse_local_map_literal(marker)?
+        } else {
+            let init = self.parse_expr()?;
+            if vector_binding {
+                Expr { pos: init.pos, kind: ExprKind::Call(crate::bounded_vector_guest::BINDING.into(), vec![init]) }
+            } else { init }
+        };
         if transfer {
             init = Expr { pos: init.pos, kind: ExprKind::Ownership(
                 OwnershipOp::BindingTransfer, false, Box::new(init)) };
@@ -3960,6 +4008,25 @@ impl Parser {
             }
         }
         Ok(Stmt::Bind { kind, name, ty, init, pos })
+    }
+
+    fn parse_local_map_literal(&mut self, marker: &'static str) -> R<Expr> {
+        let pos = self.pos();
+        self.expect(Tok::LBrace, "'{' for a typed map literal")?;
+        let mut entries = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            if entries.len() >= 16 {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many local map entries"));
+            }
+            entries.push(self.parse_expr()?);
+            self.expect(Tok::FatArrow, "'=>' between a map key and its value")?;
+            entries.push(self.parse_expr()?);
+            if !self.eat(&Tok::Comma) {
+                self.expect(Tok::RBrace, "'}' after a map entry")?;
+                break;
+            }
+        }
+        Ok(Expr { kind: ExprKind::Call(marker.to_owned(), entries), pos })
     }
 
     /// A guard is an else-free early-exit check. Its failure branch runs only
@@ -6624,7 +6691,20 @@ impl Parser {
                         };
                     }
                 }
-                Tok::LBracket => return Err(unsupported(self.pos(), "indexing")),
+                Tok::LBracket => {
+                    let index_pos = self.pos();
+                    self.advance();
+                    self.enter()?;
+                    let index = self.parse_expr();
+                    self.leave();
+                    let index = index?;
+                    self.expect(Tok::RBracket, "']' after index")?;
+                    self.grow(1)?;
+                    *chain += 1;
+                    e = Expr { pos: index_pos, kind: ExprKind::Call(
+                        crate::bounded_vector_guest::INDEX.into(), vec![e, index]),
+                    };
+                }
                 Tok::Question if !self.question_opens_ternary() => {
                     let question = self.pos();
                     self.advance();

@@ -1,6 +1,7 @@
 //! Bounded scalar generic specialization before the production Rust parser.
 //! This does not implement general generics. Only braced, source-local
 //! named callables with up to four unconstrained scalar type parameters are eligible.
+//! Defaults name an admitted scalar or an earlier parameter.
 //! Multiple slots accept explicit arguments or complete direct scalar literal witnesses.
 //! Single-slot context inference is unchanged.
 //! Every instantiated body is checked by the normal parser and Wasm backend.
@@ -17,6 +18,7 @@ const MAX_GENERIC_SLOTS: usize = 4;
 struct Template {
     name: String,
     parameters: Vec<String>,
+    defaults: Vec<Option<DefaultType>>,
     binder_end: usize,
     result_slot: Option<usize>,
     start: usize,
@@ -24,6 +26,12 @@ struct Template {
     name_offset: usize,
     source: Vec<Token>,
     pos: Pos,
+}
+
+#[derive(Clone, Copy)]
+enum DefaultType {
+    Scalar(&'static str),
+    Earlier(usize),
 }
 
 fn word(t: &Token) -> Option<&str> {
@@ -185,6 +193,7 @@ fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnosti
         }
     }
     let mut parameters = Vec::<String>::new();
+    let mut defaults = Vec::new();
     let mut cursor = i + 3;
     loop {
         let token = tokens.get(cursor).ok_or_else(|| error(tokens[i].pos, "E_SYNTAX", "unclosed generic binder"))?;
@@ -198,8 +207,22 @@ fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnosti
         if parameters.len() == MAX_GENERIC_SLOTS {
             return Err(error(token.pos, "E_SOURCE_LIMIT", "too many generic type parameters"));
         }
-        parameters.push(parameter.into());
         cursor += 1;
+        let default = if tokens.get(cursor).map(|t| &t.tok) == Some(&Tok::Assign) {
+            let value = tokens.get(cursor + 1).ok_or_else(|| error(token.pos, "E_SYNTAX", "generic default requires a type"))?;
+            cursor += 2;
+            if let Some(ty) = scalar(value) {
+                Some(DefaultType::Scalar(ty))
+            } else if let Some(slot) = word(value).and_then(|name| parameters.iter().position(|earlier| earlier == name)) {
+                Some(DefaultType::Earlier(slot))
+            } else {
+                return Err(error(value.pos, "E_TYPE", "generic default must name a scalar or an earlier type parameter"));
+            }
+        } else {
+            None
+        };
+        parameters.push(parameter.into());
+        defaults.push(default);
         match tokens.get(cursor).map(|t| &t.tok) {
             Some(Tok::Comma) => cursor += 1,
             Some(Tok::Gt) => break,
@@ -235,6 +258,7 @@ fn template_at(tokens: &[Token], i: usize) -> Result<Option<Template>, Diagnosti
     Ok(Some(Template {
         name: name.into(),
         parameters,
+        defaults,
         binder_end: binder_end - start,
         result_slot,
         start,
@@ -279,16 +303,40 @@ fn context(tokens: &[Token], at: usize, end: usize) -> Option<&'static str> {
     None
 }
 
-// No general expression or Channel inference: admit only complete direct scalar
-// literal witnesses. The normal parser/checker validates each specialization.
-fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&str>, pos: Pos) -> Result<Vec<String>, Diagnostic> {
+fn resolve_type_slots(
+    template: &Template, mut slots: Vec<Option<&'static str>>, pos: Pos, code: &'static str,
+) -> Result<Vec<String>, Diagnostic> {
+    for (slot, default) in template.defaults.iter().enumerate() {
+        if slots[slot].is_none() {
+            slots[slot] = match default {
+                Some(DefaultType::Scalar(ty)) => Some(ty),
+                Some(DefaultType::Earlier(earlier)) => slots[*earlier],
+                None => None,
+            };
+        }
+        if slots[slot].is_none() {
+            return Err(error(pos, code, "missing generic type argument; supply a type or a scalar witness"));
+        }
+    }
+    Ok(slots.into_iter().flatten().map(str::to_owned).collect())
+}
+
+// The normal checker validates the specialized parameter and result types.
+// Only direct scalar literals contribute argument type witnesses here.
+fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&'static str>, pos: Pos) -> Result<Vec<String>, Diagnostic> {
     let fail = || error(pos, "E_INFER", "multiple generic slots require complete direct scalar literal witnesses or explicit type arguments");
     let end = pair(&template.source, template.binder_end, Tok::LParen, Tok::RParen).ok_or_else(fail)?;
-    let formals: Vec<_> = template.source[template.binder_end + 1..end].split(|t| t.tok == Tok::Comma).collect();
-    let actuals: Vec<_> = args.split(|t| t.tok == Tok::Comma).collect();
-    if formals.len() != actuals.len() { return Err(error(pos, "E_TYPE", "generic call argument arity mismatch")); }
+    let arity = |tokens: &[Token]| {
+        usize::from(!tokens.is_empty()) + tokens.iter().filter(|t| t.tok == Tok::Comma).count()
+    };
+    let formals = &template.source[template.binder_end + 1..end];
+    let formal_count = arity(formals);
+    if formal_count != arity(args) { return Err(error(pos, "E_TYPE", "generic call argument arity mismatch")); }
     let mut slots = vec![None; template.parameters.len()];
-    for (formal, actual) in formals.into_iter().zip(actuals) {
+    let has_defaults = template.defaults.iter().any(Option::is_some);
+    let formals = formals.split(|t| t.tok == Tok::Comma);
+    let actuals = args.split(|t| t.tok == Tok::Comma);
+    for (formal, actual) in formals.zip(actuals).take(formal_count) {
         let ty = match formal {
             [ty, name] if word(name).is_some() => ty,
             [name, colon, ty] if word(name).is_some() && colon.tok == Tok::Colon => ty,
@@ -296,13 +344,17 @@ fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&st
         };
         let actual_ty = match actual {
             [t] => match &t.tok {
-                Tok::Int(Some(n)) if *n <= i64::MAX as u64 => "int",
-                Tok::Float(_) => "float",
-                Tok::Str(_) => "string",
-                Tok::Ident(v) if v == "true" || v == "false" => "bool",
-                _ => return Err(fail()),
+                Tok::Int(Some(n)) if *n <= i64::MAX as u64 => Some("int"),
+                Tok::Float(_) => Some("float"),
+                Tok::Str(_) => Some("string"),
+                Tok::Ident(v) if v == "true" || v == "false" => Some("bool"),
+                _ => None,
             },
-            _ => return Err(fail()),
+            _ => None,
+        };
+        let Some(actual_ty) = actual_ty else {
+            if has_defaults { continue; }
+            return Err(fail());
         };
         if let Some(slot) = word(ty).and_then(|w| template.parameters.iter().position(|p| p == w)) {
             if slots[slot].is_some_and(|old| old != actual_ty) {
@@ -317,8 +369,11 @@ fn infer_literal_slots(template: &Template, args: &[Token], expected: Option<&st
         if slots[slot].is_some_and(|old| old != want) {
             return Err(error(pos, "E_TYPE", "inferred generic result conflicts with expected type"));
         }
+        if has_defaults {
+            slots[slot] = Some(want);
+        }
     }
-    slots.into_iter().map(|x| x.map(str::to_owned).ok_or_else(fail)).collect()
+    resolve_type_slots(template, slots, pos, "E_INFER")
 }
 
 // A colon in the value arm of a ternary is not an ascription marker.
@@ -1052,41 +1107,44 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         if let Some(slots) = channel_formal_slots(&templates[tid]) {
             return Err(check_direct_channel_call(&templates[tid], &slots, &base, at));
         }
+        let template = &templates[tid];
         let mut args_at = at + 1;
         let explicit = if base.get(args_at).map(|t| &t.tok) == Some(&Tok::Lt) {
-            let mut chosen = Vec::<String>::new();
+            let mut chosen = vec![None; template.parameters.len()];
+            let mut next_positional = 0;
+            let mut saw_named = false;
             args_at += 1;
-            // This first named profile binds exactly one declared scalar type
-            // slot. Preserve the existing multi-slot positional path.
-            let named = base.get(args_at + 1).map(|t| &t.tok) == Some(&Tok::Assign);
-            if named {
-                let template = &templates[tid];
-                if template.parameters.len() != 1
-                    || base.get(args_at).and_then(word) != Some(template.parameters[0].as_str())
-                {
-                    return Err(error(base[at].pos, "E_TYPE", "unknown or unsupported named generic parameter"));
-                }
-                args_at += 2;
-            }
             loop {
+                let slot = if base.get(args_at + 1).map(|t| &t.tok) == Some(&Tok::Assign) {
+                    saw_named = true;
+                    let slot = base.get(args_at).and_then(word)
+                        .and_then(|name| template.parameters.iter().position(|p| p == name))
+                        .ok_or_else(|| error(base[at].pos, "E_TYPE", "unknown named generic parameter"))?;
+                    args_at += 2;
+                    slot
+                } else {
+                    if saw_named {
+                        return Err(error(base[at].pos, "E_TYPE", "positional generic argument follows a named argument"));
+                    }
+                    let slot = next_positional;
+                    next_positional += 1;
+                    slot
+                };
                 let ty = base.get(args_at).and_then(scalar).ok_or_else(|| {
                     error(base[at].pos, "E_UNSUPPORTED_TYPE", "generic type argument must be an admitted scalar")
                 })?;
-                if chosen.len() == MAX_GENERIC_SLOTS {
-                    return Err(error(base[at].pos, "E_SOURCE_LIMIT", "too many generic type arguments"));
+                let target = chosen.get_mut(slot).ok_or_else(|| error(base[at].pos, "E_TYPE", "generic type argument arity mismatch"))?;
+                if target.replace(ty).is_some() {
+                    return Err(error(base[at].pos, "E_DUPLICATE", "duplicate generic type argument"));
                 }
-                chosen.push(ty.into());
                 args_at += 1;
                 match base.get(args_at).map(|t| &t.tok) {
-                    Some(Tok::Comma) if !named => args_at += 1,
+                    Some(Tok::Comma) => args_at += 1,
                     Some(Tok::Gt) => { args_at += 1; break; }
                     _ => return Err(error(base[at].pos, "E_UNSUPPORTED", "expected generic type argument list")),
                 }
             }
-            if chosen.len() != templates[tid].parameters.len() {
-                return Err(error(base[at].pos, "E_TYPE", "generic type argument arity mismatch"));
-            }
-            Some(chosen)
+            Some(resolve_type_slots(template, chosen, base[at].pos, "E_TYPE")?)
         } else {
             None
         };
@@ -1107,7 +1165,6 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             ));
         }
         let inferred = context(&base, at, end);
-        let template = &templates[tid];
         // A single-slot call retains its historical contextual admission rule.
         // Multiple slots require independent direct witnesses or explicit types.
         // A result annotation checks the result slot, never fills missing slots.
@@ -1121,7 +1178,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 }
                 types
             }
-            None if template.parameters.len() == 1 => vec![inferred.ok_or_else(|| {
+            None if template.parameters.len() == 1 && template.defaults[0].is_none() => vec![inferred.ok_or_else(|| {
                 error(base[at].pos, "E_INFER", "unknown generic result type: use <Type>, : Type, as Type or typed binding")
             })?.into()],
             None => infer_literal_slots(template, &base[args_at + 1..end], inferred, base[at].pos)?,
@@ -1574,7 +1631,7 @@ mod shared_selector_guest_tests {
 }
 
 #[cfg(test)]
-mod named_single_slot_tests {
+mod named_slot_tests {
     use super::*;
     use crate::lexer::lex;
 
@@ -1598,10 +1655,10 @@ mod named_single_slot_tests {
     }
 
     #[test]
-    fn named_slot_cannot_bypass_scope_or_multi_slot_gate() {
+    fn named_slots_support_scalar_reordering_without_bypassing_scope() {
         let shadow = "fnc identity<T>(T x): T { return x; } fnc other(int identity): int { return identity; } pub fnc main(): int { return identity<T=int>(42); }";
         assert_eq!(lower(lex(shadow).unwrap()).unwrap_err().code, "E_DUPLICATE");
-        let multi = "fnc first<T,U>(T x,U y): T { return x; } pub fnc main(): int { return first<T=int,U=bool>(42,true); }";
-        assert!(crate::compile(multi).is_err());
+        let multi = "fnc first<T,U>(T x,U y): T { return x; } pub fnc main(): int { return first<U=bool,T=int>(42,true); }";
+        assert!(crate::compile(multi).is_ok());
     }
 }

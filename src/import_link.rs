@@ -580,6 +580,7 @@ fn build_project_graph(
         path: PathBuf,
     }
     struct Planner<'a> {
+        entry: u16,
         files: &'a BTreeMap<&'a str, (&'a str, u16)>,
         units: BTreeMap<u16, Unit>,
         states: BTreeMap<u16, u8>,
@@ -608,6 +609,15 @@ fn build_project_graph(
                     }
                 }
                 let body = imported_function_tokens(&body, Path::new(path))?;
+                // A closed entry can specialize its local generics with the
+                // normal frontend before collecting concrete functions. A
+                // linked dependency still requires a scoped specialization
+                // pass to preserve identities across files.
+                let body = if id == self.entry && edges.is_empty() {
+                    crate::scalar_generic::lower(body)?
+                } else {
+                    body
+                };
                 // This opt-in direct-function graph cannot grant cross-file
                 // annotation or library expansion authority.
                 if crate::allocation_guarantees::present(&body) {
@@ -678,7 +688,7 @@ fn build_project_graph(
     }
     let (source,id) = files.get(entry).copied().ok_or_else(|| ProjectDiagnostic::from(
         diagnostic(Pos::default(),"E_PROJECT_FORMAT","entry not supplied")))?;
-    let mut plan = Planner { files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
+    let mut plan = Planner { entry:id, files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
     plan.visit(entry,source,id)?;
     let linked = if link {
         // Assign synthetic identities by graph order, not ATP1 record order.
