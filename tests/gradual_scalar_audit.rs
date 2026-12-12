@@ -1,4 +1,6 @@
 use atto_compiler::{compile_with_gradual_scalar_audit, compile_with_scalar_cfg};
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 const GUARDED: &str = r#"
 pub fnc guarded(int a, int b): int {
@@ -81,4 +83,55 @@ fn equivalent_constant_operand_order_preserves_compiled_audit() {
     assert_eq!(report.matches(r#""result":"model_safe""#).count(),1);
     assert_eq!(report.matches(r#""result":"unknown""#).count(),1);
     assert_eq!(report.matches(r#""disposition":"no_change_requested""#).count(),2);
+}
+
+#[test]
+fn relational_subtraction_tracks_the_taken_branch_and_preserves_checked_wasm() {
+    let runner = r#"
+const assert = require('node:assert/strict');
+const wasm = require('node:fs').readFileSync(0);
+const guest = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports;
+if (process.argv[1] === 'overflow') {
+    assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+    assert.equal(guest.panic_code.value, 1);
+} else {
+    assert.equal(guest.main(), 42n);
+    assert.equal(guest.panic_code.value, 0);
+}
+"#;
+    for order in ["a >= b", "b <= a"] {
+        for (inputs, expected) in [
+            ("43, 1", "success"),
+            ("(0 - 9223372036854775807 - 1), 1", "overflow"),
+        ] {
+            let source = format!(
+                "pub fnc difference(int a, int b): int {{
+                    if (b >= 0) {{
+                        if ({order}) {{ return a - b; }}
+                        else {{ return a - b; }}
+                    }} else {{ return 0; }}
+                }}
+                pub fnc main(): int {{ return difference({inputs}); }}"
+            );
+            let (guest, report) = compile_with_gradual_scalar_audit(
+                &source, "difference.atto", "difference",
+            ).unwrap();
+            assert_eq!(guest, compile_with_scalar_cfg(&source, "difference.atto").unwrap().0);
+            let rows: Vec<_> = report
+                .split('{')
+                .filter(|row| row.contains(r#""op":"CheckedSubtract""#))
+                .collect();
+            assert_eq!(rows.len(), 2, "{report}");
+            assert!(rows[0].contains(r#""block":"b3""#) && rows[0].contains(r#""result":"model_safe""#), "{report}");
+            assert!(rows[1].contains(r#""block":"b4""#) && rows[1].contains(r#""result":"unknown""#), "{report}");
+            assert_eq!(report.matches(r#""disposition":"no_change_requested""#).count(), 2);
+            let mut node = Command::new("node")
+                .args(["-e", runner, expected])
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("Node required to execute compiled Wasm");
+            node.stdin.take().unwrap().write_all(&guest).unwrap();
+            assert!(node.wait().unwrap().success(), "{order}, {inputs}");
+        }
+    }
 }
