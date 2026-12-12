@@ -11,10 +11,9 @@ permissions:
   actions: read
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
     with:
-      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
-      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-20261210
+      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
       require_lock: true
   real-compiler:
     runs-on: ubuntu-24.04
