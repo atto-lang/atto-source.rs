@@ -1,15 +1,63 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "ed0843e53922c4d7e46b52f2045d69b29e196516",
-    "tree": "5ca436ea32b2cccfad5801903dbec78d463d847c"
+    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
+    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
   },
   "units": [
+    {
+      "source": "stdlib/alloc/arena.atto",
+      "output": "stdlib/alloc/arena.atto",
+      "source_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b",
+      "output_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b"
+    },
     {
       "source": "stdlib/core/cmp.atto",
       "output": "stdlib/core/cmp.atto",
       "source_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379",
       "output_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379"
+    },
+    {
+      "source": "stdlib/core/mem.atto",
+      "output": "stdlib/core/mem.atto",
+      "source_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1",
+      "output_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1"
+    },
+    {
+      "source": "stdlib/core/num.atto",
+      "output": "stdlib/core/num.atto",
+      "source_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f",
+      "output_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f"
+    },
+    {
+      "source": "stdlib/core/option.atto",
+      "output": "stdlib/core/option.atto",
+      "source_sha256": "f607fab48abbb18ad4f23a154805aca1f79cd0a3948e69fffb77b13f63392b56",
+      "output_sha256": "f607fab48abbb18ad4f23a154805aca1f79cd0a3948e69fffb77b13f63392b56"
+    },
+    {
+      "source": "stdlib/core/result.atto",
+      "output": "stdlib/core/result.atto",
+      "source_sha256": "fd395b47907817ebcab47c82f124c5e074af6dd5ea2cc3511cc60fd484557fb7",
+      "output_sha256": "fd395b47907817ebcab47c82f124c5e074af6dd5ea2cc3511cc60fd484557fb7"
+    },
+    {
+      "source": "stdlib/std/io.atto",
+      "output": "stdlib/std/io.atto",
+      "source_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1",
+      "output_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1"
+    },
+    {
+      "source": "stdlib/std/path_posix.atto",
+      "output": "stdlib/std/path_posix.atto",
+      "source_sha256": "4692658567e59a0347ca9a61426264e5bd25b7ec320788f2c64278a7019de222",
+      "output_sha256": "4692658567e59a0347ca9a61426264e5bd25b7ec320788f2c64278a7019de222"
+    },
+    {
+      "source": "stdlib/std/path_windows.atto",
+      "output": "stdlib/std/path_windows.atto",
+      "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
+      "output_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47"
     }
   ]
 }

@@ -1,4 +1,4 @@
-// core/mem (atto-source.rs): alignment arithmetic for power-of-two alignments.
+// core/mem: alignment arithmetic for power-of-two alignments.
 define module mem as
   pub fnc is_power_of_two(int value): bool {
     if value <= 0 then return false; fi
@@ -16,19 +16,20 @@ define module mem as
     return k;
   }
   pub fnc align_down(int value, int align): Option<int> {
-    if value < 0 then return None; fi
-    if !mem.is_power_of_two(align) then return None; fi
+    if value < 0 || align <= 0 then return None; fi
+    val int mask = align - 1;
+    if (align & mask) != 0 then return None; fi
     return Some(value & (0 - align));
   }
   pub fnc align_up(int value, int align): Option<int> {
-    if value < 0 then return None; fi
-    if !mem.is_power_of_two(align) then return None; fi
-    if value > 9223372036854775807 - (align - 1) then return None; fi
-    return Some((value + align - 1) & (0 - align));
+    if value < 0 || align <= 0 then return None; fi
+    val int mask = align - 1;
+    if (align & mask) != 0 || value > 9223372036854775807 - mask then return None; fi
+    return Some((value + mask) & (0 - align));
   }
   pub fnc is_aligned(int value, int align): bool {
-    if value < 0 then return false; fi
-    if !mem.is_power_of_two(align) then return false; fi
-    return (value & (align - 1)) == 0;
+    if value < 0 || align <= 0 then return false; fi
+    val int mask = align - 1;
+    return (align & mask) == 0 && (value & mask) == 0;
   }
 end
