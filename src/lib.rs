@@ -264,6 +264,13 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
+/// Compile a suspending Wasm entry point with checked per-turn wake epochs.
+/// The ordinary browser compiler keeps the original export surface.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    compile_inner_mode_with_direct_declarations(&source, None, false, WasmOutput::CheckedWakes, None, None)
+}
+
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
 /// and scalar CFG receipts. Transport limits are enforced separately.
 pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
@@ -310,7 +317,7 @@ fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec
     }
     if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
     let mut typed=None;let mut declarations=None;
-    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,false,Some(&mut typed),Some(&mut declarations))?;
+    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations))?;
     Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
 }
 fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
@@ -665,9 +672,30 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,coverage,capture,None)
+    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None)
 }
-fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WasmOutput {
+    Plain,
+    Coverage,
+    CheckedWakes,
+}
+
+impl WasmOutput {
+    fn from_coverage(coverage: bool) -> Self {
+        if coverage { Self::Coverage } else { Self::Plain }
+    }
+
+    fn unsupported(self) -> Diagnostic {
+        if self == Self::CheckedWakes {
+            return Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
+                "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
+        }
+        coverage_unsupported()
+    }
+}
+
+fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
@@ -680,12 +708,12 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
-    if coverage && (contextual_specialization::present(&tokens)
+    if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
         || typed_quantity_header(&tokens)) {
-        return Err(coverage_unsupported());
+        return Err(output.unsupported());
     }
     if contextual_specialization::present(&tokens) {
         return compile_prelexed_target(tokens, logical_path, javascript);
@@ -716,7 +744,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,None,direct.map(|slot|(source,slot)))
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -829,9 +857,9 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,return_origin,None)
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
-fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,coverage:bool,
+fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
@@ -906,7 +934,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
                             if javascript {
                                 return js_scalar::emit(&typed).map(String::into_bytes);
                             }
-                            if coverage { return Err(coverage_unsupported()); }
+                            if output != WasmOutput::Plain { return Err(output.unsupported()); }
                             let bytes = wasm::emit(&typed);
                             if bytes.len() > wasm::MAX_OUTPUT {
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
@@ -937,7 +965,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     };
     // Closed scalar sequence source profile; no aggregate identity or escape.
     if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         if capture.is_some() {
             return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
@@ -953,7 +981,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -965,7 +993,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     }
     // Bounded List matching uses checked typed heap IR, not an alternate emitter.
     if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
+        if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1109,7 +1137,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
-        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
+        if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1222,11 +1250,12 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = if coverage {
-        wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
-            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
-    } else {
-        wasm::emit(&typed)
+    let mut bytes = match output {
+        WasmOutput::Plain => wasm::emit(&typed),
+        WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
+            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?,
+        WasmOutput::CheckedWakes if typed.task_main => wasm::emit_checked_task_wakes(&typed),
+        WasmOutput::CheckedWakes => return Err(output.unsupported()),
     };
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
