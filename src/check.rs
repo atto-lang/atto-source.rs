@@ -781,6 +781,9 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
                 Type::Class(c as u32)
             } else if let Some(e) = enums.iter().position(|e| e.name == *n) {
                 Type::Enum(e as u32)
+            } else if n.starts_with("@builtin/") {
+                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
+                    format!("built-in collection type {} is syntax-only in the browser compiler", &n["@builtin/".len()..])));
             } else if actors.iter().any(|a| a == n) {
                 return Err(type_err(*pos, format!("'{n}' is an actor; its references have type ActorRef<{n}>")));
             } else {
@@ -2661,6 +2664,26 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             for arg in args { ctor_init_expr(arg, flow, fields)?; }
             Ok(())
         }
+        ExprKind::Record(record_fields) => {
+            for (_, value) in record_fields { ctor_init_expr(value, flow, fields)?; }
+            Ok(())
+        }
+        ExprKind::Map(entries) => {
+            for (key, value) in entries {
+                ctor_init_expr(key, flow, fields)?;
+                ctor_init_expr(value, flow, fields)?;
+            }
+            Ok(())
+        }
+        ExprKind::Tuple(items) => {
+            for item in items { ctor_init_expr(item, flow, fields)?; }
+            Ok(())
+        }
+        ExprKind::Index(base, key) => {
+            ctor_init_expr(base, flow, fields)?;
+            ctor_init_expr(key, flow, fields)
+        }
+        ExprKind::EmptyBraces => Ok(()),
         ExprKind::Lambda { body, .. } => {
             // No constructor state can escape into closures: the companion
             // shared self-ownership admission rejects those captures. Here
@@ -2725,6 +2748,12 @@ fn ctor_init_stmts(
                     }
                     flow.definite.insert(field.clone());
                 }
+                true
+            }
+            Stmt::IndexAssign { target, index, value, .. } => {
+                ctor_init_expr(target, flow, fields)?;
+                ctor_init_expr(index, flow, fields)?;
+                ctor_init_expr(value, flow, fields)?;
                 true
             }
             Stmt::Expr(e) | Stmt::Yield(e, _) | Stmt::YieldFrom(e, _) => {
@@ -2899,6 +2928,26 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             for arg in args { constructor_self_expr(arg, captured)?; }
             Ok(())
         }
+        ExprKind::Record(record_fields) => {
+            for (_, value) in record_fields { constructor_self_expr(value, captured)?; }
+            Ok(())
+        }
+        ExprKind::Map(entries) => {
+            for (key, value) in entries {
+                constructor_self_expr(key, captured)?;
+                constructor_self_expr(value, captured)?;
+            }
+            Ok(())
+        }
+        ExprKind::Tuple(items) => {
+            for item in items { constructor_self_expr(item, captured)?; }
+            Ok(())
+        }
+        ExprKind::Index(base, key) => {
+            constructor_self_expr(base, captured)?;
+            constructor_self_expr(key, captured)
+        }
+        ExprKind::EmptyBraces => Ok(()),
         ExprKind::Lambda { body, .. } => match body {
             LambdaBody::Expression(expr) => constructor_self_expr(expr, true),
             LambdaBody::Statement(stmt) =>
@@ -2920,6 +2969,11 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
                 if !matches!(target.kind, ExprKind::SelfRef) || captured {
                     constructor_self_expr(target, captured)?;
                 }
+                constructor_self_expr(value, captured)?;
+            }
+            Stmt::IndexAssign { target, index, value, .. } => {
+                constructor_self_expr(target, captured)?;
+                constructor_self_expr(index, captured)?;
                 constructor_self_expr(value, captured)?;
             }
             Stmt::Expr(expr) | Stmt::Throw(expr, _) | Stmt::Raise(expr, _)
@@ -3852,6 +3906,7 @@ impl<'a> FnCx<'a> {
                 | Stmt::Break(_) | Stmt::Continue(_) => None,
                 Stmt::Assign { .. } => Some("reassignment (no canonical re-initialization op)"),
                 Stmt::FieldAssign { .. } => Some("field assignment"),
+                Stmt::IndexAssign { .. } => Some("indexed assignment"),
                 Stmt::Match { .. } => Some("match statement (pattern arms not exported yet)"),
                 Stmt::ForIn { .. } => Some("generator for-in loop (generator protocol not exported)"),
                 Stmt::Try { .. } | Stmt::Defer { .. } | Stmt::Recover { .. }
@@ -4029,6 +4084,9 @@ impl<'a> FnCx<'a> {
                 TStmt::StateCriticalWrite(checked?)
             }
             Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
+            Stmt::IndexAssign { pos, .. } => return Err(Diagnostic::new(*pos,
+                "E_UNSUPPORTED",
+                "indexed assignment needs resolved Map/Record/Struct receiver, ownership and checked guest storage")),
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
                 if method == "next" && args.is_empty()
                     && matches!(&base.kind, ExprKind::Var(n) if self.recover_cursor.as_deref() == Some(n.as_str())) =>
@@ -6219,6 +6277,11 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "array literals are parsed but not yet lowered to browser Wasm"));
             },
+            ExprKind::Record(_) | ExprKind::Map(_) | ExprKind::EmptyBraces | ExprKind::Tuple(_) =>
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "record, map and tuple literals are parsed but require checked collection types and guest allocation")),
+            ExprKind::Index(_, _) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "bracket selection is parsed but requires checked field/key presence, ownership and guest lowering")),
             ExprKind::Lambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "lambdas are parsed but closure typing, captures, and browser Wasm lowering are not implemented")),
         })
@@ -7033,6 +7096,13 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // Entry<K,V> has passed the bounded nominal static preflight, but there
+        // is no ownership-safe guest Entry allocation/lowering yet. A reserved
+        // compiler intrinsic is never an unresolved user function (E_UNBOUND).
+        if name == "@builtin/Entry.of" || name.starts_with("@builtin/Entry.ascribe<") {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "first-class Entry<K,V> guest lowering is not implemented"));
+        }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));

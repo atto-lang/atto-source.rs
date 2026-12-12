@@ -57,8 +57,14 @@ fn filesystem_package_resolver_injects_builtin_without_disk_shadow() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "atto-alloc-package-{}-{nonce}", std::process::id()));
+    // macOS temp_dir() is reached through the /var -> /private/var symlink,
+    // and the discovery guard correctly refuses symlinked entry paths. Start
+    // from the canonical directory so this test exercises package discovery
+    // itself rather than the temporary-directory alias.
+    let root = fs::canonicalize(std::env::temp_dir())
+        .expect("canonical temporary directory")
+        .join(format!(
+            "atto-alloc-package-{}-{nonce}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("atto.alloc")).unwrap();
     fs::write(root.join(".atto.pkg.toml"),

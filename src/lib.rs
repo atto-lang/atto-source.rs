@@ -7,6 +7,7 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+pub mod collection_types;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
@@ -1208,6 +1209,9 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
+    // Contextual literal typing is checked before executable scalar lowering.
+    // It never grants a guest allocation; unsupported values remain rejected.
+    let _collection_ir = collection_types::analyze(&program)?;
     if visibility.exports.is_empty() {
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);

@@ -355,6 +355,8 @@ fn rewrite_stmt_inner(s: &mut Stmt, d: &mut Direct) -> R<()> {
             rewrite_expr(target, d)?;
             rewrite_expr(value, d)
         }
+        Stmt::IndexAssign { pos, .. } => Err(error(*pos, "E_UNSUPPORTED",
+            "direct lambda indexed mutation needs checked lvalue and loan analysis")),
         Stmt::StateWrite { pos, .. } => Err(error(*pos, "E_UNSUPPORTED",
             "direct lambda rewriting cannot cross a protected state loan")),
         Stmt::UsingTelemetry { alias, body, pos, .. } => {
@@ -589,6 +591,12 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             for a in args { rewrite_expr(a, d)?; }
             Ok(())
         }
+        // A direct-call lambda may not skip capture rewriting inside new
+        // literal graphs. Fail closed until recursively checked heap captures
+        // and ownership-aware guest lowering exist.
+        ExprKind::Record(_) | ExprKind::Map(_) | ExprKind::EmptyBraces |
+        ExprKind::Tuple(_) | ExprKind::Index(_, _) => Err(error(e.pos, "E_UNSUPPORTED",
+            "inline collection literals require verified lambda capture lowering")),
         ExprKind::Lambda { .. } => Err(error(e.pos, "E_UNSUPPORTED",
             "nested or escaping lambda needs closure lowering")),
         ExprKind::StateRead(_) => Err(error(e.pos, "E_UNSUPPORTED",
@@ -644,6 +652,29 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
                 if calls_any_named(arg, names, d)? { return Ok(true); }
             }
         }
+        ExprKind::Record(fields) => {
+            for (_, v) in fields {
+                if calls_any_named(v, names, d)? { return Ok(true); }
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                if calls_any_named(k, names, d)? || calls_any_named(v, names, d)? {
+                    return Ok(true);
+                }
+            }
+        }
+        ExprKind::Tuple(items) => {
+            for item in items {
+                if calls_any_named(item, names, d)? { return Ok(true); }
+            }
+        }
+        ExprKind::Index(base, key) => {
+            if calls_any_named(base, names, d)? || calls_any_named(key, names, d)? {
+                return Ok(true);
+            }
+        }
+        ExprKind::EmptyBraces => {}
         // A nested expression lambda or protected state projection is not
         // eligible for independent direct-lambda lowering.
         ExprKind::Lambda { .. } => return Ok(true),
@@ -679,6 +710,10 @@ fn calls_any_named_stmt(s: &Stmt, names: &BTreeSet<String>, depth: usize) -> R<b
         Stmt::Assign { value, .. } => calls_any_named(value, names, next),
         Stmt::FieldAssign { target, value, .. } =>
             Ok(calls_any_named(target, names, next)?
+                || calls_any_named(value, names, next)?),
+        Stmt::IndexAssign { target, index, value, .. } =>
+            Ok(calls_any_named(target, names, next)?
+                || calls_any_named(index, names, next)?
                 || calls_any_named(value, names, next)?),
         Stmt::StateWrite { body, .. } | Stmt::Block(body)
         | Stmt::Loop { body, .. } | Stmt::UsingTelemetry { body, .. } => calls_any_named_statements(body, names, next),
@@ -798,6 +833,11 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             "explicit ownership inside a direct lambda requires verified capture lifetimes")),
         ExprKind::StateRead(_) => return Err(error(e.pos, "E_UNSUPPORTED",
             "protected state projection inside a direct lambda is not lifetime-verified")),
+        // Capture analysis must never silently omit names nested in an
+        // unlowered record/map/tuple expression.
+        ExprKind::Record(_) | ExprKind::Map(_) | ExprKind::EmptyBraces |
+        ExprKind::Tuple(_) | ExprKind::Index(_, _) => return Err(error(e.pos, "E_UNSUPPORTED",
+            "inline collection captures require verified ownership/lifetime analysis")),
         ExprKind::SelfRef | ExprKind::Spawn(_) | ExprKind::Lambda { .. } => {},
     }
     Ok(())
@@ -806,7 +846,8 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
 fn stmt_pos(s: &Stmt) -> Pos {
     match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } |
-        Stmt::FieldAssign { pos, .. } | Stmt::StateWrite { pos, .. } | Stmt::If { pos, .. } |
+        Stmt::FieldAssign { pos, .. } | Stmt::IndexAssign { pos, .. } |
+        Stmt::StateWrite { pos, .. } | Stmt::If { pos, .. } |
         Stmt::While { pos, .. } | Stmt::Loop { pos, .. } |
         Stmt::For { pos, .. } | Stmt::ForIn { pos, .. } |
         Stmt::Match { pos, .. } | Stmt::Throw(_, pos) |

@@ -50,6 +50,14 @@ pub(super) fn stmt_mentions(stmt: &Stmt, target: &str, fuel: &mut usize) -> bool
             value,
             ..
         } => expr_mentions(owner, target, fuel) || expr_mentions(value, target, fuel),
+        Stmt::IndexAssign {
+            target: owner,
+            index,
+            value,
+            ..
+        } => expr_mentions(owner, target, fuel)
+            || expr_mentions(index, target, fuel)
+            || expr_mentions(value, target, fuel),
         Stmt::Expr(e)
         | Stmt::Throw(e, _)
         | Stmt::Raise(e, _)
@@ -155,6 +163,15 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) => {
             args.iter().any(|e| expr_mentions(e, target, fuel))
         }
+        ExprKind::Record(fields) =>
+            fields.iter().any(|(_, e)| expr_mentions(e, target, fuel)),
+        ExprKind::Map(entries) => entries.iter().any(|(k, v)|
+            expr_mentions(k, target, fuel) || expr_mentions(v, target, fuel)),
+        ExprKind::Tuple(items) =>
+            items.iter().any(|e| expr_mentions(e, target, fuel)),
+        ExprKind::Index(base, key) =>
+            expr_mentions(base, target, fuel) || expr_mentions(key, target, fuel),
+        ExprKind::EmptyBraces => false,
         ExprKind::MethodCall(receiver, _, args) => {
             expr_mentions(receiver, target, fuel)
                 || args.iter().any(|e| expr_mentions(e, target, fuel))

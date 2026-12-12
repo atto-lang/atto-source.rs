@@ -11,7 +11,12 @@ struct Workspace {
 impl Workspace {
     fn new() -> Self {
         let i = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-cli-{}-{i}", std::process::id()));
+        // macOS temp_dir() is reached through /var -> /private/var, and the
+        // resolver refuses symlinked entry paths. Start from the canonical
+        // directory so these tests exercise package mode, not the alias.
+        let root = fs::canonicalize(std::env::temp_dir())
+            .expect("canonical temporary directory")
+            .join(format!("atto-cli-{}-{i}", std::process::id()));
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("lib")).unwrap();
         fs::write(
