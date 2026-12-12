@@ -43,6 +43,9 @@ struct Header {
     /// True only for an explicit `use [default] namespace` header.
     explicit_namespace: bool,
     imports: Vec<Import>,
+    /// Typed fnc/class selections: (provider path, export, is_class, pos).
+    /// Checked against the provider's real declarations even when unused.
+    selected: Vec<(String, String, bool, Pos)>,
     body: String,
 }
 
@@ -233,8 +236,83 @@ fn header(source: &str, file: &str) -> R<Header> {
         i = at + 1;
     }
     let mut fnc_bindings: Vec<(Vec<String>, String)> = Vec::new();
+    // Typed v2 selections (atto-spec static-imports-v2 §2/§2.1) that bind a
+    // member of a file's namespace view: (path, kind, export, local, pos).
+    let mut member_bindings: Vec<(String, crate::import_v2::Kind, String, String, Pos)> = Vec::new();
     while word(&t, i, "import") {
         let pos = t[i].pos;
+        // Spec v2 typed, homogeneous-list, aliased and mixed forms, e.g.
+        //   import fnc double as d, one from './math.atto';
+        //   import class Point as P from './point.atto';
+        //   import namespace math, fnc one from './math.atto';
+        //   import (module Lib as L) from './lib.atto';
+        // and the namespace shorthand `import math [as m] from './math.atto';`.
+        // All lower onto the same checked module/namespace edges below.
+        let braced_fnc = word(&t, i + 1, "fnc") && t.get(i + 2).map(|x| &x.tok) == Some(&Tok::LBrace);
+        let delimited = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::LParen | Tok::LBracket));
+        // Plain single `module`/`namespace` imports keep the established
+        // branch below (it also owns '+' project-root paths); only typed
+        // fnc/class selections and genuinely mixed lists use the v2 parser.
+        let kind_led = ((word(&t, i + 1, "fnc") || word(&t, i + 1, "class"))
+                && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
+            || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
+                && crate::import_v2::is_mixed(&t, i + 1));
+        let shorthand = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::Ident(s))
+                if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "pkg" | "const"
+                    | "actor" | "enum" | "type" | "trait" | "interface"))
+            && (word(&t, i + 2, "from") || (word(&t, i + 2, "as") && word(&t, i + 4, "from")));
+        if !braced_fnc && (delimited || kind_led || shorthand) {
+            use crate::import_v2::{Kind, Source};
+            let (parsed, end) = if shorthand {
+                let mut sel = vec![ident(&t, i + 1)?];
+                let alias = word(&t, i + 2, "as");
+                if alias { sel.push(ident(&t, i + 3)?); }
+                let from_at = if alias { i + 4 } else { i + 2 };
+                let Some(Tok::Str(s)) = t.get(from_at + 1).map(|x| &x.tok) else {
+                    return Err(err(pos, "E_SYNTAX", "namespace shorthand import requires a quoted relative path"));
+                };
+                if t.get(from_at + 2).map(|x| &x.tok) != Some(&Tok::Semi) {
+                    return Err(err(pos, "E_SYNTAX", "import must end with a semicolon"));
+                }
+                let binding = sel.last().cloned().unwrap_or_default();
+                (crate::import_v2::MixedImport {
+                    selectors: vec![crate::import_v2::Selection {
+                        kind: Kind::Namespace, path: sel[0].clone(), binding, explicit_alias: alias }],
+                    source: Source::Local(s.clone()),
+                }, from_at + 3)
+            } else {
+                crate::import_v2::parse_mixed(&t, i + 1)?
+            };
+            let Source::Local(requested) = &parsed.source else {
+                return Err(err(pos, "E_UNSUPPORTED",
+                    "this project linker resolves only quoted relative './' or '../' source files"));
+            };
+            let path = relative_path(file, requested, pos)?;
+            for sel in &parsed.selectors {
+                if sel.path.contains('.') || sel.binding.contains('.') {
+                    return Err(err(pos, "E_UNSUPPORTED", "dotted import selectors and aliases are not linked yet"));
+                }
+                match sel.kind {
+                    Kind::Namespace | Kind::Module => {
+                        if imports.len() >= MAX_IMPORTS {
+                            return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
+                        }
+                        if imports.iter().any(|x: &Import| x.local == sel.binding || x.path == path) {
+                            return Err(err(pos, "E_DUPLICATE", "duplicate imported module alias or path"));
+                        }
+                        imports.push(Import { name: sel.path.clone(), local: sel.binding.clone(), path: path.clone(),
+                            pos, namespace: sel.kind == Kind::Namespace, star: false });
+                    }
+                    Kind::Fnc | Kind::Class => member_bindings.push(
+                        (path.clone(), sel.kind, sel.path.clone(), sel.binding.clone(), pos)),
+                    _ => return Err(err(pos, "E_UNSUPPORTED",
+                        "only namespace, module, fnc and class selections are linked in projects")),
+                }
+            }
+            spans.push(span(source, &t, i, end - 1)?);
+            i = end;
+            continue;
+        }
         // `import fnc a, b from "./file.atto";` (braces optional): a hidden
         // namespace import; bare calls a(...) are rewritten to Hidden.a(...).
         if word(&t, i + 1, "fnc") {
@@ -332,17 +410,171 @@ fn header(source: &str, file: &str) -> R<Header> {
             }
         }
     }
+    // Bind typed fnc/class selections to exactly one checked namespace edge
+    // per source file: reuse an explicit namespace import of the same path,
+    // otherwise add one hidden edge. A module-owning file is not a namespace
+    // view; selecting its members by kind fails closed in imported_module.
+    let mut members: Vec<MemberBinding> = Vec::new();
+    let mut selected = Vec::new();
+    for (path, kind, export, local, pos) in member_bindings {
+        selected.push((path.clone(), export.clone(), kind == crate::import_v2::Kind::Class, pos));
+        let edge = match imports.iter().find(|x| x.path == path) {
+            Some(existing) if existing.namespace => existing.local.clone(),
+            Some(_) => return Err(err(pos, "E_UNSUPPORTED",
+                "fnc/class selections cannot be combined with a module import of the same file")),
+            None => {
+                if imports.len() >= MAX_IMPORTS {
+                    return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
+                }
+                let hidden = format!("AttoFnImport{}", imports.len());
+                imports.push(Import { name: String::new(), local: hidden.clone(), path: path.clone(), pos,
+                    namespace: true, star: true });
+                hidden
+            }
+        };
+        if members.iter().any(|m| m.local == local)
+            || imports.iter().any(|x| x.local == local)
+            || fnc_bindings.iter().any(|(names, _)| names.contains(&local)) {
+            return Err(err(pos, "E_DUPLICATE", format!("duplicate import binding '{local}'")));
+        }
+        members.push(MemberBinding { local, export, edge, class: kind == crate::import_v2::Kind::Class });
+    }
     let explicit_namespace = namespace.is_some();
     let mut body = erase(source.to_string(), spans);
     if !fnc_bindings.is_empty() {
         body = qualify_function_imports(&body, &fnc_bindings)?;
     }
+    if !members.is_empty() {
+        body = qualify_member_imports(&body, &members)?;
+    }
     Ok(Header {
         namespace: namespace.or_else(|| default_namespace(file)),
         explicit_namespace,
         imports,
+        selected,
         body,
     })
+}
+
+/// Top-level declarations of a namespace-file body: name -> (is_class, public).
+/// Class bodies are skipped so their members never look like file exports.
+fn top_level_declarations(body: &str) -> R<BTreeMap<String, (bool, bool)>> {
+    let t = lexer::lex(body)?;
+    let mut out = BTreeMap::new();
+    let (mut i, mut depth) = (0usize, 0usize);
+    while i < t.len() {
+        match t[i].tok {
+            Tok::LBrace => { depth += 1; i += 1; continue; }
+            Tok::RBrace => { depth = depth.saturating_sub(1); i += 1; continue; }
+            _ => {}
+        }
+        if depth == 0 {
+            let public = word(&t, i, "pub");
+            let at = if public { i + 1 } else { i };
+            let class_at = if word(&t, at, "define") && word(&t, at + 1, "class") { Some(at + 2) }
+                else if !public && word(&t, at, "define") && word(&t, at + 1, "pub") && word(&t, at + 2, "class") { Some(at + 3) }
+                else { None };
+            if let Some(name_at) = class_at {
+                let public = public || word(&t, at + 1, "pub");
+                if let Some(Tok::Ident(name)) = t.get(name_at).map(|x| &x.tok) {
+                    out.insert(name.clone(), (true, public));
+                }
+                // Skip to the class's own `end` at brace depth zero.
+                let (mut j, mut d) = (name_at + 1, 0usize);
+                while j < t.len() {
+                    match t[j].tok { Tok::LBrace => d += 1, Tok::RBrace => d = d.saturating_sub(1), _ => {} }
+                    if d == 0 && word(&t, j, "end") { break; }
+                    j += 1;
+                }
+                i = j + 1;
+                continue;
+            }
+            if word(&t, at, "fnc") {
+                if let Some(Tok::Ident(name)) = t.get(at + 1).map(|x| &x.tok) {
+                    out.insert(name.clone(), (false, public));
+                }
+                i = at + 2; // never re-read `fnc` as a second, non-public head
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Check every typed fnc/class selection of one file against its provider's
+/// actual declarations: missing, wrong kind and private selections fail even
+/// when the binding is never used.
+fn check_selections(hdr: &Header, files: &BTreeMap<&str, &LinkUnit<'_>>) -> R<()> {
+    for (path, export, class, pos) in &hdr.selected {
+        let dep = files.get(path.as_str())
+            .ok_or_else(|| err(*pos, "E_UNBOUND", format!("missing imported source '{path}'")))?;
+        let decls = top_level_declarations(&header(dep.source, path)?.body)?;
+        let what = if *class { "class" } else { "function" };
+        match decls.get(export) {
+            None => return Err(err(*pos, "E_UNBOUND", format!("'{path}' declares no {what} '{export}'"))),
+            Some((is_class, _)) if is_class != class => return Err(err(*pos, "E_IMPORT_KIND",
+                format!("'{export}' in '{path}' is not a {what}"))),
+            Some((_, false)) => return Err(err(*pos, "E_PRIVATE",
+                format!("{what} '{export}' in '{path}' is not public"))),
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// One typed `fnc`/`class` selection bound through a namespace edge.
+struct MemberBinding {
+    local: String,
+    export: String,
+    edge: String,
+    class: bool,
+}
+
+/// Rewrite uses of typed fnc/class selections to `Edge.export`, which the
+/// ordinary module qualification then resolves and visibility-checks.
+/// Functions: direct calls only. Classes: constructor (`new P(...)`) and type
+/// positions. A same-named local declaration, a non-call function use, or a
+/// value-position class use fails closed instead of being guessed.
+fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
+    let tokens = lexer::lex(body)?;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let Tok::Ident(name) = &token.tok else { continue };
+        let Some(b) = bindings.iter().find(|b| &b.local == name) else { continue };
+        if i > 0 && tokens[i - 1].tok == Tok::Dot { continue; }
+        // `let P p = ...` uses P as a type; `let P = ...` / `let P: T` binds it.
+        let binder = i > 0 && ["let", "val", "var"].iter().any(|w| word(&tokens, i - 1, w))
+            && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+        let declared = binder || (i > 0 && ["fnc", "class", "module"].iter()
+            .any(|w| word(&tokens, i - 1, w)));
+        if declared {
+            return Err(err(token.pos, "E_DUPLICATE",
+                format!("local declaration '{name}' conflicts with an imported binding")));
+        }
+        let next = tokens.get(i + 1).map(|t| &t.tok);
+        if b.class {
+            let constructor = i > 0 && word(&tokens, i - 1, "new");
+            // Type position: `P p`, `P p =`, `: P`, `-> P`, `(P p,`, `<P>`.
+            let typed_name = matches!(next, Some(Tok::Ident(_)));
+            let after_colon = i > 0 && matches!(tokens[i - 1].tok, Tok::Colon | Tok::Lt | Tok::Comma)
+                && !matches!(next, Some(Tok::LParen | Tok::Dot));
+            if !(constructor || typed_name || after_colon) {
+                return Err(err(token.pos, "E_UNSUPPORTED",
+                    format!("imported class '{name}' is usable only as a constructor or type")));
+            }
+        } else if next != Some(&Tok::LParen) {
+            return Err(err(token.pos, "E_UNSUPPORTED",
+                format!("imported function '{name}' supports direct calls only")));
+        }
+        let at = byte_at(body, token.pos)?;
+        edits.push((at, at + name.len(), format!("{}.{}", b.edge, b.export)));
+    }
+    let mut out = body.to_string();
+    for (start, end, text) in edits.into_iter().rev() {
+        out.replace_range(start..end, &text);
+    }
+    Ok(out)
 }
 
 /// Rewrite bare calls to `import fnc` bindings as calls through their hidden
@@ -601,12 +833,17 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
         let source_tokens = lexer::lex(&hdr.body)?;
-        let any_public = source_tokens.windows(2).any(|w|
-            matches!((&w[0].tok, &w[1].tok),
-                (Tok::Ident(p), Tok::Ident(f)) if p == "pub" && f == "fnc"));
+        // A public class (`pub define class` / `define pub class`) is also a
+        // published member; module lowering checks its layout and privacy.
+        let any_public = source_tokens.windows(3).any(|w| {
+            let s = |k: usize| match &w[k].tok { Tok::Ident(s) => s.as_str(), _ => "" };
+            (s(0) == "pub" && s(1) == "fnc")
+                || (s(0) == "pub" && s(1) == "define" && s(2) == "class")
+                || (s(0) == "define" && s(1) == "pub" && s(2) == "class")
+        });
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
-                "imported namespace must explicitly publish a function"));
+                "imported namespace must explicitly publish a function or class"));
         }
         // Internal executable bridge only. No new user-facing module
         // declaration or runtime namespace value is manufactured.
@@ -737,6 +974,7 @@ fn visit<'a>(
         .ok_or_else(|| err(Pos::default(), "E_UNBOUND", format!("missing source file '{path}'")))?;
     states.insert(path, 1);
     let hdr = header_bound(unit.source, path, files)?;
+    check_selections(&hdr, files)?;
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     if path != entry {
@@ -1065,27 +1303,40 @@ pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
     }
     // Each file qualifies its own declarations plus its import bindings
     // (an `as` alias maps to the imported module's internal identity).
-    let file_aliases = |file_header: &Header| -> BTreeMap<String, String> {
-        let mut map = aliases.clone();
-        for imp in &file_header.imports {
-            if imp.local != imp.name {
-                map.remove(&imp.name);
-            }
-            if let Some(internal) = aliases.get(&imp.name) {
-                map.insert(imp.local.clone(), internal.clone());
+    let file_aliases = |file: &str, file_header: &Header| -> R<BTreeMap<String, String>> {
+        // Only a declaration owned by this file or a checked immediate
+        // import may participate in qualification. Build the local table
+        // from empty, so aliases cannot erase earlier bindings or inherit
+        // unrelated graph-wide names.
+        let mut map = BTreeMap::new();
+        for (name, owner) in &names {
+            if *owner == file {
+                let internal = aliases.get(name).ok_or_else(||
+                    err(Pos::default(), "E_UNBOUND", "owned module identity vanished"))?;
+                map.insert(name.clone(), internal.clone());
             }
         }
-        map
+        for imp in &file_header.imports {
+            if names.get(&imp.name).copied() != Some(imp.path.as_str()) {
+                return Err(err(imp.pos, "E_UNBOUND", "imported module owner mismatch"));
+            }
+            let internal = aliases.get(&imp.name).ok_or_else(||
+                err(imp.pos, "E_UNBOUND", "imported module identity vanished"))?;
+            if map.insert(imp.local.clone(), internal.clone()).is_some() {
+                return Err(err(imp.pos, "E_DUPLICATE", "module binding collides with an owned or imported identity"));
+            }
+        }
+        Ok(map)
     };
     let mut pieces: Vec<String> = Vec::with_capacity(ordered.len() + 1);
     for (path, data) in ordered {
         let unit = files
             .get(path.as_str())
             .ok_or_else(|| err(Pos::default(), "E_UNBOUND", "linked unit vanished"))?;
-        let map = file_aliases(&header_bound(unit.source, path.as_str(), &files)?);
+        let map = file_aliases(path.as_str(), &header_bound(unit.source, path.as_str(), &files)?)?;
         pieces.push(qualify_bound_modules(&data, &map)?);
     }
-    pieces.push(qualify_bound_modules(&hdr.body, &file_aliases(&hdr))?);
+    pieces.push(qualify_bound_modules(&hdr.body, &file_aliases(entry_path, &hdr)?)?);
     let linked = pieces.join("\n");
     if linked.len() > crate::SOURCE_CAP {
         return Err(err(
@@ -1136,6 +1387,11 @@ fn demangle_linked_names(message: &str, aliases: &BTreeMap<String, String>) -> S
         }
     }
     out.push_str(rest);
+    // Checker messages can also name a qualified module alias directly
+    // (`__atto_q_<hash>.member`); show the user's module/namespace name.
+    for (name, alias) in aliases {
+        out = out.replace(alias.as_str(), name);
+    }
     out
 }
 

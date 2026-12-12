@@ -256,3 +256,256 @@ test('explicit local namespace imports execute identically to star aliases and r
   }
   assert.deepEqual([guests,denials],[32,20]);
 });
+
+
+test('manifest browser compiler executes real module imports and module-owned nominal types', async()=>{
+  const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 42; end pub fnc twice(int x): int { return x+x; } fnc hidden(): int { return 7; } end';
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header=Buffer.alloc(6);header.write('ATM1');header.writeUInt16LE(manifest.length,4);
+  const invoke=api.compile_project_package_v1;assert.equal(typeof invoke,'function');
+  const build=(root,dep,reverse=false)=>{
+    const records=[['src/main.atto',root],['src/lib.atto',dep],['src/unused.atto','@']];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([header,manifest,pack(records,reverse?2:0)]),invoke);
+  };
+  const roots=[
+    "import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",
+    "import module Lib as L from './lib.atto'; pub fnc main(): int { return L.twice(21); }",
+    "import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }"
+  ];
+  const execute=async bytes=>{
+    assert.ok(bytes);assert.ok(WebAssembly.validate(bytes));
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+    assert.equal(instance.exports.panic_code.value,0);
+  };
+  let guests=0,denials=0;
+  for(const root of roots){
+    const bytes=build(root,lib);
+    await execute(bytes);guests++;
+    const reordered=build(root,lib,true);
+    assert.deepEqual(reordered,bytes);
+    await execute(reordered);guests++;
+  }
+  for(const [root,provider] of [
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.hidden(); }",lib],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(true); }",lib],
+    ["import module Lib from './missing.atto'; pub fnc main(): int { return 42; }",lib],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return 42; }","pub fnc Lib(): int { return 42; }"],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }","export pub module Lib; define module Lib as define class Point as pub int x: 42; end end"],
+    ["import class Point from './lib.atto'; pub fnc main(): int { return 42; }",lib]
+  ])for(const reverse of [false,true]){
+    assert.equal(build(root,provider,reverse),null);
+    assert.equal(api.result_length(),0);denials++;
+    await execute(build(roots[0],lib));guests++;
+  }
+  assert.deepEqual([guests,denials],[18,12]);
+});
+
+
+test('mixed local namespace and function selectors execute and reject atomically',async()=>{
+  const provider='pub fnc double(int x): int { return x+x; } fnc hidden(int x): int { return x; }';
+  const body=' pub fnc main(): int { return math.double(10)+calc(11); }';
+  const headers=[
+    "import * as math from './lib.atto'; import fnc double as calc from './lib.atto';",
+    "import (namespace math, fnc double as calc) from './lib.atto';",
+    "import [fnc double as calc, namespace math] from './lib.atto';",
+    "import namespace math, fnc double as calc from './lib.atto';"
+  ];
+  let guests=0,denials=0;
+  for(const invoke of [api.compile_project_v1,api.compile_project_transitive_v1]){
+    const build=(root,reverse=false)=>{
+      const records=[['main.atto',root],['lib.atto',provider]];
+      if(reverse)records.reverse();
+      return compile(pack(records,reverse?1:0),invoke);
+    };
+    const expected=build(headers[0]+body);assert.ok(expected);
+    const execute=async bytes=>{
+      assert.deepEqual(bytes,expected);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);
+      guests++;
+    };
+    for(const header of headers)for(const reverse of [false,true])await execute(build(header+body,reverse));
+    for(const clause of [
+      '(namespace math, fnc hidden as calc)',
+      '(namespace math, fnc absent as calc)',
+      '(namespace math, fnc double as math)',
+      '(namespace math, class Point)',
+      '(namespace math, module Lib)',
+      '(namespace math, namespace other)',
+      '(namespace math as dotted.alias, fnc double as calc)'
+    ])for(const reverse of [false,true]){
+      assert.equal(build("import "+clause+" from './lib.atto'; pub fnc main(): int { return 42; }",reverse),null);
+      assert.equal(api.result_length(),0);denials++;
+      await execute(build(headers[1]+body));
+    }
+  }
+  assert.deepEqual([guests,denials],[44,28]);
+});
+
+
+test('manifest module aliases preserve distinct class identities in either import order', async()=>{
+  const alpha='export pub module Alpha; define module Alpha as pub define class Point as pub int x: 42; end pub fnc origin(): Point { return new Point(); } end';
+  const beta='export pub module Beta; define module Beta as pub define class Point as pub int x: 7; end pub fnc origin(): Point { return new Point(); } end';
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const build=(header,body,reverse)=>{
+    const root=header+' pub fnc main(): int { '+body+' }';
+    const files=[['src/main.atto',root],['src/alpha.atto',alpha],['src/beta.atto',beta]];
+    if(reverse)files.reverse();
+    return compile(Buffer.concat([h,manifest,pack(files,reverse?2:0)]),api.compile_project_package_v1);
+  };
+  const first="import module Alpha as Beta from './alpha.atto';";
+  const second="import module Beta as Gamma from './beta.atto';";
+  const body='let Beta.Point p = Beta.origin(); let Gamma.Point q = Gamma.origin(); return p.x+q.x;';
+  let guests=0,denials=0;
+  for(const header of [first+' '+second,second+' '+first])for(const reverse of [false,true]){
+    const run=async()=>{
+      const bytes=build(header,body,reverse);assert.ok(bytes);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),49n);
+      assert.equal(instance.exports.panic_code.value,0);guests++;
+    };
+    await run();
+    assert.equal(build(header,'let Beta.Point p = Gamma.origin(); return p.x;',reverse),null);
+    assert.equal(api.result_length(),0);denials++;
+    await run();
+  }
+  assert.deepEqual([guests,denials],[8,4]);
+});
+
+
+test('editable manifest standalone class constructor selection executes and fails closed',async()=>{
+  const provider='use namespace geometry; pub define class Point as pub int x: 42; end';
+  const direct="use namespace demo; import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.x; }";
+  const alias="use namespace demo; import class Point as P from './point.atto'; pub fnc main(): int { let p = new P(); return p.x; }";
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const build=(root,dep,reverse=false)=>{
+    const records=[['src/main.atto',root],['src/point.atto',dep]];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([h,manifest,pack(records,reverse?1:0)]),api.compile_project_package_v1);
+  };
+  const expected=build(direct,provider);assert.ok(expected);
+  let guests=0,denials=0;
+  const execute=async bytes=>{
+    assert.deepEqual(bytes,expected);
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+    assert.equal(instance.exports.panic_code.value,0);guests++;
+  };
+  for(const root of [direct,alias])for(const reverse of [false,true])await execute(build(root,provider,reverse));
+  for(const [typed,aliased] of [
+    [direct.replace('let p =','let Point p ='),alias.replace('let p =','let P p =')],
+    [direct.replace('let p =','let p: Point ='),alias.replace('let p =','let p: P =')]
+  ]){
+    const canonical=build(typed,provider);assert.ok(canonical);
+    for(const root of [typed,aliased])for(const reverse of [false,true]){
+      const bytes=build(root,provider,reverse);
+      assert.deepEqual(bytes,canonical);
+      const {instance,module}=await WebAssembly.instantiate(bytes,{});
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      assert.equal(instance.exports.main(),42n);
+      assert.equal(instance.exports.panic_code.value,0);guests++;
+    }
+  }
+  for(const [root,dep] of [
+    [direct,'define class Point as pub int x: 42; end'],
+    [direct,'pub define class Other as pub int x: 42; end'],
+    [direct,'pub fnc Point(): int { return 42; }'],
+    [direct,'pub define class Point as int x: 42; end'],
+    ["import class Point from './missing.atto'; pub fnc main(): int { return 0; }",provider],
+    ["import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let Point p = 42; return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let Point = 42; return 0; }",provider],
+    ["import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.Point; }",provider],
+    ["import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }",provider],
+    ["import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }",provider]
+  ])for(const reverse of [false,true]){
+    assert.equal(build(root,dep,reverse),null);assert.equal(api.result_length(),0);denials++;
+    await execute(build(alias,provider));
+  }
+  assert.deepEqual([guests,denials],[34,22]);
+});
+
+// Every spec v2 local import kind, alone and combined, through the one
+// editable-manifest lane the /play/create workbench compiles with.
+test('editable manifest links and executes every local import kind together',async()=>{
+  const math='use namespace math; fnc twice(int x): int { return x + x; } pub fnc double(int x): int { return twice(x); } pub fnc one(): int { return 1; }';
+  const lib='export pub module Lib; define module Lib as pub define class Point as pub int x: 40; end fnc base(): int { return 21; } pub fnc twice(int x): int { return x + x; } pub fnc answer(): int { return twice(base()); } end';
+  const shapes='use namespace shapes; pub define class Point as pub int x: 40; end';
+  const grouped = `use namespace grouped;
+    pub define class A as pub int x: 10; end
+    pub define class B as pub int y: 19; end
+    pub fnc four(): int { return 4; }
+    pub fnc nine(): int { return 9; }
+    fnc hidden(): int { return 99; }`;
+  const manifest=Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const h=Buffer.alloc(6);h.write('ATM1');h.writeUInt16LE(manifest.length,4);
+  const providers={'math.atto':math,'lib.atto':lib,'shapes.atto':shapes,'grouped.atto':grouped};
+  const build=(root,keep,reverse=false)=>{
+    const records=[['main.atto','use namespace demo; '+root],...keep.map(p=>[p,providers[p]])];
+    if(reverse)records.reverse();
+    return compile(Buffer.concat([h,manifest,pack(records,reverse?records.length-1:0)]),api.compile_project_package_v1);
+  };
+  const run=async bytes=>{
+    assert.ok(bytes);assert.ok(WebAssembly.validate(bytes));
+    const {instance,module}=await WebAssembly.instantiate(bytes,{});
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    assert.equal(instance.exports.main(),42n);
+  };
+  const M=['math.atto'],L=['lib.atto'],S=['shapes.atto'],G=['grouped.atto'];
+  const groupedMain = 'pub fnc main(): int { let a = new A(); let b = new B(); return a.x + b.y + four() + nine(); }';
+  const cases=[
+    ["import * as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }",M],
+    ["import namespace math as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import math from './math.atto'; pub fnc main(): int { return math.double(21); }",M],
+    ["import math as m from './math.atto'; pub fnc main(): int { return m.double(21); }",M],
+    ["import fnc double from './math.atto'; pub fnc main(): int { return double(21); }",M],
+    ["import fnc double as d, one from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }",M],
+    ["import fnc [double as d, one] from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }",M],
+    ["import namespace math, fnc one from './math.atto'; pub fnc main(): int { return math.double(20) + one() + one(); }",M],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",L],
+    ["import module Lib as L from './lib.atto'; pub fnc main(): int { return L.answer(); }",L],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x + 2; }",L],
+    ["import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x + 2; }",S],
+    ["import class Point as P from './shapes.atto'; fnc get(P p): int { return p.x; } pub fnc main(): int { let p: P = new P(); return get(p) + 2; }",S],
+    [`import class (A, B), fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import (class A, B), [fnc four, nine] from './grouped.atto'; ${groupedMain}`,G],
+    [`import [class [A as First, B], fnc (four as get, nine),] from './grouped.atto'; ${groupedMain.replace('new A()', 'new First()').replace('four()', 'get()')}`,G],
+    ["import module Lib as L from './lib.atto'; import namespace math from './math.atto'; import fnc one from './math.atto'; import class Point from './shapes.atto'; pub fnc main(): int { let p = new Point(); return p.x - L.twice(1) + math.double(1) + one() + one(); }",[...L,...M,...S]],
+  ];
+  let guests=0,denials=0;
+  for(const [root,keep] of cases){
+    const bytes=build(root,keep);
+    await run(bytes);guests++;
+    const reordered=build(root,keep,true);
+    assert.deepEqual(reordered,bytes,root);
+    await run(reordered);guests++;
+  }
+  for(const [root,keep] of [
+    ["import fnc twice from './math.atto'; pub fnc main(): int { return twice(21); }",M],
+    ["import fnc missing from './math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import class double from './math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import namespace math from './math.atto'; pub fnc main(): int { return math.twice(21); }",M],
+    ["import fnc one from '../math.atto'; pub fnc main(): int { return 42; }",M],
+    ["import class Point, fnc one, module x, y from './math.atto'; pub fnc main(): int { return 42; }",M],
+    [`import class (A, B) fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine, hidden) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine, missing) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B, nine as WrongKind), fnc (four, nine) from './grouped.atto'; ${groupedMain}`,G],
+    [`import class (A, B), fnc (four, nine as A) from './grouped.atto'; ${groupedMain}`,G],
+    ["import module Lib from './lib.atto'; pub fnc main(): int { return Lib.base(); }",L],
+  ]){
+    assert.equal(build(root,keep),null,root);assert.equal(api.result_length(),0);denials++;
+    await run(build(cases[0][0],M));
+  }
+  assert.deepEqual([guests,denials],[36,12]);
+});

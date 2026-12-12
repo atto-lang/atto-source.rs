@@ -119,3 +119,26 @@ fn edits_recheck_their_namespace_and_only_affected_importers() {
     assert!(!plan.namespaces.contains("app#tools"), "unrelated namespaces are untouched");
     assert_ne!(first.package_interfaces.get("lib"), plan.package_interfaces.get("lib"));
 }
+
+
+#[test]
+fn module_aliases_preserve_nominal_identity_independent_of_import_order() {
+    let alpha = "export pub module Alpha; define module Alpha as pub define class Point as pub int x: 42; end pub fnc origin(): Point { return new Point(); } end";
+    let beta = "export pub module Beta; define module Beta as pub define class Point as pub int x: 7; end pub fnc origin(): Point { return new Point(); } end";
+    let link = |header: &str, body: &str| {
+        let root = format!("{header} pub fnc main(): int {{ {body} }}");
+        compile_linked("src/main.atto", &[
+            LinkUnit { path: "src/main.atto", package: "app", source: &root },
+            LinkUnit { path: "src/alpha.atto", package: "app", source: alpha },
+            LinkUnit { path: "src/beta.atto", package: "app", source: beta },
+        ])
+    };
+    for header in [
+        "import module Alpha as Beta from './alpha.atto'; import module Beta as Gamma from './beta.atto';",
+        "import module Beta as Gamma from './beta.atto'; import module Alpha as Beta from './alpha.atto';",
+    ] {
+        assert!(link(header, "let Beta.Point p = Beta.origin(); let Gamma.Point q = Gamma.origin(); return p.x+q.x;").unwrap().starts_with(b"\0asm"));
+        assert!(link(header, "let Beta.Point p = Gamma.origin(); return p.x;").is_err());
+    }
+    assert!(link("import module Alpha as X from './alpha.atto'; import module Beta as X from './beta.atto';", "return 0;").is_err());
+}

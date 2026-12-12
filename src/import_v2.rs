@@ -212,6 +212,18 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
 /// Parse after the import keyword, returning the offset just after ';'.
 /// No mutation or binding is published until the entire list is valid.
 pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
+    // Spec §2.1: the unbracketed homogeneous shorthand `import fnc a, b as c
+    // from source;` keeps one leading kind for every comma item. Only when the
+    // clause has no group delimiter and no second kind; otherwise it is a
+    // mixed list where every item must carry its own kind.
+    if kind_token(tokens.get(start)) && !is_mixed(tokens, start) {
+        let mut c = Cursor { tokens, i: start };
+        let kind = c.kind()?;
+        let mut selectors = Vec::new();
+        c.selector(kind, &mut selectors)?;
+        while c.take(&Tok::Comma) { c.selector(kind, &mut selectors)?; }
+        return finish(&mut c, selectors);
+    }
     match tokens.get(start).map(|t| &t.tok) {
         Some(Tok::LParen | Tok::LBracket) => {
             // A leading '(' or '[' can be an outer list or the first kind-inside
@@ -248,6 +260,20 @@ pub(crate) fn local_function_group(import: &MixedImport) -> bool {
         s.kind == Kind::Fnc && !s.path.contains('.') && !s.binding.contains('.'))
 }
 
+// One flat namespace view of an explicitly supplied local file can coexist
+// with checked direct-function selections. The file is resolved once and the
+// full binding inventory is validated before loading. Other kinds and dotted
+// aliases remain outside the executable file-function profile.
+pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
+    !import.selectors.is_empty()
+        && (local_function_group(import)
+            || (matches!(&import.source, Source::Local(_))
+                && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() == 1
+                && import.selectors.iter().all(|s|
+                    matches!(s.kind, Kind::Fnc | Kind::Namespace)
+                        && !s.path.contains('.') && !s.binding.contains('.'))))
+}
+
 pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
     if !source.contains("import") { return Ok(()); }
     if source.len() > crate::SOURCE_CAP {
@@ -260,7 +286,7 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
         let start = i + 1;
         if is_mixed(&tokens, start) {
             let (import, end) = parse_mixed(&tokens, start)?;
-            if allow_local && local_function_group(&import) { i = end; continue; }
+            if allow_local && local_file_view_group(&import) { i = end; continue; }
             return Err(Diagnostic::new(tokens[i].pos, "E_UNSUPPORTED", "mixed import syntax parsed; typed linking is not implemented"));
         }
         // Leave legacy forms to their existing linkers. The builtin
