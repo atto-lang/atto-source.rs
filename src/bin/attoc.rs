@@ -294,6 +294,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
+        // The public atto launcher always supplies the default runtime-only
+        // policy. This exact check-only transport cannot execute a guest or
+        // grant permissions. Other policy modes, scope flags, duplicates and
+        // artifact-producing invocations remain unsupported (usage status 2).
+        [policy, flag, entry]
+            if policy == "--permission-check=runtime" && flag == "--check" && !entry.starts_with('-') =>
+            (Input::Check(entry.clone()), None),
         [flag, entry] if flag == "--check" => (Input::Check(entry.clone()), None),
         [i] if !i.starts_with('-') => (Input::Single(i.clone()), None),
         [i, o, out] if !i.starts_with('-') && o == "-o" => (Input::Single(i.clone()), Some(out.clone())),
