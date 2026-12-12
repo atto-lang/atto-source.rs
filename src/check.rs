@@ -527,6 +527,7 @@ struct MethodInfo {
     name: String,
     public: bool,
     is_static: bool,
+    mutable_receiver: bool,
     idx: u32,
     params: Vec<Type>,
     ret: Type,
@@ -1324,6 +1325,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
+                mutable_receiver: m.mutable_receiver,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
@@ -1413,6 +1415,16 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
+        let scalar_receiver_value = |ty| matches!(ty, Type::Int | Type::Bool | Type::Float);
+        for method in c.methods.iter().filter(|method| method.mutable_receiver) {
+            if c.state_container || method.is_static
+                || c.fields.iter().any(|field| !scalar_receiver_value(field.ty))
+                || method.params.iter().any(|param| !scalar_receiver_value(param.ty))
+                || !(method.ret == Type::Void || scalar_receiver_value(method.ret)) {
+                return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
+                    "mutable class methods require scalar fields, arguments and results"));
+            }
+        }
         // A caller can construct or rewrite the public AST without the parser.
         // Independently enforce the *current* restricted protected-state
         // schema before allocating ordinary class slots or copy witnesses.
@@ -1862,7 +1874,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             };
             let mut named = Vec::new();
             if !m.is_static {
-                named.push(("self", me, false));
+                named.push(("self", me, mi.mutable_receiver));
             }
             named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, q.mutable)));
             let label = format!("{}.{}", c.name, m.name);
@@ -5125,7 +5137,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(pos, "E_STATE_BORROW",
                             "mutable state requires a checked critical-write scope"));
                     }
-                } else if !ctor {
+                } else if !ctor && !self.lookup("self").is_some_and(|local| local.mutable) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         format!("cannot mutate field '{field}' through read-only binding 'self'")));
                 }
@@ -7012,6 +7024,17 @@ impl<'a> FnCx<'a> {
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
+        }
+        if m.mutable_receiver {
+            let exclusive = live_receiver.is_some_and(|slot| {
+                self.fresh_class_roots.contains(&slot)
+                    && self.scopes.iter().flatten().any(|local| local.slot == slot && local.mutable)
+                    && !self.loans.values().any(|loan| loan.owner == slot)
+            });
+            if !exclusive {
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                    "mutable class method requires a fresh mutable owner without an active loan"));
+            }
         }
         Ok(TE {
             e: TExpr::Call(m.idx, targs),

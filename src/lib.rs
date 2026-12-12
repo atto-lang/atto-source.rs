@@ -1164,11 +1164,11 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     } else if target {
         let headers = target_syntax::parse_target_declarations(&toks)?;
         if !headers.classes.is_empty() {
-            // Out-of-line *immutable class* mtd is executable: translate the
+            // Out-of-line class mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
             // reuse the full production parser, checker and guest Wasm emitter.
-            // Namespace, imports, actor receivers and mutable-self are gated
-            // inside the lowering helper, never silently compiled as classes.
+            // Namespace, imported and actor receivers still require their
+            // own linker and runtime authority.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
             parser::Parser::new(lowered).parse_program()?
         } else if headers.namespace.is_some()

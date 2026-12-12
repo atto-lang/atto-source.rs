@@ -1307,7 +1307,7 @@ impl Parser {
             if mutable_receiver {
                 out.mutable_methods.push(out.methods.len());
             }
-            out.methods.push(Method { name, pos, public, is_static: false, params, ret, body });
+            out.methods.push(Method { name, pos, public, is_static: false, mutable_receiver: false, params, ret, body });
         } else {
             return Err(self.expected("an attached constructor or mtd"));
         }
@@ -1783,6 +1783,12 @@ impl Parser {
                     let method = self.parse_method(public, false)?;
                     m.methods.push(method);
                 }
+                Some("$atto_mutable_class_receiver") if !actor => {
+                    self.advance();
+                    let mut method = self.parse_method(public, false)?;
+                    method.mutable_receiver = true;
+                    m.methods.push(method);
+                }
                 Some("mtd")
                     if (matches!(self.peek_at(1), Tok::Ident(_))
                         && matches!(self.peek_at(2), Tok::LParen | Tok::Lt))
@@ -2074,6 +2080,7 @@ impl Parser {
             pos,
             public,
             is_static,
+            mutable_receiver: false,
             params,
             ret,
             body,

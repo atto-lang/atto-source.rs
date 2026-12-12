@@ -586,7 +586,9 @@ fn alias_header_preflight(source: &str) -> R<Option<Pos>> {
     Ok(first)
 }
 
-fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str, String)]) -> R<String> {
+fn rewrite_v2(
+    source: &str, imports: &[LibImport], units: &[(Layer, &'static str, String)], project_entry: bool,
+) -> R<String> {
     let mut aliases = BTreeMap::<Vec<String>, (String,Option<String>)>::new();
     let mut protected = BTreeSet::<String>::new();
     for (_, name, _) in units { protected.insert((*name).to_string()); }
@@ -612,6 +614,24 @@ fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str
     if ident(tokens.first()) == Some("use") {
         while i < tokens.len() && !matches!(tokens[i].tok, Tok::Semi | Tok::Eof) { i += 1; }
         if tokens.get(i).is_some_and(|t| t.tok == Tok::Semi) { i += 1; }
+    }
+    if project_entry {
+        // Builtin clauses have already been blanked. Keep the remaining
+        // leading import declarations for the manifest linker's path and
+        // visibility checks. Never allow one to rebind a builtin alias.
+        while ident(tokens.get(i)) == Some("import") {
+            i += 1;
+            while !matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Semi | Tok::Eof) | None) {
+                if ident(tokens.get(i)).is_some_and(|name| protected.contains(name)) {
+                    return Err(err(tokens[i].pos, "E_DUPLICATE", "project import conflicts with a builtin binding"));
+                }
+                i += 1;
+            }
+            if tokens.get(i).is_none_or(|t| t.tok != Tok::Semi) {
+                return Err(err(tokens[i-1].pos, "E_SYNTAX", "unterminated project import"));
+            }
+            i += 1;
+        }
     }
     let mut edits = Vec::new();
     // This bounded lane admits only leading file-scope namespace aliases,
@@ -751,10 +771,28 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
         }
         return Ok(source.to_string());
     }
+    let (expanded, _) = expand_builtins(source, &imports, alias_pos.is_some(), false)?;
+    Ok(expanded)
+}
+
+/// Expand compiler-owned imports in the entry of an editable package.
+/// Callers must close the returned namespaces to the other source files.
+pub(crate) fn expand_project_entry(source: &str) -> R<(String, BTreeSet<String>)> {
+    let alias_pos = alias_header_preflight(source)?;
+    let imports = library_imports(source)?;
+    if imports.is_empty() {
+        return Ok((source.to_owned(), BTreeSet::new()));
+    }
+    expand_builtins(source, &imports, alias_pos.is_some(), true)
+}
+
+fn expand_builtins(
+    source: &str, imports: &[LibImport], aliases: bool, project_entry: bool,
+) -> R<(String, BTreeSet<String>)> {
     let os = target_os();
     let mut done = Vec::new();
     let mut seen = BTreeSet::new();
-    for imp in &imports {
+    for imp in imports {
         if seen.len().saturating_add(imp.aliases.len()) > crate::import_v2::MAX_ITEMS {
             return Err(err(imp.pos, "E_SOURCE_LIMIT", "too many builtin import bindings"));
         }
@@ -767,10 +805,13 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
     }
     let spans: Vec<_> = imports.iter().map(|i| (i.start, i.end)).collect();
     let mut out = blank(source, &spans);
-    if alias_pos.is_some() || imports.iter().any(|imp| imp.v2) { out = rewrite_v2(&out, &imports, &done)?; }
+    if project_entry || aliases || imports.iter().any(|imp| imp.v2) {
+        out = rewrite_v2(&out, imports, &done, project_entry)?;
+    }
+    let module_names = done.iter().map(|(_, module, _)| (*module).to_owned()).collect();
     for (_, _, text) in &done {
         out.push('\n');
         out.push_str(text);
     }
-    Ok(out)
+    Ok((out, module_names))
 }

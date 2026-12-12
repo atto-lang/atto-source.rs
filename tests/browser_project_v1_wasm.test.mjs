@@ -191,6 +191,70 @@ test('bounded local string-keyed map literals recall values and report missing k
   }
 });
 
+test('package entry can combine builtin and local imports without sharing its builtin authority', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const build = (root, provider) => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', root], ['math.atto', provider]]),
+  ]), api.compile_project_package_v1);
+  const local = "import fnc (answer) from './math.atto';";
+  const builtin = 'import core.num.{fnc clamp as bound};';
+  const body = 'pub fnc main(): int { return bound(answer(), 0, 100); }';
+  const publicProvider = 'pub fnc answer(): int { return 42; }';
+  for (const root of [
+    `${builtin} ${local} ${body}`,
+    `${local} ${builtin} ${body}`,
+    `${local} import namespace num from core.num; pub fnc main(): int { return num.clamp(answer(), 0, 100); }`,
+  ]) {
+    const bytes = build(root, publicProvider);
+    assert.ok(bytes, root);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  assert.equal(build(`${builtin} ${local} ${body}`,
+    'pub fnc answer(): int { return num.clamp(42, 0, 100); }'), null);
+  assert.equal(build(`${builtin} import fnc (answer as bound) from "./math.atto"; ${body}`, publicProvider), null);
+  assert.equal(build(`${builtin} ${local} ${body}`, 'fnc answer(): int { return 42; }'), null);
+});
+
+test('mutable scalar class methods require an exclusive caller and change the same instance', async () => {
+  const constructor = 'define class Counter as pub let int value = 40; end';
+  const method = 'pub mtd (mut self: Counter) add(int increment): int { self.value = self.value + increment; return self.value; }';
+  const declarations = `${constructor} ${method}`;
+  const root = `${declarations} pub fnc main(): int {
+    let counter = new Counter();
+    val first = counter.add(1);
+    val second = counter.add(1);
+    return first + second + counter.value - 83;
+  }`;
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = source => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', source]]),
+  ]), api.compile_project_package_v1);
+  for (const bytes of [compile(Buffer.from(root), api.compile), compile(pack([['main.atto', root]])), packageBuild(root)]) {
+    assert.ok(bytes, 'mutable receiver compilation must emit a guest');
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  const forbidden = [
+    root.replace('let counter', 'val counter'),
+    root.replace('(mut self:', '(self:'),
+    `${declarations} fnc hidden(Counter counter): int { return counter.add(2); } pub fnc main(): int { return 42; }`,
+    `${declarations} pub fnc main(): int { let counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
+  ];
+  for (const source of forbidden) {
+    assert.equal(compile(Buffer.from(source), api.compile), null, source);
+    assert.equal(packageBuild(source), null, source);
+  }
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));

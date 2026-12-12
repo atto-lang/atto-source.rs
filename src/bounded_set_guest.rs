@@ -83,9 +83,9 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
     ClassDecl { name: CLASS.into(), pos, public: false, state_container: false,
         fields, ctor: Some(Constructor { pos, params, body }),
         methods: vec![
-            Method { name: "len".into(), pos, public: true, is_static: false,
+            Method { name: "len".into(), pos, public: true, is_static: false, mutable_receiver: false,
                 params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(count), pos)] },
-            Method { name: "contains".into(), pos, public: true, is_static: false,
+            Method { name: "contains".into(), pos, public: true, is_static: false, mutable_receiver: false,
                 params: vec![param("needle".into(), pos)], ret: Type::Bool,
                 body: vec![Stmt::Return(Some(contains), pos)] },
         ] }
@@ -251,12 +251,12 @@ fn map_storage(n: usize, key_type: Type, option_lookup: bool, pos: Pos) -> Class
         lookup = choose(test, slot(2*i+1, pos), lookup, pos);
     }
     c.methods = vec![
-        Method { name: "len".into(), pos, public: true, is_static: false,
+        Method { name: "len".into(), pos, public: true, is_static: false, mutable_receiver: false,
             params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(int(n as u64, pos)), pos)] },
-        Method { name: "contains_key".into(), pos, public: true, is_static: false,
+        Method { name: "contains_key".into(), pos, public: true, is_static: false, mutable_receiver: false,
             params: vec![needle.clone()], ret: Type::Bool,
             body: vec![Stmt::Return(Some(contains), pos)] },
-        Method { name: "get_or".into(), pos, public: true, is_static: false,
+        Method { name: "get_or".into(), pos, public: true, is_static: false, mutable_receiver: false,
             params: vec![needle.clone(), param("fallback".into(), pos)], ret: Type::Int,
             body: vec![Stmt::Return(Some(lookup), pos)] },
     ];
@@ -265,7 +265,7 @@ fn map_storage(n: usize, key_type: Type, option_lookup: bool, pos: Pos) -> Class
         let body = if found.is_empty() { none } else {
             vec![Stmt::If { arms: found, otherwise: Some(none), pos }]
         };
-        c.methods.push(Method { name: "get".into(), pos, public: true, is_static: false,
+        c.methods.push(Method { name: "get".into(), pos, public: true, is_static: false, mutable_receiver: false,
             params: vec![needle], ret: Type::OptionInt, body });
     }
     c
