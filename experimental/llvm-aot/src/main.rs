@@ -127,31 +127,6 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(format!("%{tmp}"))
             }
             TExpr::Bin(op, lhs, rhs) => {
-                // Logical operators must evaluate the right operand only on
-                // the selected edge. Both operands are already typechecked.
-                if matches!(op, BinOp::And | BinOp::Or) {
-                    if lhs.ty != Type::Bool || rhs.ty != Type::Bool {
-                        return Err("E_UNSUPPORTED_NATIVE_LOGICAL: expected bool".into());
-                    }
-                    let a = self.expr(lhs)?;
-                    let lhs_pred = self.block_name.clone();
-                    let rhs_label = self.id("logic_rhs");
-                    let done_label = self.id("logic_done");
-                    let is_and = *op == BinOp::And;
-                    let (yes, no) = if is_and { (&rhs_label, &done_label) }
-                        else { (&done_label, &rhs_label) };
-                    self.instr(format!("br i1 {a}, label %{yes}, label %{no}"));
-                    self.terminated = true;
-                    self.label(&rhs_label);
-                    let b = self.expr(rhs)?;
-                    let rhs_pred = self.block_name.clone();
-                    self.branch(&done_label);
-                    self.label(&done_label);
-                    let value = self.id("v");
-                    let skipped = if is_and { "false" } else { "true" };
-                    self.instr(format!("%{value} = phi i1 [ {skipped}, %{lhs_pred} ], [ {b}, %{rhs_pred} ]"));
-                    return Ok(format!("%{value}"));
-                }
                 let a = self.expr(lhs)?;
                 let b = self.expr(rhs)?;
                 let ty = scalar_type(lhs.ty)?;
@@ -203,7 +178,15 @@ impl<'a> FunctionEmitter<'a> {
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                     BinOp::Shl | BinOp::LShr | BinOp::AShr =>
                         Err("E_UNSUPPORTED_NATIVE_BITWISE: checked bitwise and shift lowering is not yet available".into()),
-                    BinOp::And | BinOp::Or => Err("E_INTERNAL: logical edge lowering bypassed".into()),
+                    BinOp::And | BinOp::Or => {
+                        if ty != "i1" {
+                            return Err("E_UNSUPPORTED_NATIVE_LOGICAL: expected bool".into());
+                        }
+                        let tmp = self.id("v");
+                        let opcode = if *op == BinOp::And { "and" } else { "or" };
+                        self.instr(format!("%{tmp} = {opcode} i1 {a}, {b}"));
+                        Ok(format!("%{tmp}"))
+                    }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let pred = match op {
                             BinOp::Eq => "eq", BinOp::Ne => "ne",
