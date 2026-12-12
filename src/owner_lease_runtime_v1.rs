@@ -424,7 +424,7 @@ impl ExecutionScope<'_> {
         }
         self.runtime.leases.insert(token, LeaseRecord {
             owner: owner_id, generation, row, field, domain: self.domain,
-            scope: self.token, thread: self.thread.clone(), kind,
+            scope: self.token, thread: self.thread, kind,
         });
         self.live_leases.insert(token);
         Ok(token)
@@ -675,7 +675,7 @@ mod tests {
         });
         assert_eq!(issued.len(), 64);
         assert_eq!(issued.iter().copied().collect::<HashSet<_>>().len(), 64);
-        assert!(issued.iter().all(|&id| id >= u64::MAX - 64 && id < u64::MAX));
+        assert!(issued.iter().all(|id| (u64::MAX - 64..u64::MAX).contains(id)));
         assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
         for _ in 0..16 {
             assert_eq!(issue_id(&counter, LeaseError::LeaseTokenExhausted),

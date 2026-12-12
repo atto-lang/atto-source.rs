@@ -1,0 +1,45 @@
+name: Callable metadata focused guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/callable_metadata*'
+      - '.github/workflows/callable-metadata-focused-v1.yml'
+  push:
+    branches: ['test/metadata-isolated-guest-gate-20261205']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUST_MIN_STACK: "16777216"
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin source identity
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='METADATA_SOURCE %H %T'
+      - name: Install toolchain
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Verify planner and fragments
+        run: cargo +1.85.1 test --locked --lib callable_metadata
+      - name: Qualify gates and execute actual generated guests
+        run: |
+          set -eu
+          node tests/callable_metadata_wasm_shape_v1.cjs --self-test
+          node tests/callable_metadata_esm_gate_v1.cjs --self-test
+          cargo +1.85.1 test --locked --test callable_metadata_closed_guest_v1
+          cargo +1.85.1 test --locked --test callable_metadata_closed_guest_v1 -- --ignored --nocapture
+      - name: Preserve source identity
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
