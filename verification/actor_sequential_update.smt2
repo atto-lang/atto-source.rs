@@ -1,0 +1,52 @@
+; Two ordered checked stores, one actor turn, no interleaving.
+; This model specifies prefix-commit semantics, not transactional rollback.
+(set-logic QF_BV)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(declare-const other (_ BitVec 64))
+(declare-const dx (_ BitVec 64))
+(declare-const dy (_ BitVec 64))
+(declare-const auth Bool)
+(define-fun sx () (_ BitVec 65) (bvadd ((_ sign_extend 1) a) ((_ sign_extend 1) dx)))
+(define-fun sy () (_ BitVec 65) (bvadd ((_ sign_extend 1) b) ((_ sign_extend 1) dy)))
+(define-fun x-ok () Bool (= sx ((_ sign_extend 1) ((_ extract 63 0) sx))))
+(define-fun y-ok () Bool (= sy ((_ sign_extend 1) ((_ extract 63 0) sy))))
+(define-fun first () Bool (and auth x-ok))
+(define-fun second () Bool (and first y-ok))
+(define-fun ax () (_ BitVec 64) (ite first ((_ extract 63 0) sx) a))
+(define-fun by () (_ BitVec 64) (ite second ((_ extract 63 0) sy) b))
+; Rejection at first store leaves both fields unchanged.
+(push)
+(assert (and (not first) (or (distinct ax a) (distinct by b))))
+(check-sat)
+(pop)
+; Rejection at second store cannot mutate the second field.
+(push)
+(assert (and first (not y-ok) (distinct by b)))
+(check-sat)
+(pop)
+; Successful stores agree with independent modular addition.
+(push)
+(assert (and second (or (distinct ax (bvadd a dx)) (distinct by (bvadd b dy)))))
+(check-sat)
+(pop)
+; The second store cannot execute if the first has failed.
+(push)
+(assert (and second (not first)))
+(check-sat)
+(pop)
+; Prefix commit is possible: second failure is NOT full rollback.
+(push)
+(assert (and first (not y-ok) (distinct ax a)))
+(check-sat)
+(pop)
+; Negative control: an unconditional second store would change state after first failure.
+(push)
+(assert (and (not first) y-ok (distinct (bvadd b dy) b)))
+(check-sat)
+(pop)
+; Negative control: an unconditional write to another actor can alter it.
+(push)
+(assert (and first (distinct ax other)))
+(check-sat)
+(pop)

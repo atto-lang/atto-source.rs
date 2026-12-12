@@ -7,8 +7,13 @@ define actor Counter as
     let int total = 0;
 
     receive(ActorMail<int> mail): void {
-        self.total = self.total + mail.value;
-        stdio.println(self.total);
+        val previous = handle_state(critical-read |s| -> s.total);
+        val amount = mail.value;
+        handle_state(critical-write |s| -> {
+            self.total = previous + amount;
+        });
+        val updated = handle_state(critical-read |s| -> s.total);
+        stdio.println(updated);
         return;
     }
 end

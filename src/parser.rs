@@ -1780,7 +1780,11 @@ impl Parser {
                 }
                 Some("fnc") => {
                     self.advance();
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some("mtd")
@@ -1790,7 +1794,11 @@ impl Parser {
                 {
                     // Keep mtd() and method() as ordinary callable names.
                     self.advance();
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 // No keyword: return-first class/actor method, e.g.
@@ -1799,7 +1807,11 @@ impl Parser {
                     if visibility == FieldVisibility::Package {
                         return Err(unsupported(mpos, "pub[pkg] on non-field class members"));
                     }
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some("susp" | "suspends") if actor => {
@@ -1837,7 +1849,11 @@ impl Parser {
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
-                    let method = self.parse_method(public, false)?;
+                    let previous_state_method = self.state_method;
+                    self.state_method = actor || previous_state_method;
+                    let parsed_method = self.parse_method(public, false);
+                    self.state_method = previous_state_method;
+                    let method = parsed_method?;
                     m.methods.push(method);
                 }
                 Some(_) if *self.peek_at(1) == Tok::Colon && !actor => {
@@ -2120,7 +2136,11 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
-        let body = self.parse_block()?;
+        let previous_state_method = self.state_method;
+        self.state_method = true;
+        let body_result = self.parse_block();
+        self.state_method = previous_state_method;
+        let body = body_result?;
         Ok(Receive { pos, mail, payload, envelope, body })
     }
 
@@ -7026,6 +7046,26 @@ impl Parser {
                     self.advance();
                     self.advance();
                     self.parse_state_critical_read()?
+                }
+                "self" if self.state_method && self.state_binder.is_none()
+                    && *self.peek_at(1) == Tok::Dot && *self.peek_at(3) == Tok::Assign => {
+                    // Parse the lvalue so the checker can preserve field-mode
+                    // diagnostics (E_IMMUTABLE for val, E_STATE_BORROW for let).
+                    self.advance();
+                    ExprKind::SelfRef
+                }
+                "self" if self.state_method && self.state_binder.is_some() => {
+                    // The enclosing critical-write parser validates that the
+                    // only permitted use is a pure scalar self.field assignment.
+                    self.advance();
+                    ExprKind::SelfRef
+                }
+                "self" if self.state_method && *self.peek_at(1) == Tok::Dot
+                    && *self.peek_at(3) == Tok::LParen => {
+                    // Preserve mailbox-local receiver dispatch (self.method())
+                    // while keeping bare self.field reads sealed below.
+                    self.advance();
+                    ExprKind::SelfRef
                 }
                 "self" => {
                     if self.state_method {

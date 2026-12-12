@@ -1,7 +1,10 @@
 define actor Logger as
   let int seen = 0;
   receive(ActorMail<int> mail): void {
-    self.seen = self.seen + 1;
+    val previous = handle_state(critical-read |s| -> s.seen);
+    handle_state(critical-write |s| -> {
+      self.seen = previous + 1;
+    });
     stdio.println(mail.value);
     return;
   }
