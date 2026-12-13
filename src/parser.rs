@@ -3991,7 +3991,12 @@ impl Parser {
             self.advance();
         }
         let mut init = if let Some(marker) = map_literal {
-            self.parse_local_map_literal(marker)?
+            if *self.peek() == Tok::LBrace {
+                self.parse_local_map_literal(marker)?
+            } else {
+                let value = self.parse_expr()?;
+                Expr { pos: value.pos, kind: ExprKind::Call(marker.into(), vec![value]) }
+            }
         } else {
             let init = self.parse_expr()?;
             if vector_binding {

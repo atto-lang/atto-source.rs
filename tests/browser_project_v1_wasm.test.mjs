@@ -191,6 +191,43 @@ test('bounded local string-keyed map literals recall values and report missing k
   }
 });
 
+test('persistent scalar maps replace and insert keys without mutating earlier values', async () => {
+  const root = `pub fnc main(): int {
+    val Map<string,int> original = {"a" => 20};
+    val replaced: Map<string,int> = original.updated("a", 22);
+    val added = replaced.updated("b", 2);
+    val present = added.get("b").expect("missing");
+    return original.get_or("a", 0) + replaced.get_or("a", 0) + present - added.len();
+  }`;
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = source => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', source]]),
+  ]), api.compile_project_package_v1);
+  for (const source of [root, root.replaceAll('string,int', 'int,int').replaceAll('"a"', '1').replaceAll('"b"', '2')]) {
+    const project = pack([['main.atto', source]]);
+    for (const bytes of [compile(Buffer.from(source), api.compile), compile(project),
+      compile(project, api.compile_project_transitive_v1), packageBuild(source)]) {
+      assert.ok(bytes, source);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), 42n);
+    }
+  }
+  for (const bad of [
+    root.replace('updated("b", 2)', 'updated(1, 2)'),
+    root.replace('updated("b", 2)', 'updated("b", true)'),
+    root.replace('replaced: Map<string,int>', 'replaced: Map<int,int>'),
+    root.replace('original.updated("a", 22)', 'nonexistent("a", 22)'),
+    root.replace('return original.get_or("a", 0) + replaced.get_or("a", 0) + present - added.len();', 'return original;'),
+  ]) {
+    assert.equal(compile(Buffer.from(bad), api.compile), null, bad);
+    assert.equal(packageBuild(bad), null, bad);
+  }
+});
+
 test('package entry can combine builtin and local imports without sharing its builtin authority', async () => {
   const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
   const header = Buffer.alloc(6);

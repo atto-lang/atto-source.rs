@@ -6,7 +6,7 @@
 //! remain outside this profile and use the existing fail-closed checker.
 use crate::ast::*;
 use crate::diag::Pos;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_SLOTS: usize = 16;
 const CLASS: &str = "__atto_local_set_v1";
@@ -141,10 +141,16 @@ const MAX_MAP_ENTRIES: usize = 8;
 pub(crate) const INT_MAP_LITERAL: &str = "$local_int_map_literal";
 pub(crate) const STRING_MAP_LITERAL: &str = "$local_string_map_literal";
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key<'a> {
     Int(i64),
     String(&'a str),
+}
+
+impl Key<'_> {
+    fn ty(self) -> Type {
+        match self { Self::Int(_) => Type::Int, Self::String(_) => Type::Str }
+    }
 }
 
 fn static_key(expr: &Expr) -> Option<Key<'_>> {
@@ -183,7 +189,7 @@ fn map_key_type(entries: &[Expr], expected: Option<Type>) -> Option<Type> {
     let mut keys = BTreeSet::new();
     for pair in entries.chunks_exact(2) {
         let key = static_key(&pair[0])?;
-        let ty = match key { Key::Int(_) => Type::Int, Key::String(_) => Type::Str };
+        let ty = key.ty();
         if key_type.is_some_and(|previous| previous != ty) || !keys.insert(key) {
             return None;
         }
@@ -198,16 +204,16 @@ struct MapQueries {
     option_lookup: bool,
 }
 
-fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owner: Option<&str>, queries: &mut MapQueries) -> bool {
+fn map_scalar(e: &Expr, locals: &BTreeSet<String>, maps: &BTreeMap<String, LocalMap>, queries: &mut MapQueries) -> bool {
     match &e.kind {
         ExprKind::Str(_) => true,
-        ExprKind::Unary(_, a) => map_scalar(a, locals, owner, queries),
-        ExprKind::Binary(_, a, b) => map_scalar(a, locals, owner, queries)
-            && map_scalar(b, locals, owner, queries),
-        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, owner, queries)
-            && map_scalar(a, locals, owner, queries) && map_scalar(b, locals, owner, queries),
+        ExprKind::Unary(_, a) => map_scalar(a, locals, maps, queries),
+        ExprKind::Binary(_, a, b) => map_scalar(a, locals, maps, queries)
+            && map_scalar(b, locals, maps, queries),
+        ExprKind::Ternary(c, a, b) => map_scalar(c, locals, maps, queries)
+            && map_scalar(a, locals, maps, queries) && map_scalar(b, locals, maps, queries),
         ExprKind::MethodCall(base, name, args)
-            if matches!(&base.kind, ExprKind::Var(n) if Some(n.as_str()) == owner) =>
+            if matches!(&base.kind, ExprKind::Var(n) if maps.contains_key(n)) =>
         {
             let valid = match name.as_str() {
                 "len" => args.is_empty(),
@@ -224,8 +230,8 @@ fn map_scalar(e: &Expr, locals: &BTreeSet<String>, owner: Option<&str>, queries:
             valid
         }
         ExprKind::MethodCall(base, name, args) if matches!(name.as_str(), "expect" | "is_some" | "is_none") =>
-            map_scalar(base, locals, owner, queries)
-                && args.iter().all(|a| map_scalar(a, locals, owner, queries)),
+            map_scalar(base, locals, maps, queries)
+                && args.iter().all(|a| map_scalar(a, locals, maps, queries)),
         _ => scalar(e, locals, None, &mut queries.any),
     }
 }
@@ -271,8 +277,84 @@ fn map_storage(n: usize, key_type: Type, option_lookup: bool, pos: Pos) -> Class
     c
 }
 
-/// Same closed-program restrictions as the Set profile. Never rewrite a
-/// shadowed factory or permit collection escape, mutation or actor transport.
+#[derive(Clone)]
+struct LocalMap {
+    key_type: Type,
+    entries: Vec<(Expr, Expr)>,
+}
+
+fn map_initializer(init: &Expr) -> (Option<Type>, &Expr) {
+    if let ExprKind::Call(marker, args) = &init.kind {
+        let expected = match marker.as_str() {
+            INT_MAP_LITERAL => Some(Type::Int),
+            STRING_MAP_LITERAL => Some(Type::Str),
+            _ => None,
+        };
+        if let (Some(key), [value]) = (expected, args.as_slice()) {
+            return (Some(key), value);
+        }
+        return (expected, init);
+    }
+    (None, init)
+}
+
+impl LocalMap {
+    fn new(init: &Expr, expected: Option<Type>, locals: &BTreeSet<String>) -> Option<Self> {
+        let entries = match &init.kind {
+            ExprKind::MethodCall(base, method, args)
+                if method == "of" && matches!(&base.kind, ExprKind::Var(n) if n == "Map") =>
+            {
+                map_args(args, locals)?
+            }
+            ExprKind::Call(marker, args) if matches!(marker.as_str(), INT_MAP_LITERAL | STRING_MAP_LITERAL)
+                && args.len() <= MAX_MAP_ENTRIES * 2
+                && args.len() % 2 == 0
+                && args.chunks_exact(2).all(|pair| scalar(&pair[1], locals, None, &mut false)) =>
+            {
+                args.clone()
+            }
+            _ => return None,
+        };
+        let key_type = map_key_type(&entries, expected)?;
+        let entries = entries.chunks_exact(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect();
+        Some(Self { key_type, entries })
+    }
+
+    fn updated(&self, key: &Expr, value: &Expr, locals: &BTreeSet<String>) -> Option<Self> {
+        let needle = static_key(key)?;
+        if needle.ty() != self.key_type
+            || !scalar(value, locals, None, &mut false) { return None; }
+        let mut map = self.clone();
+        if let Some((_, previous)) = map.entries.iter_mut().find(|(key, _)| static_key(key) == Some(needle)) {
+            *previous = value.clone();
+        } else {
+            if map.entries.len() >= MAX_MAP_ENTRIES { return None; }
+            map.entries.push((key.clone(), value.clone()));
+        }
+        Some(map)
+    }
+
+    fn materialize(&mut self, body: &mut Vec<Stmt>) -> Vec<Expr> {
+        let mut args = Vec::new();
+        for (key, value) in &mut self.entries {
+            // The original scalar expression is evaluated once even when
+            // multiple persistent maps retain its immutable slot.
+            if !matches!(&value.kind, ExprKind::Var(n) if n.starts_with("$atto_map_slot_")) {
+                let name = format!("$atto_map_slot_{}", body.len());
+                let pos = value.pos;
+                let init = std::mem::replace(value, var(&name, pos));
+                body.push(Stmt::Bind {
+                    kind: BindKind::Val, name, ty: Some(Type::Int), init, pos,
+                });
+            }
+            args.extend([key.clone(), value.clone()]);
+        }
+        args
+    }
+}
+
+/// Only immutable collection operations and scalar queries in a closed main.
+/// The checked program retains an independent immutable value for each binding.
 pub(crate) fn lower_map(p: &mut Program) {
     if !p.classes.is_empty() || !p.enums.is_empty() || !p.actors.is_empty()
         || p.actor_interface.is_some() || !p.type_names.is_empty()
@@ -280,51 +362,51 @@ pub(crate) fn lower_map(p: &mut Program) {
     let f = &mut p.funcs[0];
     if f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
         || f.is_generator || f.is_pure || f.declared_effects.is_some() { return; }
-    let Some((last, prefix)) = f.body.split_last() else { return; };
-    let Stmt::Return(Some(result), _) = last else { return; };
+    let Some((Stmt::Return(Some(result), _), prefix)) = f.body.split_last() else { return; };
     let mut locals = BTreeSet::new();
-    let mut factory: Option<(usize, &str, Vec<Expr>, Type, Pos)> = None;
+    let mut maps = BTreeMap::<String, LocalMap>::new();
+    let mut shapes = BTreeMap::new();
+    let mut body = Vec::new();
     let mut queries = MapQueries::default();
-    for (index, s) in prefix.iter().enumerate() {
+    for s in prefix {
         let Stmt::Bind { kind, name, ty, init, pos } = s else { return; };
         if matches!(name.as_str(), "Map" | "Entry" | MAP_CLASS | CLASS)
-            || locals.contains(name)
-            || factory.as_ref().is_some_and(|(_, owner, _, _, _)| *owner == name) { return; }
-        if let ExprKind::MethodCall(base, method, args) = &init.kind {
-            if factory.is_none() && method == "of" && matches!(&base.kind, ExprKind::Var(n) if n == "Map")
-                && *kind != BindKind::Const && ty.is_none()
-            {
-                let Some(flat) = map_args(args, &locals) else { return; };
-                let Some(key_type) = map_key_type(&flat, None) else { return; };
-                factory = Some((index, name.as_str(), flat, key_type, *pos));
-                continue;
+            || locals.contains(name) || maps.contains_key(name) { return; }
+        let (expected, value) = map_initializer(init);
+        let map = match &value.kind {
+            ExprKind::MethodCall(base, method, args) if method == "updated" => {
+                let (ExprKind::Var(owner), [key, value]) = (&base.kind, args.as_slice()) else { return; };
+                let Some(map) = maps.get(owner) else { return; };
+                map.updated(key, value, &locals)
             }
+            _ => LocalMap::new(value, expected, &locals),
+        };
+        if let Some(mut map) = map {
+            if *kind == BindKind::Const || ty.is_some() || maps.len() >= MAX_MAP_ENTRIES
+                || expected.is_some_and(|key| key != map.key_type) { return; }
+            let shape = (map.entries.len(), map.key_type == Type::Str);
+            let class = shapes.entry(shape).or_insert_with(|| {
+                format!("{MAP_CLASS}${}_{}", shape.0, u8::from(shape.1))
+            }).clone();
+            let args = map.materialize(&mut body);
+            let init = expr(ExprKind::New(class, args), init.pos);
+            body.push(Stmt::Bind { kind: *kind, name: name.clone(), ty: None, init, pos: *pos });
+            maps.insert(name.clone(), map);
+            continue;
         }
-        if let ExprKind::Call(marker, entries) = &init.kind {
-            let expected = match marker.as_str() {
-                INT_MAP_LITERAL => Some(Type::Int),
-                STRING_MAP_LITERAL => Some(Type::Str),
-                _ => None,
-            };
-            if let Some(expected) = expected {
-                if factory.is_some() || *kind == BindKind::Const || ty.is_some()
-                    || entries.len() > MAX_MAP_ENTRIES * 2 || entries.len() % 2 != 0
-                    || !entries.chunks_exact(2).all(|pair| scalar(&pair[1], &locals, None, &mut false)) {
-                    return;
-                }
-                let Some(key_type) = map_key_type(entries, Some(expected)) else { return; };
-                factory = Some((index, name.as_str(), entries.clone(), key_type, *pos));
-                continue;
-            }
-        }
-        if ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool | Type::Str | Type::OptionInt))
-            || !map_scalar(init, &locals, factory.as_ref().map(|(_, owner, _, _, _)| *owner), &mut queries) { return; }
+        if expected.is_some() || ty.is_some_and(|t| !matches!(t, Type::Int | Type::Bool | Type::Str | Type::OptionInt))
+            || !map_scalar(init, &locals, &maps, &mut queries) { return; }
         locals.insert(name.clone());
+        body.push(s.clone());
     }
-    let Some((index, owner, args, key_type, pos)) = factory else { return; };
-    if !map_scalar(result, &locals, Some(owner), &mut queries) || !queries.any { return; }
-    let n = args.len()/2;
-    let Stmt::Bind { init, .. } = &mut f.body[index] else { return; };
-    init.kind = ExprKind::New(MAP_CLASS.into(), args);
-    p.classes.push(map_storage(n, key_type, queries.option_lookup, pos));
+    if maps.is_empty() || !map_scalar(result, &locals, &maps, &mut queries) || !queries.any { return; }
+    body.push(f.body.last().unwrap().clone());
+    let pos = f.pos;
+    f.body = body;
+    for ((size, strings), name) in shapes {
+        let key_type = if strings { Type::Str } else { Type::Int };
+        let mut class = map_storage(size, key_type, queries.option_lookup, pos);
+        class.name = name;
+        p.classes.push(class);
+    }
 }
