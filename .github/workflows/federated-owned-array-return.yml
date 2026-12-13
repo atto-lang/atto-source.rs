@@ -1,0 +1,29 @@
+name: Federated fresh scalar Array return guest
+on:
+  pull_request:
+    paths: ['src/**','tests/federated-owned-array-return.mjs','.github/workflows/federated-owned-array-return.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact candidate and execute emitted Wasm
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --test bounded_scalar_array_static --test bounded_scalar_array_dynamic --test federated_owned_array_return
+          cargo +1.85.1 build --locked --bin attoc
+          ATTOC="$PWD/target/debug/attoc" node tests/federated-owned-array-return.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/federated-local-array-read.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/federated-local-array-write.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/federated-borrowed-array-read.mjs
+          git diff --exit-code HEAD
