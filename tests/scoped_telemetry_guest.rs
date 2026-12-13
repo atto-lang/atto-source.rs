@@ -157,3 +157,32 @@ fn span_alias_cannot_escape_or_shadow_an_existing_binding() {
         assert_eq!(denied.code, "E_TELEMETRY_ALIAS", "{denied}");
     }
 }
+
+#[test]
+fn telemetry_receipt_saturation_preserves_compiled_guest_outcome() {
+    execute(r#"
+pub fnc main(): int {
+  using telemetry.span("request") as scope {
+    return 42;
+  }
+  return 0;
+}
+"#,
+    r#"
+assert.equal(run(), 42n);
+telemetry.setEnabled(true);
+for (let i = 0; i < 1100; ++i) assert.equal(run(), 42n);
+const receipt = telemetry.drain();
+assert.equal(receipt.completed.length, 1024);
+assert.equal(receipt.active, 0);
+assert.equal(receipt.dropped, 76);
+assert.equal(new Set(receipt.completed.map(s => s.id)).size, 1024);
+assert.ok(receipt.completed.every(s => s.disposition === 'closed' && s.parentId === 0n));
+assert.equal(run(), 42n);
+const next = telemetry.drain();
+assert.equal(next.completed.length, 1);
+assert.ok(next.completed[0].id > receipt.completed.at(-1).id);
+assert.equal(next.active, 0);
+assert.equal(next.dropped, 0);
+"#);
+}
