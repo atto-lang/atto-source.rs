@@ -144,11 +144,10 @@ fn print(value:TE)->TStmt {
 fn build(c:Closed)->R<TProgram> {
     let n=c.cells.len();
     if checked_slot(0,n).is_err() { return Err(denial(Pos::default())); }
-    let selector_slot=n as u32;
-    let scratch=selector_slot+1;
+    let selector_slot=0;
+    let scratch=n as u32+1;
     let mut body:Vec<TStmt>=c.cells.iter().enumerate()
-        .map(|(i,v)|TStmt::Set(i as u32,num(*v))).collect();
-    body.push(TStmt::Set(selector_slot,TE{e:TExpr::Call(0,vec![]),ty:Type::Int}));
+        .map(|(i,v)|TStmt::Set(i as u32+1,num(*v))).collect();
     let mut prints=false;
     for op in c.ops {
         let (index,write)=match op {
@@ -160,8 +159,8 @@ fn build(c:Closed)->R<TProgram> {
         body.push(TStmt::Set(scratch,checked(index,n,selector_slot)));
         let arms=(0..n).map(|i|{
             let action=match write {
-                Some(v)=>TStmt::Set(i as u32,num(v)),
-                None=>print(local(i as u32)),
+                Some(v)=>TStmt::Set(i as u32+1,num(v)),
+                None=>print(local(i as u32+1)),
             };
             (eq(local(scratch),num(i as i64)),vec![action])
         }).collect();
@@ -172,7 +171,9 @@ fn build(c:Closed)->R<TProgram> {
         funcs:vec![
             TFunc{name:c.selector,params:vec![],ret:Type::Int,locals:vec![],
                 body:vec![TStmt::Return(Some(num(c.selected)))]},
-            TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals:vec![Type::Int;n+2],body}
+            TFunc{name:"main".into(),params:vec![],ret:Type::Void,locals:vec![],
+                body:vec![TStmt::Expr(TE{e:TExpr::Call(2,vec![TE{e:TExpr::Call(0,vec![]),ty:Type::Int}]),ty:Type::Void}),TStmt::Return(None)]},
+            TFunc{name:"__atto_sequence_run".into(),params:vec![Type::Int],ret:Type::Void,locals:vec![Type::Int;n+1],body}
         ],
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:if prints{vec![Import::PrintI64,Import::PrintNewline]}else{vec![]},
