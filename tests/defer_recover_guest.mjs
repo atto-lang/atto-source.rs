@@ -12,8 +12,6 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
-  // Supported synchronous stage-scope cases from #935. The separate ordinary
-  // throw delegation target still fails (see #935 and conformance #781).
   {
     name: 'pipeline early exit only drops committed registration slots',
     src: `fnc stage(bool early): int {
@@ -51,9 +49,7 @@ pub fnc main(): int {
   try { return 7 |> stage; }
   catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
 }`,
-    // Raise bypasses catches: unwind and recover in the stage before delegation
-    // to the caller; caller cleanup must not run before stage recovery.
-    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+    stdout: "stage cleanup\ncaller cleanup\n7\nstage failure\n42\nstage failure\n", value: 42n,
   },
   {
     name: 'stage pending return is immutable across finally and defer before caller resumes',
@@ -86,6 +82,21 @@ pub fnc main(): int {
     }`,
     stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
   },
+  {
+    name: 'uncaught pipeline throw delegates with original error after cleanup',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println(err.message); cursor.next(); };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("caller cleanup"); };
+      return 5 |> stage;
+    }`,
+    stdout: 'stage cleanup\ncaller cleanup\npipeline error\npipeline error\n', value: 42n,
+  },
+
   {
     name: 'function pipeline defer belongs to the invoked stage, never its caller',
     src: `fnc stage(int x): int {

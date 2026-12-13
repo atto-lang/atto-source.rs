@@ -17,6 +17,8 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
+mod binding_permissions;
+use binding_permissions::BindingPermissions;
 mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod lambda_types;
@@ -38,18 +40,13 @@ fn is_reserved_collection_or_loan_name(name: &str) -> bool {
     crate::prelude::protected_identity(name)
 }
 
-/// Canonical declaration-name admission shared with bounded typed guest profiles.
-/// An early specialized lowerer must not bypass builtin identity reservation.
-pub(crate) fn reserved_top_level_function_name(name: &str) -> bool {
-    matches!(name, "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
-        || is_reserved_collection_or_loan_name(name)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
     And,
     Or,
     Xor,
+    IntRem,
+    IntMod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -544,7 +541,7 @@ struct Local {
     name: String,
     slot: u32,
     ty: Type,
-    mutable: bool,
+    permissions: BindingPermissions,
     /// `Some(payload)` for the `ActorMail<T>` parameter of receive
     mail: Option<Type>,
 }
@@ -581,14 +578,13 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
-    cleanup_io_shadow: [bool; 2],
+    cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
     recover_cursor: Option<String>,
     /// Non-escaping error-view binder; only explicitly admitted read-only
     /// properties may be lowered from the compiler-owned unwind slots.
     recover_error: Option<String>,
-    catch_views: Vec<(String, u32)>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
     loan_census: Option<crate::loan_binding_census::Record>,
@@ -1078,7 +1074,8 @@ fn check_lowered(p: &Program) -> R<TProgram> {
     let mut overloads: OverloadTable = BTreeMap::new();
     let mut names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        if reserved_top_level_function_name(&f.name) {
+        if matches!(f.name.as_str(), "And" | "Or" | "Xor" | "stdio" | "Ok" | "Err" | "Some" | "None")
+            || is_reserved_collection_or_loan_name(&f.name) {
             return Err(Diagnostic::new(
                 f.pos,
                 "E_DUPLICATE",
@@ -2491,7 +2488,7 @@ fn body_check(
             name: mail_name.to_string(),
             slot: 0,
             ty: Type::Int,
-            mutable: false,
+            permissions: BindingPermissions::legacy(false),
             mail: Some(payload),
         });
     } else {
@@ -2500,7 +2497,7 @@ fn body_check(
                 name: n.to_string(),
                 slot: i as u32,
                 ty: *t,
-                mutable: *m,
+                permissions: BindingPermissions::legacy(*m),
                 mail: None,
             });
         }
@@ -2519,7 +2516,7 @@ fn body_check(
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
             let role = if l.mail.is_some() { "mail" } else if l.name == "self" { "self" } else { "param" };
-            ix.bind(l.slot, &l.name, g.tn(l.ty), l.mutable, role, pos);
+            ix.bind(l.slot, &l.name, g.tn(l.ty), l.permissions.can_rebind(), role, pos);
         }
         cx.ix = Some(ix);
     }
@@ -2624,7 +2621,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor => true,
+                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -2721,7 +2718,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     })
 }
 
-fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
+pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     if f(e) {
         return true;
     }
@@ -2801,11 +2798,10 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
-            cleanup_io_shadow: [false; 2],
+            cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
-            catch_views: Vec::new(),
             trace: None,
             loan_census: None,
             ix: None,
@@ -2871,7 +2867,7 @@ impl<'a> FnCx<'a> {
             }
             let slot = self.temp(ty, *ppos)?;
             sets.push((slot, v));
-            bound.push(Local { name: name.clone(), slot, ty, mutable: false, mail: None });
+            bound.push(Local { name: name.clone(), slot, ty, permissions: BindingPermissions::legacy(false), mail: None });
         }
         Ok((sets, bound))
     }
@@ -2882,7 +2878,7 @@ impl<'a> FnCx<'a> {
     fn isolated(&mut self, bound: Vec<Local>, cursor: Option<String>,
                 error: Option<String>, body: &[Stmt]) -> R<Vec<TStmt>> {
         let outer_shadow = self.cleanup_io_shadow;
-        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some()];
+        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
@@ -2968,9 +2964,6 @@ impl<'a> FnCx<'a> {
 
     fn declare_local(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos,
                      allow_scalar_let_shadow: bool) -> R<u32> {
-        if self.catch_views.iter().any(|(binder, _)| binder == name) {
-            return Err(Diagnostic::new(pos, "E_RESERVED", "caught Error view cannot be shadowed"));
-        }
         if self.telemetry_aliases.iter().any(|alias| alias == name) {
             return Err(Diagnostic::new(pos, "E_TELEMETRY_ALIAS",
                 format!("opaque span alias '{name}' cannot be shadowed")));
@@ -2978,7 +2971,7 @@ impl<'a> FnCx<'a> {
         if let Some(previous) = self.scopes.last().unwrap().iter().rev().find(|l| l.name == name) {
             // A repeated ordinary scalar let gets a fresh lexical slot.
             // Keep parameters, capabilities, owned aggregates and live loans excluded.
-            let can_shadow = allow_scalar_let_shadow && mutable && previous.mutable
+            let can_shadow = allow_scalar_let_shadow && mutable && previous.permissions.can_rebind()
                 && previous.slot >= self.nparams && previous.mail.is_none()
                 && matches!(ty, Type::Int | Type::Bool)
                 && matches!(previous.ty, Type::Int | Type::Bool)
@@ -3007,7 +3000,7 @@ impl<'a> FnCx<'a> {
             name: name.to_string(),
             slot,
             ty,
-            mutable,
+            permissions: BindingPermissions::legacy(mutable),
             mail: None,
         });
         if self.ix.is_some() {
@@ -3217,7 +3210,7 @@ impl<'a> FnCx<'a> {
             }
             Stmt::Assign { name, value, pos } => {
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
-                    Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
+                    Some(l) => (l.slot, l.ty, l.permissions.can_rebind(), l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
                 };
                 if !mutable || mail {
@@ -3280,28 +3273,7 @@ impl<'a> FnCx<'a> {
                     // Conservative ownership: the handler and finally see
                     // every move the body might have made before failing.
                     let catch = match catch {
-                        Some((binder, handler)) => {
-                            // Bounded message-only view; no first-class Error ABI.
-                            if self.lookup(binder).is_some()
-                                || self.catch_views.iter().any(|(name, _)| name == binder)
-                                || self.g.names.contains_key(binder)
-                                || self.g.class(binder).is_some()
-                                || self.g.enum_(binder).is_some()
-                                || self.g.actor(binder).is_some()
-                                || crate::prelude::core_constructor(binder)
-                                || matches!(binder.as_str(), "self" | "stdio" | "process" | "Error" | "And" | "Or" | "Xor" | "sleeper")
-                            {
-                                return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
-                            }
-                            let slot = self.temp(Type::Str, *pos)?;
-                            let msg = self.unwind.expect("try needs unwind slots").2;
-                            self.catch_views.push((binder.clone(), slot));
-                            let checked = self.scoped(handler);
-                            self.catch_views.pop();
-                            let mut handler = vec![TStmt::Set(slot, TE { e: TExpr::Local(msg), ty: Type::Str })];
-                            handler.extend(checked?);
-                            Some(handler)
-                        },
+                        Some((_binder, handler)) => Some(self.scoped(handler)?),
                         None => None,
                     };
                     let finally = match finally {
@@ -4211,8 +4183,8 @@ impl<'a> FnCx<'a> {
         // General aliases, protected state and reference-valued fields are
         // not admitted by this bounded browser/guest implementation.
         if let ExprKind::Var(name) = &target.kind {
-            if let Some((slot, Type::Class(c), mutable_binding)) =
-                self.lookup(name).map(|l| (l.slot, l.ty, l.mutable)) {
+            if let Some((slot, Type::Class(c), writable_referent)) =
+                self.lookup(name).map(|l| (l.slot, l.ty, l.permissions.can_write_referent())) {
                 if self.loans.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot mutate a field through a readonly borrowed handle"));
@@ -4221,7 +4193,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
-                if !mutable_binding || !self.fresh_class_roots.contains(&slot) {
+                if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
                 }
@@ -4708,16 +4680,6 @@ impl<'a> FnCx<'a> {
                 // hint. Ordinary guest locals/handles cannot promise it yet.
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
-            }
-            OwnershipOp::BindingTransfer => {
-                // Phase one: checked intrinsic by-value scalars only. Do not
-                // infer owner retirement or move permission from this spelling.
-                let value = self.value(inner)?;
-                if !matches!(value.ty, Type::Int | Type::Bool) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                        "binding transfer requires an intrinsic int/bool value in this profile"));
-                }
-                Ok(value)
             }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
@@ -5265,9 +5227,6 @@ impl<'a> FnCx<'a> {
                     ty: Type::Str,
                 }
             }
-            ExprKind::Var(name) if self.catch_views.iter().any(|(binder, _)| binder == name) => {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error is a scoped view; read its message"));
-            }
             ExprKind::Var(name) if name == "None" => {
                 return Err(type_err(pos, "None requires a contextual Option<int> type"))
             }
@@ -5508,7 +5467,7 @@ impl<'a> FnCx<'a> {
                 let (op, got) = self.suspend_op(value)?;
                 let local = self.lookup(name).ok_or_else(|| Diagnostic::new(*pos, "E_UNBOUND",
                     format!("assignment to unknown '{name}'")))?;
-                let (slot, ty, mutable) = (local.slot, local.ty, local.mutable);
+                let (slot, ty, mutable) = (local.slot, local.ty, local.permissions.can_rebind());
                 if !mutable {
                     return Err(Diagnostic::new(*pos, "E_IMMUTABLE", format!("'{name}' cannot be reassigned")));
                 }
@@ -5646,12 +5605,6 @@ impl<'a> FnCx<'a> {
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
         if let ExprKind::Var(n) = &base.kind {
-            if let Some((_, slot)) = self.catch_views.iter().rev().find(|(binder, _)| binder == n) {
-                return match name {
-                    "message" => Ok(TE { e: TExpr::Local(*slot), ty: Type::Str }),
-                    _ => Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown caught Error property '{name}'"))),
-                };
-            }
             if self.recover_error.as_deref() == Some(n) {
                 let (_, _, msg, kind, _) = self.unwind.expect("recovery needs unwind slots");
                 // ErrorView is an ephemeral compiler-issued view, never a
@@ -5852,11 +5805,37 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // The sealed named integer operations are not infix operators or
+        // arbitrary static dispatch. A shadowed receiver cannot grant access.
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+            if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
+                || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
+                || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
+                || self.g.type_names.iter().any(|(n, _)| n == "Integer")
+                || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+            }
+            if matches!(self.owner, Owner::FieldInit { .. }) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+            }
+            self.arity(name, 2, args.len(), pos)?;
+            let left = self.value(&args[0])?;
+            if left.ty != Type::Int {
+                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            let right = self.value(&args[1])?;
+            if right.ty != Type::Int {
+                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
+            return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
-            if self.catch_views.iter().any(|(binder, _)| binder == n) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error methods are not admitted"));
-            }
             if self.lookup(n).is_none() {
                 if let Some(c) = self.g.class(n) {
                     if let Some(me) = self.actor_name() {
@@ -6143,9 +6122,6 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
-        if self.catch_views.iter().any(|(binder, _)| binder == name) {
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "caught Error is not callable"));
-        }
         if name == "\0is_omitted" {
             if self.owner != Owner::TopLevel || args.len() != 1 {
                 return Err(Diagnostic::new(pos, "E_OMISSION_PROVENANCE", "is omitted requires an omittable formal"));
@@ -6769,6 +6745,7 @@ impl FnCx<'_> {
         let value = match ts {
             TStmt::Set(_, v) | TStmt::Return(Some(v)) => Some(v),
             TStmt::FieldSet { value, .. } | TStmt::StateFieldWrite { value, .. } => Some(value),
+| TStmt::Return(Some(v)) => Some(v),
             _ => None,
         };
         if let (Some((dst, slot, ty, src, pos)), Some(ix)) = (target, self.ix.as_mut()) {

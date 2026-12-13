@@ -59,4 +59,39 @@ mod tests {
             assert_eq!(ledger.used(),Ok(0));
         });
     }
+    #[test]
+    fn cross_ledger_receipt_never_refunds_foreign_reservation() {
+        loom::model(|| {
+            let a = Arc::new(ReservationLedger::<1>::new(4));
+            let b = Arc::new(ReservationLedger::<1>::new(4));
+            let x = {
+                let a = a.clone();
+                let b = b.clone();
+                thread::spawn(move || {
+                    let receipt = a.reserve(4).unwrap();
+                    let (err, receipt) = b.acknowledge_reclaim(receipt).unwrap_err();
+                    assert_eq!(err, LedgerError::InvalidReceipt);
+                    assert_eq!(a.used(), Ok(4));
+                    assert_eq!(a.reserve(1).unwrap_err(), LedgerError::Exhausted);
+                    a.acknowledge_reclaim(receipt).unwrap();
+                })
+            };
+            let y = {
+                let a = a.clone();
+                let b = b.clone();
+                thread::spawn(move || {
+                    let receipt = b.reserve(4).unwrap();
+                    let (err, receipt) = a.acknowledge_reclaim(receipt).unwrap_err();
+                    assert_eq!(err, LedgerError::InvalidReceipt);
+                    assert_eq!(b.used(), Ok(4));
+                    assert_eq!(b.reserve(1).unwrap_err(), LedgerError::Exhausted);
+                    b.acknowledge_reclaim(receipt).unwrap();
+                })
+            };
+            x.join().unwrap();
+            y.join().unwrap();
+            assert_eq!(a.used(), Ok(0));
+            assert_eq!(b.used(), Ok(0));
+        });
+    }
 }
