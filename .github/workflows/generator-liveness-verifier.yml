@@ -1,0 +1,33 @@
+name: Typed generator liveness verifier (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/check/generator_lower/**'
+      - 'src/check/generator_lower.rs'
+      - 'src/check.rs'
+      - 'src/generator_cfg.rs'
+      - '.github/workflows/generator-liveness-verifier.yml'
+permissions:
+  contents: read
+jobs:
+  verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute typed generator liveness tests at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for mode in debug release; do
+            args=()
+            if [ "$mode" = release ]; then args+=(--release); fi
+            cargo test --locked "${args[@]}" --lib check::generator_lower::liveness::tests | tee /tmp/generator-liveness.txt
+            grep -F 'independent_liveness_verifier_rejects_corrupted_masks ... ok' /tmp/generator-liveness.txt
+            grep -F 'dead_at_yield_slot_can_be_scrubbed_without_losing_output ... ok' /tmp/generator-liveness.txt
+          done
