@@ -1,9 +1,11 @@
-name: Downward task arena abstract geometry (MODEL_ONLY)
+name: Task arena and signed remainder abstract models (MODEL_ONLY)
 on:
   pull_request:
     paths:
       - 'verification/formal/downward-task-*.smt2'
       - 'verification/formal/check-downward-task-arena.sh'
+      - 'verification/formal/signed-remainder-correction.smt2'
+      - 'verification/formal/check-signed-remainder.sh'
       - 'src/check/task_plan.rs'
       - 'src/wasm.rs'
       - '.github/workflows/downward-task-arena-proof.yml'
@@ -12,6 +14,8 @@ on:
     paths:
       - 'verification/formal/downward-task-*.smt2'
       - 'verification/formal/check-downward-task-arena.sh'
+      - 'verification/formal/signed-remainder-correction.smt2'
+      - 'verification/formal/check-signed-remainder.sh'
       - 'src/check/task_plan.rs'
       - 'src/wasm.rs'
       - '.github/workflows/downward-task-arena-proof.yml'
@@ -40,3 +44,5 @@ jobs:
           z3 --version
       - name: Ordered proof obligations and witness controls
         run: bash verification/formal/check-downward-task-arena.sh
+      - name: Signed remainder correction obligations and mutation controls
+        run: bash verification/formal/check-signed-remainder.sh
