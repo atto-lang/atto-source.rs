@@ -8,7 +8,7 @@ fn bind_is_inert_and_failed_constructor_does_not_publish_or_consume_generation()
     assert!(matches!(arena.bind_context(4,7,9),Err(ArenaError::WrongOwner)));
     assert!(matches!(arena.bind_context(3,8,9),Err(ArenaError::WrongIncarnation)));
     assert!(matches!(arena.bind_context(3,7,8),Err(ArenaError::WrongArena)));
-    drop(arena.bind_context(3,7,9).unwrap());
+    { let _bound = arena.bind_context(3,7,9).unwrap(); }
     assert!(arena.is_empty());
     let (a,b,c)={
         let mut factory=arena.bind_context(3,7,9).unwrap();
