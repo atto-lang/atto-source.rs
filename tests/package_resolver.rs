@@ -29,7 +29,11 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-pkg-{}-{id}", std::process::id()));
+        // Start from the canonical temp directory: macOS reaches temp_dir()
+        // through /var -> /private/var and the resolver rejects symlinked roots.
+        let root = fs::canonicalize(std::env::temp_dir())
+            .expect("canonical temporary directory")
+            .join(format!("atto-pkg-{}-{id}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let f = Self { root };
         f.write(".atto.pkg.toml", "[package]\nname = \"storefront\"\nversion = \"1.2.3\"\n");

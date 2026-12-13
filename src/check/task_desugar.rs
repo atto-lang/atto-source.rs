@@ -629,6 +629,7 @@ fn for_stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
         Stmt::Bind { init, .. } => f(init),
         Stmt::Assign { value, .. } => f(value),
         Stmt::FieldAssign { target, value, .. } => { f(target); f(value); }
+        Stmt::IndexAssign { target, index, value, .. } => { f(target); f(index); f(value); }
         Stmt::Expr(e) | Stmt::Throw(e, _) | Stmt::Raise(e, _) | Stmt::Yield(e, _) |
         Stmt::YieldFrom(e, _) | Stmt::Return(Some(e), _) => f(e),
         Stmt::Defer { args, .. } | Stmt::Recover { args, .. } => for a in args { f(a); },
@@ -655,6 +656,11 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
+        ExprKind::Record(fields) => for (_, v) in fields { f(v); },
+        ExprKind::Map(entries) => for (k, v) in entries { f(k); f(v); },
+        ExprKind::Tuple(items) => for a in items { f(a); },
+        ExprKind::Index(base, key) => { f(base); f(key); }
+        ExprKind::EmptyBraces => {}
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
         ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
@@ -693,7 +699,7 @@ fn vars_in(e: &Expr, used: &mut BTreeSet<String>) {
 fn stmt_pos(s: &Stmt) -> Pos {
     match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. } |
-        Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos) |
+        Stmt::FieldAssign { pos, .. } | Stmt::IndexAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos) |
         Stmt::Try { pos, .. } | Stmt::Defer { pos, .. } | Stmt::Recover { pos, .. } |
         Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos) | Stmt::Return(_, pos) |
         Stmt::If { pos, .. } | Stmt::While { pos, .. } | Stmt::Loop { pos, .. } |
@@ -739,6 +745,7 @@ fn map_stmt_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
         Stmt::Bind { init, .. } => f(init),
         Stmt::Assign { value, .. } => f(value),
         Stmt::FieldAssign { target, value, .. } => { f(target); f(value); }
+        Stmt::IndexAssign { target, index, value, .. } => { f(target); f(index); f(value); }
         Stmt::Expr(e) | Stmt::Throw(e, _) | Stmt::Raise(e, _) | Stmt::Yield(e, _) |
         Stmt::YieldFrom(e, _) | Stmt::Return(Some(e), _) => f(e),
         Stmt::Defer { args, .. } | Stmt::Recover { args, .. } => for a in args { f(a); },
@@ -767,6 +774,11 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
+        ExprKind::Record(fields) => for (_, v) in fields { f(v); },
+        ExprKind::Map(entries) => for (k, v) in entries { f(k); f(v); },
+        ExprKind::Tuple(items) => for a in items { f(a); },
+        ExprKind::Index(base, key) => { f(base); f(key); }
+        ExprKind::EmptyBraces => {}
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
         ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |

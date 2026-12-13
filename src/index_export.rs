@@ -290,6 +290,17 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
         }
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args)
         | ExprKind::SpawnTask { args, .. } => for a in args { expr_names(a, out, gaps) },
+        ExprKind::Record(fields) => for (_, v) in fields { expr_names(v, out, gaps) },
+        ExprKind::Map(entries) => for (k, v) in entries {
+            expr_names(k, out, gaps);
+            expr_names(v, out, gaps);
+        }
+        ExprKind::Tuple(items) => for a in items { expr_names(a, out, gaps) },
+        ExprKind::Index(base, key) => {
+            expr_names(base, out, gaps);
+            expr_names(key, out, gaps);
+        }
+        ExprKind::EmptyBraces => {}
         ExprKind::MethodCall(base, _, args) => {
             expr_names(base, out, gaps);
             for a in args { expr_names(a, out, gaps) }
@@ -320,7 +331,8 @@ pub fn init_relation(init: &Expr, copy_scalar: bool) -> &'static str {
 pub fn stmt_pos(s: &Stmt) -> Option<Pos> {
     Some(match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. }
-        | Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)
+        | Stmt::FieldAssign { pos, .. } | Stmt::IndexAssign { pos, .. }
+        | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)
         | Stmt::UsingTelemetry { pos, .. } | Stmt::Try { pos, .. } | Stmt::Defer { pos, .. }
         | Stmt::Recover { pos, .. } | Stmt::Yield(_, pos) | Stmt::YieldFrom(_, pos)
         | Stmt::Return(_, pos) | Stmt::If { pos, .. } | Stmt::While { pos, .. }
