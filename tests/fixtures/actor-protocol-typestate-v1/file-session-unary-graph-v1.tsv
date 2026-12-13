@@ -1,0 +1,12 @@
+client	pending:FileSession:Opened:CloseFile	receive	CloseResult	state:FileSession:Closed
+client	pending:FileSession:Opened:ReadFile	receive	ReadResult	state:FileSession:Opened
+client	pending:FileSession:Unopened:OpenFile	receive	OpenResult	state:FileSession:Opened
+client	state:FileSession:Opened	send	CloseFile	pending:FileSession:Opened:CloseFile
+client	state:FileSession:Opened	send	ReadFile	pending:FileSession:Opened:ReadFile
+client	state:FileSession:Unopened	send	OpenFile	pending:FileSession:Unopened:OpenFile
+server	pending:FileSession:Opened:CloseFile	send	CloseResult	state:FileSession:Closed
+server	pending:FileSession:Opened:ReadFile	send	ReadResult	state:FileSession:Opened
+server	pending:FileSession:Unopened:OpenFile	send	OpenResult	state:FileSession:Opened
+server	state:FileSession:Opened	receive	CloseFile	pending:FileSession:Opened:CloseFile
+server	state:FileSession:Opened	receive	ReadFile	pending:FileSession:Opened:ReadFile
+server	state:FileSession:Unopened	receive	OpenFile	pending:FileSession:Unopened:OpenFile
