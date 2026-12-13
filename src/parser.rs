@@ -583,6 +583,12 @@ impl Parser {
         reject_intrinsic_type_name(&name, pos)?;
         let ty = match name.as_str() {
             "int" => Type::Int,
+            "Channel" if *self.peek() == Tok::Lt => {
+                let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
+                self.i = next;
+                return Err(Diagnostic::new(pos, "E_CHANNEL_GUEST_UNSUPPORTED",
+                    "numeric Channel type recognized; checked transport, ownership and guest ABI are not implemented"));
+            }
             "Array" => {
                 // Reuse the exact same generic binder used by the already
                 // executable, bounded scalar-collection guest profile.
@@ -1424,6 +1430,29 @@ impl Parser {
         let (name, pos) = self.ident("an actor name")?;
         reject_intrinsic_type_name(&name, pos)?;
         self.decl_head("actor")?;
+        let receives = if self.eat_word("receives") {
+            if self.is_word("never") || self.is_word("void") {
+                return Err(Diagnostic::new(self.pos(), "E_ACTOR_RECEIVES",
+                    "receives requires a concrete supported mailbox type"));
+            }
+            Some(self.parse_type()?)
+        } else { None };
+        let sends = if self.eat_word("sends") {
+            if self.eat_word("never") {
+                Some(ActorSendEffect::Never)
+            } else {
+                let ty = self.parse_type()?;
+                if ty == Type::Void {
+                    return Err(Diagnostic::new(pos, "E_ACTOR_SEND_CONTRACT",
+                        "use sends never for an empty outbound DATA effect"));
+                }
+                Some(ActorSendEffect::Payload(ty))
+            }
+        } else { None };
+        if self.is_word("receives") || self.is_word("sends") || self.is_word("emits") {
+            return Err(Diagnostic::new(self.pos(), "E_ACTOR_CONTRACT",
+                "duplicate, out-of-order or unsupported actor contract clause"));
+        }
         let close = if defined {
             self.expect_word("as")?;
             "end"
@@ -1447,6 +1476,8 @@ impl Parser {
             kind,
             persistence,
             persistence_hooks: m.persistence_hooks,
+            receives,
+            sends,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -6235,7 +6266,7 @@ impl Parser {
             return self.parse_lambda_after_arrow(Vec::new(), None);
         }
         if *self.peek() == Tok::LBrace && *self.peek_at(1) == Tok::Arrow {
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None,
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None,
                 body: LambdaBody::Block(self.parse_block_with_lambda_head(true)?) });
         }
         let head = self.pos();
@@ -6259,7 +6290,7 @@ impl Parser {
         }
         if params.is_empty() && second_pipe.line == head.line
             && second_pipe.col == head.col + 1 && *self.peek() == Tok::LBrace {
-            return Ok(ExprKind::Lambda { params, return_type: None,
+            return Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type: None,
                 body: LambdaBody::Block(self.parse_block()?) });
         }
         let mut return_type = if self.eat(&Tok::Colon) {
@@ -6367,7 +6398,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {

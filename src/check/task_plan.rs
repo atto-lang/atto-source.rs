@@ -19,6 +19,17 @@ use super::*;
 pub const MAX_TASK_SLOTS: usize = 64;
 pub(super) const MAX_TASK_STEPS: usize = 2048;
 
+pub(crate) const TASK_FRAME_HEADER_BYTES: u32 = 40;
+pub(crate) const TASK_SLOT_BYTES: u32 = 8;
+pub(crate) const TASK_FRAME_BYTES: u32 =
+    TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * MAX_TASK_SLOTS as u32;
+
+pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
+    if index < MAX_TASK_SLOTS {
+        Some(TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * index as u32)
+    } else { None }
+}
+
 struct LoopCx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
