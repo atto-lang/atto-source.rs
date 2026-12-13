@@ -44,4 +44,4 @@ path = "src/bin/atto-shared-class-loan-wire.rs"
 # Recognize this cfg value in the root crate without enabling it or importing
 # Loom into the dependency-free browser compiler. Other unknown cfgs still warn.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))', 'cfg(kani)'] }
