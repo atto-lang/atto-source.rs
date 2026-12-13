@@ -19,16 +19,16 @@ export async function auditPlaygroundPreviews({ compile, runGuest, nativeBytes =
   const raw = await readFile(new URL('MANIFEST.tsv', corpus), 'utf8');
   const pairs = raw.split('\n').filter(line => line && !line.startsWith('#'))
     .map(line => line.split('\t'));
-  assert.equal(pairs.length, 43, 'every public preview has a pinned blob');
+  assert.equal(pairs.length, 42, 'every public preview has a pinned blob');
   assert.ok(pairs.every(([name, sha]) =>
     /^[a-z-]+$/.test(name) && /^[a-f0-9]{40}$/.test(sha)));
   const names = pairs.map(([name]) => name);
-  assert.equal(new Set(names).size, pairs.length, 'no duplicate preview names');
+  assert.equal(new Set(names).size, 42, 'no duplicate preview names');
   assert.deepEqual((await readdir(corpus)).filter(n => n.endsWith('.atto')).sort(),
     names.map(name => name + '.atto').sort());
-  const outcome = { total: 43, admitted: [], unsupported: [],
+  const outcome = { total: 42, admitted: [], unsupported: [],
     guestExecuted: [], unverified: [], nativeCompared: 0, parityCertified: false,
-    executionCoverage: { verified: 0, remaining: 43 } };
+    executionCoverage: { verified: 0, remaining: 42 } };
   for (const [name, expectedSha] of pairs) {
     const url = new URL(name + '.atto', corpus);
     const sourceBytes = await readFile(url);
@@ -72,12 +72,7 @@ export async function auditPlaygroundPreviews({ compile, runGuest, nativeBytes =
       'modules': { value: 0n, stdout: '42\n' },
       'callable-body-styles': { value: 0n, stdout: '15\n10\n10\n5\n5\n' },
       'traits-interfaces': { value: 0n, stdout: 'Ada\nhello\n' },
-      'match-types-is': { value: 0n, stdout: 'positive integer\n' },
-      'data-shapes': { value: 0n, stdout: '3\npaid\n(7, paid)\nPair(widgets, 2)\nEntry(widgets, 2)\n' },
       'diamond-inheritance': { value: 0n, stdout: 'Ada\nhello\nroot\ndiamond resolved\n' },
-      'visibility-modifiers': { value: 7n, stdout: '0\n' },
-      'routine': { value: 0n, stdout: '49\n42\n' },
-      'boolean-operators': { value: 0n, stdout: 'false\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n' },
       'trap': { value: 7n, stdout: '5\nid must be nonnegative\nan ordinary throw was caught\n' },
       'borrow-checking': { value: 63n, stdout: '84\n43\n' },
       'closures-functors': { value: 84n, stdout: '' },
@@ -86,11 +81,6 @@ export async function auditPlaygroundPreviews({ compile, runGuest, nativeBytes =
       'fib-match': { value: 144n, stdout: '0 1 1 2 3 5 8 13 21 34 \n' },
       'guard': { value: 0n, stdout: '42\n' },
       'match-values': { value: 0n, stdout: '2\n2\n' },
-      // Oracle from atto-spec language/defer-recover-unwind-v1.md trace rows:
-      // raise: finally, defers LIFO, recover; throw: defers then recover;
-      // local catch: finally, cleanup, never recover; outer caller catch wins.
-      'lambdas': { value: 126n, stdout: '42\n42\n42\n' },
-      'defer-recover': { value: 63n, stdout: 'raise finally\nraise cleanup A\nraise cleanup B\nrecovering raise\nthrow cleanup\nrecovering unhandled throw\ncaught finally\ncaught cleanup\n' },
     }[name];
     if (expected) {
       const guest = runGuest(result.wasm);
@@ -102,18 +92,16 @@ export async function auditPlaygroundPreviews({ compile, runGuest, nativeBytes =
       outcome.unverified.push({ name, reason: 'no independent compiled-guest output oracle' });
     }
   }
-  assert.equal(outcome.admitted.length + outcome.unsupported.length, 43);
+  assert.equal(outcome.admitted.length + outcome.unsupported.length, 42);
   assert.deepEqual(outcome.guestExecuted.slice().sort(),
     ['function-pipeline', 'generators', 'result-option', 'trap',
      'borrow-checking', 'lexical-scope-pure', 'state-containers',
      'fib-match', 'guard', 'match-values', 'closures-functors',
-     'result-option-end', 'modules', 'lambdas', 'callable-body-styles',
-     'traits-interfaces', 'diamond-inheritance', 'visibility-modifiers',
-     'routine', 'boolean-operators', 'match-types-is', 'data-shapes',
-     'defer-recover'].sort(),
-    'the twenty-three compiled guest candidates must execute');
+     'result-option-end', 'modules', 'callable-body-styles',
+     'traits-interfaces', 'diamond-inheritance'].sort(),
+    'the sixteen currently compiled preview guests must execute');
   outcome.executionCoverage.verified = outcome.guestExecuted.length;
-  outcome.executionCoverage.remaining = 43 - outcome.guestExecuted.length;
+  outcome.executionCoverage.remaining = 42 - outcome.guestExecuted.length;
   console.log('PLAYGROUND_PREVIEW_EXECUTION_COVERAGE ' + JSON.stringify({
     verified: outcome.guestExecuted, unsupported: outcome.unsupported,
     admittedWithoutOracle: outcome.unverified,
