@@ -89,11 +89,11 @@ while n <= 65536 do
     const hi = 32767 * n;
     if vrtl_dsp_average(lo, n) != -32768 then return -1; fi
     if vrtl_dsp_average(lo + 1, n) != -32767 then return -2; fi
-    if n eq 1 then
-        if vrtl_dsp_average(-1, n) != -1 then return -3; fi
-    else
-        if vrtl_dsp_average(-1, n) != 0 then return -3; fi
-    fi
+    if n eq 1 {
+        if vrtl_dsp_average(-1, n) != -1 { return -3; }
+    } else {
+        if vrtl_dsp_average(-1, n) != 0 { return -3; }
+    }
     if vrtl_dsp_average(0, n) != 0 then return -4; fi
     if vrtl_dsp_average(hi - 1, n) != 32766 then return -5; fi
     if vrtl_dsp_average(hi, n) != 32767 then return -6; fi
