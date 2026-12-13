@@ -1,0 +1,11 @@
+# atto-migration-phase-plan-v1; proposed instrumentation only
+# No command binding or execution evidence; all rows not_executed.
+mode	phase	boundary	status
+rust-native	cold_start	compiler_process	not_executed
+rust-native	parse	compiler_frontend	not_executed
+rust-native	semantic_check	compiler_frontend	not_executed
+rust-native	borrow_check	compiler_frontend	not_executed
+rust-native	emit	compiler_artifact	not_executed
+rust-native	incremental_edit	persistent_session	not_executed
+rust-wasm	instantiate	compiler_host	not_executed
+rust-wasm	semantic_check	compiler_frontend	not_executed
