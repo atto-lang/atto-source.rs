@@ -387,6 +387,26 @@ path = "tests/scalar_generic_specialization.rs"
 name = "try_keyword_end"
 path = "tests/try_keyword_end.rs"
 
+[[test]]
+name = "task_abi_v1"
+path = "tests/task_abi_v1.rs"
+
+[[test]]
+name = "host_backed_task_v1"
+path = "tests/host_backed_task_v1.rs"
+
+[[test]]
+name = "task_sync_admission"
+path = "tests/task_sync_admission.rs"
+
+[[test]]
+name = "task_turn_bound"
+path = "tests/task_turn_bound.rs"
+
+[[test]]
+name = "portable_diagnostics_v1"
+path = "tests/portable_diagnostics_v1.rs"
+
 # Restore omitted explicit browser integration targets; native exclusions unchanged.
 [[test]]
 name = "actor_allocation_grant_histories"
@@ -757,10 +777,6 @@ name = "guard_void_integration"
 path = "tests/guard_void_integration.rs"
 
 [[test]]
-name = "host_backed_task_v1"
-path = "tests/host_backed_task_v1.rs"
-
-[[test]]
 name = "hybrid_memory_compiler_admission"
 path = "tests/hybrid_memory_compiler_admission.rs"
 
@@ -973,10 +989,6 @@ name = "pool_physical_receipt_product_v1"
 path = "tests/pool_physical_receipt_product_v1.rs"
 
 [[test]]
-name = "portable_diagnostics_v1"
-path = "tests/portable_diagnostics_v1.rs"
-
-[[test]]
 name = "portable_move_spans_v1"
 path = "tests/portable_move_spans_v1.rs"
 
@@ -1157,10 +1169,6 @@ name = "structural_ast_depth_cli"
 path = "tests/structural_ast_depth_cli.rs"
 
 [[test]]
-name = "task_abi_v1"
-path = "tests/task_abi_v1.rs"
-
-[[test]]
 name = "task_checked_wake_epoch"
 path = "tests/task_checked_wake_epoch.rs"
 
@@ -1181,16 +1189,8 @@ name = "task_future_control_failclosed"
 path = "tests/task_future_control_failclosed.rs"
 
 [[test]]
-name = "task_sync_admission"
-path = "tests/task_sync_admission.rs"
-
-[[test]]
 name = "task_terminal_generation_isolation"
 path = "tests/task_terminal_generation_isolation.rs"
-
-[[test]]
-name = "task_turn_bound"
-path = "tests/task_turn_bound.rs"
 
 [[test]]
 name = "terminal_positive_divisor"
