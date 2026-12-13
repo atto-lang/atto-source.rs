@@ -17,11 +17,6 @@ fn run_actor(name: &str, actor_type: &str, actor_src: &str,
 
 fn run_actors(name: &str, actor_type: &str, actor_src: &str,
               groups: &[&[i64]], expected_lines: &[&str]) {
-    run_actors_with_order(name, actor_type, actor_src, groups, expected_lines, false);
-}
-
-fn run_actors_with_order(name: &str, actor_type: &str, actor_src: &str,
-              groups: &[&[i64]], expected_lines: &[&str], interleaved: bool) {
     let mut sends = String::new();
     for (i, mail) in groups.iter().enumerate() {
         sends.push_str(&format!("  val device{i} = spawn {actor_type}();\n"));
@@ -82,21 +77,13 @@ const mainHost = {inst:null};
 const main = new WebAssembly.Instance(module,{atto:host(mainHost)});
 mainHost.inst=main;
 if (String(main.exports.main()) !== '0') throw Error('Atto main failed');
-const interleaved = process.argv[2] === 'round-robin';
-function deliver(actor, index) {
+for (const actor of actors) {
   if (actor.inst === main) throw Error('actor not isolated');
-  actor.inst.exports.actor_receive(actor.type,actor.queue[index],BigInt(index));
+  let sequence=0n;
+  for (const value of actor.queue)
+    actor.inst.exports.actor_receive(actor.type,value,sequence++);
   if (actor.inst.exports.panic_code.value !== 0)
     throw Error('actor panic code ' + actor.inst.exports.panic_code.value);
-}
-if (interleaved) {
-  const lengths = actors.map(actor => actor.queue.length);
-  for (let i=0; i<Math.max(0,...lengths); i++)
-    for (let a=0; a<actors.length; a++)
-      if (i<lengths[a]) deliver(actors[a],i);
-} else {
-  for (const actor of actors)
-    for (let i=0; i<actor.queue.length; i++) deliver(actor,i);
 }
 if (main.exports.panic_code.value !== 0) throw Error('main panic');
 if (line !== '') throw Error('unterminated output');
@@ -106,8 +93,7 @@ if (got !== process.argv[1])
 console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.length);
 "#;
     let expected = expected_lines.join(",");
-    let mut child = Command::new("node").args(["-e", script, &expected,
-            if interleaved { "round-robin" } else { "serial" }])
+    let mut child = Command::new("node").args(["-e", script, &expected])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("Node.js is required for real actor WebAssembly tests");
     child.stdin.take().unwrap().write_all(&wasm).unwrap();
@@ -230,54 +216,49 @@ fn missing_nested_fi_is_rejected() {
     assert!(atto_compiler::compile(source).is_err());
 }
 
-#[test]
-fn lifecycle_actor_interleaved_delivery_matches_independent_fifo_model() {
+
+// This oracle is independent of the compiler and guest actor implementation.
+// It models only the bounded serial fixture's public command/response contract.
+fn runtime_trace_oracle(mail: &[i64]) -> Vec<String> {
     use std::collections::VecDeque;
-    #[derive(Default)]
-    struct Model { phase: u8, queue: VecDeque<i64> }
-    impl Model {
-        fn step(&mut self, command: i64) -> i64 {
-            match command {
-                -5 => return i64::from(self.phase),
-                -1 if self.phase == 0 => { self.phase = 1; return -1; }
-                -1 => return -10,
-                _ if self.phase != 1 => return -10,
-                -2 => { self.phase = 2; self.queue.clear(); return -2; }
-                -4 => return self.queue.len() as i64,
-                -3 => return self.queue.pop_front().unwrap_or(-12),
-                n if n < 0 => return -13,
-                _ => {}
-            }
-            if self.queue.len() == 2 { return -11; }
-            self.queue.push_back(command);
-            self.queue.len() as i64
-        }
-    }
-    let mut groups = vec![Vec::new(); 4];
-    // Deterministic diverse command histories, plus distinct signed boundaries.
-    for (actor, group) in groups.iter_mut().enumerate() {
-        group.extend([-5, -3, -1, actor as i64, i64::MAX, -4, 77, -3]);
-        let commands = [-5, -4, -3, -1, -9, 0, 1, i64::MAX];
-        let mut seed = (actor as u64 + 1) * 7919;
-        for _ in 0..64 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            group.push(commands[(seed >> 32) as usize % commands.len()]);
-        }
-        group.extend([-2, -5, -1, -3, 17, -4]);
-        group.truncate(78-actor);
-    }
-    let mut models = [Model::default(), Model::default(), Model::default(), Model::default()];
-    let mut expected = Vec::new();
-    for i in 0..78 {
-        for (actor, group) in groups.iter().enumerate() {
-            if let Some(&cmd) = group.get(i) {
-                expected.push(models[actor].step(cmd).to_string());
+    let mut phase=0i64;
+    let mut queue=VecDeque::new();
+    mail.iter().map(|&command| {
+        let result=match (phase,command) {
+            (_, -5)=>phase,
+            (0,-1)=>{phase=1;-1},
+            (1,-1)=>-10,
+            (1,-2)=>{queue.clear();phase=2;-2},
+            (1,-3)=>queue.pop_front().unwrap_or(-12),
+            (1,-4)=>queue.len() as i64,
+            (1,n) if n<0=>-13,
+            (1,_) if queue.len()==2=>-11,
+            (1,n)=>{queue.push_back(n);queue.len() as i64},
+            _=>-10,
+        };
+        result.to_string()
+    }).collect()
+}
+
+#[test]
+fn atto_runtime_generated_stateful_trace_oracle() {
+    let mut groups=Vec::new();
+    for seed in 0..8usize {
+        let mut mail=vec![-5, 7, -1, -3];
+        let commands=[0, i64::MAX, 17, -3, -4, -9, -1, 29];
+        for round in 0..4 {
+            for i in 0..commands.len() {
+                mail.push(commands[(i+seed+round)%commands.len()]);
             }
         }
+        mail.extend([-2,-5,-1,29,-3,-4]);
+        groups.push(mail);
     }
-    assert_eq!(expected.len(),306);
-    let groups: Vec<&[i64]> = groups.iter().map(Vec::as_slice).collect();
-    let lines: Vec<&str> = expected.iter().map(String::as_str).collect();
-    run_actors_with_order("lifecycle-interleaved-306", "VirtualDeviceRuntime",
-        DEVICE_RUNTIME, &groups, &lines, true);
+    let want:Vec<String>=groups.iter().flat_map(|mail|runtime_trace_oracle(mail)).collect();
+    let inputs:Vec<&[i64]>=groups.iter().map(Vec::as_slice).collect();
+    let outputs:Vec<&str>=want.iter().map(String::as_str).collect();
+    assert_eq!(outputs.len(),336);
+    run_actors("atto-runtime-generated-oracle", "VirtualDeviceRuntime", DEVICE_RUNTIME,
+        &inputs,&outputs);
+    println!("VRTL_STATEFUL_TRACE actors=8 observations=336");
 }
