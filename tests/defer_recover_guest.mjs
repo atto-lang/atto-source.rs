@@ -663,6 +663,63 @@ pub fnc main(): int {
     stdout: 'cleanup\noriginal\n', value: 42n,
   },
   {
+    name: 'same-message errors are distinct and rethrow preserves identity',
+    src: `pub fnc main(): int {
+      try { throw Error("same"); }
+      catch (Error first) {
+        stdio.println(first.is_same_instance(first));
+        try { throw Error("same"); }
+        catch (Error other) { stdio.println(first.is_same_instance(other)); }
+        try { throw first; }
+        catch (Error again) {
+          stdio.println(first.is_same_instance(again));
+          stdio.println(again.message);
+        }
+        return 42;
+      }
+    }`,
+    stdout: 'true\nfalse\ntrue\nsame\n', value: 42n,
+  },
+  {
+    name: 'error message evaluated exactly once before construction',
+    src: `fnc message(): string {
+      stdio.println("once");
+      return "constructed";
+    }
+    pub fnc main(): int {
+      try { throw Error(message()); }
+      catch (Error caught) { stdio.println(caught.message); return 42; }
+    }`,
+    stdout: 'once\nconstructed\n', value: 42n,
+  },
+  {
+    name: 'immutable Error local preserves identity across throw and catch',
+    src: `pub fnc main(): int {
+      val Error first = Error("same");
+      val Error second = new Error("same");
+      stdio.println(first.message);
+      stdio.println(first.is_same_instance(second));
+      try { throw first; }
+      catch (Error caught) {
+        stdio.println(first.is_same_instance(caught));
+        return 42;
+      }
+    }`,
+    stdout: 'same\nfalse\ntrue\n', value: 42n,
+  },
+  {
+    name: 'sequential affine Error take preserves identity',
+    src: `pub fnc main(): int {
+      val Error a = Error("original");
+      val Error b = take! a;
+      val Error c = take! b;
+      stdio.println(c.message);
+      try { throw c; }
+      catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
+    }`,
+    stdout: 'original\ntrue\n', value: 42n,
+  },
+  {
     name: 'raise is never matched by catch',
     src: `pub fnc main(): int {
       try { raise Error("escalated"); } catch (Error e) { return 1; }
