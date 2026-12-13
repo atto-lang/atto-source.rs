@@ -20,6 +20,14 @@ pub fn compile_checked_u64(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_unsigned_object(&module)
 }
 
+/// Compile a bounded, closed straight-line i32 module to a native object.
+/// Entry symbol atto_guest_main has i32(i32) ABI. No implicit i64 widening,
+/// control flow, heap or typed guest Error/effect-certificate claim.
+pub fn compile_checked_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_i32(source)?;
+    codegen::emit_i32_object(&module)
+}
+
 /// Compile the current scalar grammar with opt-in signed i64 overflow traps.
 /// No safety/effect certificate is emitted: those IR schemas cannot yet
 /// express the new conditional integer-overflow failure edges.
