@@ -544,9 +544,11 @@ mod bounded_refinement {
             let mut ops=Vec::with_capacity(128);
             for i in 0..128 {
                 let n=next();
-                let op=if i==112 { 8+(n%2) as usize }
-                    else if i<112 { (n%8) as usize }
-                    else { (n%10) as usize };
+                let op=match i.cmp(&112) {
+                    std::cmp::Ordering::Equal => 8+(n%2) as usize,
+                    std::cmp::Ordering::Less => (n%8) as usize,
+                    std::cmp::Ordering::Greater => (n%10) as usize,
+                };
                 ops.push(op);
             }
             replay_actions(ops);
@@ -563,7 +565,8 @@ mod fast_path_refinement {
     const B: Owner=Owner{execution:1,generation:2};
     // Semantic snapshot intentionally excludes descriptor identity, but includes
     // every mutable per-descriptor field relevant to the admission operation.
-    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+    type Snapshot = (Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>);
+    fn snap(q:&BufferedStdio)->Snapshot {
         (q.accounting(),q.next,q.sealed,q.failure,
          q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
          q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
@@ -823,5 +826,162 @@ mod randomized_accounting_modelcheck {
         }
         assert_eq!(total, SEEDS * STEPS);
         println!("STDIO_ACCOUNTING_MODELCHECK cases={SEEDS} transitions={total}");
+    }
+}
+
+
+#[cfg(test)]
+mod descriptor_ticket_isolation_tests {
+    use super::*;
+
+    const OWNER: Owner = Owner { execution: 7, generation: 3 };
+    const OTHER_GENERATION: Owner = Owner { execution: 7, generation: 4 };
+
+    fn pending(q: &mut BufferedStdio) -> Ticket {
+        assert_eq!(q.admit(OWNER, "a"), Ok(Admission::Accepted));
+        match q.admit(OWNER, "b").unwrap() {
+            Admission::Pending(ticket) => ticket,
+            Admission::Accepted => panic!("second record must wait"),
+        }
+    }
+
+    #[test]
+    fn waiter_tickets_are_descriptor_scoped_and_owner_scoped() {
+        let mut left = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let left_ticket = pending(&mut left);
+        let right_ticket = pending(&mut right);
+
+        // Both descriptors allocate the same local numeric waiter ID and
+        // share the same owner value. Descriptor identity must still differ.
+        assert_ne!(left_ticket, right_ticket);
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+
+        assert!(!right.cancel(OWNER, left_ticket));
+        assert_eq!(right.take_ready(OWNER, left_ticket), Err(Error::Stale));
+        assert_eq!(right.take_ready(OTHER_GENERATION, right_ticket), Err(Error::Stale));
+        assert!(!right.cancel(OTHER_GENERATION, right_ticket));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert!(right.cancel(OWNER, right_ticket));
+        assert_eq!(right.accounting().pending_records, 0);
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(left.take_ready(OWNER, left_ticket), Ok(None));
+    }
+
+    #[test]
+    fn sink_tickets_are_descriptor_scoped_and_stale_attempts_are_atomic() {
+        let mut left = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        assert_eq!(left.admit(OWNER, "left"), Ok(Admission::Accepted));
+        assert_eq!(right.admit(OWNER, "right"), Ok(Admission::Accepted));
+        let (left_ticket, left_payload) = left.take_sink().unwrap();
+        let (right_ticket, right_payload) = right.take_sink().unwrap();
+        assert_eq!(left_payload, "left");
+        assert_eq!(right_payload, "right");
+
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+        assert_eq!(right.finish_sink(left_ticket, true), Err(Error::Stale));
+        assert_eq!(left.finish_sink(right_ticket, true), Err(Error::Stale));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert_eq!(left.finish_sink(left_ticket, true), Ok(()));
+        assert_eq!(right.finish_sink(right_ticket, true), Ok(()));
+        assert!(left.drained());
+        assert!(right.drained());
+    }
+}
+
+#[cfg(test)]
+mod sealed_drain_rank_refinement {
+    use super::*;
+    const OWNER: Owner = Owner { execution: 1, generation: 1 };
+    #[test]
+    fn sealed_drain_rank_preserves_active_charge_and_receipts() {
+        let mut histories=0;
+        let mut productive=0;
+        for cap in 1..=8 {
+            for count in 0..=cap {
+                for start_active in [false,true] {
+                    if start_active && count==0 {continue;}
+                    for waiters in 0..=4 {
+                        for fail_active in [false,true] {
+                            let mut q=BufferedStdio::new(cap,64,4,64).unwrap();
+                            let mut expected=VecDeque::new();
+                            for i in 0..count {
+                                let text=if i%2==0 {String::new()} else {format!("é{i}")};
+                                assert_eq!(q.try_admit_immediate(OWNER,&text),Ok(true));
+                                expected.push_back(text);
+                            }
+                            let mut active=if start_active {
+                                let (id,text)=q.take_sink().unwrap();
+                                assert_eq!(Some(text),expected.pop_front());
+                                Some(id)
+                            }else{None};
+                            // Only queue pending records if the accepted budget is full.
+                            let mut receipts=Vec::new();
+                            if count==cap {
+                                for _ in 0..waiters {
+                                    let Admission::Pending(t)=q.admit(OWNER,"x").unwrap() else {panic!("expected pending")};
+                                    receipts.push(t);
+                                }
+                            }
+                            let rank=|q:&BufferedStdio| 2*q.records.len()+usize::from(q.active.is_some());
+                            let initial_rank=rank(&q);
+                            let charge=q.accounting().accepted_bytes;
+                            q.seal();
+                            assert_eq!(rank(&q),initial_rank);
+                            assert_eq!(q.accounting().accepted_bytes,charge);
+                            assert_eq!(q.accounting().pending_records,0);
+                            assert_eq!(q.accounting().pending_bytes,0);
+                            assert_eq!(q.try_admit_immediate(OWNER,""),Err(Error::Closed));
+                            for t in receipts {
+                                assert_eq!(q.take_ready(OWNER,t),Ok(Some(Err(Error::Closed))));
+                                assert_eq!(q.take_ready(OWNER,t),Err(Error::Stale));
+                            }
+                            let mut steps=0;
+                            while !q.drained() {
+                                let before=rank(&q);
+                                if let Some(id)=active.take() {
+                                    let bytes=q.accounting().accepted_bytes;
+                                    let wrong=SinkTicket{id:id.id.wrapping_add(1),..id};
+                                    assert_eq!(q.finish_sink(wrong,true),Err(Error::Stale));
+                                    assert_eq!(rank(&q),before);
+                                    assert_eq!(q.accounting().accepted_bytes,bytes);
+                                    if fail_active {
+                                        assert_eq!(q.finish_sink(id,false),Err(Error::SinkFailed));
+                                        expected.clear();
+                                    } else {
+                                        q.finish_sink(id,true).unwrap();
+                                    }
+                                    assert_eq!(q.finish_sink(id,true),Err(Error::Stale));
+                                } else {
+                                    let (id,text)=q.take_sink().unwrap();
+                                    assert_eq!(Some(text),expected.pop_front());
+                                    assert_eq!(q.take_sink(),None);
+                                    active=Some(id);
+                                }
+                                assert!(rank(&q)<before);
+                                steps+=1;
+                            }
+                            assert!(expected.is_empty());
+                            assert_eq!(rank(&q),0);
+                            assert_eq!(q.accounting().accepted_bytes,0);
+                            assert_eq!(q.accounting().accepted_records,0);
+                            assert!(steps<=initial_rank && initial_rank<=2*cap);
+                            if !fail_active {assert_eq!(steps,initial_rank);}
+                            productive+=steps;
+                            histories+=1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(histories,800);
+        println!("STDIO_SEALED_DRAIN_RANK_PASS histories={histories} productive={productive}");
     }
 }
