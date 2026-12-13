@@ -30,6 +30,7 @@ mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
+pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 
 pub const MAX_LOCALS: usize = 1024;
 const NLL_WORK_BUDGET: usize = 32_768;

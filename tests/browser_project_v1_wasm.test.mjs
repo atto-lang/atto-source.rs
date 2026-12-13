@@ -289,6 +289,35 @@ test('local persistent vectors retain earlier values after update and append', a
   }
 });
 
+test('a typed scalar lambda can be passed to a local forwarding function', async () => {
+  const root = `fnc apply(fnc(int)->int transform, int value): int { return transform(value); }
+    pub fnc main(): int { val double = |n| : int -> n * 2; return apply(double, 21); }`;
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = source => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', source]]),
+  ]), api.compile_project_package_v1);
+  const project = pack([['main.atto', root]]);
+  for (const bytes of [compile(Buffer.from(root), api.compile), compile(project),
+    compile(project, api.compile_project_transitive_v1), packageBuild(root)]) {
+    assert.ok(bytes);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  for (const bad of [
+    root.replace('apply(double, 21)', 'apply(double, true)'),
+    root.replace('|n| : int -> n * 2', '|n| : bool -> n * 2'),
+    root.replace('return apply(double, 21);', 'return double;'),
+    root.replace('return transform(value);', 'return transform(value) + 1;'),
+  ]) {
+    assert.equal(compile(Buffer.from(bad), api.compile), null, bad);
+    assert.equal(packageBuild(bad), null, bad);
+  }
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));
