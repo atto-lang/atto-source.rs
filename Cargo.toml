@@ -386,3 +386,8 @@ path = "tests/scalar_generic_specialization.rs"
 [[test]]
 name = "try_keyword_end"
 path = "tests/try_keyword_end.rs"
+
+# Retain incremental compiler regression coverage with explicit test discovery.
+[[test]]
+name = "incremental_build"
+path = "tests/incremental_build.rs"
