@@ -1,0 +1,63 @@
+name: Rust legacy trap characterization and canonical outcome reference
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/dynamic-mul.mjs'
+      - 'tests/trap-compat.mjs'
+      - 'formal/TypedMulOutcome.smt2'
+      - '.github/workflows/trap-compat-mul.yml'
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact source and reference proof
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/trap-compat.mjs)" = 73c2f4e6ba24644d02634563011846838246235e
+          test "$(git hash-object tests/dynamic-mul.mjs)" = 26f29682ee15f2e4edda6550f55efe5aa8b73854
+          test "$(git hash-object formal/TypedMulOutcome.smt2)" = 48d687f2827a3d049af2f2017136c1dd8048ed02
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30 z3 -smt2 formal/TypedMulOutcome.smt2 > "$RUNNER_TEMP/outcomes.log" 2> "$RUNNER_TEMP/outcomes.err"
+          test ! -s "$RUNNER_TEMP/outcomes.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/outcomes.log"
+          cat "$RUNNER_TEMP/outcomes.log"
+          node tests/trap-compat.mjs --inventory
+          node tests/dynamic-mul-controls.mjs
+      - name: Build source-local compiler
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-trap-build"
+          cargo +1.85.1 build --locked --offline --release --bin attoc
+          test -x "$CARGO_TARGET_DIR/release/attoc"
+          sha256sum "$CARGO_TARGET_DIR/release/attoc"
+      - name: Characterize legacy Option trap (canonical parity NOT qualified)
+        run: |
+          set -euo pipefail
+          node tests/trap-compat.mjs "$RUNNER_TEMP/atto-trap-build/release/attoc" | tee "$RUNNER_TEMP/trap.log"
+          grep -Fx 'RUST_LEGACY_TRAP_CHARACTERIZED cases=170 successful=100 terminal_overflows=70 canonical_result=NOT_QUALIFIED' "$RUNNER_TEMP/trap.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'CANONICAL_TYPED_MULTIPLICATION_RECOVERY=NOT_QUALIFIED'
