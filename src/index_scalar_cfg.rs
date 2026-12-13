@@ -98,6 +98,29 @@ impl Builder<'_> {
             _=>Err(denied("unsupported typed expression")),
         }
     }
+    // A terminal typed conditional has no continuation that needs a phi.
+    // Keep both arms separate, so only the selected arm executes.
+    // Other expression positions remain outside this narrow profile.
+    fn return_value(&mut self,b:usize,value:&TE,env:&HashMap<u32,u32>,depth:usize)->R<()> {
+        self.tick()?;
+        if depth>=128 || value.ty!=self.f.ret {return Err(denied("return depth or type"));}
+        if let TExpr::Ternary(cond,yes,no)=&value.e {
+            if cond.ty!=Type::Bool || yes.ty!=value.ty || no.ty!=value.ty {
+                return Err(denied("conditional operand types"));
+            }
+            let id=self.expr(b,cond,env,0)?;
+            let y=self.block()?;let n=self.block()?;
+            self.blocks[b].term=Some(format!(r#"{{"op":"branch","condition":{id},"yes":{},"no":{}}}"#,edge(y),edge(n)));
+            self.blocks[b].audit.term=Some(audit::Term::Branch(id,y,n));
+            self.return_value(y,yes,env,depth+1)?;
+            self.return_value(n,no,env,depth+1)?;
+        } else {
+            let id=self.expr(b,value,env,0)?;
+            self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));
+            self.blocks[b].audit.term=Some(audit::Term::Return);
+        }
+        Ok(())
+    }
     fn slot_type(&self,slot:u32)->R<Type>{
         self.f.params.iter().chain(&self.f.locals).nth(slot as usize).copied().ok_or_else(||denied("invalid local slot"))
     }
@@ -155,7 +178,7 @@ impl Builder<'_> {
                     b=done;env=carried;
                 },
                 TStmt::Return(Some(value)) if last&&value.ty==self.f.ret=>{
-                    let id=self.expr(b,value,&env,0)?;self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));self.blocks[b].audit.term=Some(audit::Term::Return);return Ok(());
+                    return self.return_value(b,value,&env,depth+1);
                 },
                 TStmt::If(arms,Some(other)) if last&&arms.len()==1=>{
                     let (cond,yes)=&arms[0];if cond.ty!=Type::Bool{return Err(denied("branch type"));}
