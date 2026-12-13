@@ -1447,6 +1447,10 @@ impl Parser {
             kind,
             persistence,
             persistence_hooks: m.persistence_hooks,
+            // This parser still rejects explicit actor contract clauses; do not
+            // admit them until the corresponding checker is restored.
+            receives: None,
+            sends: None,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -6235,7 +6239,7 @@ impl Parser {
             return self.parse_lambda_after_arrow(Vec::new(), None);
         }
         if *self.peek() == Tok::LBrace && *self.peek_at(1) == Tok::Arrow {
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None,
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None,
                 body: LambdaBody::Block(self.parse_block_with_lambda_head(true)?) });
         }
         let head = self.pos();
@@ -6259,7 +6263,7 @@ impl Parser {
         }
         if params.is_empty() && second_pipe.line == head.line
             && second_pipe.col == head.col + 1 && *self.peek() == Tok::LBrace {
-            return Ok(ExprKind::Lambda { params, return_type: None,
+            return Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type: None,
                 body: LambdaBody::Block(self.parse_block()?) });
         }
         let mut return_type = if self.eat(&Tok::Colon) {
@@ -6367,7 +6371,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
