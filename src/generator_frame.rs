@@ -764,3 +764,173 @@ mod guest_arena_reference_tests {
     }
 
 }
+
+
+/// Preallocated segregated index for stable extent IDs. This component
+/// tracks membership only; the owning allocator must validate the extent,
+/// drain state, generation and backing before inserting an ID.
+/// Equal-size ties use LIFO rather than physical-address order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FreeIndexNode {
+    class: u8,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+pub struct GuestFreeIndex {
+    heads: [Option<usize>; GUEST_SLOT_CLASSES],
+    nodes: Vec<Option<FreeIndexNode>>,
+    available: u32,
+    count: usize,
+}
+
+impl GuestFreeIndex {
+    pub fn new(capacity: usize) -> Option<Self> {
+        if capacity > (MAX_GUEST_ARENA_BYTES / GUEST_HEADER_BYTES) as usize {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        nodes.try_reserve_exact(capacity).ok()?;
+        nodes.resize(capacity, None);
+        Some(Self {
+            heads: [None; GUEST_SLOT_CLASSES],
+            nodes,
+            available: 0,
+            count: 0,
+        })
+    }
+
+    /// Select the smallest adequate class without scanning extent records.
+    pub fn choose(&self, requested: u8) -> Option<usize> {
+        if requested as usize >= GUEST_SLOT_CLASSES {
+            return None;
+        }
+        let eligible = self.available & (u32::MAX << requested);
+        if eligible == 0 {
+            return None;
+        }
+        self.heads[eligible.trailing_zeros() as usize]
+    }
+
+    pub fn insert(&mut self, id: usize, class: u8) -> Option<()> {
+        let c = class as usize;
+        if c >= GUEST_SLOT_CLASSES || self.nodes.get(id)?.is_some() {
+            return None;
+        }
+        let head = self.heads[c];
+        if let Some(h) = head {
+            self.nodes[h].as_mut().expect("private list head").prev = Some(id);
+        }
+        self.nodes[id] = Some(FreeIndexNode { class, prev: None, next: head });
+        self.heads[c] = Some(id);
+        self.available |= 1u32 << c;
+        self.count += 1;
+        Some(())
+    }
+
+    pub fn remove(&mut self, id: usize) -> Option<u8> {
+        let n = self.nodes.get(id)?.as_ref().copied()?;
+        let c = n.class as usize;
+        if let Some(p) = n.prev {
+            self.nodes[p].as_mut().expect("private predecessor").next = n.next;
+        } else {
+            self.heads[c] = n.next;
+        }
+        if let Some(q) = n.next {
+            self.nodes[q].as_mut().expect("private successor").prev = n.prev;
+        }
+        self.nodes[id] = None;
+        if self.heads[c].is_none() {
+            self.available &= !(1u32 << c);
+        }
+        self.count -= 1;
+        Some(n.class)
+    }
+
+    pub fn take(&mut self, requested: u8) -> Option<(usize, u8)> {
+        let id = self.choose(requested)?;
+        Some((id, self.remove(id).expect("chosen member")))
+    }
+
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+
+    /// Independent bounded membership audit. No auxiliary allocation.
+    /// Each reachable node must agree with its class and predecessor.
+    /// A repeated/cyclic visit exceeds the total slot capacity.
+    pub fn audit(&self) -> bool {
+        let mut mask = 0u32;
+        let mut visited = 0usize;
+        for (class, &head) in self.heads.iter().enumerate() {
+            if head.is_some() { mask |= 1u32 << class; }
+            let mut prev = None;
+            let mut next = head;
+            while let Some(id) = next {
+                let Some(Some(n)) = self.nodes.get(id) else { return false; };
+                if n.class as usize != class || n.prev != prev {
+                    return false;
+                }
+                visited += 1;
+                if visited > self.nodes.len() { return false; }
+                prev = Some(id);
+                next = n.next;
+            }
+        }
+        mask == self.available && visited == self.count
+            && visited == self.nodes.iter().filter(|n| n.is_some()).count()
+    }
+}
+
+#[cfg(test)]
+mod guest_free_index_tests {
+    use super::*;
+
+    #[test]
+    fn all_masks_and_requests_match_scan() {
+        let mut index = GuestFreeIndex::new(GUEST_SLOT_CLASSES).unwrap();
+        for mask in 0u32..(1u32 << GUEST_SLOT_CLASSES) {
+            for i in 0..GUEST_SLOT_CLASSES {
+                if mask & (1u32 << i) != 0 {
+                    index.insert(i, i as u8).unwrap();
+                }
+            }
+            assert!(index.audit());
+            for requested in 0..GUEST_SLOT_CLASSES {
+                let expected = (requested..GUEST_SLOT_CLASSES)
+                    .find(|&i| mask & (1u32 << i) != 0);
+                assert_eq!(index.choose(requested as u8), expected);
+            }
+            for i in 0..GUEST_SLOT_CLASSES {
+                if mask & (1u32 << i) != 0 {
+                    assert_eq!(index.remove(i), Some(i as u8));
+                }
+            }
+            assert!(index.is_empty());
+            assert!(index.audit());
+        }
+    }
+
+    #[test]
+    fn middle_remove_duplicate_denial_and_lifo() {
+        let mut index = GuestFreeIndex::new(4).unwrap();
+        for id in 0..3 { index.insert(id, 5).unwrap(); }
+        index.insert(3, 8).unwrap();
+        assert!(index.insert(1, 0).is_none());
+        assert!(index.insert(4, 0).is_none());
+        assert!(index.insert(4, 17).is_none());
+        assert!(index.choose(17).is_none());
+        assert_eq!(index.remove(1), Some(5));
+        assert!(index.remove(1).is_none());
+        assert!(index.audit());
+        assert_eq!(index.take(5), Some((2, 5)));
+        assert_eq!(index.take(5), Some((0, 5)));
+        assert_eq!(index.take(5), Some((3, 8)));
+        assert!(index.take(0).is_none());
+        assert!(index.audit());
+        assert!(index.is_empty());
+        // Audit must detect an omitted availability bit.
+        index.insert(1, 2).unwrap();
+        index.available = 0;
+        assert!(!index.audit());
+    }
+}

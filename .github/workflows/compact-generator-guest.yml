@@ -48,6 +48,9 @@ jobs:
             cargo test --locked "${args[@]}" --test generator_arena_noalloc | tee /tmp/arena-noalloc.txt
             grep -F 'arena_operations_do_not_allocate_after_initialization ... ok' /tmp/arena-noalloc.txt
           done
+          cargo test --locked --lib guest_free_index_tests | tee /tmp/free-index-test.txt
+          grep -F 'all_masks_and_requests_match_scan ... ok' /tmp/free-index-test.txt
+          grep -F 'middle_remove_duplicate_denial_and_lifo ... ok' /tmp/free-index-test.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
