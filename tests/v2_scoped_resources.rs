@@ -23,7 +23,8 @@ pub suspends fnc main(): int {
   }
   return 0;
 }"#;
-    assert!(atto_compiler::compile(source).is_ok());
+    let bytes=atto_compiler::compile(source).expect("closed named aliases must compile");
+    assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
 }
 
 #[test]
@@ -54,4 +55,22 @@ fn scoped_profile_does_not_bypass_legacy_guards_or_effect_checks() {
     let normal = "pub fnc main(): int { return 6 * 7; }";
     assert!(atto_compiler::compile(normal).is_ok(),
         "legacy scalar compilation must be preserved");
+}
+
+#[test]
+fn aliases_cannot_expand_closed_profile_or_grant_extra_exports() {
+    let aliased=EXACT.replace("import span from","import span as start_span from").replace("using span(","using start_span(");
+    for source in [
+        aliased.replace("pkg \"core.telemetry\"","pkg \"other.module\""),
+        aliased.replace("import span as","import bogus as"),
+        aliased.replace("import span as start_span","import span as stdio"),
+        aliased.replace("import sleep from","import sleep as start_span from"),
+        aliased.replace("import span as start_span","import span as __span_new"),
+        aliased.replace("pub suspends fnc main","pub fnc main"),
+        aliased.replace("await sleep(1);","sleep(1); await sleep(1);"),
+        aliased.replace("await sleep(1);","task { return 42; }; await sleep(1);"),
+        format!("import extra from pkg \"other.module\";\n{aliased}"),
+    ] { assert!(atto_compiler::compile(&source).is_err(),"{source}"); }
+    let bytes=atto_compiler::compile(&aliased).unwrap();
+    assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
 }

@@ -127,3 +127,71 @@ fn exhaustive_single_destructor_fault_boundaries() {
     }
     assert_eq!(cases, 42);
 }
+
+
+#[test]
+fn arena_teardown_drains_every_slot_after_one_destructor_unwind() {
+    // A single unwinding destructor must not strand initialized siblings.
+    // Do not assume a language-level inter-slot drop order; assert each
+    // slot's reverse order and exact-once consumption independently.
+    for failing_slot in 0..3 {
+        for failing_field in 0..3 {
+            let log = Log::new();
+            let mut arena = PlacementArena::<Owned<'_>, 3, 3>::new(1, 2, 3).unwrap();
+            for slot in 0..3 {
+                let storage = arena.reserve().unwrap();
+                arena.initialize(storage, |d| {
+                    for field in 0..3 {
+                        d.write(field, Owned {
+                            id: (slot * 3 + field + 1) as u8,
+                            log: &log,
+                            panic: slot == failing_slot && field == failing_field,
+                        })?;
+                    }
+                    Ok::<(), PlacementError>(())
+                }).unwrap();
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(arena)));
+            assert!(result.is_err());
+            assert_eq!(log.count.get(), 9);
+            let entries = log.items.get();
+            for slot in 0..3 {
+                let low = (slot * 3 + 1) as u8;
+                let actual: Vec<_> = entries[..9].iter().copied()
+                    .filter(|id| *id >= low && *id < low + 3).collect();
+                assert_eq!(actual, vec![low + 2, low + 1, low]);
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_owned_initialization_can_retry_without_retaining_old_fields() {
+    for count in 0..3 {
+        let log = Log::new();
+        let mut arena = PlacementArena::<Owned<'_>, 3, 1>::new(1, 2, 3).unwrap();
+        let storage = arena.reserve().unwrap();
+        assert_eq!(arena.initialize(storage, |d| {
+            for i in 0..count {
+                d.write(i, field(&log, (i + 1) as u8))?;
+            }
+            Ok::<(), PlacementError>(())
+        }), Err(InitError::Placement(PlacementError::Incomplete)));
+        let mut expected: Vec<_> = (1..=count as u8).rev().collect();
+        log.expect(&expected);
+        assert_eq!(arena.live_count(), 0);
+        assert_eq!(arena.reserved_count(), 1);
+        let object = arena.initialize(storage, |d| {
+            for i in 0..3 { d.write(i, field(&log, (i + 4) as u8))?; }
+            Ok::<(), PlacementError>(())
+        }).unwrap();
+        for i in 0..3 { assert_eq!(arena.read(object, i).unwrap().id, (i + 4) as u8); }
+        arena.destroy(object).unwrap();
+        expected.extend([6, 5, 4]);
+        log.expect(&expected);
+        assert!(arena.read(object, 0).is_err());
+        arena.free(storage).unwrap();
+        drop(arena);
+        log.expect(&expected);
+    }
+}
