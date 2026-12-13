@@ -354,3 +354,240 @@ fn explicit_local_namespace_is_the_checked_public_file_view() {
         }
     }
 }
+
+
+#[test]
+fn package_browser_links_real_module_and_qualified_class() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const LIB: &str = "export pub module Lib; define module Lib as pub define class Point as pub int x: 42; end pub fnc twice(int x): int { return x+x; } fnc hidden(): int { return 7; } end";
+    let build = |root: &str, dep: &str, reverse: bool| {
+        let mut records = [("src/main.atto", root), ("src/lib.atto", dep), ("src/unused.atto", "@")];
+        if reverse { records.reverse(); }
+        let mut bytes = b"ATM1".to_vec();
+        bytes.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(MANIFEST.as_bytes());
+        bytes.extend_from_slice(&pack(&records, if reverse { 2 } else { 0 }));
+        compile_package_request(&bytes)
+    };
+    for root in [
+        "import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }",
+        "import module Lib as L from './lib.atto'; pub fnc main(): int { return L.twice(21); }",
+        "import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }",
+    ] {
+        let wasm = build(root, LIB, false).unwrap();
+        assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
+        assert_eq!(wasm, build(root, LIB, true).unwrap(), "{root}");
+    }
+    for (root, dep) in [
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return Lib.hidden(); }", LIB),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(true); }", LIB),
+        ("import module Lib from './missing.atto'; pub fnc main(): int { return 42; }", LIB),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return 42; }", "pub fnc Lib(): int { return 42; }"),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { let p = new Lib.Point(); return p.x; }", "export pub module Lib; define module Lib as define class Point as pub int x: 42; end end"),
+        ("import class Point from './lib.atto'; pub fnc main(): int { return 42; }", LIB),
+    ] {
+        for reverse in [false, true] {
+            assert!(build(root, dep, reverse).is_err(), "accepted {root}");
+        }
+    }
+}
+
+
+#[test]
+fn mixed_local_namespace_and_function_groups_use_one_checked_source_edge() {
+    use atto_compiler::browser_project_v1::{compile_request_located as direct, compile_request_transitive_located as transitive};
+    let provider = "pub fnc double(int x): int { return x+x; } fnc hidden(int x): int { return x; }";
+    let body = " pub fnc main(): int { return math.double(10)+calc(11); }";
+    let headers = [
+        "import * as math from './lib.atto'; import fnc double as calc from './lib.atto';",
+        "import (namespace math, fnc double as calc) from './lib.atto';",
+        "import [fnc double as calc, namespace math] from './lib.atto';",
+        "import namespace math, fnc double as calc from './lib.atto';",
+    ];
+    for compile in [direct as fn(&[u8]) -> _, transitive] {
+        let baseline = format!("{}{body}", headers[0]);
+        let expected = compile(&pack(&[("main.atto",&baseline),("lib.atto",provider)],0)).unwrap();
+        for header in &headers[1..] {
+            let root = format!("{header}{body}");
+            assert_eq!(expected,compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).unwrap());
+            assert_eq!(expected,compile(&pack(&[("lib.atto",provider),("main.atto",&root)],1)).unwrap());
+        }
+        let star = "import * as math from './lib.atto'; pub fnc main(): int { return math.double(21); }";
+        let expected = compile(&pack(&[("main.atto",star),("lib.atto",provider)],0)).unwrap();
+        for clause in ["namespace (math)", "namespace [math]", "(namespace math)", "[namespace math]"] {
+            let root = format!("import {clause} from './lib.atto'; pub fnc main(): int {{ return math.double(21); }}");
+            assert_eq!(expected,compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).unwrap());
+        }
+        for clause in [
+            "(namespace math, fnc hidden as calc)",
+            "(namespace math, fnc absent as calc)",
+            "(namespace math, fnc double as math)",
+            "(namespace math, class Point)",
+            "(namespace math, module Lib)",
+            "(namespace math, namespace other)",
+            "(namespace math as dotted.alias, fnc double as calc)",
+        ] {
+            let root = format!("import {clause} from './lib.atto'; pub fnc main(): int {{ return 42; }}");
+            assert!(compile(&pack(&[("main.atto",&root),("lib.atto",provider)],0)).is_err(), "{root}");
+        }
+    }
+}
+
+
+#[test]
+fn editable_manifest_selects_one_public_local_class_constructor() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const PROVIDER: &str = "use namespace geometry; pub define class Point as pub int x: 42; end";
+    let build = |root: &str, provider: &str, reverse: bool| {
+        let mut records = [("src/main.atto", root), ("src/point.atto", provider)];
+        if reverse { records.reverse(); }
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        request.extend_from_slice(MANIFEST.as_bytes());
+        request.extend_from_slice(&pack(&records, if reverse { 1 } else { 0 }));
+        compile_package_request(&request)
+    };
+    let direct = "use namespace demo; import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.x; }";
+    let alias = "use namespace demo; import class Point as P from './point.atto'; pub fnc main(): int { let p = new P(); return p.x; }";
+    let expected = build(direct, PROVIDER, false).unwrap();
+    assert!(expected.starts_with(b"\0asm"));
+    for root in [direct, alias] {
+        for reverse in [false, true] {
+            assert_eq!(expected, build(root, PROVIDER, reverse).unwrap());
+        }
+    }
+    // Explicit annotations may produce different guest bytes from inference,
+    // but alias spelling and input-record order must not alter either form.
+    for (a, b) in [
+        (direct.replace("let p =", "let Point p ="), alias.replace("let p =", "let P p =")),
+        (direct.replace("let p =", "let p: Point ="), alias.replace("let p =", "let p: P =")),
+    ] {
+        let typed = build(&a, PROVIDER, false).unwrap();
+        for reverse in [false, true] {
+            assert_eq!(typed, build(&a, PROVIDER, reverse).unwrap());
+            assert_eq!(typed, build(&b, PROVIDER, reverse).unwrap());
+        }
+    }
+    for (root, provider) in [
+        (direct, "define class Point as pub int x: 42; end"),
+        (direct, "pub define class Other as pub int x: 42; end"),
+        (direct, "pub fnc Point(): int { return 42; }"),
+        (direct, "pub define class Point as int x: 42; end"),
+        ("import class Point from './missing.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+        ("import class Point from '../..//point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let Point p = 42; return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let Point = 42; return 0; }", PROVIDER),
+        ("import class Point from './point.atto'; pub fnc main(): int { let p = new Point(); return p.Point; }", PROVIDER),
+        ("import class Point as P from './point.atto'; pub fnc main(): int { let p = new AttoLocalClassBridgeV1.Point(); return p.x; }", PROVIDER),
+        ("import class Point from './point.atto'; import fnc other from './point.atto'; pub fnc main(): int { return 0; }", PROVIDER),
+    ] {
+        for reverse in [false, true] {
+            assert!(build(root, provider, reverse).is_err(), "{root} / {provider}");
+        }
+    }
+    // The general typed-selection linker admits class parameter types and
+    // providers that publish more than one declaration.
+    for (root, provider) in [
+        ("import class Point from './point.atto'; fnc get(Point p): int { return p.x; } pub fnc main(): int { return get(new Point()); }", PROVIDER),
+        (direct, "pub define class Point as pub int x: 42; end pub fnc other(): int { return 0; }"),
+        ("import class Point, fnc other from './point.atto'; pub fnc main(): int { let p = new Point(); return p.x + other(); }",
+            "pub define class Point as pub int x: 42; end pub fnc other(): int { return 0; }"),
+    ] {
+        for reverse in [false, true] {
+            assert!(build(root, provider, reverse).is_ok(), "{root} / {provider}");
+        }
+    }
+}
+
+/// Every spec v2 local import kind links through one editable-manifest
+/// lane, alone or combined in one program, with fail-closed denials.
+#[test]
+fn editable_manifest_links_every_local_import_kind_together() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const MATH: &str = "use namespace math; fnc twice(int x): int { return x + x; } pub fnc double(int x): int { return twice(x); } pub fnc one(): int { return 1; }";
+    const LIB: &str = "export pub module Lib; define module Lib as pub define class Point as pub int x: 40; end fnc base(): int { return 21; } pub fnc twice(int x): int { return x + x; } pub fnc answer(): int { return twice(base()); } end";
+    const SHAPES: &str = "use namespace shapes; pub define class Point as pub int x: 40; end";
+    let build = |root: &str, reverse: bool| {
+        let root = format!("use namespace demo; {root}");
+        let mut records = vec![("main.atto", root.as_str()), ("math.atto", MATH), ("lib.atto", LIB), ("shapes.atto", SHAPES)];
+        if reverse { records.reverse(); }
+        let entry = if reverse { 3 } else { 0 };
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        request.extend_from_slice(MANIFEST.as_bytes());
+        request.extend_from_slice(&pack(&records, entry));
+        compile_package_request(&request)
+    };
+    // Each accepted root is reachable-only: unused providers are not supplied.
+    let only = |root: &str, keep: &[&str], reverse: bool| {
+        let root = format!("use namespace demo; {root}");
+        let mut records = vec![("main.atto", root.as_str())];
+        for (p, s) in [("math.atto", MATH), ("lib.atto", LIB), ("shapes.atto", SHAPES)] {
+            if keep.contains(&p) { records.push((p, s)); }
+        }
+        if reverse { records.reverse(); }
+        let entry = if reverse { records.len() as u16 - 1 } else { 0 };
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        request.extend_from_slice(MANIFEST.as_bytes());
+        request.extend_from_slice(&pack(&records, entry));
+        compile_package_request(&request)
+    };
+    for (root, keep) in [
+        ("import * as m from './math.atto'; pub fnc main(): int { return m.double(21); }", &["math.atto"][..]),
+        ("import namespace math from './math.atto'; pub fnc main(): int { return math.double(21); }", &["math.atto"]),
+        ("import namespace math as m from './math.atto'; pub fnc main(): int { return m.double(21); }", &["math.atto"]),
+        ("import math from './math.atto'; pub fnc main(): int { return math.double(21); }", &["math.atto"]),
+        ("import math as m from './math.atto'; pub fnc main(): int { return m.double(21); }", &["math.atto"]),
+        ("import fnc double from './math.atto'; pub fnc main(): int { return double(21); }", &["math.atto"]),
+        ("import fnc double as d, one from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }", &["math.atto"]),
+        ("import fnc [double as d, one] from './math.atto'; pub fnc main(): int { return d(20) + one() + one(); }", &["math.atto"]),
+        ("import namespace math, fnc one from './math.atto'; pub fnc main(): int { return math.double(20) + one() + one(); }", &["math.atto"]),
+        ("import namespace math from './math.atto'; import fnc one from './math.atto'; pub fnc main(): int { return math.double(20) + one() + one(); }", &["math.atto"]),
+        ("import module Lib from './lib.atto'; pub fnc main(): int { return Lib.twice(21); }", &["lib.atto"]),
+        ("import module Lib as L from './lib.atto'; pub fnc main(): int { return L.answer(); }", &["lib.atto"]),
+        ("import (module Lib as L) from './lib.atto'; pub fnc main(): int { return L.twice(21); }", &["lib.atto"]),
+        ("import class Point as P from './shapes.atto'; pub fnc main(): int { let p: P = new P(); return p.x + 2; }", &["shapes.atto"]),
+    ] {
+        let wasm = only(root, keep, false).unwrap_or_else(|d| panic!("{root}: {d:?}"));
+        assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
+        assert_eq!(wasm, only(root, keep, true).unwrap(), "record order changed guest: {root}");
+    }
+    let all = "import module Lib as L from './lib.atto'; import namespace math from './math.atto'; \
+        import fnc one from './math.atto'; import class Point from './shapes.atto'; \
+        pub fnc main(): int { let p = new Point(); return p.x - L.twice(1) + math.double(1) + one() + one(); }";
+    assert_eq!(build(all, false).unwrap(), build(all, true).unwrap());
+    for (root, code) in [
+        ("import fnc twice from './math.atto'; pub fnc main(): int { return twice(21); }", "E_PRIVATE"),
+        ("import fnc missing from './math.atto'; pub fnc main(): int { return 42; }", "E_UNBOUND"),
+        ("import class double from './math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
+        ("import fnc Point from './shapes.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
+        ("import fnc one from './math.atto'; fnc one(): int { return 1; } pub fnc main(): int { return one(); }", "E_DUPLICATE"),
+        ("import fnc one as o, double as o from './math.atto'; pub fnc main(): int { return 42; }", "E_DUPLICATE"),
+        ("import fnc one from '../math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_PATH"),
+        ("import class Point, fnc one, module x, y from './math.atto'; pub fnc main(): int { return 42; }", "E_SYNTAX"),
+        ("import fnc one from './math.atto'; pub fnc main(): int { let f = one; return 42; }", "E_UNSUPPORTED"),
+        ("import class Point from './shapes.atto'; pub fnc main(): int { let Point = 42; return Point; }", "E_DUPLICATE"),
+        ("import module Lib, fnc one from './lib.atto'; pub fnc main(): int { return 42; }", "E_UNSUPPORTED"),
+    ] {
+        for reverse in [false, true] {
+            let error = build(root, reverse).expect_err(root);
+            assert_eq!(error.code, code, "{root}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn editable_manifest_diagnostics_name_source_namespaces_not_internal_aliases() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let main = "use namespace demo; import namespace math from './math.atto'; pub fnc main(): int { return math.twice(21); }";
+    let math = "use namespace math; fnc twice(int x): int { return x + x; } pub fnc one(): int { return 1; }";
+    let mut request = b"ATM1".to_vec();
+    request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+    request.extend_from_slice(MANIFEST.as_bytes());
+    request.extend_from_slice(&pack(&[("main.atto", main), ("math.atto", math)], 0));
+    let error = compile_package_request(&request).unwrap_err();
+    assert_eq!(error.code, "E_PRIVATE");
+    assert!(error.message.contains("math.twice"), "{}", error.message);
+    assert!(!error.message.contains("__atto_"), "{}", error.message);
+}

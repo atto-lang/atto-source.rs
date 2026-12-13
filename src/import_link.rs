@@ -99,14 +99,22 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
         if explicit_selector || crate::import_v2::is_mixed(toks, i) {
-            let (typed, end) = crate::import_v2::parse_mixed(toks, i)?;
-            if !crate::import_v2::local_function_group(&typed) {
-                return Err(diagnostic(pos, "E_UNSUPPORTED", "only local direct function selectors are linked; class/module linking is not implemented"));
+            let (mut typed, end) = crate::import_v2::parse_mixed(toks, i)?;
+            if !crate::import_v2::local_file_view_group(&typed) {
+                return Err(diagnostic(pos, "E_UNSUPPORTED", "only flat local direct-function selections and one file namespace view are linked"));
             }
             let crate::import_v2::Source::Local(value) = &typed.source else { unreachable!() };
             let path = import_path(logical, value, pos)?;
+            // A local file is one static public view. Keep its namespace
+            // binding distinct from direct function selectors. Only real
+            // parsed function declarations participate in typed export lookup.
+            let namespace = typed.selectors.iter()
+                .find(|s| s.kind == crate::import_v2::Kind::Namespace)
+                .map(|s| s.binding.clone());
+            typed.selectors.retain(|s| s.kind == crate::import_v2::Kind::Fnc);
             let names = typed.selectors.iter().map(|s| (s.path.clone(), s.binding.clone())).collect();
-            result.push(Import { path, namespace: None, names, typed: Some(typed), pos });
+            let typed = if typed.selectors.is_empty() { None } else { Some(typed) };
+            result.push(Import { path, namespace, names, typed, pos });
             if result.len() > MAX_BINDINGS { return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations")); }
             i = end;
             continue;

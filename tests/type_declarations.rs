@@ -1,3 +1,4 @@
+#![allow(clippy::format_collect, clippy::needless_range_loop)] // test-table construction
 //! Rust regression matrix for proposed AttoLang type headers.
 //! Syntax preflight is deliberately distinct from executable Wasm emission.
 use atto_compiler::type_declarations::{

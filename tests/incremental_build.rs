@@ -593,9 +593,9 @@ fn refresh_inventory_insert_remove_matches_independent_cone_oracle() {
                 if !units.is_empty() {
                     let actual = ImportGraph::build(units).unwrap();
                     assert_eq!(actual.edges.len(), present.count_ones() as usize);
-                    for i in 0..3 {
+                    for (i, &path) in PATHS.iter().enumerate() {
                         if has(present, i) {
-                            let got: BTreeSet<_> = actual.edges[PATHS[i]].iter().cloned().collect();
+                            let got: BTreeSet<_> = actual.edges[path].iter().cloned().collect();
                             assert_eq!(got, names(row(edges, i)));
                         }
                     }

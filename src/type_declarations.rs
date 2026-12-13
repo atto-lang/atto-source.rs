@@ -623,11 +623,11 @@ impl ClosedShapes {
         let plans = self.candidate_layout_table(root, cap)?;
         let lookup = |id: usize| plans.get(id).ok_or("E_UNSUPPORTED")
             .and_then(|p| p.as_ref().map_err(|&code| code));
-        let root_plan = lookup(root).map_err(&bad)?;
+        let root_plan = lookup(root).map_err(bad)?;
         let mut shape = root;
         let mut offset = 0u64;
         for step in path {
-            let parent = lookup(shape).map_err(&bad)?;
+            let parent = lookup(shape).map_err(bad)?;
             let (slot, child) = match (&self.nodes[shape], step) {
                 (ResolvedShape::Record(fields), ShapeProjection::Field(name)) => {
                     let slot = fields.binary_search_by(|(n, _)| n.as_str().cmp(*name))
@@ -640,7 +640,7 @@ impl ClosedShapes {
                 _ => return Err(bad("E_UNSUPPORTED")),
             };
             if child >= shape { return Err(bad("E_UNSUPPORTED")); }
-            let next = lookup(child).map_err(&bad)?;
+            let next = lookup(child).map_err(bad)?;
             let relative = *parent.offsets.get(slot).ok_or_else(|| bad("E_UNSUPPORTED"))?;
             if relative % next.alignment != 0 || parent.alignment % next.alignment != 0 ||
                 relative.checked_add(next.bytes).filter(|&end| end <= parent.bytes).is_none() {
@@ -653,7 +653,7 @@ impl ClosedShapes {
             }
             shape = child;
         }
-        let last = lookup(shape).map_err(&bad)?;
+        let last = lookup(shape).map_err(bad)?;
         Ok(CandidateProjection { shape, offset, bytes: last.bytes, alignment: last.alignment })
     }
 }
@@ -684,7 +684,7 @@ impl ClosedShapes {
         let plans = self.candidate_layout_table(root, byte_cap)?;
         let lookup = |id: usize| plans.get(id).ok_or("E_UNSUPPORTED")
             .and_then(|p| p.as_ref().map_err(|&code| code));
-        let total = lookup(root).map_err(&bad)?.bytes;
+        let total = lookup(root).map_err(bad)?.bytes;
         if total == 0 { return Ok(Vec::new()); }
         let leaves = self.scalar_leaf_count(root, leaf_cap as u64)?;
         let mut slots = Vec::with_capacity(leaves as usize);
@@ -692,7 +692,7 @@ impl ClosedShapes {
         let mut pending = vec![(root, 0u64)];
         let mut previous_end = 0u64;
         while let Some((id, base)) = pending.pop() {
-            let p = lookup(id).map_err(&bad)?;
+            let p = lookup(id).map_err(bad)?;
             let end = base.checked_add(p.bytes).filter(|&n| n <= total)
                 .ok_or_else(|| bad("E_LAYOUT_OVERFLOW"))?;
             if base % p.alignment != 0 { return Err(bad("E_LAYOUT_OVERFLOW")); }
@@ -721,7 +721,7 @@ impl ClosedShapes {
             for (i, &relative) in p.offsets.iter().enumerate().rev() {
                 let child = child_at(i).filter(|&c| c < id)
                     .ok_or_else(|| bad("E_UNSUPPORTED"))?;
-                let cp = lookup(child).map_err(&bad)?;
+                let cp = lookup(child).map_err(bad)?;
                 if relative % cp.alignment != 0 ||
                     relative.checked_add(cp.bytes).filter(|&e| e <= p.bytes).is_none() {
                     return Err(bad("E_LAYOUT_OVERFLOW"));
