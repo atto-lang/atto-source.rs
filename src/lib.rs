@@ -110,6 +110,9 @@ pub mod host_cooperation_gate;
 /// Native host-only ownership transfer; not guest or actor lowering.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod supervisor_handoff_v1;
+/// Native host-only retained error anchor; no guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod supervisor_anchor_v1;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
