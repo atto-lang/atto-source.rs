@@ -106,3 +106,8 @@ mod tests {
     }
 
 }
+
+// Execute actual multi-pool ledger Loom tests with the same locked dependency.
+#[cfg(test)]
+#[path="../../../src/multi_pool_reservation_ledger_v1.rs"]
+mod multi_pool_reservation_ledger_v1;
