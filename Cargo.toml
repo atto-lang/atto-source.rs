@@ -429,3 +429,24 @@ path = "tests/scoped_telemetry_guest.rs"
 [[test]]
 name = "escape_new_site_seed"
 path = "tests/escape_new_site_seed.rs"
+
+# Restore existing ownership evidence and executable cleanup guest suites.
+[[test]]
+name = "borrow_export_l3"
+path = "tests/borrow_export_l3.rs"
+
+[[test]]
+name = "typed_scalar_frame_events"
+path = "tests/typed_scalar_frame_events.rs"
+
+[[test]]
+name = "task_cleanup_interleavings"
+path = "tests/task_cleanup_interleavings.rs"
+
+[[test]]
+name = "task_cleanup_live_successors"
+path = "tests/task_cleanup_live_successors.rs"
+
+[[test]]
+name = "task_cleanup_three_frames"
+path = "tests/task_cleanup_three_frames.rs"
