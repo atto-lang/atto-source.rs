@@ -7,16 +7,6 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
-/// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
-pub mod typed_overflow_wasm_v1;
-/// Bounded actor DATA transport codec, not guest lowering.
-pub mod actor_adt_data_wire_v1;
-/// Serialized validated DATA copy-admission host mailbox.
-pub mod actor_adt_mailbox_v1;
-/// Bounded typed-IR application DATA effect closure.
-pub mod actor_send_effect_graph;
-/// Host-only bounded e-graph and equality-saturation reference; not lowerings.
-pub mod egraph_reference;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
@@ -27,8 +17,6 @@ pub mod actor_persistence;
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
-/// Trusted logical host escrow ledger; not guest lowering or physical allocation.
-pub mod mailbox_receipt_ledger_v1;
 /// Restricted compiler-host identity-aware temporal CFG analysis.
 pub mod temporal_identity_plan_v2;
 /// Restricted compiler-host temporal CFG analysis, not guest lowering.
@@ -37,6 +25,8 @@ pub mod temporal_check_plan_v1;
 pub mod actor_stack_bound;
 /// Opt-in checked scalar task work bounds, not physical execution time.
 pub mod task_turn_bound;
+/// Pure typed scheduling policy planning; no guest or OS placement admission.
+pub mod task_actor_scheduling_policy_v1;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
@@ -65,10 +55,10 @@ pub mod borrow_export;
 pub mod index_export;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+/// Partial diagnostic graph of checked IR, never a proof receipt.
+pub mod error_path_census;
 mod gradual_scalar_audit;
 pub mod allocation_census;
-pub mod error_path_census;
-pub mod error_census_wire_v1;
 pub mod loan_binding_census;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -77,10 +67,6 @@ pub mod core_future_ownership;
 pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
-/// Shape-only callable metadata plan; never authorizes guest lowering.
-pub mod callable_metadata_plan_v1;
-/// Opt-in literal-only metadata and restricted scalar source lowering.
-pub mod callable_metadata_syntax_v1;
 pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;
@@ -118,19 +104,18 @@ pub mod static_import_graph;
 /// Canonical bounded declaration identity v1 for incremental compiler metadata.
 /// This identity is not itself cache admission or artifact reuse authority.
 pub mod incremental_declaration_id;
-mod direct_census_identity;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
 /// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
 pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
-/// Fixed-capacity Error root arena candidate; no guest or message-lifetime admission.
-pub mod error_root_arena_v1;
 pub mod actor_arena;
-pub mod actor_terminal_drain;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
+/// Native host-only ownership transfer; not guest or actor lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod supervisor_handoff_v1;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
@@ -162,14 +147,6 @@ pub mod nominal_lower;
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
-/// Bounded actor protocol source analysis; no guest transition runtime yet.
-pub mod actor_protocol_typestate;
-/// Restricted source-derived protocol outcome metadata; no executable lowering.
-pub mod protocol_unary_plan_v1;
-/// Restricted protocol outcome CFG; no executable lowering.
-pub mod protocol_unary_cfg_v1;
-/// Logical protocol settlement instructions; not production MIR.
-pub mod protocol_settlement_ir_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -276,13 +253,6 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
-/// Compile a suspending Wasm entry point with checked per-turn wake epochs.
-/// The ordinary browser compiler keeps the original export surface.
-pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    let source = library::expand(source)?;
-    compile_inner_mode_with_direct_declarations(&source, None, false, WasmOutput::CheckedWakes, None, None)
-}
-
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
 /// and scalar CFG receipts. Transport limits are enforced separately.
 pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
@@ -290,6 +260,9 @@ pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit)
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
+        return Err(index_scalar_cfg::denied("receipt byte budget"));
+    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
@@ -308,31 +281,6 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 /// This is not an AttoIndex lexical path wire: the IR ordinal must not be
 /// mistaken for a checked source declaration identity.
 pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
-    let (bytes,program)=capture_error_census(source)?;
-    let census=error_path_census::from_checked(&program,source,&bytes)?;
-    Ok((bytes,census))
-}
-/// Opt-in batch of 1..=64 distinct checked-function ordinals from one capture.
-/// Output order follows selection. No source declaration correspondence,
-/// interprocedural reachability, runtime occurrence or proof is asserted.
-pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
-    ->Result<(Vec<u8>,Vec<error_path_census::Census>),Diagnostic>{
-    error_path_census::validate_selection(selected)?;
-    let (bytes,program)=capture_error_census(source)?;
-    let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
-    Ok((bytes,censuses))
-}
-fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec<direct_census_identity::DirectDecl>),Diagnostic>{
-    let deny=error_path_census::denied;
-    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
-        return Err(deny("invalid source"));
-    }
-    if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
-    let mut typed=None;let mut declarations=None;
-    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations))?;
-    Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
-}
-fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
     let deny=error_path_census::denied;
     if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
         return Err(deny("invalid source"));
@@ -342,14 +290,17 @@ fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnosti
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
-    Ok((bytes,program))
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
 }
-
 
 /// Opt-in diagnostic only. Uses the same checked guest capture and SSA
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
 /// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
+        return Err(index_scalar_cfg::denied("receipt byte budget"));
+    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
@@ -684,41 +635,6 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None)
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WasmOutput {
-    Plain,
-    Coverage,
-    CheckedWakes,
-}
-
-impl WasmOutput {
-    fn from_coverage(coverage: bool) -> Self {
-        if coverage { Self::Coverage } else { Self::Plain }
-    }
-
-    fn unsupported(self) -> Diagnostic {
-        if self == Self::CheckedWakes {
-            return Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
-                "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
-        }
-        coverage_unsupported()
-    }
-}
-
-// Static protocol inspection is deliberately before specialized emitters.
-// A checked source graph is not a runtime capability.
-fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
-    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
-        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
-            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
-    }
-    Ok(())
-}
-fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
-    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
-    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -728,14 +644,13 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
-    if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
+    if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
         || typed_quantity_header(&tokens)) {
-        return Err(output.unsupported());
+        return Err(coverage_unsupported());
     }
     if contextual_specialization::present(&tokens) {
         return compile_prelexed_target(tokens, logical_path, javascript);
@@ -766,7 +681,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -879,18 +794,8 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
-}
-fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
-    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
-    -> Result<Vec<u8>,Diagnostic>{
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
-    if direct.is_some() && parser::Parser::has_named_stage(&tokens) {
-        return Err(Diagnostic::new(tokens[0].pos, "E_UNSUPPORTED", "named stages require a verified source identity census"));
-    }
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -957,7 +862,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
                             if javascript {
                                 return js_scalar::emit(&typed).map(String::into_bytes);
                             }
-                            if output != WasmOutput::Plain { return Err(output.unsupported()); }
+                            if coverage { return Err(coverage_unsupported()); }
                             let bytes = wasm::emit(&typed);
                             if bytes.len() > wasm::MAX_OUTPUT {
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
@@ -975,7 +880,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
         return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-            "type and structural alias declarations require verified type resolution, layout and linking before browser Wasm emission"));
+            "type declarations require verified union layout and nominal linking before browser Wasm emission"));
     }
     // Only fully validated actor-local interface methods are attached to
     // an existing actor receive. No generic ActorRef or struct shortcut.
@@ -988,7 +893,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     };
     // Closed scalar sequence source profile; no aggregate identity or escape.
     if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
-        if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         if capture.is_some() {
             return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
@@ -1004,7 +909,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
-        if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1016,7 +921,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     }
     // Bounded List matching uses checked typed heap IR, not an alternate emitter.
     if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
-        if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1160,7 +1065,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
-        if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1195,14 +1100,6 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
                 }
             }
             _ => {}
-        }
-    }
-    // Only an unchanged ordinary token stream may carry the direct source
-    // declaration projection. Transformations require explicit provenance.
-    if let Some((source,_))=&direct{
-        let raw=lexer::lex(source)?;
-        if target||raw.len()!=toks.len()||raw.iter().zip(&toks).any(|(a,b)|a.tok!=b.tok||a.pos!=b.pos){
-            return Err(error_path_census::denied("direct declaration token correspondence unavailable"));
         }
     }
     // Only ambiguous mtd tokens may use the ordinary parser first.
@@ -1255,7 +1152,6 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     } else {
         parser::Parser::new(toks).parse_program()?
     };
-    let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
@@ -1263,9 +1159,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = if let Some(expected)=&direct_expected {
-        check::check_with_direct_declarations(&program,expected)?
-    } else if let Some((bodies, origin)) = return_origin {
+    let typed = if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?
     } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
@@ -1273,12 +1167,11 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = match output {
-        WasmOutput::Plain => wasm::emit(&typed),
-        WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
-            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?,
-        WasmOutput::CheckedWakes if typed.task_main => wasm::emit_checked_task_wakes(&typed),
-        WasmOutput::CheckedWakes => return Err(output.unsupported()),
+    let mut bytes = if coverage {
+        wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
+            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
+    } else {
+        wasm::emit(&typed)
     };
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
@@ -1288,7 +1181,6 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
             "generated module exceeds 1 MiB",
         ));
     }
-    if let Some((_,slot))=direct { *slot=direct_expected; }
     if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
@@ -1359,12 +1251,6 @@ mod abi {
         compile_mode(length, 1, 0)
     }
 
-    /// Explicit closed typed-recovery guest profile; ordinary compilation unchanged.
-    #[no_mangle]
-    pub extern "C" fn compile_typed_recovery_browser_v1(length: i32) -> i32 {
-        compile_mode(length, 7, 0)
-    }
-
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
         compile_mode(length, 2, 0)
@@ -1390,12 +1276,6 @@ mod abi {
     #[no_mangle]
     pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
         compile_mode(length, 5, 0)
-    }
-
-    /// Optional local package profile with an editable .atto.pkg.toml.
-    #[no_mangle]
-    pub extern "C" fn compile_project_package_v1(length: i32) -> i32 {
-        compile_mode(length, 6, 0)
     }
 
     /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
@@ -1466,12 +1346,10 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if matches!(mode, 4..=6) {
-                let result = match mode {
-                    6 => super::browser_project_v1::compile_package_request(input).map_err(Into::into),
-                    5 => super::browser_project_v1::compile_request_transitive_located(input),
-                    _ => super::browser_project_v1::compile_request_located(input),
-                };
+            if mode == 4 || mode == 5 {
+                let result = if mode == 5 {
+                    super::browser_project_v1::compile_request_transitive_located(input)
+                } else { super::browser_project_v1::compile_request_located(input) };
                 return match result {
                     Ok(bytes) => { st.bytes = bytes; 0 }
                     Err(d) => {
@@ -1499,7 +1377,6 @@ mod abi {
                 }
             } else { "" };
             let result = match mode {
-                7 => super::typed_overflow_wasm_v1::compile_browser(source),
                 3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),
                 2 => super::compile_js(source).map(String::into_bytes),
@@ -1527,14 +1404,3 @@ pub mod virtual_timer_host;
 
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
-
-/// Advisory carrier locality ranking; not guest placement.
-pub mod carrier_topology;
-
-/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
-pub mod nominal_enum_local_dispatch_v1;
-
-// Trusted host-only protocol/physical receipt bridge; not guest lowering.
-pub mod protocol_session_ledger_v1;
-pub mod physical_receipt_registry_v1;
-pub mod protocol_physical_bridge_v1;

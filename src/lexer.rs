@@ -80,9 +80,22 @@ pub struct Token {
 pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
+// Treat CR, LF and CRLF consistently in raw diagnostics and token positions.
+// CRLF is a single line ending; a standalone CR is also a line ending.
+fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col: &mut u32) {
+    match c {
+        '\r' => { *line += 1; *col = 1; }
+        '\n' if *previous_cr => {}
+        '\n' => { *line += 1; *col = 1; }
+        _ => { *col += 1; }
+    }
+    *previous_cr = c == '\r';
+}
+
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     // Scan raw source before comments or quoted literals can hide controls.
     let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    let mut raw_previous_cr = false;
     for c in source.chars() {
         // Report the first prohibited raw scalar before comment/string elision.
         let raw_pos = Pos { line: raw_line, col: raw_col };
@@ -99,19 +112,15 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
                 "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
         }
-        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
+        advance_source_position(c, &mut raw_previous_cr, &mut raw_line, &mut raw_col);
     }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let mut previous_cr = false;
     macro_rules! bump {
         () => {{
-            if chars[i] == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
+            advance_source_position(chars[i], &mut previous_cr, &mut line, &mut col);
             i += 1;
         }};
     }
@@ -126,7 +135,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             continue;
         }
         if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && !matches!(chars[i], '\r' | '\n') {
                 bump!();
             }
             continue;
@@ -517,5 +526,120 @@ mod ownership_arrow_lex_tests {
         assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
         assert_eq!(tokens.len(), 3);
         assert_eq!(tokens[2].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod line_ending_parity_tests {
+    use super::*;
+
+    #[test]
+    fn line_comment_and_position_parity() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let source = format!("// fake /*{newline}  next");
+            let tokens = lex(&source).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Ident("next".into()), "{source:?}");
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 3 });
+            assert_eq!(tokens[1].tok, Tok::Eof);
+            let bad = format!("// fake /*{newline}  \0");
+            let error = lex(&bad).unwrap_err();
+            assert_eq!(error.code, "E_NUL");
+            assert_eq!(error.pos, Pos { line: 2, col: 3 });
+            let block = format!("/*{newline}*/ next");
+            let tokens = lex(&block).unwrap();
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 4 });
+        }
+        let tokens = lex("a\r\nb\r\rc\n d").unwrap();
+        let positions: Vec<_> = tokens[..4].iter().map(|t| t.pos).collect();
+        assert_eq!(positions, vec![
+            Pos { line: 1, col: 1 }, Pos { line: 2, col: 1 },
+            Pos { line: 4, col: 1 }, Pos { line: 5, col: 2 },
+        ]);
+    }
+}
+
+#[cfg(test)]
+mod lexical_refinement_tests {
+    use super::*;
+
+    // Independent prefix normalization: intentionally does not reuse
+    // advance_source_position, its previous-CR flag or its counters.
+    fn oracle(prefix: &str) -> Pos {
+        let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n");
+        Pos {
+            line: normalized.chars().filter(|&c| c == '\n').count() as u32 + 1,
+            col: normalized.rsplit('\n').next().unwrap().chars().count() as u32 + 1,
+        }
+    }
+
+    #[test]
+    fn production_positions_refine_normalized_prefixes() {
+        let alphabet = ['x', ' ', '\r', '\n', 'π', '🚀'];
+        let mut cases = 0usize;
+        let mut boundaries = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                let mut source = String::new();
+                let mut line = 1u32;
+                let mut col = 1u32;
+                let mut prior = false;
+                assert_eq!(Pos { line, col }, oracle(&source));
+                boundaries += 1;
+                for _ in 0..len {
+                    let c = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                    source.push(c);
+                    advance_source_position(c, &mut prior, &mut line, &mut col);
+                    assert_eq!(Pos { line, col }, oracle(&source), "{source:?}");
+                    boundaries += 1;
+                }
+                // Raw preflight sees the exact same prefix even inside a comment.
+                let input = format!("/*{source}\0");
+                let error = lex(&input).unwrap_err();
+                assert_eq!(error.code, "E_NUL");
+                assert_eq!(error.pos, oracle(&format!("/*{source}")), "{source:?}");
+                // Token-path positions use the same transition but a separate loop.
+                let prefix = format!("/*{source}*/ ");
+                let tokens = lex(&format!("{prefix}next")).unwrap();
+                assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                assert_eq!(tokens[0].pos, oracle(&prefix), "{source:?}");
+                assert_eq!(tokens[1].tok, Tok::Eof);
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 55_987);
+        assert_eq!(boundaries, 380713);
+        println!("LEXICAL_REFINEMENT cases={cases} boundaries={boundaries}");
+    }
+
+    #[test]
+    fn production_nested_comment_depth_and_quote_shielding() {
+        for newline in ["\n", "\r", "\r\n"] {
+            for depth in 1..=65usize {
+                let prefix = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth));
+                let input = format!("{prefix} next");
+                if depth <= 64 {
+                    let tokens = lex(&input).unwrap();
+                    assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                    assert_eq!(tokens[0].pos, oracle(&format!("{prefix} ")));
+                    assert_eq!(tokens[1].tok, Tok::Eof);
+                    let unfinished = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth - 1));
+                    let error = lex(&unfinished).unwrap_err();
+                    assert_eq!(error.code, "E_COMMENT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                } else {
+                    let error = lex(&input).unwrap_err();
+                    assert_eq!(error.code, "E_SOURCE_LIMIT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                }
+            }
+            let quoted = format!("\"/* // */\" '/* // */' // fake /*{newline}next");
+            let tokens = lex(&quoted).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[1].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[2].tok, Tok::Ident("next".into()));
+            assert_eq!(tokens[2].pos, Pos { line: 2, col: 1 });
+            assert_eq!(tokens[3].tok, Tok::Eof);
+        }
     }
 }
