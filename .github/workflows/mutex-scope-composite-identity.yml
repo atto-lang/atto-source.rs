@@ -1,0 +1,31 @@
+name: Mutex host composite identity proof
+on:
+  pull_request:
+    paths:
+      - verification/mutex_wait_queue_v1.rs
+      - verification/mutex-scope-composite-identity.smt2
+      - .github/workflows/mutex-scope-composite-identity.yml
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Verify source and full transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/mutex_wait_queue_v1.rs)" = 161fd97635cd337cd186208371975b290e063ff9
+          timeout 30s z3 -smt2 verification/mutex-scope-composite-identity.smt2 > "$RUNNER_TEMP/proof.out" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          cat "$RUNNER_TEMP/proof.out"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' | diff - "$RUNNER_TEMP/proof.out"
