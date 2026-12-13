@@ -7,7 +7,7 @@ fn checked_task_bound_counts_duplicate_calls_and_preserves_guest(){
     let (b,bb)=compile_with_task_turn_bound(two).unwrap();
     assert_eq!(a,compile(one).unwrap());assert_eq!(b,compile(two).unwrap());
     assert_eq!(aa.len(),1);assert_eq!(bb.len(),1);
-    assert!(bb[0].max_nodes_per_step>aa[0].max_nodes_per_step*  1);
+    assert!(bb[0].max_nodes_per_step>aa[0].max_nodes_per_step);
     // leaf = function entry + return + binary + two operands = 5;
     // call includes its argument, hence 7 per occurrence.
     assert_eq!(aa[0].max_nodes_per_step,8);

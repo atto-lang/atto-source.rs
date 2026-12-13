@@ -139,7 +139,7 @@ pub fn compile_checked_new_receipt(source:&str,unit:&str)->Result<String,Diagnos
     out.push_str(r#","sites":["#);
     for (i,s) in r.sites.iter().enumerate(){
         if i!=0{out.push(',');}
-        write!(out,r#"{{"id":"{}","function":"#,s.id).unwrap();
+        write!(out,r#"{{"id":"{}","kind":"CLASS","function":"#,s.id).unwrap();
         quote(&mut out,&s.function);
         write!(out,r#","arity":{},"ordinal":{},"class":"#,s.arity,s.ordinal).unwrap();
         quote(&mut out,&s.class);

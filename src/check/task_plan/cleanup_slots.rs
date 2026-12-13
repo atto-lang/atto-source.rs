@@ -78,7 +78,7 @@ pub(super) fn layout(f: &TFunc) -> Result<Layout, &'static str> {
         _ => return Err("return slot mismatch"),
     }
     claim(*saved, Type::Bool)?;
-    claim(*msg, Type::Int)?;
+    claim(*msg, Type::Error)?;
     claim(*kind, Type::Bool)?;
     claim(*pending, Type::Bool)?;
     let mut sites = Vec::new();
@@ -124,7 +124,7 @@ mod tests {
     fn fixture() -> TFunc {
         let pos = Pos {line:1,col:1};
         TFunc { name:"cleanup".into(), params:vec![Type::Int], ret:Type::Int,
-            locals:vec![Type::Int,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Bool],
+            locals:vec![Type::Int,Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Bool],
             body:vec![
                 TStmt::UnwindFrame {ret:Some(1),saved:2,msg:3,kind:4,pending:5},
                 TStmt::Defer {flag:7,args:vec![(6,TE {e:TExpr::I64(7),ty:Type::Int})],body:vec![],pos},
@@ -232,7 +232,7 @@ mod tests {
             for i in 0..count { mask |= 1u64<<i; }
             let expected=(0..count).rev().map(|i| 48+8*((i*17)%64) as u32).collect::<Vec<_>>();
             assert_eq!(s.rollback_offsets(mask),Some(expected));
-            if count>=2 && count<64 {
+            if (2..64).contains(&count) {
                 assert_eq!(s.rollback_offsets(mask & !1),None);
                 assert_eq!(s.rollback_offsets((mask & !1) | (1u64<<count)),None);
             }

@@ -44,3 +44,25 @@ fn exhaustive_six_step_slot_lifecycle() {
     assert_eq!(steps,24576);
     println!("ARENA_TRACE_PARITY_PASS traces=4096 steps={steps} stale_checks={stale_checks}");
 }
+
+#[test]
+fn identity_and_mutation_preserve_other_slots() {
+    let mut arena = FixedActorArena::<u64, 2>::new(7, 11, 13).unwrap();
+    assert!(arena.is_empty());
+    assert_eq!(arena.capacity(), 2);
+    let a = arena.try_insert(21).unwrap();
+    let b = arena.try_insert(42).unwrap();
+    assert_eq!((a.actor_id(), a.incarnation(), a.arena_id()), (7, 11, 13));
+    assert_eq!((b.actor_id(), b.incarnation(), b.arena_id()), (7, 11, 13));
+    *arena.get_mut(a).unwrap() = 99;
+    assert_eq!(arena.get(a), Ok(&99));
+    assert_eq!(arena.get(b), Ok(&42));
+    assert_eq!(arena.take(a), Ok(99));
+    let successor = arena.try_insert(17).unwrap();
+    assert_eq!(successor.slot(), a.slot());
+    assert_eq!(arena.get_mut(a), Err(ArenaError::StaleGeneration));
+    assert_eq!(arena.get(successor), Ok(&17));
+    assert_eq!(arena.take(successor), Ok(17));
+    assert_eq!(arena.take(b), Ok(42));
+    assert!(arena.is_empty());
+}
