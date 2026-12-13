@@ -6,6 +6,8 @@ on:
       - 'tests/susp-may/**'
       - 'tests/susp_may_guest.mjs'
       - 'tests/immediate_await_guest.mjs'
+      - 'tests/nos_color_guest.mjs'
+      - 'tests/nos_color_pilot.rs'
       - '.github/workflows/susp-may-exact-head.yml'
 permissions:
   contents: read
@@ -40,3 +42,6 @@ jobs:
           ATTOC=target/release/attoc node tests/susp_may_guest.mjs
           node --check tests/immediate_await_guest.mjs
           ATTOC=target/release/attoc node tests/immediate_await_guest.mjs
+          cargo +1.85.1 test --locked --test nos_color_pilot
+          node --check tests/nos_color_guest.mjs
+          ATTOC=target/release/attoc node tests/nos_color_guest.mjs
