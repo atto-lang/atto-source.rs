@@ -144,8 +144,16 @@ impl Builder {
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
         match stmt {
+            Stmt::UsingTelemetry { pos, .. } => {
+                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
+                    "telemetry spans inside generators require continuation-owned cleanup"));
+            }
             Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } => {
                 self.push(Instruction::Evaluate(stmt.clone()), *pos)?;
+            }
+            Stmt::Raise(_, pos) | Stmt::Try { pos, .. } | Stmt::Defer { pos, .. } | Stmt::Recover { pos, .. } => {
+                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
+                    "try/defer/recover/raise inside generators need continuation-owned unwind frames"));
             }
             Stmt::FieldAssign { pos, .. } | Stmt::StateWrite { pos, .. } => {
                 return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
