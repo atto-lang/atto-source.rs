@@ -89,6 +89,8 @@ pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+/// Declaration-only architecture metadata preview; not executable admission.
+pub mod architecture_metadata_v1;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
