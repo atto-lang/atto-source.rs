@@ -107,8 +107,22 @@ pub struct Guard {
     pub negates: Vec<u32>,
 }
 
+/// An observed, successfully checked constructor expression. This is not
+/// source allocation provenance: earlier lowering may synthesize it.
+#[derive(Clone, Debug)]
+pub struct CheckedNewSite {
+    pub class: String,
+    pub pos: Pos,
+    /// Observed typed direct return; never implies complete escape coverage.
+    pub direct_return: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    pub checked_new_sites: Vec<CheckedNewSite>,
+    pub checked_new_overflow: bool,
+    /// (holder site ordinal, referent site ordinal, checked field offset).
+    pub checked_new_retains: Vec<(usize, usize, u32)>,
     pub bindings: Vec<Binding>,
     pub refs: Vec<Ref>,
     pub calls: Vec<Call>,
@@ -266,7 +280,7 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
             out.push((format!("self.{f}"), e.pos)),
         ExprKind::StateRead(f) => out.push((format!("self.{f}"), e.pos)),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) => {}
+        | ExprKind::Duration(_) | ExprKind::SelfRef | ExprKind::Spawn(_) => {}
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a)
         | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
         | ExprKind::Await(a) => expr_names(a, out, gaps),

@@ -1,0 +1,33 @@
+name: Bounded private Heap32 Wasm guest
+on:
+  pull_request:
+    paths: ['src/**', 'tests/sequence-direct-heap32-wasm.mjs', 'verification/formal/sequence-heap32-wasm.smt2', 'Cargo.*', '.github/workflows/sequence-direct-heap32-wasm.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual compiler and solver
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD HEAD^{tree}
+          git clone --no-checkout https://github.com/atto-lang/atto-platform-conformance.git "$RUNNER_TEMP/fixtures"
+          git -C "$RUNNER_TEMP/fixtures" checkout --detach fe9e65f58a1b252dbf9c5007be62e37ca1647b0a
+          test "$(git -C "$RUNNER_TEMP/fixtures" rev-parse HEAD)" = fe9e65f58a1b252dbf9c5007be62e37ca1647b0a
+          cargo build --release --locked --bin attoc
+          node tests/sequence-direct-heap32-wasm.mjs target/release/attoc "$RUNNER_TEMP/fixtures/fixtures/sequence-index-guest-v1"
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          actual="$(z3 -T:30 verification/formal/sequence-heap32-wasm.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat)"
+          git diff --exit-code
