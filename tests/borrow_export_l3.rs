@@ -369,11 +369,16 @@ fn loop_without_break_has_no_exit_block() {
 }
 
 #[test]
-fn conditionally_moved_loop_local_owner_fails_closed() {
+fn conditionally_moved_loop_local_owner_is_released_by_a_drop_flag() {
     let r = main_record(
         "pub fnc main(): int { val int n = 3; while n > 0 { val c = new C(); if n > 1 then val d = take! c; fi } return n; }",
     );
-    assert!(matches!(&r.mir, Err(why) if why.contains("drop-if-owned")), "{:?}", r.mir);
+    // Consumed on one path only: the loop-scope end releases it with a
+    // drop flag (canonical DropIfOwned) so the next iteration re-initializes.
+    assert_eq!(code(&r), None);
+    assert!(r.mir.is_ok(), "{:?}", r.mir);
+    let blocks = cfg(&r);
+    assert!(blocks.iter().any(|b| b.contains("DropIfOwned(")), "{blocks:?}");
 }
 
 #[test]

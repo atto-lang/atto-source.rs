@@ -276,6 +276,58 @@ pub fnc main(): int {
 
 
   {
+    name: 'canonical throw bang typed Error reaches catch and finally',
+    src: `fnc fail(): int throws(Error) { throw! Error("bang throw"); }
+      pub fnc main(): int {
+        try { return fail(); }
+        catch (Error e) { stdio.println("caught bang"); return 7; }
+        finally { stdio.println("finally"); }
+      }`,
+    stdout: 'caught bang\nfinally\n', value: 7n,
+  },
+  {
+    name: 'canonical raise bang bypasses catch and reaches recover',
+    src: `fnc fail(): int raises(Error) { raise! Error("bang raise"); }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          return 9;
+        };
+        try { return fail(); }
+        catch (Error e) { stdio.println("UNEXPECTED catch"); return -1; }
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'bang raise\n', value: 9n,
+  },
+  {
+    name: 'braceless direct call delays operands; bound factory evaluates once at registration',
+    src: `fnc seed(): int { stdio.println("factory"); return 5; }
+      fnc later(): int { stdio.println("operand"); return 2; }
+      fnc cleanup(int n): void { stdio.println(n); }
+      pub fnc main(): int {
+        defer cleanup(later());
+        defer (|int value| -> || -> { stdio.println(value); })(seed());
+        defer stdio.println("last");
+        stdio.println("body");
+        return 42;
+      }`,
+    stdout: 'factory\nbody\nlast\n5\noperand\n2\n', value: 42n,
+  },
+  {
+    name: 'fallible cleanup result is not silently discarded',
+    src: `fnc cleanup(): Result<int,string> { return Ok(42); }
+      pub fnc main(): int { defer cleanup(); return 40; }`,
+    reject: 'E_UNWIND_EFFECT',
+  },
+  {
+    name: 'unlowered await in braceless cleanup emits no artifact',
+    src: `pub fnc main(): int { defer await 42; return 40; }`,
+    reject: 'E_UNSUPPORTED',
+  },
+
+
+
+  {
     name: 'annotated caught throw is safe in defer and preserves normal result',
     src: `fnc fail(): int throws(Error) { throw Error("inner"); }
       fnc safe(): int raises(Error) {
@@ -599,6 +651,125 @@ pub fnc main(): int {
     }
     pub fnc main(): int { return f(); }`,
     stdout: 'cleanup\ndeclined\n', escapes: true,
+  },
+  {
+    name: 'catch-only raise bypass followed by independent ordinary recovery',
+    src: `fnc escalate(): int raises(Error) {
+      try { raise Error("escalated"); }
+      catch (Error e) { stdio.println("UNEXPECTED catch"); return 0; }
+    }
+    fnc recover_raise(): int {
+      recover |err, c| -> { stdio.println(err.message); return 22; };
+      return escalate();
+    }
+    fnc recover_throw(): int {
+      recover |err, c| -> { stdio.println(err.message); return 32; };
+      throw Error("later");
+    }
+    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
+    stdout: 'escalated\nlater\n', value: 54n,
+  },
+  {
+    name: 'legacy trap raise bypass followed by independent ordinary recovery',
+    src: `fnc escalate(): int raises(Error) { raise Error("raised through trap"); }
+    fnc trapped(): int raises(Error) {
+      val Option<int> r = trap escalate();
+      stdio.println("UNEXPECTED trap returned");
+      return 0;
+    }
+    fnc recover_raise(): int {
+      recover |err, c| -> { stdio.println(err.message); return 20; };
+      return trapped();
+    }
+    fnc recover_throw(): int {
+      recover |err, c| -> { stdio.println(err.message); return 22; };
+      throw Error("later");
+    }
+    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
+    stdout: 'raised through trap\nlater\n', value: 42n,
+  },
+  {
+    name: 'rethrow keeps outer caught payload across nested catches',
+    src: `pub fnc main(): int {
+      try {
+        try { throw Error("original"); }
+        catch (Error original) {
+          stdio.println(original.message);
+          try { throw Error("inner"); }
+          catch (Error inner) { stdio.println(inner.message); }
+          throw original;
+        }
+      } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }`,
+    stdout: 'original\ninner\noriginal\n', value: 42n,
+  },
+  {
+    name: 'caught rethrow runs finally before outer ordinary handler',
+    src: `pub fnc main(): int {
+      try {
+        try { throw Error("original"); }
+        catch (Error original) { throw original; }
+        finally { stdio.println("cleanup"); }
+      } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }`,
+    stdout: 'cleanup\noriginal\n', value: 42n,
+  },
+  {
+    name: 'same-message errors are distinct and rethrow preserves identity',
+    src: `pub fnc main(): int {
+      try { throw Error("same"); }
+      catch (Error first) {
+        stdio.println(first.is_same_instance(first));
+        try { throw Error("same"); }
+        catch (Error other) { stdio.println(first.is_same_instance(other)); }
+        try { throw first; }
+        catch (Error again) {
+          stdio.println(first.is_same_instance(again));
+          stdio.println(again.message);
+        }
+        return 42;
+      }
+    }`,
+    stdout: 'true\nfalse\ntrue\nsame\n', value: 42n,
+  },
+  {
+    name: 'error message evaluated exactly once before construction',
+    src: `fnc message(): string {
+      stdio.println("once");
+      return "constructed";
+    }
+    pub fnc main(): int {
+      try { throw Error(message()); }
+      catch (Error caught) { stdio.println(caught.message); return 42; }
+    }`,
+    stdout: 'once\nconstructed\n', value: 42n,
+  },
+  {
+    name: 'immutable Error local preserves identity across throw and catch',
+    src: `pub fnc main(): int {
+      val Error first = Error("same");
+      val Error second = new Error("same");
+      stdio.println(first.message);
+      stdio.println(first.is_same_instance(second));
+      try { throw first; }
+      catch (Error caught) {
+        stdio.println(first.is_same_instance(caught));
+        return 42;
+      }
+    }`,
+    stdout: 'same\nfalse\ntrue\n', value: 42n,
+  },
+  {
+    name: 'sequential affine Error take preserves identity',
+    src: `pub fnc main(): int {
+      val Error a = Error("original");
+      val Error b = take! a;
+      val Error c = take! b;
+      stdio.println(c.message);
+      try { throw c; }
+      catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
+    }`,
+    stdout: 'original\ntrue\n', value: 42n,
   },
   {
     name: 'raise is never matched by catch',
