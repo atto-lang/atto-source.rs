@@ -222,3 +222,22 @@ mod cleanup_admission_tests {
         assert!(plan(&f, 0, pos).is_ok());
     }
 }
+
+#[cfg(test)]
+mod frame_geometry_recovery_tests {
+    use super::*;
+    #[test]
+    fn every_slot_is_aligned_disjoint_and_in_frame() {
+        let mut previous_end = TASK_FRAME_HEADER_BYTES;
+        for index in 0..MAX_TASK_SLOTS {
+            let offset = task_slot_offset(index).unwrap();
+            assert_eq!(offset, previous_end);
+            assert_eq!(offset % TASK_SLOT_BYTES, 0);
+            previous_end = offset + TASK_SLOT_BYTES;
+            assert!(previous_end <= TASK_FRAME_BYTES);
+        }
+        assert_eq!(previous_end, TASK_FRAME_BYTES);
+        assert_eq!(task_slot_offset(MAX_TASK_SLOTS), None);
+        assert_eq!(task_slot_offset(usize::MAX), None);
+    }
+}
