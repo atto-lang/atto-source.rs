@@ -1,6 +1,7 @@
 //! A deliberately bounded Oreslang parser for the shared v1 scalar conformance surface.
 //! No implicit support for actors, async, heap ownership, or polymorphic calls.
 use logos::Logos;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +50,28 @@ pub enum Expr {
     Subtract(Box<Expr>, Box<Expr>),
     Multiply(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
+}
+// Internal guarded-i32 profile: one forward terminal branch, no public AST
+// change or implicit conversion into the ordinary scalar compiler.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Compare {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+#[derive(Clone, Debug)]
+pub(crate) enum Condition {
+    Compare(Compare, Expr, Expr),
+    And(Box<Condition>, Box<Condition>),
+    Or(Box<Condition>, Box<Condition>),
+}
+#[derive(Clone, Debug)]
+pub(crate) struct Guard {
+    pub condition: Condition,
+    pub yes: Expr,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -119,6 +142,18 @@ enum Kind {
     Minus,
     #[token("*")]
     Star,
+    #[token("<")]
+    Lt,
+    #[token("<=")]
+    Le,
+    #[token(">")]
+    Gt,
+    #[token(">=")]
+    Ge,
+    #[token("&&")]
+    And,
+    #[token("||")]
+    Or,
     // Explicitly classify removed operators instead of letting a generic
     // lexer error obscure the canonical Java/LLVM diagnostic family.
     #[token("%")]
@@ -179,6 +214,13 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
         } else if i + 1 < src.len() && src[i] == b'/' && src[i + 1] == b'*' {
             if depth == 0 {
                 open = i;
+            }
+            if depth >= 64 {
+                return Err(ParseError {
+                    offset: i,
+                    class: "resource_limit",
+                    message: "block comment nesting exceeds 64".into(),
+                });
             }
             depth += 1;
             bytes[i] = b' ';
@@ -367,26 +409,90 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+// This scalar backend has no typed ownership-bang lowering.
+fn is_ownership_bang(source: &str, offset: usize) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.get(offset) != Some(&b'!') {
+        return false;
+    }
+    let mut start = offset;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if !matches!(&source[start..offset], "copy" | "take" | "borrow" | "share") {
+        return false;
+    }
+    let suffix = &source[offset + 1..];
+    if suffix.starts_with('=') {
+        return false;
+    }
+    if let Some(tail) = suffix.strip_prefix("eq") {
+        if !tail
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false)
+    parse_scalar(source, false, false, false, false).map(|p| p.0)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true, false)
+    parse_scalar(source, true, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, true)
+    parse_scalar(source, false, true, false, false).map(|p| p.0)
 }
 
-fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Program, ParseError> {
+pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
+    parse_scalar(source, false, true, true, false)
+}
+
+/// Explicit opt-in scalar mutation profile; no ordinary parser relaxation.
+pub(crate) fn parse_explicit_ssa_i64(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false, true).map(|p| p.0)
+}
+
+fn parse_scalar(
+    source: &str,
+    unsigned: bool,
+    narrow_i32: bool,
+    guarded: bool,
+    explicit_ssa: bool,
+) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
             offset: MAX_SOURCE_BYTES,
             class: "resource_limit",
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
+        });
+    }
+    // Preserve the first invalid byte before comments can erase it.
+    if let Some((offset, byte)) = source
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| matches!(*byte, 0 | 0x1b | 0x7f))
+    {
+        let (class, message) = if byte == 0 {
+            ("source_admission", "source contains NUL byte")
+        } else {
+            (
+                "invalid_source_control",
+                "source contains terminal control byte",
+            )
+        };
+        return Err(ParseError {
+            offset,
+            class,
+            message: message.into(),
         });
     }
     let prepared = without_block_comments(source)?;
@@ -401,6 +507,13 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Progra
                 // scalar lexer (e.g. ActorMail<int>). Only the already lexed
                 // prefix is inspected, never raw source or fabricated tokens.
                 reject_http_actor_declarations(&tokens)?;
+                if is_ownership_bang(&prepared, range.start) {
+                    return Err(ParseError {
+                        offset: range.start,
+                        class: "ownership_bang_unsupported",
+                        message: "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: checked native ownership MIR required".into(),
+                    });
+                }
                 return Err(ParseError {
                     offset: range.start,
                     class: "syntax_error",
@@ -416,6 +529,16 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Progra
             });
         }
         match kind {
+            Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
+                // These were formerly lexer errors. Preserve the earlier typed
+                // HTTP actor header denial before the scalar token rejection.
+                reject_http_actor_declarations(&tokens)?;
+                return Err(ParseError {
+                    offset: range.start,
+                    class: "syntax_error",
+                    message: "unsupported token".into(),
+                });
+            }
             Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
                 return Err(ParseError {
                     offset: range.start,
@@ -455,10 +578,20 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Progra
         infix_operators: 0,
         unsigned,
         narrow_i32,
+        guarded,
+        explicit_ssa,
+        guard: None,
     };
     let mut functions = Vec::new();
     let mut directives = Vec::new();
     while parser.peek().is_some() {
+        if guarded && !functions.is_empty() {
+            return Err(ParseError {
+                offset: parser.pos(),
+                class: "guarded_i32_profile",
+                message: "exactly one function required".into(),
+            });
+        }
         if parser.peek() == Some(Kind::Export) {
             directives.push(parser.export_directive()?);
         } else {
@@ -506,7 +639,7 @@ fn parse_scalar(source: &str, unsigned: bool, narrow_i32: bool) -> Result<Progra
         }
         exports.push(export);
     }
-    Ok(Program { functions, exports })
+    Ok((Program { functions, exports }, parser.guard))
 }
 struct Parser {
     tokens: Vec<Token>,
@@ -516,6 +649,9 @@ struct Parser {
     infix_operators: usize,
     unsigned: bool,
     narrow_i32: bool,
+    guarded: bool,
+    explicit_ssa: bool,
+    guard: Option<Guard>,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -683,6 +819,17 @@ impl Parser {
                 })
             }
         };
+        if self.explicit_ssa {
+            let (locals, expression) = self.explicit_ssa_body(&params)?;
+            self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
+            return Ok(Function {
+                name,
+                exported,
+                params,
+                locals,
+                expression,
+            });
+        }
         let mut locals = Vec::new();
         // Canonical scalar locals are immutable by default. All admitted
         // spellings lower to the same typed local; this does not admit mut/let
@@ -733,9 +880,26 @@ impl Parser {
                 });
             }
         }
-        self.expect(Kind::Return)?;
-        let expression = self.expression()?;
-        self.expect(Kind::Semicolon)?;
+        let expression = if self.guarded && self.word("do") {
+            self.require_word("do")?;
+            self.require_word("if")?;
+            let condition = self.condition_or()?;
+            self.require_word("then")?;
+            let yes = self.terminal_return()?;
+            let no = if self.word("else") {
+                self.require_word("else")?;
+                let no = self.terminal_return()?;
+                self.require_word("fi")?;
+                no
+            } else {
+                self.require_word("fi")?;
+                self.terminal_return()?
+            };
+            self.guard = Some(Guard { condition, yes });
+            no
+        } else {
+            self.terminal_return()?
+        };
         if uses_end {
             self.expect(Kind::End)?;
         } else {
@@ -748,6 +912,220 @@ impl Parser {
             locals,
             expression,
         })
+    }
+    // This profile is deliberately straight-line: no shadowing, mutable
+    // parameters, implicit assignments, branches, or loop joins.
+    fn explicit_ssa_body(&mut self, params: &[String]) -> Result<(Vec<Local>, Expr), ParseError> {
+        let mut current: HashMap<String, (bool, String)> = HashMap::new();
+        for name in params {
+            if matches!(name.as_str(), "mut" | "set")
+                || current
+                    .insert(name.clone(), (false, name.clone()))
+                    .is_some()
+            {
+                return Err(
+                    self.ssa_error("duplicate_declaration", "invalid or repeated parameter")
+                );
+            }
+        }
+        // Include all source identifiers, even forward references and
+        // function names. A generated version is never source-addressable.
+        let mut reserved: HashSet<String> = self
+            .tokens
+            .iter()
+            .filter(|t| t.kind == Kind::Identifier)
+            .map(|t| t.text.clone())
+            .collect();
+        let mut next_version = 0usize;
+        let mut locals = Vec::new();
+        while self.peek() != Some(Kind::Return) {
+            if self.word("set") {
+                self.require_word("set")?;
+                let target = self.expect(Kind::Identifier)?;
+                let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
+                    self.ssa_error("unknown_name", "set requires an existing scalar")
+                })?;
+                if !mutable {
+                    return Err(
+                        self.ssa_error("immutable_binding", "set requires a mutable scalar")
+                    );
+                }
+                let compound = match self.peek() {
+                    Some(Kind::Plus) | Some(Kind::Minus) => {
+                        self.charge_infix()?;
+                        let op = self.peek();
+                        self.cursor += 1;
+                        op
+                    }
+                    _ => None,
+                };
+                self.expect(Kind::Equals)?;
+                let mut value = self.expression()?;
+                Self::ssa_reads(&mut value, &current, target.start)?;
+                value = match compound {
+                    Some(Kind::Plus) => Expr::Add(Box::new(Expr::Name(previous)), Box::new(value)),
+                    Some(Kind::Minus) => {
+                        Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value))
+                    }
+                    _ => value,
+                };
+                self.expect(Kind::Semicolon)?;
+                let version = loop {
+                    let candidate = format!("__atto_scalar_rebind_{next_version}");
+                    next_version += 1;
+                    if reserved.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                };
+                locals.push(Local {
+                    name: version.clone(),
+                    value,
+                });
+                current.insert(target.text, (true, version));
+            } else {
+                let mutable = self.word("mut");
+                if mutable {
+                    self.require_word("mut")?;
+                    self.scalar_type()?;
+                } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
+                    self.cursor += 1;
+                    if self.scalar_type_ahead() {
+                        self.scalar_type()?;
+                    }
+                } else if self.scalar_type_ahead() {
+                    self.scalar_type()?;
+                } else {
+                    return Err(self.ssa_error(
+                        "syntax_error",
+                        "expected scalar declaration, explicit set, or return",
+                    ));
+                }
+                let name = self.expect(Kind::Identifier)?;
+                if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
+                    return Err(self.ssa_error(
+                        "duplicate_declaration",
+                        "scalar shadowing is outside this profile",
+                    ));
+                }
+                if !mutable && self.peek() == Some(Kind::Colon) {
+                    self.expect(Kind::Colon)?;
+                    self.scalar_type()?;
+                }
+                self.expect(Kind::Equals)?;
+                let mut value = self.expression()?;
+                Self::ssa_reads(&mut value, &current, name.start)?;
+                self.expect(Kind::Semicolon)?;
+                locals.push(Local {
+                    name: name.text.clone(),
+                    value,
+                });
+                current.insert(name.text.clone(), (mutable, name.text));
+            }
+        }
+        let pos = self.pos();
+        let mut result = self.terminal_return()?;
+        Self::ssa_reads(&mut result, &current, pos)?;
+        Ok((locals, result))
+    }
+
+    fn ssa_error(&self, class: &'static str, message: &str) -> ParseError {
+        ParseError {
+            offset: self.pos(),
+            class,
+            message: message.into(),
+        }
+    }
+
+    fn ssa_reads(
+        value: &mut Expr,
+        current: &HashMap<String, (bool, String)>,
+        offset: usize,
+    ) -> Result<(), ParseError> {
+        match value {
+            Expr::Integer(_) => {}
+            Expr::Name(name) => {
+                let (_, version) = current.get(name).ok_or_else(|| ParseError {
+                    offset,
+                    class: "unknown_name",
+                    message: format!("unbound scalar '{name}'"),
+                })?;
+                *name = version.clone();
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    Self::ssa_reads(arg, current, offset)?;
+                }
+            }
+            Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+                Self::ssa_reads(a, current, offset)?;
+                Self::ssa_reads(b, current, offset)?;
+            }
+            Expr::Negate(a) => Self::ssa_reads(a, current, offset)?,
+        }
+        Ok(())
+    }
+
+    fn word(&self, word: &str) -> bool {
+        self.tokens
+            .get(self.cursor)
+            .is_some_and(|t| t.kind == Kind::Identifier && t.text == word)
+    }
+    fn require_word(&mut self, word: &str) -> Result<(), ParseError> {
+        if !self.word(word) {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "syntax_error",
+                message: format!("expected {word}"),
+            });
+        }
+        self.expect(Kind::Identifier)?;
+        Ok(())
+    }
+    fn terminal_return(&mut self) -> Result<Expr, ParseError> {
+        self.expect(Kind::Return)?;
+        let value = self.expression()?;
+        self.expect(Kind::Semicolon)?;
+        Ok(value)
+    }
+    fn condition_atom(&mut self) -> Result<Condition, ParseError> {
+        let a = self.expression()?;
+        self.charge_infix()?;
+        let op = match self.peek() {
+            Some(Kind::Lt) => Compare::Lt,
+            Some(Kind::Le) => Compare::Le,
+            Some(Kind::Gt) => Compare::Gt,
+            Some(Kind::Ge) => Compare::Ge,
+            Some(Kind::Identifier) if self.word("eq") => Compare::Eq,
+            Some(Kind::Identifier) if self.word("neq") => Compare::Ne,
+            _ => {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "expected signed comparison".into(),
+                })
+            }
+        };
+        self.cursor += 1;
+        let b = self.expression()?;
+        Ok(Condition::Compare(op, a, b))
+    }
+    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_atom()?;
+        while self.peek() == Some(Kind::And) {
+            self.charge_infix()?;
+            self.expect(Kind::And)?;
+            left = Condition::And(Box::new(left), Box::new(self.condition_atom()?));
+        }
+        Ok(left)
+    }
+    fn condition_or(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_and()?;
+        while self.peek() == Some(Kind::Or) {
+            self.charge_infix()?;
+            self.expect(Kind::Or)?;
+            left = Condition::Or(Box::new(left), Box::new(self.condition_and()?));
+        }
+        Ok(left)
     }
     fn charge_infix(&mut self) -> Result<(), ParseError> {
         if self.infix_operators >= MAX_INFIX_OPERATORS {
