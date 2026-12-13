@@ -1,0 +1,32 @@
+name: Opaque mailbox receipt ledger (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/mailbox_receipt_ledger_v1.rs'
+      - 'src/lib.rs'
+      - '.github/workflows/mailbox-receipt-ledger-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute standalone Rust ledger at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          rustc --edition=2021 --test -D warnings src/mailbox_receipt_ledger_v1.rs -o /tmp/receipt-ledger
+          /tmp/receipt-ledger --test-threads=1 | tee /tmp/receipt-ledger.txt
+          grep -F 'escrow_receipt_domain_restart_and_phase_fencing ... ok' /tmp/receipt-ledger.txt
+          grep -F 'escrow_generation_exhaustion_allows_reclamation ... ok' /tmp/receipt-ledger.txt
+          grep -F '2 passed; 0 failed' /tmp/receipt-ledger.txt
+      - name: Check crate module integration
+        run: cargo test --locked --lib mailbox_receipt_ledger_v1::tests

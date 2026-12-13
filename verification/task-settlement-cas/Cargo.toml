@@ -1,0 +1,11 @@
+[package]
+name = "atto-task-settlement-cas-candidate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+loom = ["dep:loom"]
+
+[dependencies]
+loom = { version = "=0.7.2", optional = true }
