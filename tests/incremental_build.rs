@@ -282,7 +282,7 @@ fn exact_hits_skip_import_graph_validation_but_edits_and_invalid_inputs_do_not()
 
     let mut duplicate = graph3(MATH);
     duplicate[2].path = duplicate[1].path;
-    let want = build_key("src/main.atto", &duplicate).unwrap_err();
+    let want = compile_linked("src/main.atto", &duplicate).unwrap_err();
     assert_eq!(c.compile("src/main.atto", &duplicate).unwrap_err(), want);
     assert_eq!(c.graph_validations(), 3);
     assert_eq!(c.compile("src/main.atto", &u).unwrap(), clean);
@@ -335,4 +335,280 @@ end"#;
     assert_eq!(p.update(&changed).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
+}
+
+
+#[test]
+fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
+    let mut p = RefreshPlanner::default();
+    let complete = graph3(MATH);
+    let all = set(&["src/main.atto","lib/orders.atto","lib/math.atto"]);
+    assert_eq!(p.update(&complete).unwrap(), all);
+    assert_eq!(p.parsed_units(), 3);
+    assert!(p.update(&complete).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), 3);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), 4);
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    assert_eq!(p.update(&duplicate).unwrap_err().code, "E_DUPLICATE");
+    let attempted = p.parsed_units();
+    assert!(p.update(&edited).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&[]).unwrap(), all);
+    assert!(p.update(&[]).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), attempted+3);
+    assert!(build_key("src/main.atto", &[]).is_err());
+}
+
+#[test]
+fn exhaustive_old_new_import_graph_union_matches_fixed_point() {
+    use std::collections::BTreeMap;
+    let names = ["a.atto", "b.atto", "c.atto"];
+    let pairs: Vec<_> = (0..3).flat_map(|a| (0..3).filter(move |&b| a != b).map(move |b| (a,b))).collect();
+    let make = |mask: usize| -> ImportGraph {
+        let mut edges: BTreeMap<String,Vec<String>> = names.iter().map(|n| (n.to_string(),Vec::new())).collect();
+        for (i,&(a,b)) in pairs.iter().enumerate() {
+            if mask & (1<<i) != 0 { edges.get_mut(names[a]).unwrap().push(names[b].to_string()); }
+        }
+        ImportGraph { edges }
+    };
+    let mut cases = 0;
+    let mut old_only_disagreements = 0;
+    let mut new_only_disagreements = 0;
+    for old in 0..64 {
+        for new in 0..64 {
+            let union = make(old | new);
+            for seed in 0..8 {
+                let changed: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| seed & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                let mut expected = seed;
+                loop {
+                    let before = expected;
+                    for (i,&(a,b)) in pairs.iter().enumerate() {
+                        if (old | new) & (1<<i) != 0 && before & (1<<b) != 0 { expected |= 1<<a; }
+                    }
+                    if before == expected { break; }
+                }
+                let expected: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| expected & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                assert_eq!(union.affected_by(&changed),expected);
+                old_only_disagreements += usize::from(make(old).affected_by(&changed) != expected);
+                new_only_disagreements += usize::from(make(new).affected_by(&changed) != expected);
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases,32768);
+    assert!(old_only_disagreements > 0 && new_only_disagreements > 0);
+    println!("IMPORT_UNION cases={cases} old_only_rejected={old_only_disagreements} new_only_rejected={new_only_disagreements}");
+}
+
+#[test]
+fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    planner.update(&initial).unwrap();
+    let mut bad = graph3(MATH_TRIPLE);
+    bad[0].source = "import module";
+    let expected = ImportGraph::build(&bad).unwrap_err();
+    assert_eq!(planner.update(&bad).unwrap_err(), expected);
+    let attempts = planner.parsed_units();
+    assert!(planner.update(&initial).unwrap().is_empty());
+    assert_eq!(planner.parsed_units(), attempts);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
+    assert_eq!(planner.parsed_units(), attempts+1);
+}
+
+#[test]
+fn cold_warm_edit_invalid_rollback_differential_history() {
+    let mut cache = IncrementalCompiler::default();
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    let edited = graph3(MATH_TRIPLE);
+    let mut invalid = graph3(MATH_TRIPLE);
+    invalid[0].source = "import module";
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    let mut reordered = graph3(MATH);
+    reordered.reverse();
+    let mut rebound = graph3(MATH);
+    rebound[2].package = "acme@2.0.0";
+    let scenarios = [&initial[..], &edited[..], &invalid[..], &duplicate[..],
+        &reordered[..], &rebound[..], &initial[..2], &[][..]];
+    // Compare exact results including diagnostics; a failed editor update
+    // must leave the last admitted graph available for rollback.
+    for i in 0..scenarios.len() {
+        for j in 0..scenarios.len() {
+            for snapshot in [scenarios[i], scenarios[j], &initial[..], &initial[..]] {
+                let direct = compile_linked("src/main.atto", snapshot);
+                assert_eq!(cache.compile("src/main.atto", snapshot), direct,
+                    "cold/warm differential history {i},{j}");
+                let expected = ImportGraph::build(snapshot);
+                if snapshot.is_empty() {
+                    assert!(planner.update(snapshot).is_ok());
+                } else {
+                    match expected {
+                        Ok(_) => { planner.update(snapshot).unwrap(); },
+                        Err(e) => {
+                            assert_eq!(planner.update(snapshot).unwrap_err(), e);
+                        }
+                    }
+                }
+            }
+            assert!(planner.update(&initial).unwrap().is_empty());
+        }
+    }
+    println!("COLD_WARM_EDIT_ROLLBACK comparisons=256 histories=64");
+}
+
+#[test]
+fn invalid_inventory_uses_cold_linker_diagnostic_precedence() {
+    let mut cache = IncrementalCompiler::default();
+    let good = graph3(MATH);
+    let baseline = cache.compile("src/main.atto", &good).unwrap();
+    let mut duplicate_and_bad_header = graph3(MATH);
+    duplicate_and_bad_header[0].source = "import module";
+    duplicate_and_bad_header[2].path = duplicate_and_bad_header[1].path;
+    let mut bad_package = graph3(MATH);
+    bad_package[0].package = "";
+    let mut bad_path = graph3(MATH);
+    bad_path[0].path = "../main.atto";
+    let mut bad_header = graph3(MATH);
+    bad_header[0].source = "import module";
+    let scenarios = [
+        ("src/main.atto", &[][..]),
+        ("src/main.atto", &duplicate_and_bad_header[..]),
+        ("src/main.atto", &bad_package[..]),
+        ("src/main.atto", &bad_path[..]),
+        ("../main.atto", &good[..]),
+        ("src/absent.atto", &bad_header[..]),
+        ("src/main.atto", &bad_header[..]),
+    ];
+    for (entry, inventory) in scenarios {
+        let direct = compile_linked(entry, inventory);
+        assert!(direct.is_err());
+        for _ in 0..2 {
+            assert_eq!(cache.compile(entry, inventory), direct);
+        }
+        assert_eq!(cache.compile("src/main.atto", &good).unwrap(), baseline);
+    }
+}
+
+
+// Common-source #316 uses the same three-name inventory census. This
+// independently exercises the production Rust import parser/refresh planner,
+// not the reference QueryEngine, and does not claim guest execution.
+#[test]
+fn refresh_inventory_insert_remove_matches_independent_cone_oracle() {
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    const MODULES: [&str; 3] = ["A", "B", "C"];
+    const PATHS: [&str; 3] = ["lib/a.atto", "lib/b.atto", "lib/c.atto"];
+    const PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let has = |mask: u8, i: usize| mask & (1 << i) != 0;
+    let mut graphs = Vec::new();
+    for present in 0u8..8 {
+        for edges in 0u8..64 {
+            if PAIRS.iter().enumerate().any(|(i, &(a, b))|
+                has(edges, i) && (!has(present, a) || !has(present, b))) {
+                continue;
+            }
+            // Independent acyclicity oracle: a topological permutation exists.
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2],
+                          [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            if orders.iter().any(|rank| PAIRS.iter().enumerate().all(
+                |(i, &(a, b))| !has(edges, i) || rank[a] < rank[b])) {
+                graphs.push((present, edges));
+            }
+        }
+    }
+    assert_eq!(graphs.len(), 38);
+    let sources = |present: u8, edges: u8| -> Vec<(usize, String)> {
+        (0..3).filter(|&i| has(present, i)).map(|i| {
+            let mut source = format!("use namespace inventory_{};\n", NAMES[i]);
+            for (k, &(a, b)) in PAIRS.iter().enumerate() {
+                if a == i && has(edges, k) {
+                    source.push_str(&format!("import module {} from \"./{}.atto\";\n",
+                                             MODULES[b], NAMES[b]));
+                }
+            }
+            source.push_str(&format!("export pub module {};\ndefine module {} as\n    pub fnc value(): int {{ return 1; }}\nend\n",
+                                     MODULES[i], MODULES[i]));
+            (i, source)
+        }).collect()
+    };
+    fn link_units(sources: &[(usize, String)]) -> Vec<LinkUnit<'_>> {
+        sources.iter().map(|(i, source)| LinkUnit {
+            path: PATHS[*i], package: "inventory@1.0.0", source: source.as_str(),
+        }).collect()
+    }
+    let names = |mask: u8| -> BTreeSet<String> {
+        PATHS.iter().enumerate().filter(|(i, _)| has(mask, *i))
+            .map(|(_, name)| name.to_string()).collect()
+    };
+    let row = |edges: u8, i: usize| -> u8 {
+        PAIRS.iter().enumerate().filter(|(k, (a, _))| *a == i && has(edges, *k))
+            .fold(0, |mask, (_, (_, b))| mask | (1 << b))
+    };
+    let mut transitions = 0;
+    for &(old_present, old_edges) in &graphs {
+        for &(new_present, new_edges) in &graphs {
+            let edited = old_present ^ new_present;
+            if edited.count_ones() != 1 {
+                continue;
+            }
+            let common = old_present & new_present;
+            if PAIRS.iter().enumerate().any(|(i, &(a, b))|
+                has(old_edges ^ new_edges, i) && has(common, a) && has(common, b)) {
+                continue;
+            }
+            transitions += 1;
+            let old_sources = sources(old_present, old_edges);
+            let new_sources = sources(new_present, new_edges);
+            let old = link_units(&old_sources);
+            let new = link_units(&new_sources);
+            // A source edit includes surviving modules with changed import text.
+            let mut changed = edited;
+            for i in 0..3 {
+                if has(common, i) && row(old_edges, i) != row(new_edges, i) {
+                    changed |= 1 << i;
+                }
+            }
+            // Independent fixed point of importer reachability on the union.
+            let mut expected = changed;
+            loop {
+                let before = expected;
+                for (i, &(a, b)) in PAIRS.iter().enumerate() {
+                    if has(old_edges | new_edges, i) && has(before, b) {
+                        expected |= 1 << a;
+                    }
+                }
+                if expected == before { break; }
+            }
+            // Assert that generated imports really reach the intended paths.
+            for (units, present, edges) in [(&old, old_present, old_edges),
+                                            (&new, new_present, new_edges)] {
+                if !units.is_empty() {
+                    let actual = ImportGraph::build(units).unwrap();
+                    assert_eq!(actual.edges.len(), present.count_ones() as usize);
+                    for i in 0..3 {
+                        if has(present, i) {
+                            let got: BTreeSet<_> = actual.edges[PATHS[i]].iter().cloned().collect();
+                            assert_eq!(got, names(row(edges, i)));
+                        }
+                    }
+                }
+            }
+            let mut planner = RefreshPlanner::default();
+            assert_eq!(planner.update(&old).unwrap(), names(old_present));
+            assert_eq!(planner.update(&new).unwrap(), names(expected),
+                       "inventory {old_present}/{old_edges} -> {new_present}/{new_edges}");
+            let parsed = planner.parsed_units();
+            assert!(planner.update(&new).unwrap().is_empty());
+            assert_eq!(planner.parsed_units(), parsed);
+        }
+    }
+    assert_eq!(transitions, 192);
 }

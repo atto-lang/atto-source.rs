@@ -1,0 +1,58 @@
+// rs backend-owned AttoLang pure core performance policy: no clock, heap, I/O or runtime JIT.
+// Immutable numeric admission logic so these routines can be statically AOT linked.
+// This is NOT proof that the backend resolves the module from core imports.
+define module core as
+  pub fnc perf_valid_probe(int probe_id): bool {
+    return probe_id >= 1 && probe_id <= 2147483647;
+  }
+
+  pub fnc perf_should_sample(int sample_key, int every_n): bool {
+    if sample_key < 0 || every_n < 1 || every_n > 65536; do
+      return false;
+    fi
+    // Portable reference policy: literal division by two only.
+    // Not the optimized hot path; a verified dynamic quotient can replace it.
+    if every_n == 1 || sample_key == 0; do
+      return true;
+    fi
+    if sample_key < every_n; do
+      return false;
+    fi
+    let step = every_n;
+    let remaining = sample_key;
+    while step <= sample_key / 2 do
+      step = step + step;
+    done
+    while step >= every_n do
+      if remaining >= step; do
+        remaining = remaining - step;
+      fi
+      step = step / 2;
+    done
+    return remaining == 0;
+  }
+
+  pub fnc perf_duration_ns(int started_ns, int finished_ns): int {
+    if started_ns <= 0 || finished_ns < started_ns; do
+      return 0;
+    fi
+    return finished_ns - started_ns;
+  }
+
+  pub fnc perf_can_record(bool enabled, int occupied, int capacity): bool {
+    if !enabled || capacity < 1 || capacity > 65536; do
+      return false;
+    fi
+    return occupied >= 0 && occupied < capacity;
+  }
+
+  pub fnc perf_next_dropped(int dropped): int {
+    if dropped < 0; do
+      return 0;
+    fi
+    if dropped >= 2147483647; do
+      return 2147483647;
+    fi
+    return dropped + 1;
+  }
+end

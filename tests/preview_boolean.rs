@@ -52,3 +52,30 @@ fn literal_bool_array_packs_cannot_become_general_array_runtime() {
         pub fnc main(): int { stdio.println(And([effect(), false])); return 0; }
     "#);
 }
+
+#[test]
+fn split_infix_boolean_operators_fail_before_wasm_emission() {
+    for (op, word) in [("&", "AND"), ("|", "OR")] {
+        for gap in [" ", "\t", "\n", " // split operator\n "] {
+            let source = format!(
+                "pub fnc main(): int {{ val a = true; val b = false; val ok = a {op}{gap}{op} b; stdio.println(ok); return 42; }}"
+            );
+            let err = compile(&source).expect_err("split infix operator must emit no Wasm");
+            assert_eq!(err.code, "E_UNSUPPORTED", "{source}: {err}");
+            assert!(err.to_string().contains(&format!("logical {word} requires adjacent")),
+                "{source}: {err}");
+        }
+    }
+}
+
+#[test]
+fn contiguous_infix_keeps_bitwise_lambda_and_match_delimiter_roles() {
+    for source in [
+        "pub fnc main(): int { val f = || -> 42; if true && (false || true) then return f(); fi return 0; }",
+        "pub fnc main(): int { return (12 & 10) + (12 | 10) + (12 ^^ 10); }",
+        "pub fnc main(): int { return match |true || false| over on true -> 42, on false -> 0 end; }",
+        "pub fnc main(): int { return match |(2 | 4)| over on 6 -> 42, on _ -> 0 end; }",
+    ] {
+        valid(source);
+    }
+}
