@@ -2886,11 +2886,12 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> R<Vec<Stmt>> {
-        self.expect(Tok::LBrace, "'{'")?;
-        self.parse_block_contents()
+        self.parse_block_with_lambda_head(false)
     }
 
-    fn parse_block_contents(&mut self) -> R<Vec<Stmt>> {
+    fn parse_block_with_lambda_head(&mut self, kotlin_head: bool) -> R<Vec<Stmt>> {
+        self.expect(Tok::LBrace, "'{'")?;
+        if kotlin_head { self.expect(Tok::Arrow, "'->' in zero-arity lambda")?; }
         self.enter()?;
         let previous = self.erlang_body;
         self.erlang_body = false;
@@ -3159,28 +3160,6 @@ impl Parser {
                 let s = self.parse_binding()?;
                 self.terminator()?;
                 Ok(s)
-            }
-            // Contextual explicit rebinding of an existing local. Reuse
-            // the checked assignment path (mutability, type and active loans).
-            // Keep named functions/methods called set unaffected.
-            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) => {
-                self.advance();
-                // Retain the ordinary checked assignment path for '='.
-                if *self.peek_at(1) != Tok::LeftArrow {
-                    let s = self.parse_simple_assign()?;
-                    self.terminator()?;
-                    return Ok(s);
-                }
-                let (name, _) = self.ident("an existing local binding")?;
-                self.expect(Tok::LeftArrow, "'<-' after set target")?;
-                let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
-                let value = Expr { pos: value.pos, kind: ExprKind::Ownership(
-                    OwnershipOp::BindingTransfer, false, Box::new(value)) };
-                self.terminator()?;
-                Ok(Stmt::Assign { name, value, pos })
             }
             // Java Parser.looksLikePrimitiveTypeFirstImmutableBinding: exactly
             // `int|bool|string|String name = expr` is an immutable binding.
@@ -3703,22 +3682,15 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        let transfer = kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
-        if !transfer {
-            if *self.peek() != Tok::Assign {
-                return Err(Diagnostic::new(
-                    self.pos(),
-                    "E_UNINITIALIZED",
-                    format!("binding '{name}' needs an initializer"),
-                ));
-            }
-            self.advance();
+        if *self.peek() != Tok::Assign {
+            return Err(Diagnostic::new(
+                self.pos(),
+                "E_UNINITIALIZED",
+                format!("binding '{name}' needs an initializer"),
+            ));
         }
-        let mut init = self.parse_expr()?;
-        if transfer {
-            init = Expr { pos: init.pos, kind: ExprKind::Ownership(
-                OwnershipOp::BindingTransfer, false, Box::new(init)) };
-        }
+        self.advance();
+        let init = self.parse_expr()?;
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
@@ -3827,11 +3799,11 @@ impl Parser {
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
-                    // Preserve the same-line migration alias; an 'else'
-                    // followed by a new-line 'if' starts a nested statement
-                    // with its own closing fi. Canonical arm spelling is elif.
+                    // A newline after else starts its own lexical body.
+                    // Only same-line 'else if' is the migration spelling of
+                    // elif; a nested if owns its own fi.
                     || (self.is_word("else") && self.word_at(1) == Some("if")
-                        && self.toks.get(self.i + 1).is_some_and(|next| next.pos.line == self.pos().line) && {
+                        && self.pos().line == self.toks[self.i + 1].pos.line && {
                         self.advance();
                         self.advance();
                         true
@@ -4402,6 +4374,29 @@ impl Parser {
         ] })
     }
 
+    // The return-position slice uses callable-return lowering only after
+    // a value-producing arm is established. Unlike guard_failure_exits,
+    // a trailing return cannot conceal an earlier escaping loop transfer.
+    // Preserve straight-line prefixes and lexical cleanup registration;
+    // richer control-flow prefixes require an explicit result-region CFG.
+    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
+        let Some((last, prefix)) = body.split_last() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } |
+            Stmt::Expr(_) | Stmt::Defer { .. } | Stmt::Recover { .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(_), _) => true,
+            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter().all(|(_, b)| Self::return_match_arm_has_result(b))
+                    && Self::return_match_arm_has_result(other),
+            _ => false,
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
         self.expect_word("match")?;
         let (subject, _) = self.parse_standalone_match_subject()?;
@@ -4435,9 +4430,9 @@ impl Parser {
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
                 let body = self.parse_block()?;
-                if !guard_failure_exits(&body) {
+                if !Self::return_match_arm_has_result(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
-                        "braced return match arm must return or throw on every path"));
+                        "braced return match arm must produce a value on every normal path"));
                 }
                 body
             } else {
@@ -5876,18 +5871,18 @@ impl Parser {
     }
 
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
-        // All shorthand paths enter through parse_lambda's nesting budget.
-        if self.eat(&Tok::LBrace) {
-            self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
-            let body = LambdaBody::Block(self.parse_block_contents()?);
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
+        if self.eat(&Tok::Arrow) {
+            return self.parse_lambda_after_arrow(Vec::new(), None);
         }
-        let prefix_arrow = self.eat(&Tok::Arrow);
+        if *self.peek() == Tok::LBrace && *self.peek_at(1) == Tok::Arrow {
+            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None,
+                body: LambdaBody::Block(self.parse_block_with_lambda_head(true)?) });
+        }
+        let head = self.pos();
+        self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         let mut params = Vec::new();
-        if !prefix_arrow {
-            self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
-        }
-        if !prefix_arrow && !self.eat(&Tok::Pipe) {
+        let second_pipe = self.pos();
+        if !self.eat(&Tok::Pipe) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
@@ -5902,14 +5897,15 @@ impl Parser {
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
-        if !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
-            let body = LambdaBody::Block(self.parse_block()?);
-            return Ok(ExprKind::Lambda { params, return_type: None, body });
+        if params.is_empty() && second_pipe.line == head.line
+            && second_pipe.col == head.col + 1 && *self.peek() == Tok::LBrace {
+            return Ok(ExprKind::Lambda { params, return_type: None,
+                body: LambdaBody::Block(self.parse_block()?) });
         }
-        let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
+        let mut return_type = if self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
-        if !prefix_arrow && self.eat(&Tok::FatArrow) {
+        if self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                     "use ':' rather than combining a return annotation with '=>'"));
@@ -5917,13 +5913,54 @@ impl Parser {
             return_type = Some(self.parse_lambda_type()?);
             self.expect(Tok::Arrow, "'->' after legacy '=>' return type")?;
         } else {
-            if !prefix_arrow {
-                self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
+            self.expect(Tok::Arrow, "'->' after lambda parameters and optional return type")?;
+        }
+        self.parse_lambda_after_arrow(params, return_type)
+    }
+
+    fn grouped_lambda_result(&self) -> bool {
+        if *self.peek() != Tok::LParen { return false; }
+        let mut depth = 0usize;
+        for (i, token) in self.toks.iter().enumerate().skip(self.i) {
+            match &token.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let Some(next) = self.toks.get(i + 1) else { return false; };
+                        if next.pos.line != token.pos.line { return false; }
+                        return match &next.tok {
+                            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) |
+                                Tok::LBrace => true,
+                            Tok::Ident(word) => !matches!(word.as_str(),
+                                "on" | "in" | "over" | "case" | "when" | "ashr" |
+                                "pipe" | "rpipe" | "with" | "and" | "or" | "xor" |
+                                "eq" | "neq" | "is" | "as" | "then" | "else" |
+                                "elif" | "fi" | "end" | "done" | "of" | "default" |
+                                "return" | "const" | "val" | "let" | "mut" |
+                                "fnc" | "routine" | "pub" | "private"),
+                            _ => false,
+                        };
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
             }
-            if return_type.is_none() && self.eat(&Tok::Lt) {
-                return_type = Some(self.parse_lambda_type()?);
-                self.expect(Tok::Gt, "'>' after lambda return type")?;
-            } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
+        }
+        false
+    }
+
+    fn parse_lambda_after_arrow(&mut self, params: Vec<String>,
+                                mut return_type: Option<String>) -> R<ExprKind> {
+        if return_type.is_none() && self.eat(&Tok::Lt) {
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::Gt, "'>' after lambda result type")?;
+        } else if return_type.is_none() && self.grouped_lambda_result() {
+            self.expect(Tok::LParen, "'(' before lambda result type")?;
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::RParen, "')' after lambda result type")?;
+        } else {
+            if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.
                 let checkpoint = (self.i, self.depth, self.height);

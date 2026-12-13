@@ -1,5 +1,6 @@
 //! Initial executable contextual specialization profile.
-//! One source-local nominal class, one public contextual static method, one
+//! One source-local nominal class, one public contextual static method (type-level
+//! or member-level schema), one
 //! to eight Copy scalar contexts (int/bool), and straight-line main. Lower to ordinary
 //! checked scalar function dispatch and immutable locals. No capability capture yet.
 use crate::diag::Diagnostic;
@@ -24,11 +25,16 @@ fn pair(t: &[Token], i: usize, open: Tok, close: Tok) -> Result<usize, Diagnosti
     }
     Err(err(&t[i], "unclosed contextual delimiter"))
 }
+fn type_level_present(t: &[Token]) -> bool {
+    t.windows(4).any(|x| word(&x[0]) == Some("class")
+        && word(&x[1]).is_some() && x[2].tok == Tok::ColonColon
+        && x[3].tok == Tok::LParen)
+}
 pub fn present(t: &[Token]) -> bool {
     // The existing callable body separator also accepts `-> int :: (expr) end`.
     // Activate this bounded lowerer only for a contextual declaration; ordinary
     // callable bodies must remain on the original parser path.
-    t.windows(4).any(|x| word(&x[0]) == Some("fnc")
+    type_level_present(t) || t.windows(4).any(|x| word(&x[0]) == Some("fnc")
         && word(&x[1]).is_some() && x[2].tok == Tok::ColonColon
         && x[3].tok == Tok::LParen)
 }
@@ -100,8 +106,34 @@ fn plan_capture<'a>(schema: &ContextSchema<'_>, parts: Vec<&'a [Token]>, anchor:
     schema.bind(actuals).map_err(|msg|err(anchor,msg))
 }
 
+// Normalize a single type-level schema into the existing closed scalar
+// member profile. Preserve original token positions and lexical actual order.
+// No new semantic admission beyond one static member; lower() still checks
+// all declarations, captures, calls, names and the closed typed IR.
+fn normalize_type_level(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+    if !type_level_present(&t) { return Ok(t); }
+    let bad = |i: usize, msg: &str| err(&t[i.min(t.len()-1)], msg);
+    if w(&t,0)!=Some("define") || w(&t,1)!=Some("class")
+        || w(&t,2).is_none() || !is(&t,3,Tok::ColonColon) {
+        return Err(bad(0,"type-level context requires one source-local class"));
+    }
+    let end=pair(&t,4,Tok::LParen,Tok::RParen)?;
+    if w(&t,end+1)!=Some("as") || w(&t,end+2)!=Some("pub")
+        || w(&t,end+3)!=Some("static") || w(&t,end+4)!=Some("fnc")
+        || w(&t,end+5).is_none() || !is(&t,end+6,Tok::LParen) {
+        return Err(bad(end,"type-level scalar context requires one public static member with ordinary parameters"));
+    }
+    let mut out=Vec::with_capacity(t.len());
+    out.extend_from_slice(&t[..3]);
+    out.extend_from_slice(&t[end+1..end+6]);
+    out.extend_from_slice(&t[3..=end]);
+    out.extend_from_slice(&t[end+6..]);
+    Ok(out)
+}
+
 pub fn lower(t: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
     if !present(&t) { return Ok(t); }
+    let t=normalize_type_level(t)?;
     let bad = |i: usize, msg: &str| err(&t[i.min(t.len()-1)], msg);
     if t.iter().any(|x| word(x).is_some_and(|s| s.starts_with(PREFIX))) {
         return Err(bad(0, "reserved compiler contextual name"));
@@ -385,6 +417,9 @@ mod tests {
             (multi_program("return Scale::(offset=7,factor=5).apply(7) + 1;"), "43"),
             (multi_program("return Scale::(offset=7,factor=5).apply(7) - Scale::(factor=2,offset=1).apply(5);"), "31"),
             (multi_program("let n = 3; const x = Scale::(offset=n+1,factor=n); set n = 9; return x.apply(5) + Scale::(2,1).apply(7);"), "34"),
+            (type_level_program("const x = Scale::(offset=2, factor=6); return x.apply(7);"), "44"),
+            (type_level_program("let n = 3; const x = Scale::(offset=n+1, factor=n); set n = 9; const y = x; return y.apply(5) + x.apply(6);"), "41"),
+            (type_level_program("return Scale::(offset=2, factor=6).apply(7) + Scale::(2,1).apply(3);"), "51"),
         ] {
             let wasm = crate::compile(&source).expect("compile guest");
             let mut child = Command::new("node").args(["-e",
@@ -398,6 +433,43 @@ mod tests {
     }
     fn multi_program(body: &str) -> String {
         format!("define class Scale as pub static fnc apply::(int factor, int offset)(int value) -> int {{ return factor * value + offset; }} end fnc main() -> int {{ {body} }}")
+    }
+    fn type_level_program(body: &str) -> String {
+        format!("define class Scale::(int factor, int offset) as pub static fnc apply(int value) -> int {{ return factor * value + offset; }} end fnc main() -> int {{ {body} }}")
+    }
+    #[test] fn type_level_schema_reuses_checked_member_lowering() {
+        let body="const x = Scale::(offset=2, factor=6); return x.apply(7);";
+        let a=crate::lexer::lex(&type_level_program(body)).unwrap();
+        let b=crate::lexer::lex(&multi_program(body)).unwrap();
+        assert!(present(&a));
+        let a: Vec<_>=lower(a).unwrap().into_iter().map(|x|x.tok).collect();
+        let b: Vec<_>=lower(b).unwrap().into_iter().map(|x|x.tok).collect();
+        assert_eq!(a,b);
+        assert!(crate::compile(&type_level_program(body)).is_ok());
+    }
+    #[test] fn type_level_schema_fails_closed() {
+        for body in [
+            "return Scale.apply(7);",
+            "return Scale::(offset=2, factor=true).apply(7);",
+            "return Scale::(offset=2, offset=6).apply(7);",
+            "return Scale::(offset=2, 6).apply(7);",
+            "return Scale::(unknown=2, factor=6).apply(7);",
+            "const x = Scale::(offset=2, factor=6); return x;",
+            "const x = Scale::(offset=2, factor=6); return x.other(7);",
+        ] {
+            assert!(crate::compile(&type_level_program(body)).is_err(), "{body}");
+        }
+        let good=type_level_program("return Scale::(2,1).apply(7);");
+        for source in [
+            good.replace("int offset", "int factor"),
+            good.replace("int offset", "Allocator offset"),
+            good.replace("fnc apply(int value)", "fnc apply::(int other)(int value)"),
+            good.replace("fnc apply(int value)", "fnc apply(int factor)"),
+            good.replace("pub static fnc apply", "pub fnc apply"),
+            good.replace("} end fnc main", "} pub static fnc bias() -> int { return offset; } end fnc main"),
+        ] {
+            assert!(crate::compile(&source).is_err(), "{source}");
+        }
     }
     #[test] fn multiple_contexts_compile() {
         let src = multi_program("let n = 3; const x = Scale::(n, n + 1); n = 9; return x.apply(5) + Scale::(2, 1).apply(7);");

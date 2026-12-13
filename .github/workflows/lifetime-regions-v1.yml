@@ -1,0 +1,34 @@
+name: verify(rs) - bounded lifetime region solver parity
+on:
+  pull_request:
+    paths:
+      - 'src/lifetime_regions_v1.rs'
+      - 'verification/lifetime_regions_v1.rs'
+      - '.github/workflows/lifetime-regions-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/lifetime_regions_v1.rs)" = e9e8de8aae70aa12832336571dfdff2abdb40112
+          test "$(git hash-object src/lifetime_regions_v1.rs)" = 056dabb5bd104d77827bb2b5423337322678785b
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --edition=2021 --test -D warnings -C overflow-checks=yes -O verification/lifetime_regions_v1.rs -o "$RUNNER_TEMP/lt"
+          "$RUNNER_TEMP/lt" --exact tests::exhaustive_lifetime_regions --nocapture | tee "$RUNNER_TEMP/lt.log"
+          grep -Fx 'LIFETIME_REGIONS_PASS cases=262144 feasible=23094 rejected=239050 assignments=3702784 malformed=5 chain=4' "$RUNNER_TEMP/lt.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/lt.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
