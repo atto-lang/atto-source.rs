@@ -357,7 +357,7 @@ fn break_and_continue_release_loop_locals_on_their_edges() {
     assert_eq!(code(&r), None);
     let blocks = cfg(&r);
     // break edge releases `k` before leaving to the exit block.
-    assert!(blocks.iter().any(|b| b.contains("Drop(2)]->[") && b.ends_with("->[]") == false), "{blocks:?}");
+    assert!(blocks.iter().any(|b| b.contains("Drop(2)]->[") && !b.ends_with("->[]")), "{blocks:?}");
     assert!(blocks.last().unwrap().ends_with("[Read(1) Return]->[]"), "{blocks:?}");
 }
 

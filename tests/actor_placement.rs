@@ -99,3 +99,37 @@ fn bounded_lifecycle_refinement(){
         }
     }
 }
+
+#[test]
+fn matching_generations_do_not_cross_actor_incarnation_or_arena() {
+    let mut original = PlacementArena::<i64, 1, 2>::new(1, 2, 3).unwrap();
+    let storage = original.reserve().unwrap();
+    let object = original.initialize(storage, |d| d.write(0, 42)).unwrap();
+    let other_slot = original.reserve().unwrap();
+    let other_object = original.initialize(other_slot, |d| d.write(0, 17)).unwrap();
+    assert_eq!(original.read(object, 0), Ok(&42));
+    assert_eq!(original.read(other_object, 0), Ok(&17));
+    for (actor, incarnation, arena) in [(9, 2, 3), (1, 9, 3), (1, 2, 9)] {
+        let mut foreign = PlacementArena::<i64, 1, 2>::new(actor, incarnation, arena).unwrap();
+        let own_storage = foreign.reserve().unwrap();
+        let own_object = foreign.initialize(own_storage, |d| d.write(0, 99)).unwrap();
+        assert_eq!(foreign.read(object, 0), Err(PlacementError::Foreign));
+        assert_eq!(foreign.destroy(object), Err(PlacementError::Foreign));
+        assert_eq!(foreign.free(storage), Err(PlacementError::Foreign));
+        assert_eq!(foreign.initialize::<()>(storage, |_| panic!("foreign constructor invoked")), Err(InitError::Placement(PlacementError::Foreign)));
+        assert_eq!(foreign.live_count(), 1);
+        assert_eq!(foreign.reserved_count(), 1);
+        assert_eq!(foreign.read(own_object, 0), Ok(&99));
+        foreign.destroy(own_object).unwrap();
+        foreign.free(own_storage).unwrap();
+    }
+    original.destroy(object).unwrap();
+    original.free(storage).unwrap();
+    let recycled = original.reserve().unwrap();
+    let replacement = original.initialize(recycled, |d| d.write(0, 23)).unwrap();
+    assert_eq!(original.read(object, 0), Err(PlacementError::StaleStorage));
+    assert_eq!(original.destroy(object), Err(PlacementError::StaleStorage));
+    assert_eq!(original.read(replacement, 0), Ok(&23));
+    assert_eq!(original.read(other_object, 0), Ok(&17));
+    assert_eq!(original.live_count(), 2);
+}
