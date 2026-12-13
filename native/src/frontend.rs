@@ -1,6 +1,7 @@
 //! A deliberately bounded Oreslang parser for the shared v1 scalar conformance surface.
 //! No implicit support for actors, async, heap ownership, or polymorphic calls.
 use logos::Logos;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +215,13 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
             if depth == 0 {
                 open = i;
             }
+            if depth >= 64 {
+                return Err(ParseError {
+                    offset: i,
+                    class: "resource_limit",
+                    message: "block comment nesting exceeds 64".into(),
+                });
+            }
             depth += 1;
             bytes[i] = b' ';
             bytes[i + 1] = b' ';
@@ -401,22 +409,56 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+// This scalar backend has no typed ownership-bang lowering.
+fn is_ownership_bang(source: &str, offset: usize) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.get(offset) != Some(&b'!') {
+        return false;
+    }
+    let mut start = offset;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if !matches!(&source[start..offset], "copy" | "take" | "borrow" | "share") {
+        return false;
+    }
+    let suffix = &source[offset + 1..];
+    if suffix.starts_with('=') {
+        return false;
+    }
+    if let Some(tail) = suffix.strip_prefix("eq") {
+        if !tail
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false).map(|p| p.0)
+    parse_scalar(source, false, false, false, false).map(|p| p.0)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true, false, false).map(|p| p.0)
+    parse_scalar(source, true, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, true, false).map(|p| p.0)
+    parse_scalar(source, false, true, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
-    parse_scalar(source, false, true, true)
+    parse_scalar(source, false, true, true, false)
+}
+
+/// Explicit opt-in scalar mutation profile; no ordinary parser relaxation.
+pub(crate) fn parse_explicit_ssa_i64(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false, true).map(|p| p.0)
 }
 
 fn parse_scalar(
@@ -424,12 +466,33 @@ fn parse_scalar(
     unsigned: bool,
     narrow_i32: bool,
     guarded: bool,
+    explicit_ssa: bool,
 ) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
             offset: MAX_SOURCE_BYTES,
             class: "resource_limit",
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
+        });
+    }
+    // Preserve the first invalid byte before comments can erase it.
+    if let Some((offset, byte)) = source
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| matches!(*byte, 0 | 0x1b | 0x7f))
+    {
+        let (class, message) = if byte == 0 {
+            ("source_admission", "source contains NUL byte")
+        } else {
+            (
+                "invalid_source_control",
+                "source contains terminal control byte",
+            )
+        };
+        return Err(ParseError {
+            offset,
+            class,
+            message: message.into(),
         });
     }
     let prepared = without_block_comments(source)?;
@@ -444,6 +507,13 @@ fn parse_scalar(
                 // scalar lexer (e.g. ActorMail<int>). Only the already lexed
                 // prefix is inspected, never raw source or fabricated tokens.
                 reject_http_actor_declarations(&tokens)?;
+                if is_ownership_bang(&prepared, range.start) {
+                    return Err(ParseError {
+                        offset: range.start,
+                        class: "ownership_bang_unsupported",
+                        message: "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: checked native ownership MIR required".into(),
+                    });
+                }
                 return Err(ParseError {
                     offset: range.start,
                     class: "syntax_error",
@@ -509,6 +579,7 @@ fn parse_scalar(
         unsigned,
         narrow_i32,
         guarded,
+        explicit_ssa,
         guard: None,
     };
     let mut functions = Vec::new();
@@ -579,6 +650,7 @@ struct Parser {
     unsigned: bool,
     narrow_i32: bool,
     guarded: bool,
+    explicit_ssa: bool,
     guard: Option<Guard>,
 }
 impl Parser {
@@ -747,6 +819,17 @@ impl Parser {
                 })
             }
         };
+        if self.explicit_ssa {
+            let (locals, expression) = self.explicit_ssa_body(&params)?;
+            self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
+            return Ok(Function {
+                name,
+                exported,
+                params,
+                locals,
+                expression,
+            });
+        }
         let mut locals = Vec::new();
         // Canonical scalar locals are immutable by default. All admitted
         // spellings lower to the same typed local; this does not admit mut/let
@@ -830,6 +913,158 @@ impl Parser {
             expression,
         })
     }
+    // This profile is deliberately straight-line: no shadowing, mutable
+    // parameters, implicit assignments, branches, or loop joins.
+    fn explicit_ssa_body(&mut self, params: &[String]) -> Result<(Vec<Local>, Expr), ParseError> {
+        let mut current: HashMap<String, (bool, String)> = HashMap::new();
+        for name in params {
+            if matches!(name.as_str(), "mut" | "set")
+                || current
+                    .insert(name.clone(), (false, name.clone()))
+                    .is_some()
+            {
+                return Err(
+                    self.ssa_error("duplicate_declaration", "invalid or repeated parameter")
+                );
+            }
+        }
+        // Include all source identifiers, even forward references and
+        // function names. A generated version is never source-addressable.
+        let mut reserved: HashSet<String> = self
+            .tokens
+            .iter()
+            .filter(|t| t.kind == Kind::Identifier)
+            .map(|t| t.text.clone())
+            .collect();
+        let mut next_version = 0usize;
+        let mut locals = Vec::new();
+        while self.peek() != Some(Kind::Return) {
+            if self.word("set") {
+                self.require_word("set")?;
+                let target = self.expect(Kind::Identifier)?;
+                let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
+                    self.ssa_error("unknown_name", "set requires an existing scalar")
+                })?;
+                if !mutable {
+                    return Err(
+                        self.ssa_error("immutable_binding", "set requires a mutable scalar")
+                    );
+                }
+                let compound = match self.peek() {
+                    Some(Kind::Plus) | Some(Kind::Minus) => {
+                        self.charge_infix()?;
+                        let op = self.peek();
+                        self.cursor += 1;
+                        op
+                    }
+                    _ => None,
+                };
+                self.expect(Kind::Equals)?;
+                let mut value = self.expression()?;
+                Self::ssa_reads(&mut value, &current, target.start)?;
+                value = match compound {
+                    Some(Kind::Plus) => Expr::Add(Box::new(Expr::Name(previous)), Box::new(value)),
+                    Some(Kind::Minus) => {
+                        Expr::Subtract(Box::new(Expr::Name(previous)), Box::new(value))
+                    }
+                    _ => value,
+                };
+                self.expect(Kind::Semicolon)?;
+                let version = loop {
+                    let candidate = format!("__atto_scalar_rebind_{next_version}");
+                    next_version += 1;
+                    if reserved.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                };
+                locals.push(Local {
+                    name: version.clone(),
+                    value,
+                });
+                current.insert(target.text, (true, version));
+            } else {
+                let mutable = self.word("mut");
+                if mutable {
+                    self.require_word("mut")?;
+                    self.scalar_type()?;
+                } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
+                    self.cursor += 1;
+                    if self.scalar_type_ahead() {
+                        self.scalar_type()?;
+                    }
+                } else if self.scalar_type_ahead() {
+                    self.scalar_type()?;
+                } else {
+                    return Err(self.ssa_error(
+                        "syntax_error",
+                        "expected scalar declaration, explicit set, or return",
+                    ));
+                }
+                let name = self.expect(Kind::Identifier)?;
+                if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
+                    return Err(self.ssa_error(
+                        "duplicate_declaration",
+                        "scalar shadowing is outside this profile",
+                    ));
+                }
+                if !mutable && self.peek() == Some(Kind::Colon) {
+                    self.expect(Kind::Colon)?;
+                    self.scalar_type()?;
+                }
+                self.expect(Kind::Equals)?;
+                let mut value = self.expression()?;
+                Self::ssa_reads(&mut value, &current, name.start)?;
+                self.expect(Kind::Semicolon)?;
+                locals.push(Local {
+                    name: name.text.clone(),
+                    value,
+                });
+                current.insert(name.text.clone(), (mutable, name.text));
+            }
+        }
+        let pos = self.pos();
+        let mut result = self.terminal_return()?;
+        Self::ssa_reads(&mut result, &current, pos)?;
+        Ok((locals, result))
+    }
+
+    fn ssa_error(&self, class: &'static str, message: &str) -> ParseError {
+        ParseError {
+            offset: self.pos(),
+            class,
+            message: message.into(),
+        }
+    }
+
+    fn ssa_reads(
+        value: &mut Expr,
+        current: &HashMap<String, (bool, String)>,
+        offset: usize,
+    ) -> Result<(), ParseError> {
+        match value {
+            Expr::Integer(_) => {}
+            Expr::Name(name) => {
+                let (_, version) = current.get(name).ok_or_else(|| ParseError {
+                    offset,
+                    class: "unknown_name",
+                    message: format!("unbound scalar '{name}'"),
+                })?;
+                *name = version.clone();
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    Self::ssa_reads(arg, current, offset)?;
+                }
+            }
+            Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+                Self::ssa_reads(a, current, offset)?;
+                Self::ssa_reads(b, current, offset)?;
+            }
+            Expr::Negate(a) => Self::ssa_reads(a, current, offset)?,
+        }
+        Ok(())
+    }
+
     fn word(&self, word: &str) -> bool {
         self.tokens
             .get(self.cursor)

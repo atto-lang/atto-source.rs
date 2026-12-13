@@ -1,0 +1,30 @@
+name: Rust reusable actual host task admission
+on:
+  pull_request:
+    paths:
+      - verification/mutex_wait_queue_v1.rs
+      - verification/mutex-reusable-admission-v1.rs
+      - .github/workflows/mutex-reusable-admission-v1.yml
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact host and run debug and optimized suites
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/mutex_wait_queue_v1.rs)" = 161fd97635cd337cd186208371975b290e063ff9
+          cat verification/mutex_wait_queue_v1.rs verification/mutex-reusable-admission-v1.rs > "$RUNNER_TEMP/actual.rs"
+          for opt in 0 3; do
+            rustc --edition=2021 --test -C opt-level="$opt" "$RUNNER_TEMP/actual.rs" -o "$RUNNER_TEMP/actual"
+            timeout 120s "$RUNNER_TEMP/actual" --test-threads=1 --nocapture
+          done
