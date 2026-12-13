@@ -2627,6 +2627,50 @@ struct ConstructorInitFlow {
     possible: BTreeSet<String>,
 }
 
+impl ConstructorInitFlow {
+    fn join(&mut self, other: &Self) {
+        self.definite.retain(|name| other.definite.contains(name));
+        self.possible.extend(other.possible.iter().cloned());
+    }
+}
+
+#[cfg(test)]
+mod constructor_flow_join_tests {
+    use super::*;
+    // Independently enumerate nonempty sets of three-field concrete paths.
+    fn abstract_paths(paths: u16) -> ConstructorInitFlow {
+        let mut definite = BTreeSet::new();
+        let mut possible = BTreeSet::new();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            if (0..8).filter(|s| paths & (1 << s) != 0).all(|s| s & (1 << i) != 0) {
+                definite.insert(name.to_string());
+            }
+            if (0..8).any(|s| paths & (1 << s) != 0 && s & (1 << i) != 0) {
+                possible.insert(name.to_string());
+            }
+        }
+        ConstructorInitFlow { definite, possible }
+    }
+
+    #[test]
+    fn exhaustive_constructor_join_matches_concrete_path_union() {
+        let states: Vec<_> = (1..=255).map(abstract_paths).collect();
+        let mut checked = 0;
+        for a in 1u16..=255 {
+            for b in 1u16..=255 {
+                let mut actual = states[(a - 1) as usize].clone();
+                actual.join(&states[(b - 1) as usize]);
+                let expected = &states[((a | b) - 1) as usize];
+                assert_eq!(actual.definite, expected.definite);
+                assert_eq!(actual.possible, expected.possible);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 65025);
+        println!("RUST_CONSTRUCTOR_JOIN_ORACLE_PASS path_sets=255 joins={checked}");
+    }
+}
+
 fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) -> R<()> {
     match &e.kind {
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } =>
@@ -2766,8 +2810,7 @@ fn ctor_init_stmts(
                 } else {
                     let mut merged = survivors[0].clone();
                     for branch in survivors.iter().skip(1) {
-                        merged.definite.retain(|name| branch.definite.contains(name));
-                        merged.possible.extend(branch.possible.iter().cloned());
+                        merged.join(branch);
                     }
                     *flow = merged;
                     true
@@ -3869,6 +3912,10 @@ impl<'a> FnCx<'a> {
         }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
+                if name == "_" {
+                    return Err(Diagnostic::new(*pos, "E_WILDCARD_BINDING",
+                        "'_' is a pattern wildcard, not a whole local binding"));
+                }
                 if self.error_local_annotation(*ty) {
                     // Restrict the initial source-level Error profile to one
                     // fresh constructor per explicit immutable local binding.
@@ -3988,6 +4035,10 @@ impl<'a> FnCx<'a> {
                 TStmt::Set(slot, v)
             }
             Stmt::Assign { name, value, pos } => {
+                if name == "_" {
+                    return Err(Diagnostic::new(*pos, "E_WILDCARD_ASSIGNMENT",
+                        "'_' is a pattern wildcard, not an assignment target"));
+                }
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
                     Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
@@ -4151,6 +4202,12 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Expr(last_value));
                 }
                 let v = self.expr(e)?;
+                // Direct statement disposal is distinct from path-sensitive
+                // obligation tracking for stored/aggregate values.
+                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt) {
+                    return Err(Diagnostic::new(e.pos, "E_RESULT_DISPOSITION",
+                        "fallible Result cannot be discarded as an expression statement; handle or propagate it explicitly"));
+                }
                 if v.ty == Type::GeneratorInt {
                     return Err(Diagnostic::new(e.pos, "E_GENERATOR_OWNERSHIP",
                         "discarding an unclosed generator handle is prohibited"));
