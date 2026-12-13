@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// This entry point never certifies extraction or produces a guest artifact.
 pub fn inspect(source: &str) -> Result<String, Diagnostic> {
-    if source.is_empty() || source.len() > 32768
+    if source.is_empty() || source.len() > 32768 || source.replace("\r\n", "").contains('\r')
         || !source.bytes().all(|b| matches!(b, b'\t' | b'\r' | b'\n' | 32..=126))
     {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ARCH_METADATA", "unsupported preview source"));
@@ -29,7 +29,8 @@ fn valid_name(s: &str) -> bool {
     let mut b = s.bytes();
     s.len() <= 64 && b.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
         && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !matches!(s, "define" | "pub" | "as" | "end" | "susp" | "suspends")
+        // Conservative metadata-only name profile shared with Java and JS.
+        && !matches!(s, "abstract" | "actor" | "arr" | "as" | "async" | "await" | "block" | "break" | "catch" | "cb" | "class" | "conforms" | "const" | "continue" | "contract" | "cpu" | "def" | "default" | "defer" | "define" | "do" | "done" | "elif" | "else" | "elseif" | "end" | "eq" | "export" | "extends" | "false" | "fi" | "finally" | "fnc" | "for" | "from" | "generator" | "gpu" | "guard" | "if" | "ifnot" | "impl" | "implements" | "import" | "interface" | "is" | "isoactor" | "let" | "loop" | "match" | "matches" | "module" | "mut" | "namespace" | "nb" | "neq" | "new" | "nlex" | "null" | "obj" | "of" | "over" | "panic" | "private" | "pub" | "quantum" | "raise" | "readch" | "recover" | "return" | "routine" | "rt" | "select" | "self" | "shared" | "spawn" | "static" | "stop" | "struct" | "super" | "susp" | "suspends" | "switch" | "then" | "throw" | "trait" | "trap" | "true" | "try" | "type" | "typeof" | "types" | "unless" | "unsafe" | "untrusted" | "val" | "void" | "while" | "writech" | "yield")
 }
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Edge { from: String, to: String, kind: String }
