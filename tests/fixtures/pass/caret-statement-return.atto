@@ -1,0 +1,12 @@
+// expect-exit: 42
+// atto-spec #151: a statement-leading `^ value;` is `return value;`,
+// including early returns inside branches. `^^` stays integer XOR.
+fnc sign(int x): int {
+  if x > 0 then ^ 1; fi
+  if x < 0 then ^ -1; fi
+  ^ 0;
+}
+pub fnc main(): int {
+  val bits = 12 ^^ 10;   // 6
+  ^ bits * 7 + sign(5) + sign(-3) + sign(0);  // 42 + 1 - 1 + 0
+}
