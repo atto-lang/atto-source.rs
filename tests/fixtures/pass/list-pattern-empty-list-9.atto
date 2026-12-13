@@ -1,3 +1,5 @@
+// expect-exit: 9
+// java: target-only
 // Exact empty List matches the empty pattern, not a nonempty List.
 pub fnc main(): int {
   val items: List<int> = List.of();
