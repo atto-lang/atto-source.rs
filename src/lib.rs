@@ -148,6 +148,8 @@ pub mod state_admission;
 pub mod buffered_stdio;
 /// Owner-lane stdio continuation adapter; not a guest transport.
 pub mod stdio_scheduler;
+/// Bounded host-locality selection and diagnostic counters.
+pub mod locality_budget;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;

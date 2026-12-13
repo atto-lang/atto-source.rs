@@ -4,6 +4,9 @@
 //! methods, supplies live owners and retires only after physical frame access ends.
 use crate::buffered_stdio::{Accounting, Admission, BufferedStdio, Error, Owner, SinkTicket, Ticket};
 use std::collections::VecDeque;
+use crate::locality_budget::{LocalityBudget, LocalityStats, Preference};
+#[cfg(test)]
+use crate::locality_budget::LOCALITY_BYPASS_LIMIT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome { Admitted, Cancelled, Rejected(Error) }
@@ -25,17 +28,17 @@ pub struct StdioScheduler {
     channel: BufferedStdio,
     slots: Vec<Option<Wait>>,
     ready: VecDeque<usize>,
-    locality_bypasses: u8,
+    locality: LocalityBudget,
 }
-const LOCALITY_BYPASS_LIMIT: u8 = 3;
 impl StdioScheduler {
     pub fn new(records: usize, bytes: usize, waiters: usize, pending_bytes: usize) -> Result<Self, Error> {
         let channel = BufferedStdio::new(records, bytes, waiters, pending_bytes)?;
-        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality_bypasses: 0 })
+        Ok(Self { channel, slots: vec![None; waiters], ready: VecDeque::with_capacity(waiters), locality: LocalityBudget::default() })
     }
     pub fn accounting(&self) -> Accounting { self.channel.accounting() }
     pub fn live_waits(&self) -> usize { self.slots.iter().flatten().count() }
     pub fn ready_count(&self) -> usize { self.ready.len() }
+    pub fn locality_stats(&self) -> LocalityStats { self.locality.stats() }
     /// This query is for the trusted generation authority, not a guest API.
     fn has_wait(&self, owner: Owner) -> bool {
         self.slots.iter().flatten().any(|w| w.owner == owner)
@@ -144,29 +147,27 @@ impl StdioScheduler {
         self.dispatch_preferred(None)
     }
 
-    // Selection does not mutate credits or fairness accounting. The authority
-    // layer can validate the exact selected owner before committing dispatch.
-    fn selected_pos(&self, preferred: Option<Owner>) -> Option<usize> {
-        if self.ready.is_empty() { return None; }
-        Some(if self.locality_bypasses < LOCALITY_BYPASS_LIMIT {
-            preferred.and_then(|owner| self.ready.iter().position(|&idx| {
+    // Preview on a copy: authority failure leaves the real budget unchanged.
+    fn selected_pos(&self, preferred: Option<Owner>) -> (Option<usize>, LocalityBudget) {
+        let preference = match preferred {
+            None => Preference::None,
+            Some(owner) => self.ready.iter().position(|&idx| {
                 self.slots[idx].is_some_and(|w| w.owner == owner)
-            })).unwrap_or(0)
-        } else { 0 })
+            }).map_or(Preference::Missing, Preference::Ready),
+        };
+        let mut next = self.locality;
+        let pos = next.select(self.ready.len(), preference);
+        (pos, next)
     }
 
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Option<Resume> {
-        let Some(pos) = self.selected_pos(preferred) else {
-            self.locality_bypasses = 0;
-            return None;
-        };
-        Some(self.take_selected(pos))
+        let (pos, next) = self.selected_pos(preferred);
+        self.locality = next;
+        Some(self.take_selected(pos?))
     }
 
     fn take_selected(&mut self, pos: usize) -> Resume {
         let idx = self.ready.remove(pos).expect("selected ready reservation");
-        if pos == 0 { self.locality_bypasses = 0; }
-        else { self.locality_bypasses += 1; }
         let w = self.slots[idx].take().expect("published reservation");
         assert!(w.retired && w.queued && !w.abandoned);
         Resume { owner: w.owner, ticket: w.ticket, outcome: w.outcome.expect("settled") }
@@ -308,8 +309,9 @@ impl AuthorizedStdio {
     /// carrier serial. No queue or budget mutation on authority failure.
     pub fn dispatch_preferred(&mut self, preferred: Option<Owner>) -> Result<Option<(Resume, u64)>, Error> {
         let preferred = preferred.filter(|owner| self.live(*owner));
-        let Some(pos) = self.scheduler.selected_pos(preferred) else {
-            self.scheduler.locality_bypasses = 0;
+        let (pos, next_budget) = self.scheduler.selected_pos(preferred);
+        let Some(pos) = pos else {
+            self.scheduler.locality = next_budget;
             return Ok(None);
         };
         let slot = self.scheduler.ready[pos];
@@ -321,6 +323,7 @@ impl AuthorizedStdio {
         let serial = g.carrier_serial.checked_add(1).ok_or(Error::Exhausted)?;
         g.carrier_serial = serial;
         g.carrier = Some(serial);
+        self.scheduler.locality = next_budget;
         let r = self.scheduler.take_selected(pos);
         assert_eq!(r.owner, w.owner);
         Ok(Some((r, serial)))
@@ -332,6 +335,7 @@ impl AuthorizedStdio {
     pub fn seal(&mut self) { self.scheduler.seal(); }
     pub fn abort(&mut self) { self.scheduler.abort(); }
     pub fn drained(&self) -> bool { self.scheduler.drained() }
+    pub fn locality_stats(&self) -> LocalityStats { self.scheduler.locality_stats() }
 }
 
 #[cfg(test)]
@@ -554,6 +558,9 @@ mod tests {
         assert_eq!(s.dispatch().unwrap().owner, C);
         assert_eq!(s.dispatch_preferred(Some(C)), None);
         assert_eq!(s.live_waits(), 0);
+        assert_eq!(s.locality_stats(), LocalityStats {
+            fifo: 1, preference_hits: 3, preference_misses: 0, forced_fifo: 1,
+        });
     }
 
     #[test]
@@ -597,7 +604,7 @@ mod tests {
         a.generations[2].carrier_serial = u64::MAX;
         assert_eq!(a.dispatch_preferred(Some(z)), Err(Error::Exhausted));
         assert_eq!(a.scheduler.ready_count(), 2);
-        assert_eq!(a.scheduler.locality_bypasses, 0);
+        assert_eq!(a.locality_stats(), LocalityStats::default());
         a.generations[2].carrier_serial = zc;
         let (r, serial) = a.dispatch_preferred(Some(z)).unwrap().unwrap();
         assert_eq!(r.owner, z);
@@ -608,6 +615,9 @@ mod tests {
         assert_eq!(r.owner, y);
         assert!(a.owns_carrier(y, serial));
         assert_eq!(a.dispatch(), Ok(None));
+        assert_eq!(a.locality_stats(), LocalityStats {
+            fifo: 1, preference_hits: 1, preference_misses: 0, forced_fifo: 0,
+        });
     }
 
     #[test]
