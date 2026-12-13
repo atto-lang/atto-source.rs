@@ -55,6 +55,8 @@ pub enum Builtin {
     And,
     Or,
     Xor,
+    IntRem,
+    IntMod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -705,7 +707,7 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
-    cleanup_io_shadow: [bool; 2],
+    cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
     recover_cursor: Option<String>,
@@ -1054,17 +1056,29 @@ pub fn check(p: &Program) -> R<TProgram> {
 /// may carry original project provenance.
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    check_with_return_origin_impl(p,bodies,origin,None)
+}
+pub(crate) fn check_with_direct_declarations(p:&Program,expected:&[crate::direct_census_identity::DirectDecl])->R<TProgram>{
+    check_with_return_origin_impl(p,&BTreeMap::new(),&mut None,Some(expected))
+}
+fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
+    origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
         if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
-            if inline_factory_certificate::derive(&candidate).is_some() { return Ok(candidate); }
+            if inline_factory_certificate::derive(&candidate).is_some() {
+                if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&inline,&candidate)?;}
+                return Ok(candidate);
+            }
         }
     }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered, bodies, origin)
+    let checked=check_lowered(&lowered,bodies,origin)?;
+    if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
+    Ok(checked)
 }
 
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
@@ -2613,6 +2627,50 @@ struct ConstructorInitFlow {
     possible: BTreeSet<String>,
 }
 
+impl ConstructorInitFlow {
+    fn join(&mut self, other: &Self) {
+        self.definite.retain(|name| other.definite.contains(name));
+        self.possible.extend(other.possible.iter().cloned());
+    }
+}
+
+#[cfg(test)]
+mod constructor_flow_join_tests {
+    use super::*;
+    // Independently enumerate nonempty sets of three-field concrete paths.
+    fn abstract_paths(paths: u16) -> ConstructorInitFlow {
+        let mut definite = BTreeSet::new();
+        let mut possible = BTreeSet::new();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            if (0..8).filter(|s| paths & (1 << s) != 0).all(|s| s & (1 << i) != 0) {
+                definite.insert(name.to_string());
+            }
+            if (0..8).any(|s| paths & (1 << s) != 0 && s & (1 << i) != 0) {
+                possible.insert(name.to_string());
+            }
+        }
+        ConstructorInitFlow { definite, possible }
+    }
+
+    #[test]
+    fn exhaustive_constructor_join_matches_concrete_path_union() {
+        let states: Vec<_> = (1..=255).map(abstract_paths).collect();
+        let mut checked = 0;
+        for a in 1u16..=255 {
+            for b in 1u16..=255 {
+                let mut actual = states[(a - 1) as usize].clone();
+                actual.join(&states[(b - 1) as usize]);
+                let expected = &states[((a | b) - 1) as usize];
+                assert_eq!(actual.definite, expected.definite);
+                assert_eq!(actual.possible, expected.possible);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 65025);
+        println!("RUST_CONSTRUCTOR_JOIN_ORACLE_PASS path_sets=255 joins={checked}");
+    }
+}
+
 fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) -> R<()> {
     match &e.kind {
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } =>
@@ -2752,8 +2810,7 @@ fn ctor_init_stmts(
                 } else {
                     let mut merged = survivors[0].clone();
                     for branch in survivors.iter().skip(1) {
-                        merged.definite.retain(|name| branch.definite.contains(name));
-                        merged.possible.extend(branch.possible.iter().cloned());
+                        merged.join(branch);
                     }
                     *flow = merged;
                     true
@@ -3153,7 +3210,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor => true,
+                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -3252,7 +3309,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     })
 }
 
-fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
+pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     if f(e) {
         return true;
     }
@@ -3271,7 +3328,11 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::CollectionLoad { array, .. } => any_in(array, f),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
-        _ => false,
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
+        TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
+        TExpr::Local(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } |
+        TExpr::PrintStr { .. } | TExpr::EnumVal(_) | TExpr::CollectionAlloc(_) |
+        TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::Spawn(_) => false,
     }
 }
 
@@ -3333,7 +3394,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
-            cleanup_io_shadow: [false; 2],
+            cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
@@ -3415,7 +3476,7 @@ impl<'a> FnCx<'a> {
     fn isolated(&mut self, bound: Vec<Local>, cursor: Option<String>,
                 error: Option<String>, body: &[Stmt]) -> R<Vec<TStmt>> {
         let outer_shadow = self.cleanup_io_shadow;
-        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some()];
+        self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
@@ -3851,6 +3912,10 @@ impl<'a> FnCx<'a> {
         }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
+                if name == "_" {
+                    return Err(Diagnostic::new(*pos, "E_WILDCARD_BINDING",
+                        "'_' is a pattern wildcard, not a whole local binding"));
+                }
                 if self.error_local_annotation(*ty) {
                     // Restrict the initial source-level Error profile to one
                     // fresh constructor per explicit immutable local binding.
@@ -3970,6 +4035,10 @@ impl<'a> FnCx<'a> {
                 TStmt::Set(slot, v)
             }
             Stmt::Assign { name, value, pos } => {
+                if name == "_" {
+                    return Err(Diagnostic::new(*pos, "E_WILDCARD_ASSIGNMENT",
+                        "'_' is a pattern wildcard, not an assignment target"));
+                }
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
                     Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
@@ -4133,6 +4202,12 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Expr(last_value));
                 }
                 let v = self.expr(e)?;
+                // Direct statement disposal is distinct from path-sensitive
+                // obligation tracking for stored/aggregate values.
+                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt) {
+                    return Err(Diagnostic::new(e.pos, "E_RESULT_DISPOSITION",
+                        "fallible Result cannot be discarded as an expression statement; handle or propagate it explicitly"));
+                }
                 if v.ty == Type::GeneratorInt {
                     return Err(Diagnostic::new(e.pos, "E_GENERATOR_OWNERSHIP",
                         "discarding an unclosed generator handle is prohibited"));
@@ -6698,6 +6773,36 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(args[0].pos, "Error.is_same_instance requires a lexically caught Error"));
                 };
                 return Ok(TE { e: TExpr::ErrorSameIdentity(slot, other_slot), ty: Type::Bool });
+            }
+            // The sealed named integer operations are not infix operators or
+            // arbitrary static dispatch. A shadowed receiver cannot grant access.
+            if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+                if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
+                    || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                    || self.recover_cursor.as_deref() == Some("Integer") || self.recover_error.as_deref() == Some("Integer")
+                    || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
+                    || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
+                    || self.g.type_names.iter().any(|(n, _)| n == "Integer")
+                    || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
+                    return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+                }
+                if matches!(self.owner, Owner::FieldInit { .. }) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+                }
+                self.arity(name, 2, args.len(), pos)?;
+                let left = self.value(&args[0])?;
+                if left.ty != Type::Int {
+                    return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+                }
+                let right = self.value(&args[1])?;
+                if right.ty != Type::Int {
+                    return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+                }
+                if let Some(tr) = self.trace.as_mut() {
+                    tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+                }
+                let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
+                return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
             }
             if self.lookup(n).is_none() {
                 if let Some(c) = self.g.class(n) {

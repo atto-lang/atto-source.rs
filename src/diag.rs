@@ -15,7 +15,7 @@ pub struct Diagnostic {
     pub message: String,
     // Typed provenance, never inferred from rendered diagnostic prose.
     pub unresolved_identifier: Option<String>,
-    pub detail: Option<DiagnosticDetail>,
+    pub detail: Option<Box<DiagnosticDetail>>,
     /// Checker input coordinate only; never an original-source edit span.
     pub checked_move_origin: Option<Pos>,
 }
@@ -47,13 +47,13 @@ impl Diagnostic {
 
     pub(crate) fn type_mismatch(mut self, expected: String, actual: String) -> Self {
         if expected != actual {
-            self.detail = Some(DiagnosticDetail::TypeMismatch { expected, actual });
+            self.detail = Some(Box::new(DiagnosticDetail::TypeMismatch { expected, actual }));
         }
         self
     }
 
     pub(crate) fn moved_value_access(mut self) -> Self {
-        self.detail = Some(DiagnosticDetail::MovedValueAccess);
+        self.detail = Some(Box::new(DiagnosticDetail::MovedValueAccess));
         self
     }
 
@@ -127,7 +127,7 @@ fn report(source: &str, unit: &str, git: &str, typed: bool) -> Result<(bool, Str
                 ("null".into(), "unknown")
             };
             let valid_type = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
-            let (expected, actual, rule) = match (&d.detail, typed, d.code) {
+            let (expected, actual, rule) = match (d.detail.as_deref(), typed, d.code) {
                 (Some(DiagnosticDetail::TypeMismatch { expected, actual }), true, "E_TYPE")
                     if valid_type(expected) && valid_type(actual) && expected != actual =>
                     (q(expected), q(actual), "null".to_owned()),
@@ -215,7 +215,7 @@ pub fn portable_move_spans_v1(source: &str) -> Option<PortableMoveSpans> {
         })
     { return None; }
     let d = crate::compile_inner(source, None).err()?;
-    if d.code != "E_MOVED" || d.detail != Some(DiagnosticDetail::MovedValueAccess)
+    if d.code != "E_MOVED" || d.detail.as_deref() != Some(&DiagnosticDetail::MovedValueAccess)
         || d.pos != tokens[21].pos || d.checked_move_origin != Some(tokens[16].pos)
     { return None; }
     let start = original_token_start(source, tokens[21].pos)?;

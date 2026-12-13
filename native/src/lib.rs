@@ -1,6 +1,7 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
 pub mod cfg;
 mod checked_i32_admission;
+mod checked_i64_admission;
 pub mod codegen;
 pub mod effects;
 pub mod flow;
@@ -64,6 +65,36 @@ pub fn compile_checked_i64_with_ref_layout(
     // Reuse the bounded traversal guard only; its v1 facts do not model
     // checked overflow edges and must not be published as a certificate.
     let _ = effects::export_effect_ir_checked(&module)?;
+    codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in rejection of statically proven signed-i64 overflow, followed by
+/// the existing runtime-checked emitter for all remaining operations.
+/// This is intentionally incomplete, not full-domain static certification.
+/// Ordinary wrapping, unsigned, i32 and effect-certificate paths are unchanged.
+pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let _ = effects::export_effect_ir_checked(&module)?;
+    checked_i64_admission::admit(&module)?;
+    codegen::emit_object_checked_i64(&module)
+}
+
+/// Compatibility spelling for the same bounded static checked-i64 profile.
+/// Both entry points intentionally use one admission evaluator; diagnostic
+/// classes are preserved, but message detail is not an API contract.
+pub fn compile_preflight_checked_i64(source: &str) -> Result<Vec<u8>, String> {
+    compile_static_admitted_i64(source)
+}
+
+/// Opt-in straight-line mutable scalar SSA profile with explicit set.
+/// Reuse the static overflow gate and checked i64 native emitter.
+/// No effect certificate, implicit assignment, or control-flow joins.
+pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
+    let ast = frontend::parse_explicit_ssa_i64(source).map_err(|e| e.to_string())?;
+    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let _ = effects::export_effect_ir_checked(&module)?;
+    checked_i64_admission::admit(&module)?;
     codegen::emit_object_checked_i64(&module)
 }
 
