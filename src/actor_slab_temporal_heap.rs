@@ -9,7 +9,48 @@ impl From<SlabError> for Error { fn from(e:SlabError)->Self { Self::Slab(e) } }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode { Read, Write }
 struct Slot { handle: ScopedHandle32, extent:usize, readers:usize, writer:bool, draining:bool }
-struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize, payload_cap:Option<usize>, charged_payload:usize }
+/// Shared payload ceilings, configured once by trusted host code.
+/// One lock covers both process and supervisor charges; no caller-supplied
+/// release receipt or mutable cap is exposed.
+#[derive(Clone)]
+pub struct PayloadBudgetRoot { inner:Arc<Mutex<SharedPayload>> }
+#[derive(Clone)]
+pub struct PayloadBudgetScope { root:PayloadBudgetRoot, group:usize }
+struct SharedPayload { cap:usize, used:usize, groups:Vec<(usize,usize)> }
+impl PayloadBudgetRoot {
+    pub fn new(process_cap:usize,supervisor_caps:&[usize])->Result<Self,Error>{
+        if supervisor_caps.is_empty(){return Err(Error::Slab(SlabError::InvalidConfig))}
+        let mut groups=Vec::new();
+        groups.try_reserve_exact(supervisor_caps.len()).map_err(|_|Error::Slab(SlabError::OutOfMemory))?;
+        groups.extend(supervisor_caps.iter().map(|&cap|(cap,0)));
+        Ok(Self{inner:Arc::new(Mutex::new(SharedPayload{cap:process_cap,used:0,groups}))})
+    }
+    pub fn scope(&self,group:usize)->Result<PayloadBudgetScope,Error>{
+        let s=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        if group>=s.groups.len(){return Err(Error::Authority)}
+        Ok(PayloadBudgetScope{root:self.clone(),group})
+    }
+    pub fn used(&self)->Result<usize,Error>{Ok(self.inner.lock().map_err(|_|Error::Poisoned)?.used)}
+}
+impl PayloadBudgetScope {
+    pub fn used(&self)->Result<usize,Error>{Ok(self.root.inner.lock().map_err(|_|Error::Poisoned)?.groups[self.group].1)}
+    fn lock(&self)->Result<MutexGuard<'_,SharedPayload>,Error>{self.root.inner.lock().map_err(|_|Error::Poisoned)}
+}
+impl SharedPayload {
+    fn next(&self,group:usize,n:usize,release:bool)->Result<(usize,usize),Error>{
+        let (cap,used)=self.groups[group];
+        if release {
+            Ok((self.used.checked_sub(n).ok_or(Error::Poisoned)?,used.checked_sub(n).ok_or(Error::Poisoned)?))
+        }else{
+            let p=self.used.checked_add(n).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+            let g=used.checked_add(n).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+            if p>self.cap||g>cap{return Err(Error::Slab(SlabError::BudgetExceeded))}
+            Ok((p,g))
+        }
+    }
+    fn commit(&mut self,group:usize,next:(usize,usize)){self.used=next.0;self.groups[group].1=next.1;}
+}
+struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize, payload_cap:Option<usize>, charged_payload:usize, shared:Option<PayloadBudgetScope> }
 impl State {
     // Precompute the charge under the heap mutex; publish only with a slot.
     fn next_payload_charge(&self, bytes:usize)->Result<usize,Error>{
@@ -28,7 +69,11 @@ impl State {
         if let Some(s)=&self.slots[i] {
             if s.draining && s.readers==0 && !s.writer {
                 let next=self.charged_payload.checked_sub(s.extent).ok_or(Error::Poisoned)?;
+                let scope=self.shared.clone();
+                let mut shared=scope.as_ref().map(PayloadBudgetScope::lock).transpose()?;
+                let shared_next=match (&scope,&shared){(Some(g),Some(b))=>Some(b.next(g.group,s.extent,true)?),_=>None};
                 self.slab.free_scoped_handle(&s.handle)?;
+                if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
                 self.slots[i]=None;
                 self.charged_payload=next;
             }
@@ -63,18 +108,23 @@ pub struct Lease { state:Arc<Mutex<State>>, index:usize, handle:ScopedHandle32, 
 fn lock(s:&Mutex<State>)->Result<MutexGuard<'_,State>,Error>{s.lock().map_err(|_|Error::Poisoned)}
 impl TemporalHeap {
     pub fn new(config:Config,slot_cap:usize,loan_cap:usize)->Result<Self,Error>{
-        Self::new_with_profile(config,slot_cap,loan_cap,None,None)
+        Self::new_with_profile(config,slot_cap,loan_cap,None,None,None)
     }
     /// Explicit aggregate slab backing cap; temporal slot storage is separate.
     pub fn new_with_aggregate_peak_budget(config:Config,slot_cap:usize,loan_cap:usize,cap:usize)->Result<Self,Error>{
-        Self::new_with_profile(config,slot_cap,loan_cap,Some(cap),None)
+        Self::new_with_profile(config,slot_cap,loan_cap,Some(cap),None,None)
     }
     /// Optional logical payload ceiling, independent of the slab backing ceiling.
     /// All admissions are serialized with allocation and publication under the heap lock.
     pub fn new_with_payload_budget(config:Config,slot_cap:usize,loan_cap:usize,payload_cap:usize,backing_cap:Option<usize>)->Result<Self,Error>{
-        Self::new_with_profile(config,slot_cap,loan_cap,backing_cap,Some(payload_cap))
+        Self::new_with_profile(config,slot_cap,loan_cap,backing_cap,Some(payload_cap),None)
     }
-    fn new_with_profile(config:Config,slot_cap:usize,loan_cap:usize,peak:Option<usize>,payload_cap:Option<usize>)->Result<Self,Error>{
+    /// Opt-in actor, supervisor and process logical payload admission.
+    /// Lock order is heap then shared root; shared root methods never acquire a heap.
+    pub fn new_with_hierarchical_budget(config:Config,slot_cap:usize,loan_cap:usize,payload_cap:usize,backing_cap:Option<usize>,scope:PayloadBudgetScope)->Result<Self,Error>{
+        Self::new_with_profile(config,slot_cap,loan_cap,backing_cap,Some(payload_cap),Some(scope))
+    }
+    fn new_with_profile(config:Config,slot_cap:usize,loan_cap:usize,peak:Option<usize>,payload_cap:Option<usize>,shared:Option<PayloadBudgetScope>)->Result<Self,Error>{
         if config.handle_capacity==0 || config.handle_capacity as usize>slot_cap || loan_cap==0 {
             return Err(Error::Slab(SlabError::InvalidConfig));
         }
@@ -82,16 +132,20 @@ impl TemporalHeap {
         slots.try_reserve_exact(config.handle_capacity as usize).map_err(|_|Error::Slab(SlabError::OutOfMemory))?;
         slots.resize_with(config.handle_capacity as usize,||None);
         let slab=match peak {Some(cap)=>ActorSlabHeap::new_with_aggregate_peak_budget(config,cap)?,None=>ActorSlabHeap::new(config)?};
-        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap,payload_cap,charged_payload:0}))})
+        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap,payload_cap,charged_payload:0,shared}))})
     }
     pub fn allocate(&self,bytes:usize)->Result<ScopedHandle32,Error>{
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
         let next=s.next_payload_charge(bytes)?;
+        let scope=s.shared.clone();
+        let mut shared=scope.as_ref().map(PayloadBudgetScope::lock).transpose()?;
+        let shared_next=match (&scope,&shared){(Some(g),Some(b))=>Some(b.next(g.group,bytes,false)?),_=>None};
         let h=s.slab.allocate_scoped_handle(bytes,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
         s.slots[i]=Some(Slot{handle:h.clone(),extent:bytes,readers:0,writer:false,draining:false});
+        if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
         s.charged_payload=next;
         Ok(h)
     }
@@ -108,6 +162,9 @@ impl TemporalHeap {
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
         let next=s.next_payload_charge(N)?;
+        let scope=s.shared.clone();
+        let mut shared=scope.as_ref().map(PayloadBudgetScope::lock).transpose()?;
+        let shared_next=match (&scope,&shared){(Some(g),Some(b))=>Some(b.next(g.group,N,false)?),_=>None};
         let h=s.slab.allocate_scoped_handle(N,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
@@ -120,12 +177,15 @@ impl TemporalHeap {
                 // Keep the unpublished allocation represented for diagnostic accounting
                 // and retirement retry; never reopen admission on this heap.
                 s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:true});
+            if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
                 s.charged_payload=next;
+                drop(shared); // stop reacquires the shared root for reclamation
                 let _=s.stop();return Err(Error::Poisoned)
             }
             return Err(e.into())
         }
         s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:false});
+        if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
         s.charged_payload=next;
         *source=None;
         Ok(h)
@@ -513,6 +573,39 @@ mod tests {
                 drop(pin);
                 assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
             });
+        }
+    }
+    #[test] fn hierarchical_payload_budget_pins_and_contention(){
+        for _ in 0..32 {
+            let root=PayloadBudgetRoot::new(12,&[8,8]).unwrap();
+            assert!(root.scope(2).is_err());
+            let g0=root.scope(0).unwrap();let g1=root.scope(1).unwrap();
+            let make=|scope|{let mut c=Config::new(65536,65536);c.commit_granule=4096;c.handle_capacity=4;
+                TemporalHeap::new_with_hierarchical_budget(c,4,4,8,None,scope).unwrap()};
+            let a=make(g0.clone());let b=make(g0.clone());let c=make(g1.clone());
+            let gate=Barrier::new(3);
+            let (x,y)=std::thread::scope(|s|{
+                let x=s.spawn(||{gate.wait();a.allocate(8)});
+                let y=s.spawn(||{gate.wait();b.allocate(8)});
+                gate.wait();(x.join().unwrap(),y.join().unwrap())
+            });
+            let (winner,h)=match (x,y){
+                (Ok(h),Err(Error::Slab(SlabError::BudgetExceeded)))=>(&a,h),
+                (Err(Error::Slab(SlabError::BudgetExceeded)),Ok(h))=>(&b,h),
+                _=>panic!("supervisor admission must select one"),
+            };
+            assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(8,8,0));
+            let pin=winner.acquire(&h,Mode::Read).unwrap();
+            winner.destroy(&h).unwrap();
+            assert!(matches!(c.allocate(5),Err(Error::Slab(SlabError::BudgetExceeded))));
+            let mut src=Some([7u8;4]);
+            assert!(matches!(c.promote_bytes_impl::<4,true>(&mut src),Err(Error::Slab(SlabError::InvalidRef))));
+            assert_eq!(src,Some([7;4]));assert_eq!(root.used().unwrap(),8);
+            let x=c.promote_bytes(&mut src).unwrap();assert!(src.is_none());
+            assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(12,8,4));
+            drop(pin);assert_eq!(root.used().unwrap(),4);
+            c.destroy(&x).unwrap();a.stop().unwrap();b.stop().unwrap();c.stop().unwrap();
+            assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(0,0,0));
         }
     }
     #[test] fn concurrent_stop(){

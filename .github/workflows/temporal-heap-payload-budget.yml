@@ -25,3 +25,4 @@ jobs:
           grep -F 'payload_budget_retirement_and_rollback ... ok' /tmp/temporal-tests.txt
           grep -F 'memory_usage_tracks_pinned_retirement_and_stale_identity ... ok' /tmp/temporal-tests.txt
           grep -F 'cached_payload_charge_concurrent_admission ... ok' /tmp/temporal-tests.txt
+          grep -F 'hierarchical_payload_budget_pins_and_contention ... ok' /tmp/temporal-tests.txt
