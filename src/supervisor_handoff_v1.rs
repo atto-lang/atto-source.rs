@@ -31,6 +31,12 @@ pub enum Claim<T> {
     AlreadyClaimed,
 }
 
+/// Supervisor-owned retention anchor. Keep this alive until disposition.
+/// Dropping every endpoint still destroys the cell; this is not durable storage.
+pub struct Custodian<T> {
+    cell: Arc<Mutex<State<T>>>,
+}
+
 enum State<T> {
     Local,
     Offered(T),
@@ -55,6 +61,37 @@ impl<T> Clone for Receiver<T> {
 pub fn channel<T>() -> (Publisher<T>, Receiver<T>) {
     let cell = Arc::new(Mutex::new(State::Local));
     (Publisher { cell: Arc::clone(&cell) }, Receiver { cell })
+}
+
+/// Setup-time retained channel. The custodian can recreate a receiver after
+/// worker/supervisor endpoint loss. Ordinary channels remain compatibility-only.
+pub fn retained_channel<T>() -> (Publisher<T>, Receiver<T>, Custodian<T>) {
+    let (publisher, receiver) = channel();
+    let custodian = Custodian { cell: Arc::clone(&receiver.cell) };
+    (publisher, receiver, custodian)
+}
+impl<T> Custodian<T> {
+    pub fn receiver(&self) -> Receiver<T> {
+        Receiver { cell: Arc::clone(&self.cell) }
+    }
+    /// Explicit recovery authority; never clears poison or reopens a claimed cell.
+    /// Safe because the private critical sections only move values, with no
+    /// user callback or destructor invoked under the lock.
+    pub fn recover_poisoned(&mut self) -> Claim<T> {
+        let mut state = match self.cell.try_lock() {
+            Ok(_) => return Claim::Empty,
+            Err(TryLockError::WouldBlock) => return Claim::Busy,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        match &*state {
+            State::Local => Claim::Empty,
+            State::Claimed => Claim::AlreadyClaimed,
+            State::Offered(_) => match std::mem::replace(&mut *state, State::Claimed) {
+                State::Offered(value) => Claim::Acquired(value),
+                _ => unreachable!("exclusive lock"),
+            },
+        }
+    }
 }
 
 impl<T> Publisher<T> {
@@ -164,6 +201,39 @@ mod tests {
         let State::Offered(retained) = &*guard else { panic!("offered value lost"); };
         assert_eq!(retained.as_ptr(), ptr);
         assert_eq!(retained, "already offered");
+    }
+
+    #[test]
+    fn retained_channel_survives_both_endpoint_drops() {
+        let (mut p, r, custodian) = retained_channel::<String>();
+        let value = String::from("retained");
+        let ptr = value.as_ptr();
+        p.offer(value).unwrap();
+        drop(p);
+        drop(r);
+        let replacement = custodian.receiver();
+        let Claim::Acquired(value) = replacement.claim() else { panic!("lost value") };
+        assert_eq!(value.as_ptr(), ptr);
+        assert!(matches!(replacement.claim(), Claim::AlreadyClaimed));
+    }
+
+    #[test]
+    fn custodian_recovers_poisoned_offer_once() {
+        let (mut p, r, mut custodian) = retained_channel::<String>();
+        let value = String::from("poisoned");
+        let ptr = value.as_ptr();
+        p.offer(value).unwrap();
+        assert!(thread::spawn(move || {
+            let _guard = r.cell.lock().unwrap();
+            panic!("test poison");
+        }).join().is_err());
+        drop(p);
+        let replacement = custodian.receiver();
+        assert!(matches!(replacement.claim(), Claim::Poisoned));
+        let Claim::Acquired(value) = custodian.recover_poisoned() else { panic!("lost poison") };
+        assert_eq!(value.as_ptr(), ptr);
+        assert!(matches!(custodian.recover_poisoned(), Claim::AlreadyClaimed));
+        assert!(matches!(replacement.claim(), Claim::Poisoned));
     }
 
     #[test]
