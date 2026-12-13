@@ -34,6 +34,7 @@ use crate::check::{Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep,
 
 mod generator_runtime;
 mod task_runtime;
+mod mixed_numeric;
 pub use task_runtime::PANIC_TASK;
 
 pub const MAX_OUTPUT: usize = 1 << 20;
@@ -151,6 +152,9 @@ struct Layout {
     named_remainder: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
+    // Appended on demand after every existing source/runtime/coverage function.
+    mixed_base: u32,
+    mixed_used: std::cell::Cell<bool>,
     /// helper index of `S_BYTES_EQ`
     str_base: u32,
     /// global index of actor-state global 0
@@ -918,7 +922,24 @@ impl Emit<'_> {
                 self.expr(left);
                 for (op, ty, right) in spine.into_iter().rev() {
                     self.expr(right);
-                    self.binary_opcode(&op, ty);
+                    if matches!((ty, right.ty), (Type::Int, Type::Float) | (Type::Float, Type::Int)) {
+                        let reverse = ty == Type::Float;
+                        self.l.mixed_used.set(true);
+                        self.call(self.l.mixed_base + u32::from(reverse));
+                        let bit = match (op, reverse) {
+                            (BinOp::Eq, _) => 1, (BinOp::Ne, _) => 2,
+                            (BinOp::Lt, false) | (BinOp::Gt, true) => 4,
+                            (BinOp::Le, false) | (BinOp::Ge, true) => 8,
+                            (BinOp::Gt, false) | (BinOp::Lt, true) => 16,
+                            (BinOp::Ge, false) | (BinOp::Le, true) => 32,
+                            _ => unreachable!("mixed arithmetic must be promoted by checker"),
+                        };
+                        self.i32c(bit);
+                        self.op(0x71); // i32.and
+                        self.op(0x45); self.op(0x45); // canonical bool
+                    } else {
+                        self.binary_opcode(&op, ty);
+                    }
                 }
             }
             TExpr::RefinementCheck(value, min, max, failure) => {
@@ -1735,6 +1756,14 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         named_remainder: uses_named.then_some(after_quantity),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
+        // Same order as the function name section: imports, helpers, source
+        // functions, generator/actor/task runtimes, coverage probes.
+        mixed_base: p.imports.len() as u32 + after_quantity + 2 * u32::from(uses_named)
+            + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
+            + 2 * u32::from(!p.actors.is_empty())
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(checked_wakes).len() as u32 })
+            + coverage_count,
+        mixed_used: std::cell::Cell::new(false),
         str_base,
         state_base: 1 + u32::from(p.heap),
         gen_free_global: (!p.generators.is_empty()).then_some(
@@ -2019,6 +2048,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         bodies.push(code);
     }
 
+    if layout.mixed_used.get() {
+        assert_eq!(layout.mixed_base, p.imports.len() as u32 + func_types.len() as u32);
+        for (sig, mut locals, code) in mixed_numeric::bodies(layout.mixed_base) {
+            func_types.push(types.idx(sig));
+            locals.extend(code);
+            bodies.push(locals);
+        }
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -2203,6 +2241,9 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         all.extend(task_runtime::runtime_names(checked_wakes).iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
+    if layout.mixed_used.get() {
+        all.extend(["atto.cmp_i64_f64".into(), "atto.cmp_f64_i64".into()]);
+    }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {
