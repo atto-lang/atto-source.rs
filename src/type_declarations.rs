@@ -1380,3 +1380,6 @@ pub use ssa_liveness::{candidate_ssa_liveness, CandidateSsaLiveness};
 
 mod ssa_allocation;
 pub use ssa_allocation::{CandidateCell, CandidateInterference, CandidateAllocation, candidate_ssa_interference, candidate_allocate_ssa, verify_candidate_allocation};
+
+mod ssa_assigned_copy;
+pub use ssa_assigned_copy::{CandidateAssignedCopy, CandidateAssignedEdge, candidate_schedule_assigned_edges, verify_candidate_assigned_edges};
