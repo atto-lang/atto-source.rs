@@ -4,13 +4,12 @@
 use super::*;
 
 const FRAME_LIVE_SLOTS: usize = crate::check::GENERATOR_MAX_LIVE_I64_LOCALS;
-const FIXED_HEADER_BYTES: u32 = 56;
+const FIXED_HEADER_BYTES: u32 = crate::generator_frame::GUEST_HEADER_BYTES;
 const FUEL_LOCAL: u32 = 7 + FRAME_LIVE_SLOTS as u32;
 const MAX_STEPS_PER_PULL: i32 = 65536;
 
-// Dense slot mapping for each suspension PC. Frame size is per size class:
-// types with the same maximum simultaneous yield-live count share an
-// equal-sized free list, so nodes are still interchangeable within a class.
+// Dense slot mapping for each suspension PC. All generator types still
+// use one module-wide frame capacity, so free-list nodes are interchangeable.
 // Typed scalar locals stay in invocation locals until an actual yield.
 fn suspension_slots(gen: &crate::check::TGenerator) -> Vec<Vec<u32>> {
     assert!(gen.locals as usize <= FRAME_LIVE_SLOTS);
@@ -30,44 +29,20 @@ fn suspension_slots(gen: &crate::check::TGenerator) -> Vec<Vec<u32>> {
     }).collect()
 }
 
-/// Map each generator type to a deduplicated frame size class and return the
-/// slot count of each class. A class is identified by its maximum simultaneous
-/// yield-live slot count, so types sharing a count are interchangeable.
-pub(super) fn frame_classes(p: &TProgram) -> (Vec<u32>, Vec<u32>) {
-    let mut classes: Vec<u32> = Vec::new();
-    let class_of = p.generators.iter().map(|gen| {
-        let slots = suspension_slots(gen).iter().map(Vec::len).max().unwrap_or(0) as u32;
-        match classes.iter().position(|&c| c == slots) {
-            Some(index) => index as u32,
-            None => {
-                classes.push(slots);
-                (classes.len() - 1) as u32
-            }
-        }
-    }).collect();
-    (class_of, classes)
-}
-
-pub(super) fn frame_class_count(p: &TProgram) -> u32 {
-    frame_classes(p).1.len() as u32
-}
-
 /// Four guest functions after source callables: new, checked_ptr, next, close.
-/// Frames are grouped into deduplicated size classes; each class has its own
-/// equal-sized free list derived from that class's persistent slot count.
+/// Every generator frame within a compiled module has the same bounded size
+/// derived from the maximum persistent local count, not the maximum ABI cap.
 /// All loads from a handle go through the generation/bounds validator.
 pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     assert!(p.heap && !p.generators.is_empty());
-    let free_base = l.gen_free_base.expect("generator free-list globals");
+    let free = l.gen_free_global.expect("generator free-list global");
     let first = l.func(l.gen_first_func);
     let mut out = Vec::with_capacity(4);
     let maps: Vec<Vec<Vec<u32>>> = p.generators.iter().map(suspension_slots).collect();
-    let (class_of, class_slots) = frame_classes(p);
-    let classes = class_slots.len();
-    assert_eq!(l.gen_free_count as usize, classes);
-    let class_bytes: Vec<i32> = class_slots.iter()
-        .map(|&slots| (FIXED_HEADER_BYTES + 8 * slots) as i32)
-        .collect();
+    let counts: Vec<usize> = maps.iter().map(|m| m.iter().map(Vec::len).max().unwrap_or(0)).collect();
+    let classes = crate::generator_frame::GuestClassPlan::new(&counts).expect("checked generator class inventory");
+    let frame_slots = classes.max_slots();
+    let frame_bytes = crate::generator_frame::GuestClassPlan::frame_bytes(frame_slots as u8).expect("bounded frame class") as i32;
 
     let make = |params: u32, locals: &[Type]| Emit {
         l,
@@ -87,27 +62,10 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     };
 
     // new(type_id: i32, arg: i64) -> i64 generation-fenced handle.
-    // Local 2=frame pointer, 3=generation, 4=class, 5=free head/size.
-    let mut e = make(2, &[Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
-    // class = class_of[type]
-    e.i32c(-1); e.set(4);
-    for (gen_type, &class) in class_of.iter().enumerate() {
-        e.get(0); e.i32c(gen_type as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.i32c(class as i32); e.set(4);
-        e.close();
-    }
-    e.get(4); e.i32c(0); e.op(0x48); // unknown class
-    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    // head = free[class]
-    e.i32c(0); e.set(5);
-    for class in 0..classes {
-        e.get(4); e.i32c(class as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.global_get(free_base + class as u32); e.set(5);
-        e.close();
-    }
-    e.get(5); e.op(0x45); // this class's free list is empty
+    // Local 2=frame pointer, local 3=generation.
+    let mut e = make(2, &[Type::Bool, Type::Bool]);
+    e.global_get(free);
+    e.op(0x45); // free list empty
     e.open(0x04, 0x40, Frame::Other);
     // Align the shared bump allocator to 8 bytes. Other allocation
     // paths (e.g. string concatenation) need not have done so.
@@ -117,22 +75,13 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.i32c(-8);
     e.op(0x71);
     e.global_set(1);
-    // Allocate exactly this class's byte size.
-    e.i32c(class_bytes[0]); e.set(5);
-    for class in 0..classes {
-        e.get(4); e.i32c(class as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.i32c(class_bytes[class]); e.set(5);
-        e.close();
-    }
-    e.get(5); e.call(l.helper(H_ALLOC)); e.set(2);
-    // Allocation-start provenance: a frame records its own arena offset.
-    // Stamped once at allocation; recycled frames must still carry it.
-    e.get(2); e.get(2); e.store_i32(28);
+    e.i32c(frame_bytes);
+    e.call(l.helper(H_ALLOC));
+    e.set(2);
     e.i32c(1);
     e.set(3);
-    e.op(0x05); // reuse a CLOSED frame from this class's free list
-    e.get(5);
+    e.op(0x05); // reuse a CLOSED equal-sized generator frame
+    e.global_get(free);
     e.set(2);
     // Only a CLOSED frame may be recycled. An invalid free-list node
     // must trap rather than acquiring a forged or still-live frame.
@@ -140,20 +89,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.open(0x04, 0x40, Frame::Other);
     e.invalid_gen();
     e.close();
-    // A recycled frame must still prove it is a real frame start. This
-    // rejects a free-list entry whose provenance word was corrupted.
-    e.get(2); e.load_i32(28); e.get(2); e.op(0x47);
-    e.open(0x04, 0x40, Frame::Other);
-    e.invalid_gen();
-    e.close();
-    // Pop this class's head after reading the next node.
-    e.get(2); e.load_i32(24); e.set(5);
-    for class in 0..classes {
-        e.get(4); e.i32c(class as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.get(5); e.global_set(free_base + class as u32);
-        e.close();
-    }
+    e.get(2);
+    e.load_i32(24);
+    e.global_set(free);
     e.get(2);
     e.load_i32(12);
     e.set(3);
@@ -177,14 +115,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(2); e.get(1); e.store_i64(32); // immutable generator parameter
     e.get(2); e.i64c(0); e.store_i64(40); // persistent counter local
     e.get(2); e.i64c(0); e.store_i64(48); // delegated child handle
-    // Clear exactly this class's persistent slots on create and reuse.
-    for class in 0..classes {
-        e.get(4); e.i32c(class as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        for n in 0..class_slots[class] {
-            e.get(2); e.i64c(0); e.store_i64(FIXED_HEADER_BYTES + 8 * n);
-        }
-        e.close();
+    // Clear all persistent slots on create and reuse (no stale data flow).
+    for n in 0..frame_slots {
+        e.get(2); e.i64c(0); e.store_i64(FIXED_HEADER_BYTES + 8 * n as u32);
     }
     for (gen_type, gen) in p.generators.iter().enumerate() {
         if let Some(TGenStep::CountTo { start }) = gen.steps.iter()
@@ -202,30 +135,18 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     out.push((Sig(vec![I32, I64], vec![I64]), e.code));
 
     // checked_ptr(handle: i64) -> i32.
-    // Local 1=ptr, 2=generation, 3=this frame's class byte size.
-    let mut e = make(1, &[Type::Bool, Type::Bool, Type::Bool]);
+    let mut e = make(1, &[Type::Bool, Type::Bool]);
     e.get(0); e.op(0xA7); e.set(1); // i32.wrap_i64
     e.get(1); e.i32c(8); e.op(0x49); // ptr < 8
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
+    e.get(1); e.i32c(HEAP_PAGES as i32 * 65536 - frame_bytes);
+    e.op(0x4B); // ptr > last complete frame start
+    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1); e.i32c(7); e.op(0x71); // alignment
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    // The fixed header must be inside a *completed* allocation before its
-    // type word can be read to derive the class size.
-    e.get(1); e.i32c(FIXED_HEADER_BYTES as i32); e.op(0x6A);
-    e.global_get(1); e.op(0x4B); // header end > bump pointer?
-    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    // size = class_bytes[class_of[type]]; 0 means an unknown type.
-    e.i32c(0); e.set(3);
-    for (gen_type, &class) in class_of.iter().enumerate() {
-        e.get(1); e.load_i32(0); e.i32c(gen_type as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.i32c(class_bytes[class as usize]); e.set(3);
-        e.close();
-    }
-    e.get(3); e.op(0x45); // unknown generator type
-    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    // The whole frame of its own class must be a completed allocation.
-    e.get(1); e.get(3); e.op(0x6A);
+    // Address must refer to a *completed* allocation, not simply an
+    // in-bounds location within the fixed guest memory.
+    e.get(1); e.i32c(frame_bytes); e.op(0x6A);
     e.global_get(1); e.op(0x4B); // frame end > bump pointer?
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(0); e.i64c(32); e.op(0x88); e.op(0xA7); // generation
@@ -233,11 +154,6 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(2); e.op(0x45); // zero epoch invalid
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1); e.load_i32(12); e.get(2); e.op(0x47);
-    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    // Allocation-start provenance: a well-formed frame stores its own arena
-    // offset at header+28. An interior or forged pointer fails here even when
-    // it is aligned, in bounds and carries a matching generation.
-    e.get(1); e.load_i32(28); e.get(1); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
     e.get(1);
     e.op(0x0B);
@@ -316,8 +232,8 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
                 TGenStep::Yield(item) => {
                     e.get(1); e.expr(item); e.store_i64(16);
                     // Snapshot exactly this yield's live locals, then scrub
-                    // the remainder of this type's class-sized frame.
-                    for dense in 0..class_slots[class_of[gen_id] as usize] as usize {
+                    // the remainder of the module-wide backing frame.
+                    for dense in 0..frame_slots {
                         e.get(1);
                         if let Some(&local) = maps[gen_id][pc].get(dense) {
                             e.get(7 + local);
@@ -444,8 +360,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     // close(handle: i64) -> (): duplicate close is idempotent until frame
     // reuse; stale handles fail generation checks. A temporary child handle
     // local lets close detach the child before its recursive cleanup.
-    // Local 2=detached child handle, 3=frame class.
-    let mut e = make(1, &[Type::Bool, Type::GeneratorInt, Type::Bool]);
+    let mut e = make(1, &[Type::Bool, Type::GeneratorInt]);
     e.get(0); e.call(first + 1); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(5); e.op(0x46);
     e.open(0x04, 0x40, Frame::Other);
@@ -476,30 +391,14 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.i64c(0); e.store_i64(16);
     e.get(1); e.i64c(0); e.store_i64(32);
     e.get(1); e.i64c(0); e.store_i64(40);
-    // Derive this frame's class from its type word, then scrub exactly that
-    // class's slots and push onto the matching per-class free list.
-    e.i32c(-1); e.set(3);
-    for (gen_type, &class) in class_of.iter().enumerate() {
-        e.get(1); e.load_i32(0); e.i32c(gen_type as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.i32c(class as i32); e.set(3);
-        e.close();
+    for dense in 0..frame_slots {
+        e.get(1); e.i64c(0);
+        e.store_i64(FIXED_HEADER_BYTES + dense as u32 * 8);
     }
-    e.get(3); e.i32c(0); e.op(0x48); // unknown class
-    e.open(0x04, 0x40, Frame::Other); e.invalid_gen(); e.close();
-    for class in 0..classes {
-        e.get(3); e.i32c(class as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        for dense in 0..class_slots[class] {
-            e.get(1); e.i64c(0);
-            e.store_i64(FIXED_HEADER_BYTES + dense as u32 * 8);
-        }
-        e.get(1); e.i32c(0); e.store_i32(4); // clear resume PC
-        e.get(1); e.i32c(5); e.store_i32(8); // CLOSED, preserve epoch
-        e.get(1); e.global_get(free_base + class as u32); e.store_i32(24);
-        e.get(1); e.global_set(free_base + class as u32);
-        e.close();
-    }
+    e.get(1); e.i32c(0); e.store_i32(4); // clear resume PC
+    e.get(1); e.i32c(5); e.store_i32(8); // CLOSED, preserve epoch
+    e.get(1); e.global_get(free); e.store_i32(24);
+    e.get(1); e.global_set(free);
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![]), e.code));
     out

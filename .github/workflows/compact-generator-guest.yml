@@ -29,6 +29,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.85.1
+          cargo test --locked --lib guest_class_plan_tests::exact_classes_and_dense_heads | tee /tmp/class-plan-test.txt
+          grep -F 'exact_classes_and_dense_heads ... ok' /tmp/class-plan-test.txt
+          cargo test --locked --lib guest_backing_census_tests | tee /tmp/backing-census.txt
+          grep -F 'all_class_masks_choose_smallest_adequate_extent ... ok' /tmp/backing-census.txt
+          grep -F 'retired_backing_and_tail_are_never_refunded_by_choice ... ok' /tmp/backing-census.txt
+          cargo test --locked --lib guest_tail_plan_tests | tee /tmp/tail-plan.txt
+          grep -F 'tail_plan_exhaustive_four_extent_states ... ok' /tmp/tail-plan.txt
           cargo build --locked --release --bin attoc
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           node tests/generator-execution.mjs | tee /tmp/compact-guest.txt
