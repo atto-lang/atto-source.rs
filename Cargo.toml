@@ -382,7 +382,7 @@ path = "tests/lambda_stack_budget.rs"
 name = "scalar_generic_specialization"
 path = "tests/scalar_generic_specialization.rs"
 
-# Readonly inline-self regression independently runs with the browser tests.
+# Explicit keyword-end try/catch/finally Rust parser conformance.
 [[test]]
-name = "inline_self_receiver_parity"
-path = "tests/inline_self_receiver_parity.rs"
+name = "try_keyword_end"
+path = "tests/try_keyword_end.rs"
