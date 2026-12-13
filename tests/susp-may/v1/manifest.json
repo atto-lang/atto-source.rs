@@ -1,0 +1,68 @@
+{
+  "schema": "atto.rust.susp-may-fixture-pin.v1",
+  "source_repo": "atto-lang/atto-platform-conformance",
+  "source_commit": "5f080e94fd473d890fc08747bfbc8a45e04451b3",
+  "source_registry": "contracts/susp-may-v1.json",
+  "cases": [
+    {
+      "id": "short_no_await",
+      "kind": "pass",
+      "blob": "bfe51f4d56e2d6a2363b393e0d0931299dc826a8"
+    },
+    {
+      "id": "short_skipped_await",
+      "kind": "pass",
+      "blob": "67390ca6b895324259237ba783daa8be101787de"
+    },
+    {
+      "id": "short_unmarked_call",
+      "kind": "fail",
+      "blob": "8a3ccf36cae988715cba11dee9aaf788fb50596e"
+    },
+    {
+      "id": "long_no_await",
+      "kind": "pass",
+      "blob": "b91dd43979a5bcef15b4f45f09c985824b31c41d"
+    },
+    {
+      "id": "long_skipped_await",
+      "kind": "pass",
+      "blob": "fa4fa17ac9df04591900bc657e05d4352dea17fc"
+    },
+    {
+      "id": "long_unmarked_call",
+      "kind": "fail",
+      "blob": "d04b741910c1386d9db40da20c1c802b2bd43696"
+    },
+    {
+      "id": "hourglass_no_await",
+      "kind": "pass",
+      "blob": "1ae9ec60498ba7478bc453454b85f5017f2b58f6"
+    },
+    {
+      "id": "hourglass_skipped_await",
+      "kind": "pass",
+      "blob": "4fc6f81fce540ec9397888ec97eb07e30c7f6a9d"
+    },
+    {
+      "id": "hourglass_unmarked_call",
+      "kind": "fail",
+      "blob": "8f129846886973e99c56a6004e2f867e036154b5"
+    },
+    {
+      "id": "partial_no_await",
+      "kind": "pass",
+      "blob": "d860a8f8b7560d564068ef3da2421ca317a8e533"
+    },
+    {
+      "id": "partial_skipped_await",
+      "kind": "pass",
+      "blob": "7bbcfb291e4f5623d1923190969997397192c81d"
+    },
+    {
+      "id": "partial_unmarked_call",
+      "kind": "fail",
+      "blob": "86fdf0b89fe8d15f7f06f555111fb7437d9c073a"
+    }
+  ]
+}
