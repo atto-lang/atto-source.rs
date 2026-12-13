@@ -23,13 +23,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/actor_slab_heap.rs)" = 8ef75946225f52d063bd6fc623d6c248c291240f
+          test "$(git hash-object src/actor_slab_heap.rs)" = 52016eeee32929b3c405bbf36e4bdd855596d1c6
           rustc --version
           rustc --edition=2021 --test -D warnings src/actor_slab_heap.rs -o "$RUNNER_TEMP/slab-test"
           "$RUNNER_TEMP/slab-test" --exact tests::compressed32_reference_width_boundary_parity | tee "$RUNNER_TEMP/codec.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/codec.log"
+          "$RUNNER_TEMP/slab-test" --exact tests::actual_handle_history_refinement --nocapture | tee "$RUNNER_TEMP/history.log"
+          grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/history.log"
+          grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/history.log"
           "$RUNNER_TEMP/slab-test" --test-threads=1 | tee "$RUNNER_TEMP/slab.log"
-          grep -F 'test result: ok.' "$RUNNER_TEMP/slab.log"
+          grep -F 'test result: ok. 14 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/slab.log"
           grep -F 'golden_v2_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
           grep -F 'golden_matches_cpp_heap ... ok' "$RUNNER_TEMP/slab.log"
           git diff --exit-code HEAD --
