@@ -6,7 +6,7 @@ use atto_compiler::actor_protocol_typestate::{inspect_source, Response};
 use atto_compiler::protocol_unary_plan_v1::{inspect, Failure, Obligation, Operation};
 use atto_compiler::protocol_unary_cfg_v1::{lower, verify, Block};
 use atto_compiler::protocol_settlement_ir_v1::{self as settlement, Instruction};
-use protocol_session_ledger_v1::{Cancellation, Handle, Ledger, Pending, Rule};
+use protocol_session_ledger_v1::{AwaitSettlement, Cancellation, ClaimReply, Handle, Ledger, Pending, Preparation, Rule, StageReply};
 use std::{collections::BTreeMap, sync::Arc};
 const SOURCE: &str = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
 enum Live {
@@ -32,7 +32,7 @@ fn pair() -> String {
         }
     "#)
 }
-fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], reverse: bool, race: bool) {
+fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], reverse: bool, race: bool, arbiter: bool) {
     let index = inspect_source(source).unwrap().unwrap();
     let p = inspect(source).unwrap().unwrap();
     let cfg = lower(&p).unwrap();
@@ -72,7 +72,7 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
                             let Live::Owner(binding, h) = live.remove(&s.site).unwrap() else { panic!("owner"); };
                             assert_eq!(&binding, handle);
                             assert_eq!(h.state(), edge.from.name());
-                            assert!(ledger.prepare(&h, &edge.request).is_none());
+                            assert!(matches!(ledger.prepare_outcome(&h, &edge.request), Preparation::RetiredOrdinal));
                             assert!(!ledger.abort(&h));
                             pc = *retired;
                             break;
@@ -90,7 +90,9 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
                         let Live::Owner(binding, h) = live.remove(&s.site).unwrap() else { panic!("owner"); };
                         assert_eq!(&binding, handle);
                         assert_eq!(h.state(), edge.from.name());
-                        let t = ledger.prepare(&h, &edge.request).unwrap();
+                        let prepared = if arbiter { ledger.prepare_arbitrated(&h, &edge.request) }
+                            else { ledger.prepare_outcome(&h, &edge.request) };
+                        let Preparation::Prepared(t) = prepared else { panic!("prepare"); };
                         assert!(!ledger.abort(&h));
                         assert!(live.insert(s.site, Live::Pending(ticket.clone(), t, edge.reply.clone())).is_none());
                         if *source == target && outcome == Failure::CallPreparedFailure {
@@ -121,7 +123,11 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
                 assert_eq!(&binding, ticket);
                 assert_eq!(reply, edge.reply);
                 assert!(ledger.admit(&t) && ledger.commit(&t));
-                let h = ledger.reply(&t, &reply).unwrap();
+                let h = if arbiter {
+                    assert_eq!(ledger.stage_reply(&t, &reply), StageReply::Staged);
+                    let ClaimReply::Claimed(h) = ledger.claim_reply(&t) else { panic!("claim"); };
+                    h
+                } else { ledger.reply(&t, &reply).unwrap() };
                 assert_eq!(h.state(), edge.to.name());
                 assert!(ledger.reply(&t, &reply).is_none());
                 assert!(live.insert(s.site, Live::Owner(successor.clone(), h)).is_none());
@@ -160,7 +166,32 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
                 let Live::Pending(name, t, reply) = live.remove(&site).unwrap() else { panic!("pending obligation"); };
                 assert_eq!(name, binding);
                 let expected = selected.remove(&site).unwrap();
-                if race && site == p.steps()[target].site {
+                if arbiter {
+                    let expected = match expected {
+                        Cancellation::NotAdmitted => AwaitSettlement::NotAdmitted,
+                        Cancellation::OutcomeUnknown => AwaitSettlement::OutcomeUnknown,
+                        Cancellation::Committed => AwaitSettlement::Committed,
+                        Cancellation::Rejected => panic!("not a live phase"),
+                    };
+                    if site == p.steps()[target].site {
+                        let gate = std::sync::Barrier::new(2);
+                        let (staged, settled) = std::thread::scope(|scope| {
+                            let a = scope.spawn(|| { gate.wait(); ledger.stage_reply(&t, &reply) });
+                            let b = scope.spawn(|| { gate.wait(); ledger.settle_await(&t) });
+                            (a.join().unwrap(), b.join().unwrap())
+                        });
+                        if staged == StageReply::Staged {
+                            assert_eq!(expected, AwaitSettlement::Committed);
+                            assert_eq!(settled, AwaitSettlement::DiscardedReply);
+                        } else {
+                            assert!(staged == StageReply::InvalidAuthority ||
+                                (staged == StageReply::NotCommitted && expected != AwaitSettlement::Committed));
+                            assert_eq!(settled, expected);
+                        }
+                    } else { assert_eq!(ledger.settle_await(&t), expected); }
+                    assert!(matches!(ledger.claim_reply(&t), ClaimReply::InvalidAuthority));
+                    assert_eq!(ledger.settle_await(&t), AwaitSettlement::InvalidAuthority);
+                } else if race && site == p.steps()[target].site {
                     let gate = std::sync::Barrier::new(2);
                     let (delivered, canceled) = std::thread::scope(|scope| {
                         let a = scope.spawn(|| { gate.wait(); ledger.reply(&t, &reply) });
@@ -207,7 +238,7 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
     assert!(ledger.abort(&a) && ledger.abort(&b) && ledger.abort(&c));
 }
 
-fn exercise(source: &str, race: bool) -> usize {
+fn exercise(source: &str, race: bool, arbiter: bool) -> usize {
     let p = inspect(source).unwrap().unwrap();
     let cfg = lower(&p).unwrap();
     let mut count = 0;
@@ -219,7 +250,7 @@ fn exercise(source: &str, race: bool) -> usize {
         for i in 0..3usize.pow(pending as u32) {
             let phases: Vec<_> = (0..pending).map(|j| i / 3usize.pow(j as u32) % 3).collect();
             for &reverse in if obligations.len() > 1 { &[false, true][..] } else { &[false][..] } {
-                replay(source, *target, *outcome, &phases, reverse, race);
+                replay(source, *target, *outcome, &phases, reverse, race, arbiter);
                 count += 1;
             }
         }
@@ -228,11 +259,11 @@ fn exercise(source: &str, race: bool) -> usize {
 }
 #[test]
 fn every_single_session_failure_exit_and_phase() {
-    assert_eq!(exercise(SOURCE, false), 36);
+    assert_eq!(exercise(SOURCE, false, false), 36);
 }
 #[test]
 fn every_interleaved_failure_exit_phase_and_cleanup_order() {
-    assert_eq!(exercise(&pair(), false), 99);
+    assert_eq!(exercise(&pair(), false, false), 99);
     println!("PASS protocol CFG failure replay cases=135 HOST_ONLY");
 }
 
@@ -254,7 +285,7 @@ fn exercise_admission(source: &str, allow_retirement: bool) -> usize {
         for i in 0..3usize.pow(pending as u32) {
             let phases: Vec<_> = (0..pending).map(|j| i / 3usize.pow(j as u32) % 3).collect();
             for &reverse in if obligations.len() > 1 { &[false, true][..] } else { &[false][..] } {
-                replay(source, *target, *outcome, &phases, reverse, false);
+                replay(source, *target, *outcome, &phases, reverse, false, false);
                 count += 1;
             }
         }
@@ -270,7 +301,14 @@ fn admission_failures_replay_actual_ledger_and_injected_pre_prepare_refusal() {
 
 #[test]
 fn every_await_failure_races_actual_reply_with_cleanup() {
-    assert_eq!(exercise(SOURCE, true), 36);
-    assert_eq!(exercise(&pair(), true), 99);
+    assert_eq!(exercise(SOURCE, true, false), 36);
+    assert_eq!(exercise(&pair(), true, false), 99);
     println!("PASS protocol reply versus cleanup cases=135 HOST_ONLY");
+}
+
+#[test]
+fn verified_cleanup_uses_await_arbiter_without_successor_handoff() {
+    assert_eq!(exercise(SOURCE, false, true), 36);
+    assert_eq!(exercise(&pair(), false, true), 99);
+    println!("PASS protocol await arbiter replay cases=135 HOST_ONLY");
 }

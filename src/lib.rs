@@ -1504,3 +1504,8 @@ pub mod carrier_topology;
 
 /// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
 pub mod nominal_enum_local_dispatch_v1;
+
+// Trusted host-only protocol/physical receipt bridge; not guest lowering.
+pub mod protocol_session_ledger_v1;
+pub mod physical_receipt_registry_v1;
+pub mod protocol_physical_bridge_v1;
