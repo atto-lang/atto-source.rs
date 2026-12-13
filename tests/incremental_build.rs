@@ -211,21 +211,89 @@ fn package_rebind_is_reported_as_edit_even_when_source_is_unchanged() {
 }
 
 #[test]
+fn cross_package_rebind_rechecks_package_private_namespace_access() {
+    let package_private_math = MATH.replace("export pub module", "export pub[pkg] module");
+    let entry = "src/main.atto";
+    let mut units = graph3(&package_private_math);
+    let mut compiler = IncrementalCompiler::default();
+    let original = compiler.compile(entry, &units).unwrap();
+
+    // Only the provider's package changes. No source bytes or paths change.
+    units[2].package = "external@1.0.0";
+    let clean = compile_linked(entry, &units).unwrap_err();
+    assert_eq!(clean.code, "E_VISIBILITY");
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+
+    units[2].package = units[1].package;
+    assert_eq!(compiler.compile(entry, &units).unwrap(), original);
+    assert_eq!(compiler.stats().misses, 2);
+    assert_eq!(compiler.stats().hits, 2);
+}
+
+#[test]
 fn cached_compile_does_not_suppress_borrow_export() {
-    let u = graph3(MATH);
+    use atto_compiler::borrow_export::{self, Ev};
+
+    let mut u = graph3(MATH);
+    u[0].source = r#"
+use namespace web;
+import module Orders from "+lib/orders.atto";
+define class Invoice as pub let int total = 0; end
+pub fnc main(): int {
+    let invoice = new Invoice();
+    invoice.total = Orders.total(21);
+    return invoice.total;
+}
+"#;
+    u[2].package = "math@1.0.0";
     let mut c = IncrementalCompiler::default();
     let expected = c.compile("src/main.atto", &u).unwrap();
-    atto_compiler::borrow_export::begin();
+    borrow_export::begin();
     let direct = compile_linked("src/main.atto", &u);
-    let direct_records = atto_compiler::borrow_export::finish();
+    let direct_records = borrow_export::finish();
     assert_eq!(direct.unwrap(), expected);
-    assert!(!direct_records.is_empty());
-    atto_compiler::borrow_export::begin();
+    let direct_main = direct_records.iter().find(|record| record.function == "main").unwrap();
+    assert!(direct_main.mir.as_ref().unwrap().iter().any(|(event, _)| {
+        matches!(event, Ev::Write { .. })
+    }));
+
+    borrow_export::begin();
     let warm = c.compile("src/main.atto", &u);
-    let warm_records = atto_compiler::borrow_export::finish();
+    let warm_records = borrow_export::finish();
     assert_eq!(warm.unwrap(), expected);
     assert_eq!(warm_records.len(), direct_records.len());
+    let warm_main = warm_records.iter().find(|record| record.function == "main").unwrap();
+    assert_eq!(warm_main.mir, direct_main.mir);
     assert_eq!(c.stats().hits, 0);
+}
+
+#[test]
+fn same_leaf_providers_keep_distinct_bindings_across_incremental_builds() {
+    let entry = "src/main.atto";
+    let mut units = [
+        LinkUnit { path: entry, package: "app@1", source: concat!(
+            "use namespace app;\n",
+            "import namespace math as billing from \"+billing/math.atto\";\n",
+            "import namespace math as metrics from \"+metrics/math.atto\";\n",
+            "pub fnc main(): int { return billing.answer() + metrics.answer(); }",
+        ) },
+        LinkUnit { path: "billing/math.atto", package: "billing@1",
+            source: "use namespace billing.math; pub fnc answer(): int { return 20; }" },
+        LinkUnit { path: "metrics/math.atto", package: "metrics@1",
+            source: "use namespace metrics.math; pub fnc answer(): int { return 22; }" },
+    ];
+    let mut compiler = IncrementalCompiler::default();
+    let cold = compiler.compile(entry, &units).unwrap();
+    units.swap(1, 2);
+    assert_eq!(compiler.compile(entry, &units).unwrap(), cold);
+    assert_eq!(compiler.stats().hits, 1);
+
+    units[2].source = "use namespace billing.math; pub fnc answer(): int { return 21; }";
+    let edited = compiler.compile(entry, &units).unwrap();
+    assert_ne!(edited, cold);
+    assert_eq!(edited, compile_linked(entry, &units).unwrap());
+    assert_eq!(compiler.stats().misses, 2);
 }
 
 #[test]
@@ -335,4 +403,88 @@ end"#;
     assert_eq!(p.update(&changed).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
+}
+
+#[test]
+fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
+    let mut p = RefreshPlanner::default();
+    let complete = graph3(MATH);
+    let all = set(&["src/main.atto","lib/orders.atto","lib/math.atto"]);
+    assert_eq!(p.update(&complete).unwrap(), all);
+    assert_eq!(p.parsed_units(), 3);
+    assert!(p.update(&complete).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), 3);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), 4);
+    let mut duplicate = graph3(MATH_TRIPLE);
+    duplicate[2].path = duplicate[1].path;
+    assert_eq!(p.update(&duplicate).unwrap_err().code, "E_DUPLICATE");
+    let attempted = p.parsed_units();
+    assert!(p.update(&edited).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&[]).unwrap(), all);
+    assert!(p.update(&[]).unwrap().is_empty());
+    assert_eq!(p.parsed_units(), attempted);
+    assert_eq!(p.update(&edited).unwrap(), all);
+    assert_eq!(p.parsed_units(), attempted+3);
+    assert!(build_key("src/main.atto", &[]).is_err());
+}
+
+#[test]
+fn exhaustive_old_new_import_graph_union_matches_fixed_point() {
+    use std::collections::BTreeMap;
+    let names = ["a.atto", "b.atto", "c.atto"];
+    let pairs: Vec<_> = (0..3).flat_map(|a| (0..3).filter(move |&b| a != b).map(move |b| (a,b))).collect();
+    let make = |mask: usize| -> ImportGraph {
+        let mut edges: BTreeMap<String,Vec<String>> = names.iter().map(|n| (n.to_string(),Vec::new())).collect();
+        for (i,&(a,b)) in pairs.iter().enumerate() {
+            if mask & (1<<i) != 0 { edges.get_mut(names[a]).unwrap().push(names[b].to_string()); }
+        }
+        ImportGraph { edges }
+    };
+    let mut cases = 0;
+    let mut old_only_disagreements = 0;
+    let mut new_only_disagreements = 0;
+    for old in 0..64 {
+        for new in 0..64 {
+            let union = make(old | new);
+            for seed in 0..8 {
+                let changed: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| seed & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                let mut expected = seed;
+                loop {
+                    let before = expected;
+                    for (i,&(a,b)) in pairs.iter().enumerate() {
+                        if (old | new) & (1<<i) != 0 && before & (1<<b) != 0 { expected |= 1<<a; }
+                    }
+                    if before == expected { break; }
+                }
+                let expected: BTreeSet<String> = names.iter().enumerate().filter(|(i,_)| expected & (1<<i) != 0).map(|(_,n)| n.to_string()).collect();
+                assert_eq!(union.affected_by(&changed),expected);
+                old_only_disagreements += usize::from(make(old).affected_by(&changed) != expected);
+                new_only_disagreements += usize::from(make(new).affected_by(&changed) != expected);
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases,32768);
+    assert!(old_only_disagreements > 0 && new_only_disagreements > 0);
+    println!("IMPORT_UNION cases={cases} old_only_rejected={old_only_disagreements} new_only_rejected={new_only_disagreements}");
+}
+
+#[test]
+fn refresh_failed_parse_keeps_previous_edges_and_reuses_unchanged_units() {
+    let mut planner = RefreshPlanner::default();
+    let initial = graph3(MATH);
+    planner.update(&initial).unwrap();
+    let mut bad = graph3(MATH_TRIPLE);
+    bad[0].source = "import module";
+    let expected = ImportGraph::build(&bad).unwrap_err();
+    assert_eq!(planner.update(&bad).unwrap_err(), expected);
+    let attempts = planner.parsed_units();
+    assert!(planner.update(&initial).unwrap().is_empty());
+    assert_eq!(planner.parsed_units(), attempts);
+    let edited = graph3(MATH_TRIPLE);
+    assert_eq!(planner.update(&edited).unwrap(), set(&["src/main.atto","lib/orders.atto","lib/math.atto"]));
+    assert_eq!(planner.parsed_units(), attempts+1);
 }

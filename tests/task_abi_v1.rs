@@ -130,3 +130,106 @@ fn direct_call_suspending_lambdas_lower_to_susp_callables() {
     let got = run(include_str!("fixtures/task/susp-shorthand.atto"));
     assert_eq!(got, r#"{"value":"43","stdout":"","now":0}"#);
 }
+
+#[test]
+fn request_rejects_closed_and_completed_frames_before_reuse() {
+    let source = "pub susp fnc main(): int { val n = 40; await sleeper(1ms); return n + 2; }";
+    let wasm = compile(source).expect("compile actual pending task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const fresh = () => new WebAssembly.Instance(mod, {}).exports;
+function pending(x) {
+  const h = x.atto_task_main();
+  assert.equal(x.atto_task_resume(h, 0n), 5);
+  assert.equal(x.atto_task_request(h), 1n);
+  return h;
+}
+for (const terminal of ['closed', 'done', 'reused']) {
+  const x = fresh(), h = pending(x);
+  if (terminal === 'done') {
+    assert.equal(x.atto_task_resume(h, 0n), 0);
+    assert.equal(x.atto_task_result(h), 42n);
+  } else {
+    x.atto_task_close(h);
+    if (terminal === 'reused') {
+      const next = pending(x);
+      assert.notEqual(next, h);
+      assert.equal(next & 0xffffffffn, h & 0xffffffffn);
+    }
+  }
+  assert.throws(() => x.atto_task_request(h), WebAssembly.RuntimeError, terminal);
+  assert.equal(x.panic_code.value, 7);
+}
+const x = fresh(), h = pending(x);
+assert.equal(x.atto_task_resume(h, 0n), 0);
+assert.equal(x.atto_task_result(h), 42n);
+x.atto_task_close(h);
+assert.equal(x.panic_code.value, 0);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for generated guest regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "request lifecycle regression: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+
+#[test]
+fn interleaved_task_frames_are_disjoint_and_scrubbed_on_recycle() {
+    // Scalar continuation-frame baseline only: this does not run deferred
+    // handlers or qualify close/cancel semantics for suspended cleanup.
+    let wasm = compile("pub susp fnc main(): int { let int n = 40; await sleeper(1ms); n = 41; await sleeper(2ms); return n + 1; }").expect("compile pending scalar task");
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const x = new WebAssembly.Instance(mod, {}).exports;
+const ptr = h => Number(h & 0xffffffffn);
+const bytes = h => new Uint8Array(x.memory.buffer, ptr(h), 552);
+const payloadZero = h => {
+  const b = bytes(h);
+  assert(b.slice(16,32).every(v => v === 0), 'result/request not cleared');
+  assert(b.slice(40).every(v => v === 0), 'capture/local payload not cleared');
+};
+const a = x.atto_task_main();
+assert.equal(x.atto_task_resume(a,0n),5);
+assert.equal(x.atto_task_request(a),1n);
+const b = x.atto_task_main();
+assert(Math.abs(ptr(a)-ptr(b)) >= 552, 'overlapping frames');
+assert.equal(x.atto_task_resume(b,0n),5);
+const savedB = bytes(b).slice();
+assert.equal(x.atto_task_resume(a,0n),5);
+assert.equal(x.atto_task_request(a),2n);
+assert.deepEqual(bytes(b),savedB,'resume of A mutated B');
+x.atto_task_close(a);
+payloadZero(a);
+assert.deepEqual(bytes(b),savedB,'close of A mutated B');
+const c = x.atto_task_main();
+assert.equal(ptr(c),ptr(a),'expected recycled frame');
+assert.notEqual(c,a,'generation must change on reuse');
+payloadZero(c);
+assert.equal(x.atto_task_resume(c,0n),5);
+assert.equal(x.atto_task_request(c),1n);
+assert.equal(x.atto_task_resume(b,0n),5);
+assert.equal(x.atto_task_request(b),2n);
+assert.equal(x.atto_task_resume(b,0n),0);
+assert.equal(x.atto_task_result(b),42n);
+x.atto_task_close(b);
+payloadZero(b);
+assert.equal(x.atto_task_resume(c,0n),5);
+assert.equal(x.atto_task_resume(c,0n),0);
+assert.equal(x.atto_task_result(c),42n);
+x.atto_task_close(c);
+payloadZero(c);
+assert.equal(x.panic_code.value,0);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for generated frame regression");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "frame lifetime regression: {}", String::from_utf8_lossy(&output.stderr));
+}
