@@ -19,6 +19,17 @@ use super::*;
 pub const MAX_TASK_SLOTS: usize = 64;
 pub(super) const MAX_TASK_STEPS: usize = 2048;
 
+pub(crate) const TASK_FRAME_HEADER_BYTES: u32 = 40;
+pub(crate) const TASK_SLOT_BYTES: u32 = 8;
+pub(crate) const TASK_FRAME_BYTES: u32 =
+    TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * MAX_TASK_SLOTS as u32;
+
+pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
+    if index < MAX_TASK_SLOTS {
+        Some(TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * index as u32)
+    } else { None }
+}
+
 struct LoopCx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
@@ -37,7 +48,12 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
-    if stmt_exists(&f.body, &|s| matches!(s, TStmt::UnwindFrame { .. })) {
+    // Fail closed on the operations themselves, not just on the frontend's
+    // unwind-frame marker. A transformed typed body must not reach resume
+    // emission with a registration whose retirement the task ABI cannot run.
+    if stmt_exists(&f.body, &|s| matches!(s,
+        TStmt::UnwindFrame { .. } | TStmt::Defer { .. } |
+        TStmt::Recover { .. } | TStmt::RecoverNext | TStmt::Try { .. })) {
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
             "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
     }
@@ -179,5 +195,30 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
             body.iter().chain(catch.iter().flatten()).chain(finally.iter().flatten())
                 .any(|t| escapes(t, depth)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod cleanup_admission_tests {
+    use super::*;
+
+    #[test]
+    fn typed_task_rejects_cleanup_even_without_unwind_marker() {
+        let pos = Pos { line: 1, col: 1 };
+        for statement in [
+            TStmt::Defer { flag: 0, args: vec![], body: vec![], pos },
+            TStmt::Recover { flag: 0, args: vec![], body: vec![], pos },
+            TStmt::RecoverNext,
+            TStmt::Try { saved: 0, body: vec![], catch: None, finally: Some(vec![]), pos },
+        ] {
+            for body in [vec![statement.clone()], vec![TStmt::Block(vec![statement])]] {
+                let f = TFunc { name: "cleanup".into(), params: vec![],
+                    locals: vec![Type::Bool], ret: Type::Void, body };
+                assert_eq!(plan(&f, 0, pos).unwrap_err().code, "E_UNSUPPORTED");
+            }
+        }
+        let f = TFunc { name: "plain".into(), params: vec![],
+            locals: vec![], ret: Type::Void, body: vec![TStmt::Return(None)] };
+        assert!(plan(&f, 0, pos).is_ok());
     }
 }

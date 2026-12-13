@@ -50,6 +50,8 @@ pub enum Ev {
     Move { from: u32, into: u32 },
     DeepCopy { from: u32, into: u32 },
     Drop { owner: u32 },
+    /// Release only if still owned (canonical `DropIfOwned`: a runtime drop flag).
+    DropIfOwned { owner: u32 },
     Return,
 }
 
@@ -66,6 +68,7 @@ impl Ev {
             Ev::Move { from, into } => format!("Move({from}->{into})"),
             Ev::DeepCopy { from, into } => format!("DeepCopy({from}->{into})"),
             Ev::Drop { owner } => format!("Drop({owner})"),
+            Ev::DropIfOwned { owner } => format!("DropIfOwned({owner})"),
             Ev::Return => "Return".to_string(),
         }
     }
@@ -87,6 +90,7 @@ impl Ev {
             Ev::DeepCopy { from, into } =>
                 format!(r#"{{"op":"DeepCopy","from":{from},"into":{into},"graphProven":true}}"#),
             Ev::Drop { owner } => format!(r#"{{"op":"Drop","owner":{owner}}}"#),
+            Ev::DropIfOwned { owner } => format!(r#"{{"op":"DropIfOwned","owner":{owner}}}"#),
             Ev::Return => r#"{"op":"Return"}"#.to_string(),
         }
     }
@@ -243,7 +247,7 @@ impl FnTrace {
                 self.must_moved.remove(&owner);
             }
             Ev::Move { from, .. } => { self.must_moved.insert(from); }
-            Ev::Drop { owner } => { self.must_moved.insert(owner); }
+            Ev::Drop { owner } | Ev::DropIfOwned { owner } => { self.must_moved.insert(owner); }
             _ => {}
         }
         self.blocks[block].events.push((ev, pos));
@@ -411,10 +415,10 @@ impl FnTrace {
                     continue; // already consumed on every path: nothing to release
                 }
                 if possibly_moved {
-                    // MAY-moved is not MUST-moved: canonical has no
-                    // drop-if-owned operation to release it exactly.
-                    self.unavailable("conditionally consumed loop-local owner (needs drop-if-owned)");
-                    return;
+                    // MAY-moved is not MUST-moved: release exactly with a
+                    // drop flag (canonical DropIfOwned, borrow-checker #118).
+                    self.push(Ev::DropIfOwned { owner: id }, pos);
+                    continue;
                 }
                 self.push(Ev::Drop { owner: id }, pos);
             }
