@@ -16,6 +16,8 @@ pub struct Census {
     pub function_index:u32,
     pub function_name:String,
     pub nodes:Vec<Node>,
+    /// Lexical candidates from checked statements, not dynamic handler selection.
+    pub lexical_handlers: LexicalHandlers,
 }
 impl Census {
     pub fn complete(&self)->bool{false}
@@ -113,13 +115,85 @@ fn project(body:&[TStmt])->R<Vec<Node>>{
         Node{kind:n.kind,targets}
     }).collect())
 }
+/// IDs are local to this diagnostic traversal of the checked function.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct CatchSite {
+    pub ordinal: usize,
+    pub saved_slot: u32,
+    pub outer_catch: Option<usize>,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum LexicalRoute { CatchCandidate(usize), OutsideLocalCatch }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ExplicitEvent {
+    pub ordinal: usize,
+    pub kind: Kind,
+    pub route: LexicalRoute,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct LexicalHandlers {
+    pub catches: Vec<CatchSite>,
+    pub events: Vec<ExplicitEvent>,
+    pub opaque_regions: usize,
+}
+/// Inventory only: no claim of reachability, nominal matching, dynamic
+/// activation, payload evaluation, or compiler-to-runtime correspondence.
+/// Unsupported regions are skipped, not interpreted as safe normal flow.
+fn lexical_handlers(body: &[TStmt]) -> R<LexicalHandlers> {
+    fn walk(body: &[TStmt], outer: Option<usize>, depth: usize,
+        ordinal: &mut usize, out: &mut LexicalHandlers) -> R<()> {
+        if depth >= 32 { return Err(denied("handler nesting budget")); }
+        for stmt in body {
+            if *ordinal >= 4096 { return Err(denied("handler work budget")); }
+            let id = *ordinal;
+            *ordinal += 1;
+            match stmt {
+                TStmt::Block(inner) => walk(inner, outer, depth+1, ordinal, out)?,
+                TStmt::If(arms, otherwise) => {
+                    // Visit syntactic arms, regardless of feasibility.
+                    for (_, arm) in arms {
+                        if *ordinal >= 4096 { return Err(denied("handler arm budget")); }
+                        *ordinal += 1;
+                        walk(arm, outer, depth+1, ordinal, out)?;
+                    }
+                    if let Some(arm) = otherwise {
+                        walk(arm, outer, depth+1, ordinal, out)?;
+                    }
+                }
+                TStmt::Try { saved, body, catch: Some(handler), finally: None, .. } => {
+                    out.catches.push(CatchSite { ordinal: id, saved_slot: *saved, outer_catch: outer });
+                    walk(body, Some(id), depth+1, ordinal, out)?;
+                    // The current handler is not a candidate for its own errors.
+                    walk(handler, outer, depth+1, ordinal, out)?;
+                }
+                TStmt::Throw(_) | TStmt::Raise(_) => {
+                    let ordinary = matches!(stmt, TStmt::Throw(_));
+                    let route = if ordinary {
+                        outer.map(LexicalRoute::CatchCandidate).unwrap_or(LexicalRoute::OutsideLocalCatch)
+                    } else { LexicalRoute::OutsideLocalCatch };
+                    out.events.push(ExplicitEvent { ordinal: id,
+                        kind: if ordinary { Kind::Throw } else { Kind::Raise }, route });
+                }
+                // Do not infer flow through unwinding, cleanup, expressions,
+                // loops, or other unsupported constructs.
+                _ => out.opaque_regions += 1,
+            }
+        }
+        Ok(())
+    }
+    let mut out = LexicalHandlers { catches: vec![], events: vec![], opaque_regions: 0 };
+    let mut ordinal = 0;
+    walk(body, None, 0, &mut ordinal, &mut out)?;
+    Ok(out)
+}
 pub(crate) fn from_checked(p:&TProgram,source:&str,guest:&[u8])->R<Census>{
     if p.task_main||!p.tasks.is_empty()||!p.generators.is_empty()||!p.actors.is_empty(){
         return Err(denied("task, generator and actor entry unsupported"));
     }
     let f=p.funcs.get(p.main as usize).ok_or_else(||denied("missing checked main"))?;
     Ok(Census{source_sha256:hex_digest(source.as_bytes()),guest_sha256:hex_digest(guest),
-        function_index:p.main,function_name:f.name.clone(),nodes:project(&f.body)?})
+        function_index:p.main,function_name:f.name.clone(),nodes:project(&f.body)?,
+        lexical_handlers:lexical_handlers(&f.body)?})
 }
 
 #[cfg(test)]
@@ -187,4 +261,33 @@ mod tests{
         assert_eq!(b.add(Kind::Step,vec![0]).unwrap(),1);
     }
 
+
+    #[test]
+    fn lexical_inventory_routes_nested_and_handler_errors_outward() {
+        let inner=TStmt::Try{saved:1,body:vec![TStmt::Throw(value()),TStmt::Raise(value())],
+            catch:Some(vec![TStmt::Throw(value())]),finally:None,pos:Pos::default()};
+        let outer=TStmt::Try{saved:2,body:vec![inner],
+            catch:Some(vec![TStmt::Throw(value())]),finally:None,pos:Pos::default()};
+        let result=lexical_handlers(&[outer]).unwrap();
+        assert_eq!(result.catches,vec![
+            CatchSite{ordinal:0,saved_slot:2,outer_catch:None},
+            CatchSite{ordinal:1,saved_slot:1,outer_catch:Some(0)}]);
+        assert_eq!(result.events.iter().map(|e|(e.kind,e.route)).collect::<Vec<_>>(),vec![
+            (Kind::Throw,LexicalRoute::CatchCandidate(1)),
+            (Kind::Raise,LexicalRoute::OutsideLocalCatch),
+            (Kind::Throw,LexicalRoute::CatchCandidate(0)),
+            (Kind::Throw,LexicalRoute::OutsideLocalCatch)]);
+        assert_eq!(result.opaque_regions,0);
+    }
+    #[test]
+    fn lexical_inventory_never_assigns_opaque_cleanup_or_loop_events() {
+        let opaque=TStmt::Try{saved:0,body:vec![TStmt::Throw(value())],
+            catch:Some(vec![TStmt::Throw(value())]),finally:Some(vec![]),pos:Pos::default()};
+        let result=lexical_handlers(&[opaque,TStmt::Throw(value())]).unwrap();
+        assert!(result.catches.is_empty());
+        assert_eq!(result.opaque_regions,1);
+        assert_eq!(result.events.len(),1);
+        assert_eq!(result.events[0].route,LexicalRoute::OutsideLocalCatch);
+        assert!(lexical_handlers(&vec![TStmt::Return(None);4097]).is_err());
+    }
 }
