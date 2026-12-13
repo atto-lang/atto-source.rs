@@ -10,10 +10,6 @@ use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
 pub const MAX_DEPTH: u32 = 128;
-/// Guard the much heavier recursive lambda-type / lambda-body frames on
-/// small Rust test-worker stacks before generic parser depth is exhausted.
-const MAX_LAMBDA_TYPE_DEPTH: u32 = 48;
-const MAX_LAMBDA_NESTING: u32 = 32;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
@@ -241,11 +237,6 @@ pub struct Parser {
     /// Nonzero while parsing an if/while condition head, where `,` and `|` are
     /// boolean AND / OR (spec chapter 16).
     cond: u32,
-    /// A ternary's middle arm must leave ':' to its ternary separator.
-    ascription_colon: bool,
-    /// Explicit lambda nesting is independently bounded to avoid stack
-    /// exhaustion before generic parser recursion counters can fire.
-    lambda_nesting: u32,
     /// Spellings of user type references, see `Type::Named`.
     type_names: Vec<(String, Pos)>,
     /// Canonically interned nominal Array<T, layout=...> type parameters.
@@ -320,8 +311,6 @@ impl Parser {
             depth: 0,
             height: 0,
             cond: 0,
-            ascription_colon: true,
-            lambda_nesting: 0,
             type_names: Vec::new(),
             array_types: Vec::new(),
             in_generator: false,
@@ -1475,9 +1464,6 @@ impl Parser {
                 ExprKind::Bool(_) => Ok(Type::Bool),
                 ExprKind::Float(_) => Ok(Type::Float),
                 ExprKind::Str(_) => Ok(Type::Str),
-                // The checker verifies the ascribed type before codegen;
-                // inferred callable returns may use the declared expectation.
-                ExprKind::Ascribe(_, ty, _) => Ok(*ty),
                 ExprKind::Var(name) => params.iter().find(|p| p.name == *name)
                     .map(|p| p.ty).ok_or_else(fail),
                 ExprKind::Unary(UnOp::Neg | UnOp::Plus, e) => {
@@ -2233,7 +2219,7 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Return(value, pos))
             }
-            Some("throw") => {
+            Some("throw" | "throw!") => {
                 self.advance();
                 // Only the typed Error constructor is admitted by the
                 // checker. A raw string is never silently throwable.
@@ -2241,12 +2227,13 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::Throw(error, pos))
             }
-            Some("raise") => {
+            Some("raise" | "raise!") => {
                 self.advance();
                 let error = self.parse_expr()?;
                 self.terminator()?;
                 Ok(Stmt::Raise(error, pos))
             }
+            Some("panic!") => Err(unsupported(pos, "typed panic! and supervisor CONTROL lowering")),
             Some("try") if *self.peek_at(1) == Tok::LBrace => self.parse_try(pos),
             Some("defer") => self.parse_defer(pos),
             Some("recover") => self.parse_recover(pos),
@@ -2350,7 +2337,7 @@ impl Parser {
                     pos,
                 }))
             }
-            Some("trap") => {
+            Some("trap" | "trap!") => {
                 // Caller-side trap also works in expression-statement position.
                 let e = self.parse_expr()?;
                 self.terminator()?;
@@ -2359,45 +2346,6 @@ impl Parser {
             Some(w) if UNSUPPORTED_STMT.contains(&w) => Err(unsupported(pos, &format!("'{w}'"))),
             Some("fnc" | "routine") => Err(unsupported(pos, "nested functions")),
             _ => {
-                // Integer-only compound bitwise assignment. Require a simple
-                // mutable local so the target is evaluated exactly once.
-                if let Tok::Ident(name) = self.peek().clone() {
-                    let candidate = if *self.peek_at(1) == Tok::Amp
-                        && *self.peek_at(2) == Tok::Assign && self.joined_at(1) {
-                        Some((BinOp::BitAnd, 2))
-                    } else if *self.peek_at(1) == Tok::Pipe
-                        && *self.peek_at(2) == Tok::Assign && self.joined_at(1) {
-                        Some((BinOp::BitOr, 2))
-                    } else if *self.peek_at(1) == Tok::Caret
-                        && *self.peek_at(2) == Tok::Assign && self.joined_at(1) {
-                        Some((BinOp::BitXor, 2))
-                    } else if self.triple_at(1, &Tok::Lt) && *self.peek_at(4) == Tok::Assign
-                        && self.joined_at(3) {
-                        Some((BinOp::Shl, 4))
-                    } else if self.triple_at(1, &Tok::Gt) && *self.peek_at(4) == Tok::Assign
-                        && self.joined_at(3) {
-                        Some((BinOp::LShr, 4))
-                    } else if self.word_at(1) == Some("ashr") && *self.peek_at(2) == Tok::Assign {
-                        Some((BinOp::AShr, 2))
-                    } else { None };
-                    if let Some((op, count)) = candidate {
-                        let at = self.toks[self.i + 1].pos;
-                        self.advance(); // lhs
-                        for _ in 0..count { self.advance(); }
-                        let value = self.parse_expr()?;
-                        self.terminator()?;
-                        return Ok(Stmt::Assign {
-                            name: name.clone(),
-                            value: Expr {
-                                kind: ExprKind::Binary(op,
-                                    Box::new(Expr { kind: ExprKind::Var(name), pos }),
-                                    Box::new(value)),
-                                pos: at,
-                            },
-                            pos,
-                        });
-                    }
-                }
                 let e = self.parse_expr()?;
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
@@ -3135,29 +3083,7 @@ impl Parser {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
-        let r = (|| -> R<Expr> {
-            let mut expr = self.parse_ternary()?;
-            let mut links = 0u32;
-            loop {
-                let pos = self.pos();
-                let is_cast = if self.eat_word("as") {
-                    true
-                } else if self.ascription_colon && self.eat(&Tok::Colon) {
-                    false
-                } else {
-                    break;
-                };
-                let want = self.parse_type()?;
-                if want == Type::Void {
-                    return Err(Diagnostic::new(pos, "E_TYPE", "a value expression cannot be ascribed void"));
-                }
-                self.grow(1)?;
-                links += 1;
-                expr = Expr { kind: ExprKind::Ascribe(Box::new(expr), want, is_cast), pos };
-            }
-            self.height -= links;
-            Ok(expr)
-        })();
+        let r = self.parse_ternary();
         self.cond = saved;
         self.leave();
         r
@@ -3199,14 +3125,7 @@ impl Parser {
             Tok::Question => {
                 let pos = self.pos();
                 self.advance();
-                // The first ':' belongs to `?:`, not an expression ascription.
-                // `as T` remains available in the middle arm; `: T` can be
-                // written inside an explicitly parenthesized subexpression.
-                let old = self.ascription_colon;
-                self.ascription_colon = false;
-                let a = self.parse_expr();
-                self.ascription_colon = old;
-                let a = a?;
+                let a = self.parse_expr()?;
                 self.expect(Tok::Colon, "':'")?;
                 self.enter()?;
                 let b = self.parse_ternary();
@@ -3221,17 +3140,19 @@ impl Parser {
         Ok(c)
     }
 
-    /// Short-circuit logical operators are distinct from comma/pipe condition
+    /// Short-circuit logical operators (including 'and'/'or') are distinct from comma/pipe condition
     /// operators, which are eagerly evaluated. The lexer deliberately keeps
     /// paired pipes as two tokens: initial || still starts a zero-arg lambda.
     /// In infix position only, a pair is logical OR.
     fn parse_logical_or(&mut self) -> R<Expr> {
         let mut left = self.parse_logical_and()?;
         let mut links = 0;
-        while *self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe {
+        while (*self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe)
+            || self.is_word("or") {
             let pos = self.pos();
+            let word_op = self.is_word("or");
             self.advance();
-            self.advance();
+            if !word_op { self.advance(); }
             self.grow(1)?;
             links += 1;
             let right = self.parse_logical_and()?;
@@ -3252,15 +3173,17 @@ impl Parser {
     /// evaluates a exactly once and b only when a is true. No eager builtin
     /// and no changed meaning for unary & (reserved ownership/borrow form).
     fn parse_logical_and(&mut self) -> R<Expr> {
-        let mut left = self.parse_bitwise_or()?;
+        let mut left = self.parse_equality()?;
         let mut links = 0;
-        while *self.peek() == Tok::Amp && *self.peek_at(1) == Tok::Amp {
+        while (*self.peek() == Tok::Amp && *self.peek_at(1) == Tok::Amp)
+            || self.is_word("and") {
             let pos = self.pos();
+            let word_op = self.is_word("and");
             self.advance();
-            self.advance();
+            if !word_op { self.advance(); }
             self.grow(1)?;
             links += 1;
-            let right = self.parse_bitwise_or()?;
+            let right = self.parse_equality()?;
             left = Expr {
                 kind: ExprKind::Ternary(
                     Box::new(left),
@@ -3269,56 +3192,6 @@ impl Parser {
                 ),
                 pos,
             };
-        }
-        self.height -= links;
-        Ok(left)
-    }
-
-    // A single '|' in an unparenthesized if/while condition is the legacy
-    // boolean OR separator. Parentheses reset that condition context, so
-    // (flags | mask) eq expected compiles as integer bitwise OR followed by
-    // equality, per atto-spec/language/bitwise-and-stream-operators-v1.md.
-    // Do not reinterpret an unparenthesized conditional '|' as bitwise OR.
-    fn parse_bitwise_or(&mut self) -> R<Expr> {
-        let mut left = self.parse_bitwise_xor()?;
-        let mut links = 0;
-        while self.cond == 0 && *self.peek() == Tok::Pipe && *self.peek_at(1) != Tok::Pipe {
-            let pos = self.pos();
-            self.advance();
-            self.grow(1)?;
-            links += 1;
-            let right = self.parse_bitwise_xor()?;
-            left = Expr { kind: ExprKind::Binary(BinOp::BitOr, Box::new(left), Box::new(right)), pos };
-        }
-        self.height -= links;
-        Ok(left)
-    }
-
-    fn parse_bitwise_xor(&mut self) -> R<Expr> {
-        let mut left = self.parse_bitwise_and()?;
-        let mut links = 0;
-        while *self.peek() == Tok::Caret {
-            let pos = self.pos();
-            self.advance();
-            self.grow(1)?;
-            links += 1;
-            let right = self.parse_bitwise_and()?;
-            left = Expr { kind: ExprKind::Binary(BinOp::BitXor, Box::new(left), Box::new(right)), pos };
-        }
-        self.height -= links;
-        Ok(left)
-    }
-
-    fn parse_bitwise_and(&mut self) -> R<Expr> {
-        let mut left = self.parse_equality()?;
-        let mut links = 0;
-        while *self.peek() == Tok::Amp && *self.peek_at(1) != Tok::Amp {
-            let pos = self.pos();
-            self.advance();
-            self.grow(1)?;
-            links += 1;
-            let right = self.parse_equality()?;
-            left = Expr { kind: ExprKind::Binary(BinOp::BitAnd, Box::new(left), Box::new(right)), pos };
         }
         self.height -= links;
         Ok(left)
@@ -3356,7 +3229,7 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> R<Expr> {
         let mut links = 0;
-        let mut left = self.parse_shift()?;
+        let mut left = self.parse_additive()?;
         loop {
             let pos = self.pos();
             let op = match self.peek() {
@@ -3364,56 +3237,17 @@ impl Parser {
                 Tok::Le => BinOp::Le,
                 Tok::Gt => BinOp::Gt,
                 Tok::Ge => BinOp::Ge,
-                // `as T` is consumed by parse_expr after the complete
-                // value expression, not rejected here as a comparison.
-                Tok::Ident(s) if s == "matches" => return Err(unsupported(pos, &format!("'{s}'"))),
+                Tok::Ident(s) if s == "as" || s == "matches" => return Err(unsupported(pos, &format!("'{s}'"))),
                 _ => break,
             };
             self.advance();
             self.grow(1)?;
             links += 1;
-            let right = self.parse_shift()?;
+            let right = self.parse_additive()?;
             left = Expr {
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
                 pos,
             };
-        }
-        self.height -= links;
-        Ok(left)
-    }
-
-    // Keep angle brackets as individual tokens for nested generic types
-    // and legacy I/O '<<' / '>>'. Only THREE contiguous brackets are shifts.
-    fn joined_at(&self, offset: usize) -> bool {
-        let Some(a) = self.toks.get(self.i + offset) else { return false; };
-        let Some(b) = self.toks.get(self.i + offset + 1) else { return false; };
-        a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
-    }
-
-    fn triple_at(&self, offset: usize, kind: &Tok) -> bool {
-        (0..3).all(|n| self.peek_at(offset + n) == kind)
-            && self.joined_at(offset) && self.joined_at(offset + 1)
-    }
-
-    fn parse_shift(&mut self) -> R<Expr> {
-        let mut left = self.parse_additive()?;
-        let mut links = 0;
-        loop {
-            let pos = self.pos();
-            let (op, width) = if self.triple_at(0, &Tok::Lt) {
-                (BinOp::Shl, 3)
-            } else if self.triple_at(0, &Tok::Gt) {
-                (BinOp::LShr, 3)
-            } else if self.is_word("ashr") {
-                (BinOp::AShr, 1)
-            } else {
-                break;
-            };
-            for _ in 0..width { self.advance(); }
-            self.grow(1)?;
-            links += 1;
-            let right = self.parse_additive()?;
-            left = Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right)), pos };
         }
         self.height -= links;
         Ok(left)
@@ -3478,7 +3312,6 @@ impl Parser {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
             Tok::Bang => UnOp::Not,
-            Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,
                 "E_POINTER_SYNTAX",
@@ -3539,6 +3372,14 @@ impl Parser {
                 // Lifetime binders are type-level. Do not emit guest values.
                 return Err(Diagnostic::new(pos, "E_LIFETIME_CONTEXT",
                     "lt! a / lifetime! a binds a lifetime, not an expression; lifetime generic lowering is unavailable in this browser subset"));
+            }
+            Tok::Ident(s) if s == "trap!" => {
+                // Canonical trap! is a typed Result<T,E> boundary. Existing
+                // legacy trap returns Option<T> on ordinary throw; routing
+                // canonical source through it would silently erase Error
+                // identity and violate the language's Result contract.
+                return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
+                    "trap! requires checked Result<T,Error> and guest unwind; legacy trap Option<T> is not equivalent"));
             }
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
@@ -3696,10 +3537,6 @@ impl Parser {
     /// `|n| : Result<int, Error> -> ...`. Unlike executable browser types,
     /// this syntax-only annotation admits generic and qualified names.
     fn parse_lambda_type(&mut self) -> R<String> {
-        if self.depth >= MAX_LAMBDA_TYPE_DEPTH {
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "lambda type nesting exceeds the safe compiler stack budget"));
-        }
         self.enter()?;
         let result = (|| {
             let mut name = match self.peek().clone() {
@@ -3737,17 +3574,6 @@ impl Parser {
     }
 
     fn parse_lambda(&mut self) -> R<ExprKind> {
-        if self.lambda_nesting >= MAX_LAMBDA_NESTING {
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "nested lambda expressions exceed the safe compiler stack budget"));
-        }
-        self.lambda_nesting += 1;
-        let parsed = self.parse_lambda_inner();
-        self.lambda_nesting -= 1;
-        parsed
-    }
-
-    fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         let mut params = Vec::new();
         if !self.eat(&Tok::Pipe) {
@@ -3861,16 +3687,7 @@ impl Parser {
             }
             Tok::LParen => {
                 self.advance();
-                // Parenthesized *value* expressions reset the condition
-                // grammar, distinguishing (flags | mask) eq expected from the
-                // legacy unparenthesized condition separator: a | b.
-                // Parentheses establish a new expression boundary, so a
-                // deliberate `(value : T)` remains legal even as a ternary arm.
-                let old = self.ascription_colon;
-                self.ascription_colon = true;
-                let inner = self.parse_expr();
-                self.ascription_colon = old;
-                let inner = inner?;
+                let inner = if self.cond > 0 { self.parse_cond()? } else { self.parse_expr()? };
                 if *self.peek() == Tok::Comma {
                     return Err(unsupported(self.pos(), "tuples"));
                 }
@@ -4028,12 +3845,39 @@ fn describe(t: &Tok) -> String {
                 Tok::Pipe => "|",
                 Tok::PipeGt => "|>",
                 Tok::Amp => "&",
-                Tok::Caret => "^",
-                Tok::Tilde => "~",
                 Tok::At => "@",
                 _ => "?",
             };
             format!("'{s}'")
         }
+    }
+}
+
+#[cfg(test)]
+mod canonical_trap_bang_result_guard_tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    #[test]
+    fn canonical_trap_bang_never_reuses_legacy_option_ast() {
+        // Source-level parser admission only: this deliberately blocks
+        // unchecked Result semantics before guest Wasm/LLVM emission.
+        for source in [
+            "trap! 7",
+            "trap! Some(7)",
+            "trap! parse_id(\"42\")",
+        ] {
+            let tokens = lex(source).expect("canonical lexer must admit trap! spelling");
+            let mut parser = Parser::new(tokens);
+            let err = parser.parse_unary().expect_err("Result trap! must fail closed");
+            assert_eq!(err.code, "E_TRAP_BANG_RESULT_UNVERIFIED", "{err}");
+        }
+    }
+
+    #[test]
+    fn bare_trap_retains_separate_legacy_option_lowering() {
+        let tokens = lex("trap 7").expect("legacy lexical spelling");
+        let expression = Parser::new(tokens).parse_unary().expect("legacy unary trap");
+        assert!(matches!(expression.kind, ExprKind::Trap(_)));
     }
 }

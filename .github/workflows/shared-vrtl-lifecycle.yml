@@ -1,0 +1,31 @@
+name: Shared virtual-device lifecycle compiled Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'tests/virtual-hardware/**'
+      - 'tests/virtual_hardware_guest.rs'
+      - '.github/workflows/shared-vrtl-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and shared fixture identities
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/virtual-hardware/vrtl_lifecycle.atto)" = b2e900250142f1d2b0a05d503427c1da5e1d5aec
+          test "$(git hash-object tests/virtual-hardware/vrtl_admission.atto)" = 87cbbdcabc55fb25ffda29c54519769fd7f0a339
+          git rev-parse HEAD HEAD^{tree}
+          cargo --version
+          node --version
+      - name: Compile and execute lifecycle and admission guests
+        run: cargo test --locked --test virtual_hardware_guest -- --nocapture
