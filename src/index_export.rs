@@ -107,8 +107,22 @@ pub struct Guard {
     pub negates: Vec<u32>,
 }
 
+/// An observed, successfully checked constructor expression. This is not
+/// source allocation provenance: earlier lowering may synthesize it.
+#[derive(Clone, Debug)]
+pub struct CheckedNewSite {
+    pub class: String,
+    pub pos: Pos,
+    /// Observed typed direct return; never implies complete escape coverage.
+    pub direct_return: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    pub checked_new_sites: Vec<CheckedNewSite>,
+    pub checked_new_overflow: bool,
+    /// (holder site ordinal, referent site ordinal, checked field offset).
+    pub checked_new_retains: Vec<(usize, usize, u32)>,
     pub bindings: Vec<Binding>,
     pub refs: Vec<Ref>,
     pub calls: Vec<Call>,
