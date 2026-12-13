@@ -61,3 +61,19 @@ The in-memory cache hashes the bounded complete input inventory before graph adm
 `RefreshPlanner` reuses exact previously admitted import edges for unchanged package/source/path units. Changed units are parsed into a staged graph, and the refresh set is computed from the union of old and new edges so removed and rebound dependencies invalidate prior importers. Failed parses and duplicate paths do not publish partial snapshots. Empty editor inventory is a valid deletion transition; an empty compiler build remains invalid. This optimization skips repeated import parsing only; it does not skip whole-build validation or selective type checking.
 
 A bounded three-node exhaustive model compares 32,768 old/new dependency-edge and dirty-seed combinations against an independent fixed-point closure. SMT checks identity-gated reuse, complete admission before commit, and invalidation through both old and new edges. These are bounded abstractions, not standalone proofs of compiler implementation refinement.
+
+### Target-scoped executable cache qualification
+
+The regression revisits a three-unit linked program with two body versions
+under Posix and Windows target profiles. Four distinct keys must produce four
+cold misses and eight hits, with twelve actual Node WebAssembly executions.
+Each artifact is compared to a clean linked compilation, and the guest results
+must be 42 before the edit, 63 after it, and 42 after reverting. The fixture
+does not claim to exercise OS-specific standard-library behavior.
+
+The SMT target-cache model checks tuple identity and deterministic observations
+under explicit collision-free inventory, deterministic compilation and authentic
+cache assumptions. It includes satisfiable omission controls for target and
+inventory fields. This is an abstract contract, not a proof of SHA-256 collision
+freedom or implementation refinement. CI must run the real regression and
+solver at the exact PR head.
