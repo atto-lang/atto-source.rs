@@ -190,6 +190,7 @@ pub mod tuple_ownership_ir;
 /// Bounded scalar slot admission; not yet wired to executable indexing.
 pub mod sequence_index_plan;
 mod sequence_index_guest;
+/// Bounded scalar slot admission; not yet wired to executable indexing.
 pub mod target_typed;
 /// Restricted lexer-backed actor contract header witness; no execution authority.
 pub mod actor_scalar_signature;
