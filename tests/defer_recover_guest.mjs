@@ -621,8 +621,10 @@ function runGuest(bytes) {
 }
 
 const work = await mkdtemp(join(tmpdir(), 'atto-unwind-'));
+const failures = [];
 try {
   for (const [i, c] of cases.entries()) {
+    try {
     const src = join(work, `case${i}.atto`);
     const out = join(work, `case${i}.wasm`);
     await writeFile(src, c.src);
@@ -643,7 +645,13 @@ try {
       assert.equal(r.panic, 0, c.name + ': unexpected panic');
     }
     console.log('PASS unwind guest:', c.name);
+    } catch (error) {
+      failures.push(c.name);
+      console.error('FAIL unwind guest:', c.name, error);
+    }
   }
+  console.log('UNWIND_SUITE_SUMMARY', JSON.stringify({total:cases.length, passed:cases.length-failures.length, failed:failures.length, failures}));
+  assert.equal(failures.length, 0, 'one or more unwind guest cases failed');
 } finally {
   await rm(work, { recursive: true, force: true });
 }
