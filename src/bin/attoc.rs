@@ -86,6 +86,24 @@ fn main() -> ExitCode {
             Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
         };
     }
+    // Explicit report-only pilot; do not advertise full JSONL CLI support.
+    if raw.first().is_some_and(|s| s == "--portable-name-diagnostics-v1") {
+        if raw.len() != 3 { return ExitCode::from(2); }
+        let mut source = String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err() {
+            return ExitCode::from(2);
+        }
+        return match atto_compiler::diag::portable_name_v1(&source, &raw[2]) {
+            Ok(None) => ExitCode::SUCCESS,
+            Ok(Some(record)) => {
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                if writeln!(err, "{record}").and_then(|_| err.flush()).is_err() { ExitCode::from(2) }
+                else { ExitCode::from(1) }
+            }
+            Err(_) => ExitCode::from(2),
+        };
+    }
     if raw.first().is_some_and(|s| matches!(s.as_str(), "--diagnostics-v1" | "--diagnostics-v2")) {
         if raw.len() != 4 { return usage(); }
         let mut source = String::new();
