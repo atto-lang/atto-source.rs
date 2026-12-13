@@ -9,14 +9,14 @@ export const ACTOR_ADMISSION = Object.freeze({
   OK: 0, CLOSED: 1, FULL: 2, INVALID: 3,
 });
 
-function actor_error(code) {
-  return new Error(code);
+function actor_error(code, cause) {
+  return Object.freeze(new Error(code, {cause}));
 }
 
 export class ActorSession {
   constructor(worker, actor_id, wasm, { timeout_ms = 2000 } = {}) {
-    if (!worker || !Number.isInteger(actor_id) || actor_id < 0 ||
-        !Number.isInteger(timeout_ms) || timeout_ms < 1) {
+    if (!worker || !Number.isSafeInteger(actor_id) || actor_id < 0 || actor_id > 1024 ||
+        !Number.isSafeInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 0x7fffffff) {
       throw actor_error('E_ACTOR_SESSION_ARGS');
     }
     if (!Number.isSafeInteger(next_actor_incarnation)) {
@@ -95,9 +95,9 @@ export class ActorSession {
     try { this.worker.terminate(); } catch { /* worker may already be closed */ }
   }
 
-  fail(code, cancelled = false) {
+  fail(code, cancelled = false, cause) {
     if (this.is_terminal()) return;
-    const error = actor_error(code);
+    const error = actor_error(code, cause);
     this.state = cancelled ? 'cancelled' : 'failed';
     this.closed = true;
     this.queue.length = 0;
@@ -151,9 +151,9 @@ export class ActorSession {
         }
         clearTimeout(this.done_timer);
         this.state = 'completed';
-        this.resolve_done({
+        this.resolve_done(Object.freeze({
           kind: 'completed', actor_id: this.actor_id, processed: this.processed,
-        });
+        }));
         this.terminate();
         return;
       case 'error':
@@ -189,11 +189,17 @@ export class ActorSession {
     this.closed = true;
     this.drain_task = (async () => {
       await this.get_ready();
+      // READY settlement does not grant authority after a terminal transition.
+      if (this.is_terminal()) return this.get_done();
       this.state = 'draining';
       try {
         for (const payload of this.queue) {
           const result = await this.send_to_worker(payload);
+          // A terminal event may win while the reply continuation is queued,
+          // or synchronously inside the trusted reply observer.
+          if (this.is_terminal()) return this.get_done();
           on_reply(payload, result);
+          if (this.is_terminal()) return this.get_done();
         }
         this.queue.length = 0;
         this.state = 'closing';
@@ -202,8 +208,11 @@ export class ActorSession {
         this.worker.postMessage({ kind: 'close',
           incarnation: this.incarnation });
       } catch (error) {
-        if (!this.is_terminal()) this.fail('E_ACTOR_DRAIN_FAULT');
-        throw error;
+        // Preserve the already-published terminal reason if the observer
+        // also throws after a synchronous stop.
+        if (this.is_terminal()) return this.get_done();
+        this.fail('E_ACTOR_DRAIN_FAULT', false, error);
+        return this.get_done();
       }
       return this.get_done();
     })();

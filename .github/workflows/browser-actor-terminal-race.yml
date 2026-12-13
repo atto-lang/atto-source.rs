@@ -1,0 +1,26 @@
+name: Browser actor terminal drain (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/browser/actor-lifecycle.mjs'
+      - 'tests/browser/actor-lifecycle-terminal-race.test.mjs'
+      - 'tests/browser/actor-lifecycle-receipt.test.mjs'
+      - '.github/workflows/browser-actor-terminal-race.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  terminal-race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute actual browser host and deterministic worker test doubles
+        run: |
+          git rev-parse HEAD
+          node --version
+          node --test tests/browser/actor-lifecycle-terminal-race.test.mjs tests/browser/actor-lifecycle-receipt.test.mjs
+          node --test tests/actor-lifecycle.test.mjs tests/actor-incarnation-protocol.test.mjs
