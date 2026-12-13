@@ -1,0 +1,37 @@
+name: Bounded scalar sort zero-one reference
+on:
+  pull_request:
+    paths: ['formal/BoundedSortThreshold.smt2', 'formal/bounded-sort-network.mjs', '.github/workflows/bounded-sort-network-reference.yml']
+  push:
+    branches: [main]
+    paths: ['formal/BoundedSortThreshold.smt2', 'formal/bounded-sort-network.mjs', '.github/workflows/bounded-sort-network-reference.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact threshold model and exhaustive network
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/BoundedSortThreshold.smt2)" = "bbc1d6f4a92c46522b4c0ffe44ed987b1aaf2d71"
+          test "$(git hash-object formal/bounded-sort-network.mjs)" = "15d6eae9f6fac0d7cb072c2c6ffc707878ee1892"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 formal/BoundedSortThreshold.smt2 | tee "$RUNNER_TEMP/sort-model.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/sort-model.log"
+          node formal/bounded-sort-network.mjs | tee "$RUNNER_TEMP/sort-network.log"
+          printf '%s\n' 'SORT_NETWORK_REFERENCE cases=262140 comparisons=27787256 mutant_failures=30' | diff - "$RUNNER_TEMP/sort-network.log"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
