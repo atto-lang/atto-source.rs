@@ -94,10 +94,13 @@ pub fn lower(input: &Program) -> R<Program> {
                         return Err(error(*pos, "E_UNSUPPORTED",
                             "direct lambdas need an unannotated immutable val or const fnc binding"));
                     }
-                    if *kind == BindKind::Const && param_types.iter().any(Option::is_none) {
-                        return Err(error(*pos, "E_INFER",
-                            "const fnc parameters require explicit types"));
-                    }
+                    // Local const fnc remains noncapturing. Unannotated parameters
+                    // may be resolved from a verified scalar-literal direct call,
+                    // just as for a val lambda. No type is fabricated from its
+                    // return annotation; an unused or uninferrable callable
+                    // still fails closed with E_UNSUPPORTED or E_INFER.
+                    // Module-scope const fnc declarations separately require
+                    // fully specified parameter types.
                     if bindings_before_lambda.contains(name) {
                         return Err(error(*pos, "E_DUPLICATE",
                             "direct lambda duplicates an existing local binding"));
@@ -226,6 +229,7 @@ pub fn lower(input: &Program) -> R<Program> {
                 pos: d.lambda.pos,
                 is_generator: false,
                 is_pure: true,
+                declared_effects: None,
                 params: d.params.into_iter().chain(
                     d.captures.into_iter().map(|c| c.source)
                 ).zip(all_types).map(|(name, ty)| Param {
@@ -288,9 +292,13 @@ fn rewrite_stmt_inner(s: &mut Stmt, d: &mut Direct) -> R<()> {
             if let Some(cleanup) = finally { rewrite_statements(cleanup, d)?; }
             Ok(())
         }
-        // Cleanup/recovery bodies are checked in an isolated scope that cannot
-        // see enclosing locals, so a direct lambda never reaches them.
-        Stmt::Defer { .. } => Ok(()),
+        // Cleanup/recovery bodies are checked in an isolated scope, but
+        // their factory argument expressions execute at registration and must
+        // undergo the same checked direct-call rewriting as ordinary calls.
+        Stmt::Defer { args, .. } => {
+            for arg in args { rewrite_expr(arg, d)?; }
+            Ok(())
+        },
         Stmt::Recover { args, .. } => {
             for arg in args { rewrite_expr(arg, d)?; }
             Ok(())

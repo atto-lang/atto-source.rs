@@ -1,0 +1,32 @@
+name: Static call-slot planner bounded refinement
+on:
+  pull_request:
+    paths:
+      - 'src/call_slot_plan.rs'
+      - '.github/workflows/static-call-slot-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  planner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          git hash-object src/call_slot_plan.rs
+      - name: Execute production planner with bounded assignment oracle
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal
+          rustc +1.85.1 --version
+          rustc +1.85.1 --edition=2021 --test src/call_slot_plan.rs -o "$RUNNER_TEMP/slot-plan-tests"
+          "$RUNNER_TEMP/slot-plan-tests" --nocapture
