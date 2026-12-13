@@ -273,6 +273,23 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.notEqual(denied.status,0,alias);
     assert.equal(denied.bytes.length,0,alias);
   }
+  // The same declared effect is supported by the Wasm task ABI, not by
+  // the synchronous ESM profile. Check typed admission, not just lexing.
+  for (const alias of ['suspends', 'susp', '⧖', '∂']) {
+    const source = 'pub '+alias+' fnc main(): int { return 42; }';
+    const denied = compile(source, 'compile_js');
+    assert.notEqual(denied.status, 0, alias);
+    assert.equal(denied.bytes.length, 0, alias);
+    assert.match(denied.diagnostic, /E_JS_UNSUPPORTED/, alias);
+    const wasm = compile(source, 'compile');
+    assert.equal(wasm.status, 0, wasm.diagnostic);
+    const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm.bytes)).map(e => e.name);
+    assert.ok(names.includes('atto_task_main'), alias);
+    assert.ok(names.includes('atto_task_resume'), alias);
+    assert.ok(names.includes('atto_task_result'), alias);
+    assert.ok(!names.includes('main'), alias);
+  }
+  console.log('TYPED_TASK_PROFILE_ALIASES=4');
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
     'pub fnc main(): int { return 1/0; }',
