@@ -390,3 +390,31 @@ fn incremental_decl_id_rechecks_canonical_alias_after_view_revision() {
     }
     assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap());
 }
+
+#[test]
+fn incremental_nominal_identity_respects_maximal_resolver_components() {
+    use atto_compiler::incremental_declaration_id::DeclId;
+    let name = format!("@{}/{}/{}", "a".repeat(64), "b".repeat(64), "c".repeat(64));
+    let version = "v".repeat(64);
+    let digest = "a".repeat(64);
+    let pkg = PackageId::new(&name,&version,&digest).unwrap();
+    let instance = format!("package:{name}@{version}#{digest}");
+    let ns = "n".repeat(64);
+    let item = "i".repeat(64);
+    let declaration = format!("{ns}.{item}");
+    let mut view = ExportView::new(Origin::External(pkg.clone()));
+    view.add(&ns,&ns,Kind::Namespace,true).unwrap();
+    view.add(&declaration,&declaration,Kind::Class,true).unwrap();
+    let mut scope = Scope::new();
+    scope.package(pkg,Some("p")).unwrap();
+    scope.bind_verified("alias",Tier::Explicit,view.lookup(&declaration).unwrap()).unwrap();
+    let expected = DeclId {
+        package_instance:&instance,scope_kind:"namespace",scope:&ns,enclosing:&[],
+        kind:"type",name:&item,overload:&[],
+    }.canonical().unwrap();
+    assert_eq!(scope.resolve_incremental_nominal_decl_id(&format!("p.{declaration}"),&view).unwrap(),expected);
+    assert_eq!(scope.resolve_incremental_nominal_decl_id("alias",&view).unwrap(),expected);
+    let over = format!("{ns}.{}", "i".repeat(65));
+    assert_eq!(view.add(&over,&over,Kind::Class,true).unwrap_err().code,"E_IMPORT_PATH");
+    assert!(scope.resolve_incremental_nominal_decl_id(&format!("p.{over}"),&view).is_err());
+}
