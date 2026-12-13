@@ -28,6 +28,11 @@ pub mod collection_layout_type;
 #[allow(clippy::needless_return)]
 pub mod copy_graph_v1;
 pub mod borrow_export;
+pub mod call_presence_v2;
+pub mod index_export;
+pub mod browser_project_v1;
+pub mod loan_binding_census;
+mod project_body_origin;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
