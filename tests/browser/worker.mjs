@@ -1,5 +1,5 @@
 // This worker loads the *real* Rust-compiled compiler wasm; no JS evaluator.
-import {createStateRuntime} from './state-runtime.mjs';
+import {createStateRuntime,settleSynchronousTurn} from './state-runtime.mjs';
 // Java Double.toString (JDK 19+ shortest round-trip); see tests/java-double.mjs
 function javaDouble(x){
   if(Number.isNaN(x))return 'NaN';
@@ -157,17 +157,15 @@ self.onmessage=async ({data})=>{
       const d=new DataView(memory.buffer);
       return {spanOpens:Number(d.getBigInt64(56,true)),spanCloses:Number(d.getBigInt64(64,true))};
     };
-    let value;
-    try{value=instance.exports.main()}
-    catch(e){
-      // The synchronous WebAssembly call has physically unwound. Release
-      // abandoned state leases only here, never while guest code still runs.
-      state.abort();
+    const outcome=settleSynchronousTurn(state,()=>instance.exports.main());
+    if(!outcome.ok){
+      // The helper has already settled abandoned host state authority.
+      if(outcome.phase==='complete')throw outcome.error;
+      const e=outcome.error;
       const code=instance.exports.panic_code.value;
       const kind=code===1?'integer overflow':code===2?'division by zero':code===3?'heap exhausted':code===6?'stack overflow (logical call-depth quota)':'trap: '+e.message;
       self.postMessage({ok:false,error:stdout+'E_PANIC: '+kind,...spanCounts()});return;
     }
-    state.complete(); // rejects any scope that failed to release its lease
-    self.postMessage({ok:true,value:String(value),stdout,...spanCounts()});
+    self.postMessage({ok:true,value:String(outcome.value),stdout,...spanCounts()});
   }catch(e){self.postMessage({ok:false,error:'E_HOST: '+e.message})}
 };
