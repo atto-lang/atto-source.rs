@@ -147,6 +147,11 @@ pub mod nominal_lower;
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
+/// Bounded static protocol analysis, not guest runtime.
+pub mod actor_protocol_typestate;
+pub mod protocol_unary_plan_v1;
+pub mod protocol_unary_cfg_v1;
+pub mod protocol_settlement_ir_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -450,6 +455,7 @@ pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return compile_prelexed_target(completed, None, false);
     }
@@ -461,6 +467,7 @@ pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> 
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return String::from_utf8(compile_prelexed_target(completed, None, true)?)
             .map_err(|_| js_scalar::unsupported());
@@ -477,6 +484,7 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
     }
@@ -521,6 +529,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
+    reject_unlowered_protocol(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
     *origin = None;
     // Named stage lowering is closed-file only; bypass the cross-file linker.
@@ -650,6 +659,15 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
     compile_inner_mode(source, logical_path, javascript, false, None)
 }
 
+// Static protocol inspection is deliberately before specialized emitters.
+// A checked source graph is not a runtime capability.
+fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
+        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
+            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
+    }
+    Ok(())
+}
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
@@ -661,6 +679,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -817,6 +836,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
 fn compile_prelexed_mode_with_wakes(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, checked_wakes: bool)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
