@@ -34,6 +34,7 @@ use crate::check::{Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep,
 
 mod generator_runtime;
 mod task_runtime;
+mod mixed_numeric;
 pub use task_runtime::PANIC_TASK;
 
 pub const MAX_OUTPUT: usize = 1 << 20;
@@ -150,6 +151,9 @@ struct Layout {
     helpers: u32,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
+    // Appended on demand after every existing source/runtime/coverage function.
+    mixed_base: u32,
+    mixed_used: std::cell::Cell<bool>,
     /// helper index of `S_BYTES_EQ`
     str_base: u32,
     /// global index of actor-state global 0
@@ -869,7 +873,24 @@ impl Emit<'_> {
                 self.expr(left);
                 for (op, ty, right) in spine.into_iter().rev() {
                     self.expr(right);
-                    self.binary_opcode(&op, ty);
+                    if matches!((ty, right.ty), (Type::Int, Type::Float) | (Type::Float, Type::Int)) {
+                        let reverse = ty == Type::Float;
+                        self.l.mixed_used.set(true);
+                        self.call(self.l.mixed_base + u32::from(reverse));
+                        let bit = match (op, reverse) {
+                            (BinOp::Eq, _) => 1, (BinOp::Ne, _) => 2,
+                            (BinOp::Lt, false) | (BinOp::Gt, true) => 4,
+                            (BinOp::Le, false) | (BinOp::Ge, true) => 8,
+                            (BinOp::Gt, false) | (BinOp::Lt, true) => 16,
+                            (BinOp::Ge, false) | (BinOp::Le, true) => 32,
+                            _ => unreachable!("mixed arithmetic must be promoted by checker"),
+                        };
+                        self.i32c(bit);
+                        self.op(0x71); // i32.and
+                        self.op(0x45); self.op(0x45); // canonical bool
+                    } else {
+                        self.binary_opcode(&op, ty);
+                    }
                 }
             }
             TExpr::RefinementCheck(value, min, max, failure) => {
@@ -1550,7 +1571,12 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None)
+    emit_inner(p, false, false, None, None)
+}
+
+/// Only called after the compiler's narrow checked mobile admission.
+pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, false, false, None, Some(index))
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1559,12 +1585,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2))
+    emit_inner(p, true, false, Some(2), None)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None)
+    emit_inner(p, true, false, None, None)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1580,7 +1606,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None);
+    let bytes = emit_inner(p, false, true, None, None);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1615,7 +1641,7 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1628,6 +1654,12 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         helpers: base_helpers + 2 * u32::from(quantity_division),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
+        mixed_base: p.imports.len() as u32 + base_helpers + 2 * u32::from(quantity_division)
+            + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
+            + 2 * u32::from(!p.actors.is_empty())
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::RUNTIME_NAMES.len() as u32 })
+            + coverage_count,
+        mixed_used: std::cell::Cell::new(false),
         str_base,
         state_base: 1 + u32::from(p.heap),
         gen_free_global: (!p.generators.is_empty()).then_some(
@@ -1902,6 +1934,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         bodies.push(code);
     }
 
+    if layout.mixed_used.get() {
+        assert_eq!(layout.mixed_base, p.imports.len() as u32 + func_types.len() as u32);
+        for (sig, mut locals, code) in mixed_numeric::bodies(layout.mixed_base) {
+            func_types.push(types.idx(sig));
+            locals.extend(code);
+            bodies.push(locals);
+        }
+    }
+
     // The tag has no JS import/export. Each instance gets its own identity,
     // so no host exception or foreign guest tag can be forged as an ordinary
     // Atto throw. Unaffected modules retain their original section layout.
@@ -1992,7 +2033,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2009,6 +2050,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         name(&mut exp,"__atto_sequence_run");
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
+    }
+    if let Some(index) = mobile_counter {
+        name(&mut exp, "atto_mobile_counter_step_v1");
+        exp.push(0x00);
+        uleb(&mut exp, layout.func(index) as u64);
     }
     name(&mut exp, "panic_code");
     exp.push(0x03);
@@ -2087,6 +2133,9 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
+    if layout.mixed_used.get() {
+        all.extend(["atto.cmp_i64_f64".into(), "atto.cmp_f64_i64".into()]);
+    }
     let mut sub = Vec::new();
     uleb(&mut sub, all.len() as u64);
     for (i, n) in all.iter().enumerate() {

@@ -1,5 +1,6 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
 pub mod cfg;
+mod checked_i32_admission;
 pub mod codegen;
 pub mod effects;
 pub mod flow;
@@ -9,6 +10,7 @@ pub mod profile;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
+mod scalar_wrapper_elision;
 pub mod static_facts;
 pub mod tiering;
 
@@ -26,6 +28,22 @@ pub fn compile_checked_u64(source: &str) -> Result<Vec<u8>, String> {
 pub fn compile_checked_i32(source: &str) -> Result<Vec<u8>, String> {
     let module = mir::lower_i32(source)?;
     codegen::emit_i32_object(&module)
+}
+
+/// General runtime-checked guarded i32 pilot, not the conservative static
+/// admission profile. One public unary main; checked traps on executed paths.
+pub fn compile_guarded_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    codegen::emit_guarded_i32_object(&module)
+}
+
+/// Conservative full-domain admission for the guarded single-function i32 subset.
+/// Reject potentially overflowing paths before object emission; retain checked
+/// arithmetic in the emitter as a defense-in-depth measure.
+pub fn compile_static_checked_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    checked_i32_admission::admit(&module)?;
+    codegen::emit_guarded_i32_object(&module)
 }
 
 /// Compile the current scalar grammar with opt-in signed i64 overflow traps.
@@ -47,6 +65,16 @@ pub fn compile_checked_i64_with_ref_layout(
     // checked overflow edges and must not be published as a certificate.
     let _ = effects::export_effect_ir_checked(&module)?;
     codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in checked-i64 native identity wrapper elimination. Returns the object
+/// and number of rewritten MIR call sites, not a certificate or speedup claim.
+/// Ordinary compilation, symbols, exports and other arithmetic modes remain unchanged.
+pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usize), String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let mut module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let count = scalar_wrapper_elision::elide(&mut module)?;
+    Ok((codegen::emit_object_checked_i64(&module)?, count))
 }
 
 /// Compile the admitted scalar subset using the default managed-reference layout.
