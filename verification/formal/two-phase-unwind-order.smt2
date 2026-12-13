@@ -1,0 +1,97 @@
+; Abstract two-phase unwind scheduling for a closed, fully declining chain.
+; Not executable guest lowering, resumed-success semantics, or ownership refinement.
+; C = number of cleanup registrations, R = eligible recovery registrations.
+; Number each list in its prescribed inner-first LIFO order.
+(set-logic QF_LIA)
+(declare-const C Int)
+(declare-const R Int)
+(declare-const kind Int) ; 0 throw, 1 raise, 2 panic
+(declare-const catcher Bool) ; matching ordinary catch or trap exists
+(define-fun eligible () Bool (or (= kind 1) (and (= kind 0) (not catcher))))
+(assert (and (>= C 0) (>= R 0) (<= 0 kind) (<= kind 2)))
+; state phase 0 cleanup, 1 recover, 2 terminal
+(declare-const p Int)
+(declare-const c Int)
+(declare-const r Int)
+(declare-const pp Int)
+(declare-const cc Int)
+(declare-const rr Int)
+(define-fun inv ((phase Int) (clean Int) (seen Int)) Bool
+  (and (<= 0 phase) (<= phase 2)
+       (<= 0 clean) (<= clean C) (<= 0 seen) (<= seen R)
+       (=> (= phase 0) (= seen 0))
+       (=> (= phase 1) (and eligible (= clean C)))
+       (=> (> seen 0) (and eligible (= clean C)))
+       (=> (not eligible) (= seen 0))))
+; Recovery events are advancing indices into the immutable ordered list.
+(define-fun step () Bool
+  (or
+    (and (= p 0) (< c C) (= pp 0) (= cc (+ c 1)) (= rr r))
+    (and (= p 0) (= c C) (= pp (ite eligible 1 2)) (= cc c) (= rr r))
+    (and (= p 1) (< r R) (= pp 1) (= cc c) (= rr (+ r 1)))
+    (and (= p 1) (= r R) (= pp 2) (= cc c) (= rr r))
+    (and (= p 2) (= pp 2) (= cc c) (= rr r))))
+; Base and inductive step.
+(push)
+(assert (not (inv 0 0 0)))
+(check-sat)
+(pop)
+(push)
+(assert (inv p c r))
+(assert step)
+(assert (not (inv pp cc rr)))
+(check-sat)
+(pop)
+; No dispatch before every registered cleanup completes.
+(push)
+(assert (inv p c r))
+(assert step)
+(assert (> rr r))
+(assert (< c C))
+(check-sat)
+(pop)
+; No callback for panic or intercepted ordinary throw.
+(push)
+(assert (inv p c r))
+(assert step)
+(assert (not eligible))
+(assert (> rr r))
+(check-sat)
+(pop)
+; Cursor cannot rewind or skip a registration.
+(push)
+(assert (inv p c r))
+(assert step)
+(assert (or (< rr r) (> rr (+ r 1))))
+(check-sat)
+(pop)
+; Terminal absorbing state.
+(push)
+(assert (inv p c r))
+(assert step)
+(assert (= p 2))
+(assert (or (distinct pp p) (distinct cc c) (distinct rr r)))
+(check-sat)
+(pop)
+; Mutation: enter recovery before all cleanup.
+(push)
+(assert (inv p c r))
+(assert (= p 0))
+(assert (< c C))
+(assert eligible)
+(assert (> R 0))
+(assert (= pp 1))
+(assert (= cc c))
+(assert (= rr (+ r 1)))
+(assert (not (inv pp cc rr)))
+(check-sat)
+(pop)
+; Mutation: replay an earlier cursor after delivery.
+(push)
+(assert (inv p c r))
+(assert (= p 1))
+(assert (> r 0))
+(assert (= rr (- r 1)))
+(assert (< rr r))
+(check-sat)
+(pop)
