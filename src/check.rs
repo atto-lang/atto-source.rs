@@ -385,6 +385,10 @@ struct FnCx<'a> {
     moved: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: BTreeMap<u32, ScopedLoan>,
+    /// Method receivers remain borrowed during argument evaluation. A
+    /// transfer in those arguments cannot invalidate an earlier receiver.
+    /// Nested calls can add more guards without dropping outer guards.
+    receiver_guards: Vec<u32>,
     imports: &'a mut Vec<Import>,
     data: &'a mut Vec<u8>,
 }
@@ -1209,6 +1213,18 @@ fn check_lowered(p: &Program) -> R<TProgram> {
     imports.sort();
     imports.dedup();
     let funcs: Vec<TFunc> = funcs.into_iter().map(|f| f.expect("every function index is defined")).collect();
+    // A pure declaration is a checked transitive effect contract, not a hint.
+    // Inspect fully resolved typed calls, including branches that are never
+    // executed at runtime. Other functions are impure unless declared pure.
+    let pure_indices: BTreeSet<u32> = p.funcs.iter().enumerate()
+        .filter_map(|(idx, f)| f.is_pure.then_some(idx as u32)).collect();
+    for (idx, f) in p.funcs.iter().enumerate() {
+        if !f.is_pure { continue; }
+        if f.is_generator || !pure_stmts(&funcs[idx].body, &pure_indices) {
+            return Err(Diagnostic::new(f.pos, "E_PURE",
+                format!("pure fnc '{}' cannot perform I/O, use shared state, or call an impure function", f.name)));
+        }
+    }
     let strings = funcs
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
@@ -1340,6 +1356,87 @@ fn returns(body: &[TStmt]) -> bool {
     })
 }
 
+/// Exhaustive, allowlisted purity verification over the fully typed tree.
+///
+/// Unlike a denylist, these matches intentionally have NO wildcard arm:
+/// extending either TExpr or TStmt requires explicitly reviewing the new
+/// operation's effects before the Rust compiler can build. A benign-looking
+/// wrapper must not hide an impure child expression or branch.
+fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
+    match &value.e {
+        TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) |
+        TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::EnumVal(_) => true,
+        TExpr::IntToFloat(a) | TExpr::FNeg(a) |
+        TExpr::Neg(a) | TExpr::Not(a) |
+        TExpr::AdtIs { obj: a, .. } | TExpr::AdtPayload(a) =>
+            pure_expr(a, pure_indices),
+        TExpr::Bin(op, a, b) => {
+            // Arithmetic, comparisons and eager boolean logic have no
+            // observable external effects; newly added operators must be
+            // reviewed explicitly, even if they reuse TExpr::Bin.
+            let read_only = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
+                BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or => true,
+            };
+            read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
+        }
+        TExpr::Builtin(op, a, b) => {
+            // Fail closed when the builtin catalog adds a new operation.
+            let read_only = match op {
+                Builtin::And | Builtin::Or | Builtin::Xor => true,
+            };
+            read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
+        }
+        TExpr::Ternary(c, a, b) =>
+            pure_expr(c, pure_indices) &&
+            pure_expr(a, pure_indices) && pure_expr(b, pure_indices),
+        TExpr::Call(target, args) =>
+            pure_indices.contains(target) &&
+            args.iter().all(|arg| pure_expr(arg, pure_indices)),
+        TExpr::Str(op, a, b) => {
+            // Exhaustive over string helpers too: a new helper may allocate
+            // or mutate memory, so it cannot silently inherit purity.
+            let read_only = match op {
+                StrOp::Eq | StrOp::StartsWith | StrOp::EndsWith |
+                StrOp::Contains | StrOp::Trim | StrOp::Cmp => true,
+                StrOp::Concat => false,
+            };
+            read_only && pure_expr(a, pure_indices) &&
+                b.as_ref().is_none_or(|b| pure_expr(b, pure_indices))
+        },
+        // Disallowed effects include heap mutation/allocations, object/actor
+        // state reads, I/O, actor operations, guest exception handling and
+        // propagation. Keep these explicit when evolving the language.
+        TExpr::Print { .. } | TExpr::PrintStr { .. } |
+        TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
+        TExpr::FieldGet { .. } | TExpr::GlobalGet(_) |
+        TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
+        TExpr::AdtNew { .. } | TExpr::Trap { .. } |
+        TExpr::AdtPropagate { .. } => false,
+    }
+}
+
+fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
+    body.iter().all(|stmt| match stmt {
+        TStmt::Set(_, value) | TStmt::Expr(value) =>
+            pure_expr(value, pure_indices),
+        TStmt::Return(value) =>
+            value.as_ref().is_none_or(|value| pure_expr(value, pure_indices)),
+        TStmt::If(arms, otherwise) =>
+            arms.iter().all(|(cond, block)|
+                pure_expr(cond, pure_indices) && pure_stmts(block, pure_indices)) &&
+            otherwise.as_ref().is_none_or(|block| pure_stmts(block, pure_indices)),
+        TStmt::Loop { cond, body, update } =>
+            cond.as_ref().is_none_or(|cond| pure_expr(cond, pure_indices)) &&
+            pure_stmts(body, pure_indices) && pure_stmts(update, pure_indices),
+        TStmt::Block(body) => pure_stmts(body, pure_indices),
+        TStmt::Break | TStmt::Continue | TStmt::Unreachable => true,
+        TStmt::FieldSet { .. } | TStmt::GlobalSet(_, _) |
+        TStmt::Throw(_) | TStmt::ForIn { .. } => false,
+    })
+}
+
 /// Whether any expression node in `body` satisfies `f`.
 fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
     body.iter().any(|s| match s {
@@ -1425,6 +1522,7 @@ impl<'a> FnCx<'a> {
             loop_floors: Vec::new(),
             moved: BTreeSet::new(),
             loans: BTreeMap::new(),
+            receiver_guards: Vec::new(),
             imports,
             data,
         }
@@ -1510,6 +1608,18 @@ impl<'a> FnCx<'a> {
         self.loop_floors.pop();
         self.loops -= 1;
         r
+    }
+
+    /// A loop condition is evaluated before EACH iteration, not once.
+    /// Reject ownership moves from already-live locals even if a conditional
+    /// branch, break, or early return would make the second evaluation rare.
+    /// Evaluating it without a loop floor would silently permit repeated
+    /// take! owner and repeated implicit class transfers.
+    fn repeated_cond(&mut self, e: &Expr, what: &str) -> R<TE> {
+        self.loop_floors.push(self.nparams + self.locals.len() as u32);
+        let checked = self.cond(e, what);
+        self.loop_floors.pop();
+        checked
     }
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
@@ -1618,6 +1728,10 @@ impl<'a> FnCx<'a> {
                         "for-in currently requires a fresh generator call"));
                 }
                 let handle_slot = self.temp(Type::GeneratorInt, *pos)?;
+                // A generator may yield zero elements. Reassigning a moved
+                // outer scalar inside its body does not prove it was
+                // reinitialized on the zero-iteration exit path.
+                let at_entry = self.moved.clone();
                 self.scopes.push(Vec::new());
                 let checked = (|| {
                     let value_slot = self.declare(name, Type::Int, false, *pos)?;
@@ -1625,6 +1739,7 @@ impl<'a> FnCx<'a> {
                     Ok(TStmt::ForIn { source: gen, handle_slot, value_slot, body })
                 })();
                 self.pop_scope();
+                self.moved.extend(at_entry);
                 checked?
             }
             Stmt::Return(v, pos) => match (v, self.ret) {
@@ -1680,8 +1795,12 @@ impl<'a> FnCx<'a> {
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, .. } => {
-                let c = self.cond(cond, "while")?;
+                let c = self.repeated_cond(cond, "while")?;
+                let at_entry = self.moved.clone();
                 let body = self.looped(body)?;
+                // Zero iterations are possible: a body-local assignment
+                // must not make an already-moved owner appear initialized.
+                self.moved.extend(at_entry);
                 TStmt::Loop {
                     cond: Some(c),
                     body,
@@ -1689,7 +1808,10 @@ impl<'a> FnCx<'a> {
                 }
             }
             Stmt::Loop { body, .. } => {
+                let at_entry = self.moved.clone();
                 let body = self.looped(body)?;
+                // An early break/continue can skip a reassignment.
+                self.moved.extend(at_entry);
                 TStmt::Loop {
                     cond: None,
                     body,
@@ -1705,15 +1827,27 @@ impl<'a> FnCx<'a> {
                     if let Some(i) = init {
                         out.push(self.stmt(i)?);
                     }
+                    // The initializer executes once. By contrast the
+                    // condition and update are re-evaluated every iteration,
+                    // including after continue; they must not transfer
+                    // locals allocated before the loop's repeated region.
+                    let repeated_floor = self.nparams + self.locals.len() as u32;
+                    // The initializer definitely ran; the body/update may
+                    // run zero times. Preserve any moved owner at this join.
+                    let at_entry = self.moved.clone();
                     let c = match cond {
-                        Some(c) => Some(self.cond(c, "for")?),
+                        Some(c) => Some(self.repeated_cond(c, "for")?),
                         None => None,
                     };
                     let b = self.looped(body)?;
-                    let u = match update {
-                        Some(u) => vec![self.stmt(u)?],
-                        None => Vec::new(),
+                    self.loop_floors.push(repeated_floor);
+                    let update_result = match update {
+                        Some(u) => self.stmt(u).map(|u| vec![u]),
+                        None => Ok(Vec::new()),
                     };
+                    self.loop_floors.pop();
+                    let u = update_result?;
+                    self.moved.extend(at_entry);
                     out.push(TStmt::Loop {
                         cond: c,
                         body: b,
@@ -2292,6 +2426,10 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a local, not a computed value"));
                 };
                 let slot = *slot_ref;
+                if self.receiver_guards.contains(&slot) {
+                    return Err(Diagnostic::new(pos, "E_BORROW",
+                        "take! cannot transfer a method receiver while its call arguments are evaluated"));
+                }
                 if self.loans.contains_key(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW", "take! is forbidden while an owner is borrowed"));
                 }
@@ -2310,6 +2448,10 @@ impl<'a> FnCx<'a> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
+            if self.receiver_guards.contains(&slot) {
+                return Err(Diagnostic::new(e.pos, "E_BORROW",
+                    "cannot transfer a method receiver while its call arguments are evaluated"));
+            }
             if self.loans.contains_key(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                 return Err(Diagnostic::new(e.pos, "E_BORROW", "cannot transfer a borrowed class or owner while a loan is live"));
             }
@@ -2610,8 +2752,16 @@ impl<'a> FnCx<'a> {
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
+            // Only one arm executes. Check each from the ownership state
+            // after the condition, then join their moved sets. Checking the
+            // arms sequentially wrongly rejected take! on the same scalar
+            // in both mutually exclusive arms.
+            let at_branch = self.moved.clone();
             let a = self.value(a)?;
+            let moved_after_a = self.moved.clone();
+            self.moved = at_branch;
             let b = self.value(b)?;
+            self.moved.extend(moved_after_a);
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -3195,8 +3345,24 @@ impl<'a> FnCx<'a> {
         }
         let label = format!("{cname}.{name}");
         self.arity(&label, m.params.len(), args.len(), pos)?;
+        // The receiver is evaluated before arguments. Treat its local as
+        // borrowed for the entire evaluation of those arguments, even when
+        // it is not an explicitly named lexical loan. Otherwise
+        // receiver.method(receiver) or receiver.method(take! receiver)
+        // could invalidate the receiver before the call begins.
+        let receiver_slot = match &recv.e {
+            TExpr::Local(slot) => Some(*slot),
+            _ => None,
+        };
+        if let Some(slot) = receiver_slot {
+            self.receiver_guards.push(slot);
+        }
+        let checked_args = self.args(&label, args, &m.params);
+        if receiver_slot.is_some() {
+            self.receiver_guards.pop();
+        }
         let mut targs = vec![recv];
-        targs.extend(self.args(&label, args, &m.params)?);
+        targs.extend(checked_args?);
         Ok(TE {
             e: TExpr::Call(m.idx, targs),
             ty: m.ret,
