@@ -1,0 +1,23 @@
+name: Task authority Rust type boundary
+on:
+  pull_request:
+    paths: ['verification/task-settlement-cas/**','.github/workflows/task-authority-type-boundary.yml']
+  push:
+    branches: [main]
+    paths: ['verification/task-settlement-cas/**','.github/workflows/task-authority-type-boundary.yml']
+permissions:
+  contents: read
+jobs:
+  compile-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Positive and six independently rejected Rust clients
+        run: |
+          set -euo pipefail
+          bash verification/task-settlement-cas/check-authority-boundary.sh
+          git diff --exit-code HEAD
