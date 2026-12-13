@@ -386,3 +386,7 @@ path = "tests/scalar_generic_specialization.rs"
 [[test]]
 name = "try_keyword_end"
 path = "tests/try_keyword_end.rs"
+
+[[test]]
+name = "list_pattern_guest"
+path = "tests/list_pattern_guest.rs"
