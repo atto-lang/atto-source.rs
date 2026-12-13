@@ -6,7 +6,8 @@
 //! an invented runtime type. Once this is wired to checked guest allocation the
 //! same type and tree structure can be consumed by the lowering stage.
 
-use crate::ast::{Expr, ExprKind, Program, Stmt, Type, UnOp};
+use crate::ast::{BinOp, Expr, ExprKind, Pattern, Program, Stmt, Type, UnOp};
+use std::collections::BTreeMap;
 use crate::diag::{Diagnostic, Pos};
 
 pub const MAX_LITERAL_DEPTH: usize = 128;
@@ -25,8 +26,6 @@ pub enum LiteralType {
     /// Preserved concrete field-name -> field-type structure.
     Record(Vec<(String, LiteralType)>),
     Map(Box<LiteralType>, Box<LiteralType>),
-    /// Immutable nominal key/value Entry, distinct from a two-tuple or Record.
-    Entry(Box<LiteralType>, Box<LiteralType>),
     List(Box<LiteralType>),
     Array(Box<LiteralType>),
     /// Unparameterized Tuple accepts any arity; not the same as ().
@@ -123,14 +122,45 @@ fn canonical_type(name: &str, pos: Pos, depth: usize) -> Result<LiteralType, Dia
                 ("List", [item]) => LiteralType::List(Box::new(item.clone())),
                 ("Map", [key, value]) =>
                     LiteralType::Map(Box::new(key.clone()), Box::new(value.clone())),
-                ("Entry", [key, value]) =>
-                    LiteralType::Entry(Box::new(key.clone()), Box::new(value.clone())),
                 ("Tuple", values) if !values.is_empty() => LiteralType::Tuple(values.to_vec()),
                 _ => return Err(diag(pos, "E_TYPE_ARITY",
                     format!("unsupported collection constructor/arity in '{name}'"))),
             }
         }
     })
+}
+
+/// Reject invalid hash-key types at declaration time, including empty maps
+/// that would otherwise bypass entry-by-entry key checking.
+fn validate_hash_contract(ty: &LiteralType, at: Pos, depth: usize) -> Result<(), Diagnostic> {
+    use LiteralType::*;
+    if depth >= MAX_LITERAL_DEPTH {
+        return Err(diag(at,"E_NESTING","collection type nesting exceeds the limit"));
+    }
+    match ty {
+        Map(key, value) => {
+            if !matches!(key.as_ref(), Int | Bool | String | Bottom) {
+                return Err(diag(at, "E_MAP_KEY",
+                    "this browser profile requires hashable scalar Map keys (int, bool, string)"));
+            }
+            validate_hash_contract(key, at, depth + 1)?;
+            validate_hash_contract(value, at, depth + 1)
+        }
+        Array(item) | List(item) => validate_hash_contract(item, at, depth + 1),
+        Record(fields) => {
+            for (_, field_type) in fields {
+                validate_hash_contract(field_type, at, depth + 1)?;
+            }
+            Ok(())
+        }
+        Tuple(items) => {
+            for item in items {
+                validate_hash_contract(item, at, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Parse a type annotation as far as the literal preflight needs. A user-defined
@@ -144,20 +174,12 @@ fn annotation(ty: Type, program: &Program, pos: Pos) -> Result<Option<LiteralTyp
         Type::Named(i) => {
             let name = &program.type_names[i as usize].0;
             if builtin_name(name) {
-                Ok(Some(canonical_type(name, pos, 0)?))
+                let ty = canonical_type(name, pos, 0)?;
+                validate_hash_contract(&ty, pos, 0)?;
+                Ok(Some(ty))
             } else {
                 Ok(None)
             }
-        }
-        // Main's executable nominal Array carries an interned element
-        // spelling; structural builtins are handled by the sentinel
-        // `Type::Named("@builtin/Array<..>")` path above.
-        Type::Array(i) => {
-            let spec = program.array_types.get(i as usize)
-                .ok_or_else(|| diag(pos, "E_TYPE", "unknown Array specialization"))?;
-            let element = canonical_type(&spec.element, pos, 0)
-                .unwrap_or(LiteralType::Bottom);
-            Ok(Some(LiteralType::Array(Box::new(element))))
         }
         _ => Ok(None),
     }
@@ -172,8 +194,7 @@ fn compatible(actual: &LiteralType, expected: &LiteralType) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|((na,ta),(nb,tb))|
                 na == nb && compatible(ta,tb)),
         (Array(a), Array(b)) | (List(a), List(b)) => compatible(a,b),
-        (Map(ka, va), Map(kb, vb)) | (Entry(ka, va), Entry(kb, vb)) =>
-            compatible(ka,kb) && compatible(va,vb),
+        (Map(ka, va), Map(kb, vb)) => compatible(ka,kb) && compatible(va,vb),
         (Tuple(_), AnyTuple) => true,
         (Tuple(a), Tuple(b)) =>
             a.len() == b.len() && a.iter().zip(b).all(|(x,y)| compatible(x,y)),
@@ -192,8 +213,6 @@ fn common(a: LiteralType, b: LiteralType, at: Pos) -> Result<LiteralType, Diagno
         (List(a), List(b)) => Ok(List(Box::new(common(*a, *b, at)?))),
         (Array(a), Array(b)) => Ok(Array(Box::new(common(*a, *b, at)?))),
         (Map(ka,va), Map(kb,vb)) => Ok(Map(
-            Box::new(common(*ka,*kb,at)?), Box::new(common(*va,*vb,at)?))),
-        (Entry(ka,va), Entry(kb,vb)) => Ok(Entry(
             Box::new(common(*ka,*kb,at)?), Box::new(common(*va,*vb,at)?))),
         (Tuple(a), Tuple(b)) if a.len() == b.len() =>
             Ok(Tuple(a.into_iter().zip(b).map(|(x,y)| common(x,y,at))
@@ -215,7 +234,8 @@ fn matches_expected(actual: &LiteralType, expected: Option<&LiteralType>, at: Po
     Ok(())
 }
 
-fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
+fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize,
+    locals: &BTreeMap<String, LiteralType>)
     -> Result<TypedLiteral, Diagnostic>
 {
     use LiteralType::*;
@@ -230,39 +250,55 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
         ExprKind::Float(_) => Float,
         ExprKind::Bool(_) => Bool,
         ExprKind::Str(_) => String,
-        ExprKind::Call(name, args) if name == "@builtin/Entry.of" && args.len() == 2 => {
-            let (wanted_k, wanted_v) = match expected {
-                Some(Entry(k,v)) => (k.as_ref().clone(), v.as_ref().clone()),
-                None => (Bottom, Bottom),
-                _ => return Err(diag(e.pos, "E_TYPE",
-                    "nominal Entry expression requires Entry<K,V> context")),
-            };
-            let key = inferred(&args[0],
-                if wanted_k == Bottom { None } else { Some(&wanted_k) }, depth + 1)?;
-            let val = inferred(&args[1],
-                if wanted_v == Bottom { None } else { Some(&wanted_v) }, depth + 1)?;
-            let key_ty = if wanted_k == Bottom { key.ty.clone() } else { wanted_k };
-            let val_ty = if wanted_v == Bottom { val.ty.clone() } else { wanted_v };
-            if key_ty == Bottom || val_ty == Bottom {
-                return Err(diag(e.pos, "E_INFER",
-                    "Entry<K,V> requires concrete key and value types"));
+        ExprKind::Var(name) => {
+            let ty = locals.get(name).ok_or_else(|| diag(e.pos, "E_UNBOUND",
+                format!("collection element '{name}' has no verified local type")))?;
+            // A bare variable here would alias an owned collection: require an
+            // explicit move/deep copy after the ownership checker is integrated.
+            if owns_storage(ty) {
+                return Err(diag(e.pos,"E_OWNERSHIP",
+                    format!("owned collection '{name}' needs an explicit checked transfer or copy")));
             }
-            children.push(key);
-            children.push(val);
-            Entry(Box::new(key_ty), Box::new(val_ty))
+            ty.clone()
         }
-        ExprKind::Call(name, args) if name.starts_with("@builtin/Entry.ascribe<")
-            && name.ends_with('>') && args.len() == 1 =>
-        {
-            let target_name = &name["@builtin/Entry.ascribe<".len()..name.len()-1];
-            let target = canonical_type(target_name,e.pos,depth + 1)?;
-            if !matches!(target, Entry(_, _)) {
-                return Err(diag(e.pos, "E_TYPE",
-                    "Entry type ascription must use nominal Entry<K,V>"));
+        ExprKind::Member(base, field) => {
+            let base_type = match &base.kind {
+                ExprKind::Var(name) => locals.get(name).cloned().ok_or_else(||
+                    diag(base.pos,"E_UNBOUND",
+                        format!("record receiver '{name}' has no verified local type")))?,
+                _ => {
+                    let item = inferred(base,None,depth+1,locals)?;
+                    children.push(item.clone());
+                    item.ty
+                }
+            };
+            let field_ty = static_record_field_type(&base_type,field,e.pos)?;
+            if owns_storage(&field_ty) {
+                return Err(diag(e.pos,"E_OWNERSHIP",
+                    "reading a nested owned field needs an explicit borrow, move or deep copy"));
             }
-            let payload = inferred(&args[0],Some(&target),depth + 1)?;
-            children.push(payload);
-            target
+            field_ty
+        }
+        ExprKind::Binary(op, left, right) if matches!(op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) => {
+            let left_node = inferred(left,None,depth+1,locals)?;
+            let right_node = inferred(right,None,depth+1,locals)?;
+            // Match the existing executable checker: mixed numeric operands
+            // widen to float, and String + String concatenates. Do not assume
+            // int / int produces a value (the guest checker rejects it).
+            let result = match (&left_node.ty, &right_node.ty) {
+                (String, String) if *op == BinOp::Add => String,
+                (Int, Int) if *op == BinOp::Div => {
+                    return Err(diag(e.pos,"E_TYPE", "int / int has no admitted result type"));
+                }
+                (Int, Int) => Int,
+                (Int | Float, Int | Float) => Float,
+                _ => return Err(diag(e.pos,"E_TYPE",
+                    "arithmetic requires compatible numeric operands or two strings with '+'")),
+            };
+            children.push(left_node);
+            children.push(right_node);
+            result
         }
         ExprKind::Unary(UnOp::Neg, v) if matches!(&v.kind, ExprKind::Int(_)) => {
             // The exact signed-minimum literal is represented as i64::MAX+1.
@@ -273,8 +309,23 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             }
             Int
         }
-        ExprKind::Unary(UnOp::Plus, v) if matches!(v.kind, ExprKind::Int(_)) =>
-            inferred(v, Some(&Int), depth + 1)?.ty,
+        ExprKind::Unary(UnOp::Neg | UnOp::Plus, v) => {
+            let child = inferred(v,None,depth+1,locals)?;
+            if !matches!(&child.ty, Int | Float) {
+                return Err(diag(e.pos,"E_TYPE",
+                    "unary +/- requires int or float"));
+            }
+            // A source-signed minimum integer is handled above. All other
+            // unary numeric operations retain the checked scalar type.
+            let ty = child.ty.clone();
+            children.push(child);
+            ty
+        }
+        ExprKind::Unary(UnOp::Not, v) => {
+            let child = inferred(v,Some(&Bool),depth+1,locals)?;
+            children.push(child);
+            Bool
+        },
         ExprKind::Array(items) => {
             let (kind, element) = match expected {
                 Some(Array(element)) => (true, element.as_ref().clone()),
@@ -285,7 +336,7 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             let mut found = Bottom;
             for item in items {
                 let child = inferred(item,
-                    if element == Bottom { None } else { Some(&element) }, depth + 1)?;
+                    if element == Bottom { None } else { Some(&element) }, depth + 1, locals)?;
                 found = common(found, child.ty.clone(), item.pos)?;
                 children.push(child);
             }
@@ -298,7 +349,7 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             }
             let mut typed_fields = Vec::new();
             for (field, value) in fields {
-                let child = inferred(value, None, depth + 1)?;
+                let child = inferred(value, None, depth + 1, locals)?;
                 typed_fields.push((field.clone(), child.ty.clone()));
                 children.push(child);
             }
@@ -317,8 +368,8 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             };
             let (mut keys, mut vals) = (Bottom, Bottom);
             for (key,value) in entries {
-                let key_node = inferred(key, if wanted_k == Bottom { None } else { Some(&wanted_k) }, depth + 1)?;
-                let value_node = inferred(value, if wanted_v == Bottom { None } else { Some(&wanted_v) }, depth + 1)?;
+                let key_node = inferred(key, if wanted_k == Bottom { None } else { Some(&wanted_k) }, depth + 1, locals)?;
+                let value_node = inferred(value, if wanted_v == Bottom { None } else { Some(&wanted_v) }, depth + 1, locals)?;
                 keys = common(keys,key_node.ty.clone(),key.pos)?;
                 vals = common(vals,value_node.ty.clone(),value.pos)?;
                 children.push(key_node);
@@ -326,7 +377,7 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             }
             let key_ty = if wanted_k == Bottom { keys } else { wanted_k };
             let val_ty = if wanted_v == Bottom { vals } else { wanted_v };
-            if !matches!(key_ty, Int | Bool | String | Bottom) {
+            if !matches!(&key_ty, Int | Bool | String | Bottom) {
                 return Err(diag(e.pos, "E_MAP_KEY",
                     "this profile permits only scalar hashable map key types"));
             }
@@ -353,7 +404,7 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
             };
             let mut tys = Vec::new();
             for (i,item) in items.iter().enumerate() {
-                let child = inferred(item,slots.map(|s| &s[i]),depth + 1)?;
+                let child = inferred(item,slots.map(|s| &s[i]),depth + 1, locals)?;
                 tys.push(child.ty.clone());
                 children.push(child);
             }
@@ -362,8 +413,15 @@ fn inferred(e: &Expr, expected: Option<&LiteralType>, depth: usize)
         _ => return Err(diag(e.pos, "E_UNSUPPORTED",
             "nonliteral collection elements require ownership-aware expression type checking")),
     };
+    validate_hash_contract(&ty,e.pos,0)?;
     matches_expected(&ty,expected,e.pos)?;
     Ok(TypedLiteral { pos: e.pos,ty,children })
+}
+
+fn owns_storage(ty: &LiteralType) -> bool {
+    matches!(ty, LiteralType::OpenRecord | LiteralType::Record(_) |
+        LiteralType::Array(_) | LiteralType::List(_) | LiteralType::Map(_,_) |
+        LiteralType::Tuple(_) | LiteralType::AnyTuple)
 }
 
 /// Static typed-record field lookup, separate from eventual guest indexing.
@@ -387,88 +445,178 @@ pub fn static_record_field_type(
 fn starts_literal(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Array(_) | ExprKind::Record(_) |
         ExprKind::Map(_) | ExprKind::EmptyBraces | ExprKind::Tuple(_))
-        || matches!(&e.kind, ExprKind::Call(name,_) if name == "@builtin/Entry.of"
-            || name.starts_with("@builtin/Entry.ascribe<"))
 }
 
-/// True when every leaf below `e` is statically literal. Names, calls,
-/// projections and other expressions need the ordinary checker, which owns
-/// lexical scope; this pre-pass must not guess at them (a bare identifier may
-/// be a shadowing local rather than a nominal type name).
-fn fully_literal(e: &Expr) -> bool {
+/// A tracked owned variable used as a bare expression would require an
+/// ownership operation that the browser backend cannot lower yet.
+fn references_owned(e: &Expr, locals: &BTreeMap<String, LiteralType>) -> bool {
     match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
-        | ExprKind::Str(_) | ExprKind::EmptyBraces => true,
-        ExprKind::Unary(UnOp::Neg, v) | ExprKind::Unary(UnOp::Plus, v) => fully_literal(v),
-        ExprKind::Array(items) | ExprKind::Tuple(items) => items.iter().all(fully_literal),
-        ExprKind::Record(fields) => fields.iter().all(|(_, v)| fully_literal(v)),
-        ExprKind::Map(entries) => entries.iter().all(|(k, v)| fully_literal(k) && fully_literal(v)),
-        ExprKind::Call(name, args) if name == "@builtin/Entry.of"
-            || name.starts_with("@builtin/Entry.ascribe<") =>
-            args.iter().all(fully_literal),
+        ExprKind::Var(name) => locals.get(name).is_some_and(owns_storage),
+        ExprKind::Member(base, _) => match &base.kind {
+            ExprKind::Var(name) => locals.get(name).is_some_and(owns_storage),
+            other => matches!(other, ExprKind::Record(_)),
+        },
         _ => false,
     }
 }
 
-/// Staged semantic preflight: checked declarations are *not* yet executable.
-/// Scalar-only statements remain the responsibility of the existing checker.
-fn walk(body: &[Stmt], program: &Program, out: &mut Vec<TypedBinding>)
+fn scalar_seed(e: &Expr, locals: &BTreeMap<String, LiteralType>) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) |
+        ExprKind::Str(_) => true,
+        ExprKind::Unary(UnOp::Neg | UnOp::Plus | UnOp::Not, inner) =>
+            scalar_seed(inner, locals),
+        ExprKind::Var(name) => locals.get(name).is_some_and(|t| !owns_storage(t)),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
+            scalar_seed(a,locals) && scalar_seed(b,locals),
+        _ => false,
+    }
+}
+
+/// A scope-aware semantic preflight. Local type identities are conserved through
+/// sequential statements and lexical scopes, never propagated blindly across
+/// conditionals, loops or exception edges. Unknown expressions defer to the
+/// production checker; unknown expressions used in collection values reject.
+fn walk(body: &[Stmt], program: &Program,
+    locals: &mut BTreeMap<String, LiteralType>, out: &mut Vec<TypedBinding>)
     -> Result<(), Diagnostic>
 {
     for stmt in body {
         match stmt {
             Stmt::Bind {name, ty,init,pos,..} => {
                 let wanted = ty.map(|t| annotation(t,program,*pos)).transpose()?.flatten();
-                if (wanted.as_ref().is_some_and(|t| matches!(t, LiteralType::Array(_) |
-                    LiteralType::List(_) | LiteralType::Map(_,_) | LiteralType::OpenRecord |
-                    LiteralType::Record(_) | LiteralType::Tuple(_) | LiteralType::AnyTuple |
-                    LiteralType::Entry(_,_)))
-                    || starts_literal(init))
-                    && fully_literal(init)
-                {
-                    let value = inferred(init,wanted.as_ref(),0)?;
-                    if ty.is_none() && (matches!(&init.kind, ExprKind::EmptyBraces) ||
-                        matches!(&init.kind, ExprKind::Array(v) if v.is_empty())) {
-                        return Err(diag(init.pos,"E_INFER",
-                            "empty collection without type annotation is ambiguous"));
-                    }
-                    out.push(TypedBinding {name:name.clone(),declared:wanted,value});
+                let collection_context = wanted.as_ref().is_some_and(owns_storage);
+                let inspect = collection_context || starts_literal(init) ||
+                    references_owned(init,locals);
+                let is_seed = scalar_seed(init,locals);
+                let checked = if inspect || is_seed {
+                    Some(inferred(init,wanted.as_ref(),0,locals)?)
+                } else { None };
+                if ty.is_none() && (matches!(&init.kind, ExprKind::EmptyBraces) ||
+                    matches!(&init.kind, ExprKind::Array(items) if items.is_empty())) {
+                    return Err(diag(init.pos,"E_INFER",
+                        "empty collection without type annotation is ambiguous"));
+                }
+                if inspect {
+                    let value = checked.clone().expect("inspected literal must be checked");
+                    out.push(TypedBinding {name:name.clone(),declared:wanted.clone(),value});
+                }
+                let inferred_ty = checked.map(|item| item.ty);
+                // An explicit open Record or collection annotation remains the
+                // local's declared contract, even when its initializer was
+                // more specific. Prevents unguarded field assumptions after
+                // reassignment and preserves closed shape only for inferred
+                // bindings.
+                if let Some(stored) = wanted.or(inferred_ty) {
+                    locals.insert(name.clone(), stored);
+                } else {
+                    locals.remove(name);
                 }
             }
-            Stmt::Block(inner) | Stmt::While {body:inner,..} |
-            Stmt::Loop {body:inner,..} | Stmt::StateWrite {body:inner,..} |
-            Stmt::ForIn {body:inner,..} => walk(inner,program,out)?,
+            Stmt::FieldAssign {target,pos,..} => {
+                if let ExprKind::Var(name) = &target.kind {
+                    if locals.get(name).is_some_and(owns_storage) {
+                        return Err(diag(*pos,"E_OWNERSHIP",
+                            format!("mutating owned record '{name}' requires a checked field-write capability")));
+                    }
+                }
+            }
+            Stmt::Assign {name,value,pos} => {
+                if locals.get(name).is_some_and(owns_storage) {
+                    return Err(diag(*pos,"E_OWNERSHIP",
+                        format!("reassignment of owned collection '{name}' needs ownership-aware flow checking")));
+                }
+                // A scalar assignment cannot change its declared type in the
+                // existing checker. Retain only already verified scalar types.
+                if let Some(known) = locals.get(name).cloned() {
+                    if scalar_seed(value,locals) {
+                        inferred(value,Some(&known),0,locals)?;
+                    }
+                }
+            }
+            Stmt::Block(inner) | Stmt::StateWrite {body:inner,..} => {
+                walk(inner,program,&mut locals.clone(),out)?;
+            }
+            Stmt::While {body:inner,..} | Stmt::Loop {body:inner,..} => {
+                walk(inner,program,&mut locals.clone(),out)?;
+            }
+            Stmt::ForIn {name,body,..} => {
+                let mut child = locals.clone();
+                child.remove(name);
+                walk(body,program,&mut child,out)?;
+            }
             Stmt::If {arms,otherwise,..} => {
-                for (_,inner) in arms { walk(inner,program,out)?; }
-                if let Some(inner) = otherwise { walk(inner,program,out)?; }
+                for (_,inner) in arms {
+                    walk(inner,program,&mut locals.clone(),out)?;
+                }
+                if let Some(inner) = otherwise {
+                    walk(inner,program,&mut locals.clone(),out)?;
+                }
             }
             Stmt::For {init,update,body,..} => {
-                if let Some(s) = init { walk(std::slice::from_ref(s.as_ref()),program,out)?; }
-                walk(body,program,out)?;
-                if let Some(s) = update { walk(std::slice::from_ref(s.as_ref()),program,out)?; }
+                let mut loop_env = locals.clone();
+                if let Some(s) = init {
+                    walk(std::slice::from_ref(s.as_ref()),program,&mut loop_env,out)?;
+                }
+                walk(body,program,&mut loop_env,out)?;
+                if let Some(s) = update {
+                    walk(std::slice::from_ref(s.as_ref()),program,&mut loop_env,out)?;
+                }
             }
             Stmt::Match {arms,..} => {
-                for arm in arms { walk(&arm.body,program,out)?; }
+                for arm in arms {
+                    let mut child = locals.clone();
+                    if let Pattern::Bind(name) = &arm.pattern {
+                        child.remove(name);
+                    }
+                    walk(&arm.body,program,&mut child,out)?;
+                }
             }
             Stmt::Try {body,catch,finally,..} => {
-                walk(body,program,out)?;
-                if let Some((_,inner)) = catch { walk(inner,program,out)?; }
-                if let Some(inner) = finally { walk(inner,program,out)?; }
+                walk(body,program,&mut locals.clone(),out)?;
+                if let Some((name,inner)) = catch {
+                    let mut child = locals.clone();
+                    child.remove(name);
+                    walk(inner,program,&mut child,out)?;
+                }
+                if let Some(inner) = finally {
+                    walk(inner,program,&mut locals.clone(),out)?;
+                }
             }
-            Stmt::Defer {body,..} | Stmt::Recover {body,..} =>
-                walk(body,program,out)?,
+            Stmt::Defer {body,..} => walk(body,program,&mut locals.clone(),out)?,
+            Stmt::Recover {body,err,cursor,..} => {
+                let mut child = locals.clone();
+                child.remove(err);
+                child.remove(cursor);
+                walk(body,program,&mut child,out)?;
+            }
+            Stmt::Return(Some(value),_) if references_owned(value,locals) => {
+                // Return an owned object only after the language's move/borrow
+                // checker has determined caller/callee ownership transfer.
+                if matches!(&value.kind, ExprKind::Var(_)) {
+                    return Err(diag(value.pos,"E_OWNERSHIP",
+                        "returning an owned local requires explicit checked transfer"));
+                }
+                inferred(value,None,0,locals)?;
+            }
             _ => {}
         }
     }
     Ok(())
 }
 
-/// Analyze local collection initializers. A successful response means static
-/// literal typing only; the browser compiler still refuses guest codegen.
+/// Analyze checked local collection initializers and scalar dependencies.
+/// Success means type preflight only; browser guest allocation is still blocked.
 pub fn analyze(program: &Program) -> Result<Vec<TypedBinding>, Diagnostic> {
     let mut out = Vec::new();
     for func in &program.funcs {
-        walk(&func.body,program,&mut out)?;
+        let mut locals = BTreeMap::new();
+        for param in &func.params {
+            if let Some(ty) = annotation(param.ty,program,param.pos)? {
+                locals.insert(param.name.clone(),ty);
+            }
+        }
+        walk(&func.body,program,&mut locals,&mut out)?;
     }
     Ok(out)
 }
