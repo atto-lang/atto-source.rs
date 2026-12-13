@@ -1,4 +1,5 @@
 //! Independent Rust Oreslang frontend, validated MIR and Cranelift backend.
+mod checked_i32_admission;
 pub mod cfg;
 pub mod codegen;
 pub mod effects;
@@ -32,6 +33,15 @@ pub fn compile_checked_i32(source: &str) -> Result<Vec<u8>, String> {
 /// admission profile. One public unary main; checked traps on executed paths.
 pub fn compile_guarded_i32(source: &str) -> Result<Vec<u8>, String> {
     let module = mir::lower_guarded_i32(source)?;
+    codegen::emit_guarded_i32_object(&module)
+}
+
+/// Conservative full-domain admission for the guarded single-function i32 subset.
+/// Reject potentially overflowing paths before object emission; retain checked
+/// arithmetic in the emitter as a defense-in-depth measure.
+pub fn compile_static_checked_i32(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    checked_i32_admission::admit(&module)?;
     codegen::emit_guarded_i32_object(&module)
 }
 
