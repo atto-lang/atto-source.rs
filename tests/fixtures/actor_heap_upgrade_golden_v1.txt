@@ -14,6 +14,7 @@ migrate.declined 5
 migrate.no_memory.1 6
 migrate.no_memory.2 6
 migrate.no_memory.3 6
+migrate.over_budget 6
 v1.fields 10 20 30
 migrate.ok 0
 v2.fields 10 20 60 100

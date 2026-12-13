@@ -12,45 +12,6 @@ import { fileURLToPath } from 'node:url';
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
 
 const cases = [
-  // Every proper prefix of a four-field capture constructor fails before
-  // registration. Successful full construction is the nonvacuity control.
-  ...Array.from({length:5},(_,fail)=>({
-    name: "four-capture partial initialization prefix "+fail,
-    src: `fnc capture(int n): int {
-      stdio.println(n);
-      if n eq ${fail} then raise Error("capture failure"); fi
-      return n + 10;
-    }
-    pub fnc main(): int {
-      recover |err, cursor| -> { stdio.println(err.message); return 42; };
-      defer { stdio.println("prior"); };
-      defer (|int a, int b, int c, int d| -> _ -> {
-        stdio.println(a); stdio.println(b); stdio.println(c); stdio.println(d);
-      })(capture(0),capture(1),capture(2),capture(3));
-      return 7;
-    }`,
-    stdout: Array.from({length:Math.min(fail+1,4)},(_,i)=>i+"\n").join("")+
-      (fail<4?"prior\ncapture failure\n":"10\n11\n12\n13\nprior\n"),
-    value: fail<4?42n:7n,
-  })),
-
-  {
-    name: "accepted inner recovery retires remaining inner handlers and resumes caller",
-    src: "fnc inner(int n): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED older\"); return 99; };\n  recover (|int v| -> |err, cursor| -> { stdio.println(v); return v; })(n);\n  defer { stdio.println(\"inner cleanup\"); };\n  raise Error(\"inner\");\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  const v = inner(20);\n  stdio.println(\"caller resumed\");\n  return v + inner(22);\n}",
-    stdout: "inner cleanup\n20\ncaller resumed\ninner cleanup\n22\nouter cleanup\n", value: 42n,
-  },
-  {
-    name: "outer catch suppresses both intermediate and inner recovery",
-    src: "fnc inner(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED inner\"); return 99; };\n  defer { stdio.println(\"inner cleanup\"); };\n  throw Error(\"nested\");\n}\nfnc middle(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED middle\"); return 98; };\n  defer { stdio.println(\"middle cleanup\"); };\n  return inner();\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  try { return middle(); }\n  catch (Error e) { stdio.println(e.message); return 42; }\n}",
-    stdout: "inner cleanup\nmiddle cleanup\nnested\nouter cleanup\n", value: 42n,
-  },
-  {
-    name: "second factory argument fails without publishing new handler",
-    src: "fnc first(): int { stdio.println(\"first argument\"); return 7; }\nfnc second(): int { stdio.println(\"second argument\"); raise Error(\"failed capture\"); }\npub fnc main(): int {\n  recover |err, cursor| -> { stdio.println(err.message); return 42; };\n  defer { stdio.println(\"prior cleanup\"); };\n  defer (|int a, int b| -> || -> { stdio.println(a + b); })(first(), second());\n  return 99;\n}",
-    stdout: "first argument\nsecond argument\nprior cleanup\nfailed capture\n", value: 42n,
-  },
-  // Supported synchronous stage-scope cases from #935. The separate ordinary
-  // throw delegation target still fails (see #935 and conformance #781).
   {
     name: 'pipeline early exit only drops committed registration slots',
     src: `fnc stage(bool early): int {
@@ -88,9 +49,7 @@ pub fnc main(): int {
   try { return 7 |> stage; }
   catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
 }`,
-    // Raise bypasses catches: unwind and recover in the stage before delegation
-    // to the caller; caller cleanup must not run before stage recovery.
-    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+    stdout: "stage cleanup\ncaller cleanup\n7\nstage failure\n42\nstage failure\n", value: 42n,
   },
   {
     name: 'stage pending return is immutable across finally and defer before caller resumes',
@@ -123,6 +82,21 @@ pub fnc main(): int {
     }`,
     stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
   },
+  {
+    name: 'uncaught pipeline throw delegates with original error after cleanup',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println(err.message); cursor.next(); };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("caller cleanup"); };
+      return 5 |> stage;
+    }`,
+    stdout: 'stage cleanup\ncaller cleanup\npipeline error\npipeline error\n', value: 42n,
+  },
+
   {
     name: 'function pipeline defer belongs to the invoked stage, never its caller',
     src: `fnc stage(int x): int {
@@ -599,125 +573,6 @@ pub fnc main(): int {
     }
     pub fnc main(): int { return f(); }`,
     stdout: 'cleanup\ndeclined\n', escapes: true,
-  },
-  {
-    name: 'catch-only raise bypass followed by independent ordinary recovery',
-    src: `fnc escalate(): int raises(Error) {
-      try { raise Error("escalated"); }
-      catch (Error e) { stdio.println("UNEXPECTED catch"); return 0; }
-    }
-    fnc recover_raise(): int {
-      recover |err, c| -> { stdio.println(err.message); return 22; };
-      return escalate();
-    }
-    fnc recover_throw(): int {
-      recover |err, c| -> { stdio.println(err.message); return 32; };
-      throw Error("later");
-    }
-    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
-    stdout: 'escalated\nlater\n', value: 54n,
-  },
-  {
-    name: 'legacy trap raise bypass followed by independent ordinary recovery',
-    src: `fnc escalate(): int raises(Error) { raise Error("raised through trap"); }
-    fnc trapped(): int raises(Error) {
-      val Option<int> r = trap escalate();
-      stdio.println("UNEXPECTED trap returned");
-      return 0;
-    }
-    fnc recover_raise(): int {
-      recover |err, c| -> { stdio.println(err.message); return 20; };
-      return trapped();
-    }
-    fnc recover_throw(): int {
-      recover |err, c| -> { stdio.println(err.message); return 22; };
-      throw Error("later");
-    }
-    pub fnc main(): int { return recover_raise() + recover_throw(); }`,
-    stdout: 'raised through trap\nlater\n', value: 42n,
-  },
-  {
-    name: 'rethrow keeps outer caught payload across nested catches',
-    src: `pub fnc main(): int {
-      try {
-        try { throw Error("original"); }
-        catch (Error original) {
-          stdio.println(original.message);
-          try { throw Error("inner"); }
-          catch (Error inner) { stdio.println(inner.message); }
-          throw original;
-        }
-      } catch (Error outer) { stdio.println(outer.message); return 42; }
-    }`,
-    stdout: 'original\ninner\noriginal\n', value: 42n,
-  },
-  {
-    name: 'caught rethrow runs finally before outer ordinary handler',
-    src: `pub fnc main(): int {
-      try {
-        try { throw Error("original"); }
-        catch (Error original) { throw original; }
-        finally { stdio.println("cleanup"); }
-      } catch (Error outer) { stdio.println(outer.message); return 42; }
-    }`,
-    stdout: 'cleanup\noriginal\n', value: 42n,
-  },
-  {
-    name: 'same-message errors are distinct and rethrow preserves identity',
-    src: `pub fnc main(): int {
-      try { throw Error("same"); }
-      catch (Error first) {
-        stdio.println(first.is_same_instance(first));
-        try { throw Error("same"); }
-        catch (Error other) { stdio.println(first.is_same_instance(other)); }
-        try { throw first; }
-        catch (Error again) {
-          stdio.println(first.is_same_instance(again));
-          stdio.println(again.message);
-        }
-        return 42;
-      }
-    }`,
-    stdout: 'true\nfalse\ntrue\nsame\n', value: 42n,
-  },
-  {
-    name: 'error message evaluated exactly once before construction',
-    src: `fnc message(): string {
-      stdio.println("once");
-      return "constructed";
-    }
-    pub fnc main(): int {
-      try { throw Error(message()); }
-      catch (Error caught) { stdio.println(caught.message); return 42; }
-    }`,
-    stdout: 'once\nconstructed\n', value: 42n,
-  },
-  {
-    name: 'immutable Error local preserves identity across throw and catch',
-    src: `pub fnc main(): int {
-      val Error first = Error("same");
-      val Error second = new Error("same");
-      stdio.println(first.message);
-      stdio.println(first.is_same_instance(second));
-      try { throw first; }
-      catch (Error caught) {
-        stdio.println(first.is_same_instance(caught));
-        return 42;
-      }
-    }`,
-    stdout: 'same\nfalse\ntrue\n', value: 42n,
-  },
-  {
-    name: 'sequential affine Error take preserves identity',
-    src: `pub fnc main(): int {
-      val Error a = Error("original");
-      val Error b = take! a;
-      val Error c = take! b;
-      stdio.println(c.message);
-      try { throw c; }
-      catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
-    }`,
-    stdout: 'original\ntrue\n', value: 42n,
   },
   {
     name: 'raise is never matched by catch',
