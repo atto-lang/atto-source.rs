@@ -1,0 +1,20 @@
+name: Checked loan census overlap reconciliation
+on:
+  pull_request:
+    paths:
+      - 'src/loan_binding_census.rs'
+      - 'tests/loan_binding_census.rs'
+      - '.github/workflows/loan-census-overlap.yml'
+      - 'src/check.rs'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --lib loan_binding_census::mutation_tests
+      - run: cargo test --locked --test loan_binding_census
