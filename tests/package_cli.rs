@@ -11,7 +11,9 @@ struct Workspace {
 impl Workspace {
     fn new() -> Self {
         let i = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-cli-{}-{i}", std::process::id()));
+        // Package discovery rejects symlink components, including macOS's /var alias.
+        let temp_root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_root.join(format!("atto-cli-{}-{i}", std::process::id()));
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("lib")).unwrap();
         fs::write(
@@ -133,6 +135,7 @@ fn discovered_cli_never_falls_back_to_untrusted_single_file_mode() {
     let output = w.root.join("unexpected.wasm");
     let result = cli(&["--package", entry.to_str().unwrap(), "-o", output.to_str().unwrap()]);
     assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
     assert!(!output.exists());
 }
 
