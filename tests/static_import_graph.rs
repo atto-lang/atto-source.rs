@@ -310,3 +310,83 @@ fn nominal_identity_preserves_aliases_and_distinguishes_authenticated_locks() {
     assert_ne!(identities[0],identities[1]);
     assert_ne!(identities[0],identities[2]);
 }
+
+#[test]
+fn incremental_decl_id_from_resolved_nominal_alias_and_exact_lock() {
+    use atto_compiler::incremental_declaration_id::DeclId;
+    let mut scope=Scope::new();
+    let mut identities=Vec::new();
+    for (i,(name,version,digest)) in [
+        ("@foo/bar/baz","1.0.0","a"),("@foo/bar/baz","1.0.0","b"),
+        ("@foo/bar/baz","2.0.0","a"),("@other/bar/baz","1.0.0","a")
+    ].into_iter().enumerate() {
+        let digest=digest.repeat(64);
+        let package=PackageId::new(name,version,&digest).unwrap();
+        let mut view=ExportView::new(Origin::External(package.clone()));
+        for (path,kind) in [("n",Kind::Namespace),("n.inner",Kind::Namespace),
+            ("n.inner.Item",Kind::Class),("n.inner.Worker",Kind::Actor)] {
+            view.add(path,path,kind,true).unwrap();
+        }
+        let root=format!("p{i}");let alias=format!("item{i}");
+        scope.package(package,Some(&root)).unwrap();
+        scope.bind_verified(&alias,Tier::Explicit,view.lookup("n.inner.Item").unwrap()).unwrap();
+        let actual=scope.resolve_incremental_nominal_decl_id(&format!("{root}.n.inner.Item"),&view).unwrap();
+        assert_eq!(actual,scope.resolve_incremental_nominal_decl_id(&alias,&view).unwrap());
+        let instance=format!("package:{name}@{version}#{digest}");
+        let expected=DeclId{package_instance:&instance,scope_kind:"namespace",scope:"n.inner",
+            enclosing:&[],kind:"type",name:"Item",overload:&[]}.canonical().unwrap();
+        assert_eq!(actual,expected);
+        assert_ne!(actual,scope.resolve_incremental_nominal_decl_id(&format!("{root}.n.inner.Worker"),&view).unwrap());
+        identities.push(actual);
+    }
+    assert_eq!(identities.iter().collect::<std::collections::HashSet<_>>().len(),4);
+}
+
+#[test]
+fn incremental_decl_id_requires_canonical_named_namespace_facts() {
+    let pkg=id("@foo/bar/baz");
+    let mut scope=Scope::new();
+    scope.package(pkg.clone(),Some("p")).unwrap();
+    let mut view=ExportView::new(Origin::External(pkg));
+    for (export,decl,kind,public) in [
+        ("n","n",Kind::Namespace,true),("n.Item","n.Item",Kind::Class,true),
+        ("n.Hidden","n.Hidden",Kind::Class,false),("n.fn","n.fn",Kind::Fnc,true),
+        ("Root","Root",Kind::Class,true),("modx","modx",Kind::Module,true),
+        ("modx.Item","modx.Item",Kind::Class,true),("n.Other","n.Missing",Kind::Class,true),
+        ("remap","n",Kind::Namespace,true),("remap.Item","remap.Item",Kind::Class,true)
+    ] { view.add(export,decl,kind,public).unwrap(); }
+    assert!(scope.resolve_incremental_nominal_decl_id("p.n.Item",&view).is_ok());
+    for name in ["p.n.Hidden","p.n.fn","p.Root","p.modx.Item","p.n.Other","p.remap.Item"] {
+        assert!(scope.resolve_incremental_nominal_decl_id(name,&view).is_err(),"{name}");
+    }
+    let wrong=ExportView::new(Origin::External(id("@other/bar/baz")));
+    assert!(scope.resolve_incremental_nominal_decl_id("p.n.Item",&wrong).is_err());
+}
+
+#[test]
+fn incremental_decl_id_rechecks_canonical_alias_after_view_revision() {
+    let pkg=id("@foo/bar/baz");
+    let mut scope=Scope::new();
+    scope.package(pkg.clone(),Some("p")).unwrap();
+    let make_view=|public: bool, prefix: Kind, canonical: Kind| {
+        let mut v=ExportView::new(Origin::External(pkg.clone()));
+        v.add("n","n",prefix,true).unwrap();
+        v.add("n.Item","n.Item",canonical,public).unwrap();
+        v.add("n.Alias","n.Item",Kind::Class,true).unwrap();
+        v
+    };
+    let good=make_view(true,Kind::Namespace,Kind::Class);
+    let canonical=scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap();
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Alias",&good).unwrap());
+    scope.bind_verified("item",Tier::Explicit,good.lookup("n.Item").unwrap()).unwrap();
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("item",&good).unwrap());
+    for changed in [
+        make_view(false,Kind::Namespace,Kind::Class),
+        make_view(true,Kind::Module,Kind::Class),
+        make_view(true,Kind::Namespace,Kind::Actor),
+    ] {
+        assert!(scope.resolve_incremental_nominal_decl_id("p.n.Alias",&changed).is_err());
+        assert!(scope.resolve_incremental_nominal_decl_id("item",&changed).is_err());
+    }
+    assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap());
+}
