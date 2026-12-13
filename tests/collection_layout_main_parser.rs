@@ -69,6 +69,11 @@ fn generic_errors_from_production_parser_match_guest_parser() {
     for (generic, expected) in [
         ("Array<Particle, layout=bogus>", "E_LAYOUT_VALUE"),
         ("Array<Particle, layout=aosoa(n)>", "E_LAYOUT_SIZE"),
+        ("Array<Particle, layout=aosoa(0)>", "E_LAYOUT_SIZE"),
+        ("Array<Particle, layout=aosoa(3)>", "E_LAYOUT_SIZE"),
+        ("Array<Particle, layout=aosoa(7)>", "E_LAYOUT_SIZE"),
+        ("Array<Particle, layout=aosoa(1023)>", "E_LAYOUT_SIZE"),
+        ("Array<Particle, layout=aosoa(1025)>", "E_LAYOUT_SIZE"),
         ("Array<layout=soa, Particle>", "E_GENERIC_ORDER"),
         ("Array<Particle, layout=soa, layout=aos>", "E_GENERIC_DUP"),
         ("Array<Particle, bogus=soa>", "E_GENERIC_NAME"),
@@ -107,4 +112,33 @@ fn array_like_text_does_not_trigger_generic_source_admission() {
     let ordinary = "fnc main() -> int { return 7; } // Array<Particle,layout=soa>";
     let wasm = atto_compiler::compile(ordinary).expect("comment must not authorize array lowering");
     assert_eq!(&wasm[..4], b"\0asm");
+}
+
+
+#[test]
+fn canonical_aosoa_boundary_widths_are_distinct() {
+    let p = parse("fnc main() -> int { let lo: Array<Particle, layout=aosoa(1)> = []; let hi: Array<Particle, layout=aosoa(1024)> = []; return 0; }");
+    assert_eq!(p.array_types.len(), 2);
+    assert_eq!(p.array_types[0].layout, atto_compiler::collection_layout_plan::Storage::Aosoa(1));
+    assert_eq!(p.array_types[1].layout, atto_compiler::collection_layout_plan::Storage::Aosoa(1024));
+}
+
+
+#[test]
+fn all_bounded_aosoa_widths_match_production_parser() {
+    use atto_compiler::collection_layout_plan::Storage;
+    for lanes in 0u16..=1025 {
+        let source = format!(
+            "fnc main() -> int {{ let x: Array<Particle, layout=aosoa({lanes})> = []; return 0; }}"
+        );
+        let result = Parser::new(lexer::lex(&source).unwrap()).parse_program();
+        let expected = matches!(lanes, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024);
+        if expected {
+            let program = result.unwrap();
+            assert_eq!(program.array_types.len(), 1, "{lanes}");
+            assert_eq!(program.array_types[0].layout, Storage::Aosoa(lanes), "{lanes}");
+        } else {
+            assert_eq!(result.unwrap_err().code, "E_LAYOUT_SIZE", "{lanes}");
+        }
+    }
 }
