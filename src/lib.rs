@@ -15,12 +15,6 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
-/// Trusted synchronized host temporal slab adapter; not guest lowering.
-pub mod actor_slab_temporal_heap;
-/// Restricted compiler-host identity-aware temporal CFG analysis.
-pub mod temporal_identity_plan_v2;
-/// Restricted compiler-host temporal CFG analysis, not guest lowering.
-pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
@@ -30,7 +24,6 @@ pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
 pub mod collection_storage_placement;
-pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
 /// Bounded source-compiled immutable List<int> pattern guest.
@@ -39,7 +32,6 @@ pub mod list_pattern_guest;
 pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
-pub mod channel_width;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
 /// Upstream candidate commit 8b4d90f6b31b6c11483b9025a5055d91079ce220.
 /// Source Git blob c167fe483abed0d38d5c8a25777e529d705ba48c.
@@ -53,8 +45,6 @@ mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
-/// Bounded compiler-host lifetime region solver; not guest admission.
-pub mod lifetime_regions_v1;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
@@ -65,6 +55,7 @@ pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+mod pair_local_lower;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
@@ -86,8 +77,6 @@ pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
 pub mod const_import_link;
 pub mod import_link;
-/// Bounded in-memory project compiler transport; no filesystem or network access.
-pub mod browser_project_v1;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
@@ -96,8 +85,6 @@ pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
-/// Host-only serialized task polling meter; no guest checkpoint lowering.
-pub mod host_cooperation_gate;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
@@ -148,7 +135,6 @@ pub mod tuple_binding_lower;
 pub mod tuple_ownership_ir;
 /// Bounded scalar slot admission; not yet wired to executable indexing.
 pub mod sequence_index_plan;
-mod sequence_index_guest;
 pub mod target_typed;
 /// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
 pub mod v2;
@@ -165,16 +151,6 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Compile the opt-in owned Future cleanup/recovery continuation profile.
 pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
     wasm::owned_unwind_v1::compile(source)
-}
-
-/// Experimental bounded, synchronous sequence profile with one private Wasm
-/// linear-memory slot. No library expansion, generic MIR or exported memory.
-pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
-    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
-        return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
-    }
-    let tokens=lexer::lex(source)?;
-    sequence_index_guest::emit_heap32(&tokens)
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
@@ -239,21 +215,6 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
     let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
     Ok((bytes,bindings))
-}
-
-/// Current-main diagnostic export for closed straight-line shared-class loans.
-/// This returns the same guest bytes as ordinary compilation. The manifest
-/// is not a production safety certificate or a complete program effect census.
-pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
-    let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
-    let mut typed=None;
-    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
-    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
-    Ok((bytes,wire))
 }
 
 /// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
@@ -341,6 +302,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    // Flat Pair admission uses the original closed source, not linked tokens.
+    if pair_local_lower::present(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -427,6 +392,9 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
         ));
     }
     let tokens = lexer::lex(source)?;
+    if pair_local_lower::present(&tokens) {
+        return compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture);
+    }
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -507,6 +475,13 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    // Preserve the ordinary checker and emitter; do not enable unqualified
+    // alternate target, coverage or checked-IR export for the Pair profile.
+    let tokens = if pair_local_lower::present(&tokens) {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
+        pair_local_lower::lower(tokens)?
+    } else { tokens };
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -602,21 +577,6 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_contract_admission::preflight(&original_tokens)?;
         original_tokens
     };
-    // Closed scalar sequence source profile; no aggregate identity or escape.
-    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
-        if capture.is_some() {
-            return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
-                "bounded sequence compiler facts are not enabled"));
-        }
-        actor_stack_bound::verify(&program)?;
-        let bytes = wasm::emit_checked_range_program(&program);
-        if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(source_tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
-        }
-        return Ok(bytes);
-    }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
@@ -972,13 +932,6 @@ mod abi {
         compile_mode(length, 3, unit_length)
     }
 
-    /// Additive optional ABI: compile one length-framed project request in INPUT.
-    /// Existing single-source ABI and guest imports are unchanged.
-    #[no_mangle]
-    pub extern "C" fn compile_project_v1(length: i32) -> i32 {
-        compile_mode(length, 4, 0)
-    }
-
     fn valid_index_unit(unit: &str) -> bool {
         !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
             && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
@@ -1044,12 +997,6 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if mode == 4 {
-                return match super::browser_project_v1::compile_request(input) {
-                    Ok(bytes) => { st.bytes = bytes; 0 }
-                    Err(d) => fail(&mut st, d),
-                };
-            }
             let source = match std::str::from_utf8(input) {
                 Ok(s) => s,
                 Err(_) => {

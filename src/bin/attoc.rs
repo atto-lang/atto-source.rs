@@ -1,6 +1,5 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
-//! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -34,57 +33,7 @@ fn valid_index_unit(path: &str) -> bool {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect(); 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"){
-        if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
-        // Do not open directories, symlinks, or named pipes as source input.
-        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
-        let mut source=String::new();
-        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
-        if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
-        return match atto_compiler::compile_sequence_heap32_v1(&source){
-            Ok(bytes)=>{
-                use std::io::Write;
-                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
-                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[3]);ExitCode::from(2)},
-                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
-                }
-            },
-            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
-        };
-    }
-    if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
-        if raw.len()!=2{return usage();}
-        let mut source=String::new();
-        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
-        return match atto_compiler::compile_with_allocation_census(&source){
-            Ok((guest,c))=>{
-                let sites=c.allocations.iter().map(|a|format!(r#"{{"function":{},"site":{},"bytes":{}}}"#,a.function,a.site,a.bytes)).collect::<Vec<_>>().join(",");
-                println!(r#"{{"schema":"atto-typed-allocation-census-v1","source_sha256":"{}","guest_sha256":"{}","scope":"straight-line-normal-completion","heap_enabled":{},"allocated_bytes":{},"occurrences":[{}]}}"#,atto_compiler::sha256::hex_digest(source.as_bytes()),atto_compiler::sha256::hex_digest(&guest),c.heap_enabled,c.bytes,sites);
-                ExitCode::SUCCESS
-            },
-            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
-        };
-    }
-
-    // Report-only scalar pilot; does not replace --verify=strict.
-    if raw.first().is_some_and(|s| s == "--verify-audit-scalar-v1") {
-        if raw.len() != 4 { return usage(); }
-        let mut bytes = Vec::new();
-        let source = match std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_end(&mut bytes)) {
-            Ok(_) => match String::from_utf8(bytes) { Ok(s)=>s, Err(_)=>return usage() },
-            Err(e)=>{ eprintln!("{e}"); return ExitCode::from(2); }
-        };
-        return match atto_compiler::compile_with_gradual_scalar_audit(&source, &raw[2], &raw[3]) {
-            Ok((_, report))=> {
-                use std::io::Write;
-                let mut out=std::io::stdout().lock();
-                if writeln!(out,"{report}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
-            },
-            Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
-        };
-    }
-
+    let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().is_some_and(|s| s == "--index-cfg-v1") {
         if raw.len() != 3 { return usage(); }
         let mut bytes = Vec::new();
@@ -106,6 +55,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut dependency_evidence = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -116,6 +66,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             coverage = true;
+            continue;
+        }
+        if a == "--index-dependency-evidence" {
+            if dependency_evidence { return usage(); }
+            dependency_evidence = true;
             continue;
         }
         if a == "--owned-unwind-v1" {
@@ -217,6 +172,10 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if dependency_evidence && (index_path.is_none() || !matches!(&input, Input::Check(_))) {
+        eprintln!("--index-dependency-evidence requires --check SOURCE --index NEW_FILE");
+        return ExitCode::from(2);
+    }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -338,7 +297,22 @@ fn main() -> ExitCode {
         // the diagnostic header, but keep provisional function prefixes out
         // of the cross-backend CLI evidence stream.
         let published = if compiled.is_ok() { records.as_slice() } else { &[] };
-        if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
+        if dependency_evidence {
+            use std::io::Write;
+            let bundle=match atto_compiler::index_export::dependency_evidence(published,&ctx) {
+                Ok(bundle)=>bundle,
+                Err(reason)=>{
+                    eprintln!("E_INDEX_DEPENDENCY_EVIDENCE: {reason}");
+                    return ExitCode::from(1);
+                }
+            };
+            let write=std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .and_then(|mut file|file.write_all(bundle.as_bytes()));
+            if write.is_err() {
+                eprintln!("{out}: cannot create dependency evidence bundle");
+                return ExitCode::from(2);
+            }
+        } else if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
