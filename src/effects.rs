@@ -29,7 +29,9 @@ fn analyze_expr(expr: &Expr, out: &mut Vec<Value>) {
 /// Validate abstract resource budgets without recursing into attacker-shaped
 /// expressions. The analyzer itself admits at most 100,000 operation records.
 const MAX_EFFECT_OPERATIONS: usize = 100_000;
-const MAX_EFFECT_EXPR_DEPTH: usize = 64;
+// Keep checked effects admission in lockstep with the frontend's constructed-AST bound.
+// Source-authored trees deeper than this are rejected before MIR/object lowering.
+const MAX_EFFECT_EXPR_DEPTH: usize = crate::frontend::MAX_AST_DEPTH;
 const MAX_EFFECT_FUNCTIONS: usize = 4096;
 
 /// Checked export path required by CLI and paired compilation. The existing
@@ -132,11 +134,14 @@ mod tests {
     #[test]
     fn checked_effects_reject_adversarial_ast_depth() {
         let mut expression = Expr::Integer(1);
-        for _ in 0..70 {
+        // A programmatically constructed MIR can bypass the source frontend,
+        // so this independent checker must still deny a depth > MAX_AST_DEPTH.
+        for _ in 0..crate::frontend::MAX_AST_DEPTH {
             expression = Expr::Negate(Box::new(expression));
         }
         let module = Module {
             managed_refs: crate::ref_layout::ManagedRefLayout::default(),
+            exports: vec![],
             functions: vec![crate::mir::Function {
                 symbol: "x".into(),
                 exported: false,
@@ -163,16 +168,24 @@ mod tests {
         let source = include_str!("../tests/fixtures/forward.ores");
         let expected: Value =
             serde_json::from_str(include_str!("../tests/fixtures/forward.effects.json")).unwrap();
-        for layout in [crate::ref_layout::ManagedRefLayout::default(),
-                       crate::ref_layout::ManagedRefLayout::native()] {
-            let module = crate::mir::lower_with_ref_layout(
-                crate::frontend::parse(source).unwrap(), layout).unwrap();
+        for layout in [
+            crate::ref_layout::ManagedRefLayout::default(),
+            crate::ref_layout::ManagedRefLayout::native(),
+        ] {
+            let module =
+                crate::mir::lower_with_ref_layout(crate::frontend::parse(source).unwrap(), layout)
+                    .unwrap();
             let envelope = export_effect_ir_with_layout_checked(&module).unwrap();
             assert_eq!(envelope["effect_ir"], expected);
-            assert_eq!(envelope["target"]["managed_reference_mode"], layout.mode_name());
-            assert_eq!(envelope["target"]["managed_reference_storage_bits"], layout.storage_bits());
+            assert_eq!(
+                envelope["target"]["managed_reference_mode"],
+                layout.mode_name()
+            );
+            assert_eq!(
+                envelope["target"]["managed_reference_storage_bits"],
+                layout.storage_bits()
+            );
             assert_eq!(export_effect_ir_checked(&module).unwrap(), expected);
         }
     }
-
 }

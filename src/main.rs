@@ -3,17 +3,18 @@ use oreslang_source_rs::{
     profile::{self, BuildProfile},
     safety,
 };
-use std::{env, fs, io::Read, path::Path, process::ExitCode};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    path::Path,
+    process::ExitCode,
+};
 
-const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+// Keep file reading and frontend parsing on exactly the same source-byte budget.
+const MAX_SOURCE_BYTES: usize = frontend::MAX_SOURCE_BYTES;
 
 fn canonical_destination(path: &str) -> Result<std::path::PathBuf, String> {
     let destination = Path::new(path);
-    // Existing symlinks, including dangling ones, cannot impersonate a new
-    // output path. Canonicalization must succeed for a present directory entry.
-    if fs::symlink_metadata(destination).is_ok() {
-        return fs::canonicalize(destination).map_err(|e| e.to_string());
-    }
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -22,7 +23,59 @@ fn canonical_destination(path: &str) -> Result<std::path::PathBuf, String> {
     let basename = destination
         .file_name()
         .ok_or("output requires a filename")?;
-    Ok(directory.join(basename))
+    let resolved = directory.join(basename);
+    // Never follow the final output component, even for an existing path.
+    // A symlink (including a dangling one) must not redirect compiler writes.
+    match fs::symlink_metadata(&resolved) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("refusing symlinked compiler output".into())
+        }
+        Ok(metadata) if !metadata.is_file() => Err("compiler output must be a regular file".into()),
+        Ok(_) => Ok(resolved),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(resolved),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Publish a complete artifact with create-new staging and same-directory
+/// rename. In particular, replacing a hardlinked destination must never
+/// truncate its other link (which could be the source file).
+fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let destination = canonical_destination(path)?;
+    let parent = destination.parent().ok_or("output requires a parent")?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    for attempt in 0..64_u8 {
+        let temporary = parent.join(format!(
+            ".oresc-{}-{nonce}-{attempt}.tmp",
+            std::process::id()
+        ));
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let result = (|| {
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            // Recheck for a clear diagnostic. rename() replaces the final
+            // directory entry without following its symlink in any case.
+            canonical_destination(path)?;
+            fs::rename(&temporary, &destination).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        return result;
+    }
+    Err("unable to allocate unique compiler artifact staging file".into())
 }
 
 fn main() -> ExitCode {
@@ -31,6 +84,7 @@ fn main() -> ExitCode {
         let mut profile = BuildProfile::Dev;
         let mut profile_seen = false;
         let mut freestanding = false;
+        let mut checked_i64 = false;
         let mut args = Vec::with_capacity(raw_args.len());
         args.push(raw_args[0].clone());
 
@@ -48,6 +102,11 @@ fn main() -> ExitCode {
                     return Err("duplicate --freestanding".into());
                 }
                 freestanding = true;
+            } else if arg == "--checked-i64" {
+                if checked_i64 {
+                    return Err("duplicate --checked-i64".into());
+                }
+                checked_i64 = true;
             } else {
                 args.push(arg.clone());
             }
@@ -68,8 +127,13 @@ fn main() -> ExitCode {
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
             [_, input, output] if !input.starts_with("--") =>
                 ("object", input.as_str(), Some(output.as_str()), None, None),
-            _ => return Err("usage: oresc [--release|--strict-aot|--hard-rt] [--freestanding] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
+            _ => return Err("usage: oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
         };
+        // Current analysis exporters model only linear scalar computations.
+        // Refuse to issue falsely complete facts for checked overflow traps.
+        if checked_i64 && mode != "object" {
+            return Err("--checked-i64 cannot be combined with safety/effect/CFG/fact export: conditional overflow traps are not yet modeled".into());
+        }
         let source_id = fs::canonicalize(input).map_err(|e| e.to_string())?;
         let object_id = if let Some(path) = output {
             let out = canonical_destination(path)?;
@@ -94,7 +158,9 @@ fn main() -> ExitCode {
             .read_to_string(&mut source)
             .map_err(|e| e.to_string())?;
         if source.len() > MAX_SOURCE_BYTES {
-            return Err("source too large: exceeds 1 MiB admission budget".into());
+            return Err(format!(
+                "source too large: exceeds {MAX_SOURCE_BYTES}-byte admission budget"
+            ));
         }
         let parsed = frontend::parse(&source).map_err(|e| e.to_string())?;
         let checked = mir::lower(parsed).map_err(|e| e.to_string())?;
@@ -105,10 +171,9 @@ fn main() -> ExitCode {
             let facts = effects::export_effect_ir_checked(&checked)?;
             let serialized = serde_json::to_vec(&facts).map_err(|e| e.to_string())?;
             // All compilation completes before writing either artifact. These
-            // two file writes are not a transactional/atomic commit.
-            fs::write(output.ok_or("missing native output")?, object).map_err(|e| e.to_string())?;
-            fs::write(effects_output.ok_or("missing effect output")?, serialized)
-                .map_err(|e| e.to_string())?;
+            // two individually atomic file publishes are not a joint transaction.
+            publish_artifact(output.ok_or("missing native output")?, &object)?;
+            publish_artifact(effects_output.ok_or("missing effect output")?, &serialized)?;
         } else {
             match mode {
                 "--check" => println!("OK: {} function(s)", checked.functions.len()),
@@ -143,10 +208,16 @@ fn main() -> ExitCode {
                         .map_err(|e| e.to_string())?
                 ),
                 _ => {
-                    effects::export_effect_ir_checked(&checked)?;
-                    let bytes = codegen::emit_object(&checked)?;
-                    fs::write(output.ok_or("missing output path")?, bytes)
-                        .map_err(|e| e.to_string())?;
+                    let bytes = if checked_i64 {
+                        // Structural recursion/resource budget gate, not a
+                        // checked-arithmetic effect or exception certificate.
+                        let _ = effects::export_effect_ir_checked(&checked)?;
+                        codegen::emit_object_checked_i64(&checked)?
+                    } else {
+                        effects::export_effect_ir_checked(&checked)?;
+                        codegen::emit_object(&checked)?
+                    };
+                    publish_artifact(output.ok_or("missing output path")?, &bytes)?;
                 }
             }
         }
