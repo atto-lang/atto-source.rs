@@ -3177,16 +3177,16 @@ impl Parser {
         if self.eat(&Tok::RBrace) {
             return Ok(ExprKind::EmptyBraces);
         }
-        // Leading colon followed by the matching closer or comma commits
-        // the literal to a structural Record, not a capture item or Map.
+        // The explicit leading colon is a constructor marker, not a field.
+        // A colon followed by an identifier still denotes an ordinary capture.
         let marked = *self.peek() == Tok::Colon
-            && matches!(self.peek_at(1), Tok::RBrace | Tok::Comma);
+            && matches!(self.peek_at(1), Tok::Comma | Tok::RBrace);
         if marked {
             self.advance();
             if self.eat(&Tok::RBrace) {
                 return Ok(ExprKind::Record(Vec::new()));
             }
-            self.expect(Tok::Comma, "',' after Record marker")?;
+            self.expect(Tok::Comma, "',' after explicit Record marker")?;
             if *self.peek() == Tok::RBrace {
                 return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
                     "empty marked Record uses {:}"));
@@ -3205,40 +3205,36 @@ impl Parser {
                     "brace literal exceeds 1024 entries"));
             }
             let identifier_field = matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
-                && (*self.peek_at(1) == Tok::Colon
-                    || (marked && *self.peek_at(1) == Tok::Assign));
+                && matches!(self.peek_at(1), Tok::Colon | Tok::Assign);
+            let quoted_map_key = matches!(self.peek(), Tok::Str(_))
+                && *self.peek_at(1) == Tok::Colon;
             let bare_capture = marked
                 && matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
                 && matches!(self.peek_at(1), Tok::Comma | Tok::RBrace);
-            let quoted_record_key = marked && matches!(self.peek(), Tok::Str(_))
+            let colon_capture = *self.peek() == Tok::Colon;
+            let captured_field = colon_capture || bare_capture;
+            // Explicit brace-domain labels retain their decoded string identity.
+            // This is a static label, not a Map key expression.
+            let quoted_record_field = marked && matches!(self.peek(), Tok::Str(_))
                 && *self.peek_at(1) == Tok::Assign;
-            let quoted_map_key = matches!(self.peek(), Tok::Str(_))
-                && *self.peek_at(1) == Tok::Colon;
-            let explicit_capture = *self.peek() == Tok::Colon;
-            let captured_field = explicit_capture || bare_capture;
-            if identifier_field || captured_field || quoted_record_key {
+            let equals_field = (identifier_field || quoted_record_field)
+                && *self.peek_at(1) == Tok::Assign;
+            if identifier_field || captured_field || quoted_record_field {
                 if record_mode == Some(false) {
                     return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
                         "cannot mix identifier Record fields with quoted or expression Map entries"));
                 }
                 record_mode = Some(true);
-                if explicit_capture { self.advance(); }
+                if colon_capture { self.advance(); }
                 let at = self.pos();
                 let name = match self.peek().clone() {
                     Tok::Ident(name) if !is_reserved(&name) => name,
-                    Tok::Str(decoded) if quoted_record_key => decoded,
-                    _ => return Err(self.expected("a Record field identifier")),
+                    Tok::Str(name) if quoted_record_field => name,
+                    _ => return Err(self.expected("an identifier after ':'")),
                 };
                 self.advance();
                 if !captured_field {
-                    if marked {
-                        if !self.eat(&Tok::Colon) && !self.eat(&Tok::Assign) {
-                            return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
-                                "marked Record requires ':' or '=' after field"));
-                        }
-                    } else {
-                        self.expect(Tok::Colon, "':' after record field")?;
-                    }
+                    if !self.eat(&Tok::Assign) { self.expect(Tok::Colon, "':' or '=' after record field")?; }
                 }
                 if !seen_record_names.insert(name.clone()) {
                     return Err(Diagnostic::new(at, "E_DUPLICATE",
@@ -3290,17 +3286,14 @@ impl Parser {
                 continue;
             }
             if self.eat(&Tok::RBrace) { break; }
-            if marked {
-                return Err(self.expected("',' or '}' after marked Record field"));
-            }
             // The lexer tracks newlines via positions rather than tokens.
             // A subsequent entry can start on the following line; same-line
             // entries need commas. At most one entry is parsed per iteration.
             let previous_line = self.toks[self.i.saturating_sub(1)].pos.line;
-            if *self.peek() != Tok::Eof && self.pos().line > previous_line {
+            if !marked && !equals_field && *self.peek() != Tok::Eof && self.pos().line > previous_line {
                 continue;
             }
-            return Err(self.expected("',' or a newline between brace entries, or '}'"));
+            return Err(self.expected(if marked || equals_field { "',' between Record fields, or '}'" } else { "',' or a newline between brace entries, or '}'" }));
         }
         if record_mode == Some(true) {
             Ok(ExprKind::Record(record))
@@ -3312,39 +3305,23 @@ impl Parser {
     /// Parenthesized identifier-named Record literal. This is the same
     /// closed structural Record AST as {foo: 1}, never a tuple or a call.
     /// The source-order field inventory and static shape checks are shared.
-    fn starts_named_record_item(&self, marked: bool) -> bool {
-        *self.peek() == Tok::Colon ||
-            (matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
-                && (matches!(self.peek_at(1), Tok::Assign | Tok::Colon)
-                    || (marked && matches!(self.peek_at(1), Tok::Comma | Tok::RParen))))
-    }
-
-    fn parse_named_record_parens(&mut self, pos: Pos, marked: bool) -> R<Expr> {
+    fn parse_named_record_parens(&mut self, pos: Pos) -> R<Expr> {
         let mut fields: Vec<(String, Expr)> = Vec::new();
         let mut seen = BTreeSet::<String>::new();
         loop {
-            if !self.starts_named_record_item(marked) {
-                return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
-                    "Record requires a named field or lexical capture"));
-            }
             if fields.len() >= 1024 {
                 return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
                     "parenthesized Record exceeds 1024 fields"));
             }
-            let explicit_capture = self.eat(&Tok::Colon);
+            let captured = self.eat(&Tok::Colon);
             let at = self.pos();
             let name = match self.peek().clone() {
                 Tok::Ident(name) if !is_reserved(&name) => name,
                 _ => return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
-                    "parenthesized Record fields require identifiers")),
+                    "parenthesized Record fields require identifier=expression, identifier:expression or :identifier")),
             };
             self.advance();
-            let captured = explicit_capture ||
-                (marked && matches!(self.peek(), Tok::Comma | Tok::RParen));
-            if !captured && !self.eat(&Tok::Colon) && !self.eat(&Tok::Assign) {
-                return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
-                    "expected ':' or '=' after named Record field"));
-            }
+            if !captured && !self.eat(&Tok::Assign) { self.expect(Tok::Colon, "'=' or ':' after named Record field")?; }
             if !seen.insert(name.clone()) {
                 return Err(Diagnostic::new(at, "E_DUPLICATE",
                     format!("duplicate Record field '{name}'")));
@@ -3354,7 +3331,15 @@ impl Parser {
             } else { self.parse_expr()? };
             fields.push((name, value));
             if self.eat(&Tok::Comma) {
-                if self.eat(&Tok::RParen) { break; }
+                if self.eat(&Tok::RParen) {
+                    break;
+                }
+                if *self.peek() != Tok::Colon && !(matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
+                    && matches!(self.peek_at(1), Tok::Assign | Tok::Colon))
+                {
+                    return Err(Diagnostic::new(self.pos(), "E_LITERAL_KIND",
+                        "cannot mix named Record fields and positional Tuple items; expected field=value, field:value or :field"));
+                }
                 continue;
             }
             self.expect(Tok::RParen, "')' after parenthesized Record")?;
@@ -3386,16 +3371,10 @@ impl Parser {
                 }
                 // Identifier '=' or a leading capture ':' selects Record.
                 // Equality, Pair syntax and ordinary positional items do not.
-                if *self.peek() == Tok::Colon && matches!(self.peek_at(1), Tok::Comma | Tok::RParen) {
-                    self.advance();
-                    if self.eat(&Tok::RParen) {
-                        return Ok(Expr { kind: ExprKind::Record(Vec::new()), pos });
-                    }
-                    self.expect(Tok::Comma, "',' after Record marker")?;
-                    return self.parse_named_record_parens(pos, true);
-                }
-                if self.starts_named_record_item(false) {
-                    return self.parse_named_record_parens(pos, false);
+                if *self.peek() == Tok::Colon || (matches!(self.peek(), Tok::Ident(name) if !is_reserved(name))
+                    && matches!(self.peek_at(1), Tok::Assign | Tok::Colon))
+                {
+                    return self.parse_named_record_parens(pos);
                 }
                 if matches!(self.peek(), Tok::Str(_))
                     && *self.peek_at(1) == Tok::Assign
