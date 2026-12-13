@@ -1,0 +1,47 @@
+name: Declaration identity formal arithmetic and Unicode
+on:
+  pull_request:
+    paths:
+      - 'src/incremental_declaration_id.rs'
+      - 'verification/decl-id-*.smt2'
+      - '.github/workflows/decl-id-formal-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  solver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact abstract proof blobs and negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          check() {
+            local path="$1" blob="$2" expected="$3" observed
+            test -f "$path" && test ! -L "$path"
+            test "$(git hash-object --no-filters "$path")" = "$blob"
+            test "$(git rev-parse "HEAD:$path")" = "$blob"
+            observed="$(timeout 60s z3 -smt2 "$path")"
+            printf '%s\n%s\n' "$path" "$observed"
+            test "$observed" = "$expected"
+          }
+          check verification/decl-id-bounds.smt2 3da6887dc263889e22aca8e616f8d17c9803f9e4 "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n')"
+          check verification/decl-id-bitvector-bounds.smt2 f3a7c8d603670fda35c6f6b8ebb212742f5c2bbe "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
+          check verification/decl-id-utf8-refinement.smt2 6ff69ea804fb69885abf89e12343dbfbd6787515 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\n')"
+          check verification/decl-id-utf16-refinement.smt2 c36e043eb8dfb205fbe878139195f84995c1f6e5 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
+          check verification/decl-id-length-refinement.smt2 0c6545d3f6edede8adaf07bef8be595e1d2afaf5 "$(printf 'sat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n')"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'DECL_ID_ABSTRACT_PROOFS_PASS obligations=27 mutants=15 consistency=3'
