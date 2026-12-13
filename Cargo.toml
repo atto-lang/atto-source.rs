@@ -12,6 +12,7 @@ description = "AttoLang subset compiler targeting browser WebAssembly, itself bu
 # Opt-in size attribution only; the default release profile is unchanged.
 [features]
 browser-compact-diagnostics = []
+browser-outline-checker-trace = []
 
 [lib]
 name = "atto_compiler"
