@@ -9,14 +9,13 @@ impl From<SlabError> for Error { fn from(e:SlabError)->Self { Self::Slab(e) } }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode { Read, Write }
 struct Slot { handle: ScopedHandle32, extent:usize, readers:usize, writer:bool, draining:bool }
-struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize, payload_cap:Option<usize> }
+struct State { slab:ActorSlabHeap, slots:Vec<Option<Slot>>, open:bool, active:usize, cap:usize, payload_cap:Option<usize>, charged_payload:usize }
 impl State {
-    fn admit_payload(&self, bytes:usize)->Result<(),Error>{
-        if let Some(cap)=self.payload_cap {
-            let used=self.slots.iter().flatten().try_fold(0usize,|sum,slot|sum.checked_add(slot.extent)).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
-            if used>cap || bytes>cap-used{return Err(Error::Slab(SlabError::BudgetExceeded))}
-        }
-        Ok(())
+    // Precompute the charge under the heap mutex; publish only with a slot.
+    fn next_payload_charge(&self, bytes:usize)->Result<usize,Error>{
+        let next=self.charged_payload.checked_add(bytes).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        if self.payload_cap.is_some_and(|cap|next>cap){return Err(Error::Slab(SlabError::BudgetExceeded))}
+        Ok(next)
     }
     fn index(&self,h:&ScopedHandle32)->Result<usize,Error>{
         self.slab.resolve_scoped_handle(h)?;
@@ -28,8 +27,10 @@ impl State {
     fn settle(&mut self,i:usize)->Result<(),Error>{
         if let Some(s)=&self.slots[i] {
             if s.draining && s.readers==0 && !s.writer {
+                let next=self.charged_payload.checked_sub(s.extent).ok_or(Error::Poisoned)?;
                 self.slab.free_scoped_handle(&s.handle)?;
                 self.slots[i]=None;
+                self.charged_payload=next;
             }
         }
         if !self.open && self.slots.iter().all(Option::is_none){self.slab.retire()}
@@ -37,11 +38,13 @@ impl State {
     }
     fn stop(&mut self)->Result<(),Error>{
         self.open=false;
+        // Mark every slot before attempting any fallible free.
+        for s in self.slots.iter_mut().flatten(){s.draining=true;}
+        let mut first_error=None;
         for i in 0..self.slots.len(){
-            if let Some(s)=&mut self.slots[i]{s.draining=true;}
-            self.settle(i)?;
+            if let Err(e)=self.settle(i){if first_error.is_none(){first_error=Some(e);}}
         }
-        Ok(())
+        first_error.map_or(Ok(()),Err)
     }
 }
 /// Logical payload accounting, sampled atomically under the temporal heap lock.
@@ -79,16 +82,17 @@ impl TemporalHeap {
         slots.try_reserve_exact(config.handle_capacity as usize).map_err(|_|Error::Slab(SlabError::OutOfMemory))?;
         slots.resize_with(config.handle_capacity as usize,||None);
         let slab=match peak {Some(cap)=>ActorSlabHeap::new_with_aggregate_peak_budget(config,cap)?,None=>ActorSlabHeap::new(config)?};
-        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap,payload_cap}))})
+        Ok(Self{state:Arc::new(Mutex::new(State{slab,slots,open:true,active:0,cap:loan_cap,payload_cap,charged_payload:0}))})
     }
     pub fn allocate(&self,bytes:usize)->Result<ScopedHandle32,Error>{
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
-        s.admit_payload(bytes)?;
+        let next=s.next_payload_charge(bytes)?;
         let h=s.slab.allocate_scoped_handle(bytes,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
         s.slots[i]=Some(Slot{handle:h.clone(),extent:bytes,readers:0,writer:false,draining:false});
+        s.charged_payload=next;
         Ok(h)
     }
 
@@ -103,7 +107,7 @@ impl TemporalHeap {
         let input=source.as_ref().ok_or(Error::Authority)?;
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
-        s.admit_payload(N)?;
+        let next=s.next_payload_charge(N)?;
         let h=s.slab.allocate_scoped_handle(N,8)?;
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
@@ -116,11 +120,13 @@ impl TemporalHeap {
                 // Keep the unpublished allocation represented for diagnostic accounting
                 // and retirement retry; never reopen admission on this heap.
                 s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:true});
+                s.charged_payload=next;
                 let _=s.stop();return Err(Error::Poisoned)
             }
             return Err(e.into())
         }
         s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:false});
+        s.charged_payload=next;
         *source=None;
         Ok(h)
     }
@@ -165,6 +171,7 @@ impl TemporalHeap {
             *counter=counter.checked_add(slot.extent).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
         }
         let charged=live.checked_add(retiring).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        if charged!=s.charged_payload{return Err(Error::Poisoned)}
         let backing=s.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))?;
         Ok(MemoryUsage{open:s.open,live_payload_bytes:live,retiring_payload_bytes:retiring,
             charged_payload_bytes:charged,slab_backing_capacity_bytes:backing,active_loans:s.active})
@@ -483,6 +490,29 @@ mod tests {
             assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,1);
             h.destroy(&b).unwrap();h.stop().unwrap();
             assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
+        }
+    }
+    #[test] fn cached_payload_charge_concurrent_admission(){
+        for _ in 0..64 {
+            let mut c=Config::new(65536,65536);c.commit_granule=4096;c.handle_capacity=4;
+            let h=TemporalHeap::new_with_payload_budget(c,4,4,16,None).unwrap();
+            let gate=Barrier::new(3);
+            std::thread::scope(|scope|{
+                let a=scope.spawn(||{gate.wait();h.allocate(16)});
+                let b=scope.spawn(||{gate.wait();h.allocate(16)});
+                gate.wait();
+                let winner=match (a.join().unwrap(),b.join().unwrap()){
+                    (Ok(h),Err(Error::Slab(SlabError::BudgetExceeded)))|
+                    (Err(Error::Slab(SlabError::BudgetExceeded)),Ok(h))=>h,
+                    _=>panic!("exactly one admission required"),
+                };
+                assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,16);
+                let pin=h.acquire(&winner,Mode::Read).unwrap();
+                h.stop().unwrap();
+                assert_eq!(h.memory_usage().unwrap().retiring_payload_bytes,16);
+                drop(pin);
+                assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,0);
+            });
         }
     }
     #[test] fn concurrent_stop(){
