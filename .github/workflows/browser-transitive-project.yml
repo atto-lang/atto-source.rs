@@ -30,8 +30,8 @@ jobs:
           export ATTO_RUST_WASM_COMPILER="$PWD/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
           sha256sum "$ATTO_RUST_WASM_COMPILER"
           node --test --test-reporter=tap tests/browser_project_v1_wasm.test.mjs | tee "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# tests 8' "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# pass 8' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# tests 9' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# pass 9' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/raw.tap"
           git diff --exit-code HEAD
