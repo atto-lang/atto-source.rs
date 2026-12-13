@@ -355,6 +355,53 @@ test('a typed scalar lambda can be passed to a local forwarding function', async
   }
 });
 
+test('ordinary playground builds recover a typed error from a dynamic zero divisor', async () => {
+  const handler = (kind, body, fallback) => `{
+    try { return ${body}; }
+    catch (err) { if err is type ${kind} { return ${fallback}; } else { throw err; } }
+    finally {}
+  }`;
+  const ratio = 'fnc ratio(int numerator, int denominator): int { return numerator / denominator; }';
+  const source = operand => `${ratio}
+    fnc checked(int denominator): int ${handler('DivisionByZeroError', 'ratio(84, denominator)', 73)}
+    pub fnc main(): int { return checked(${operand}); }`;
+  const overflow = `${ratio}
+    fnc checked(int n): int ${handler('DivisionByZeroError', 'ratio(n, -1)', 73)}
+    pub fnc main(): int ${handler('ArithmeticOverflowError', 'checked(-9223372036854775808)', 27)}`;
+  const unmatched = `${ratio}
+    pub fnc main(): int ${handler('DivisionByZeroError', 'ratio(-9223372036854775808, -1)', 73)}`;
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  for (const [root, expected] of [[source(2), 42n], [source(0), 73n], [overflow, 27n], [unmatched, null]]) {
+    const project = pack([['main.atto', root]]);
+    for (const bytes of [compile(Buffer.from(root), api.compile), compile(project),
+      compile(project, api.compile_project_transitive_v1),
+      compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1)]) {
+      assert.ok(bytes, root);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      if (expected === null) {
+        assert.throws(() => instance.exports.main(), WebAssembly.RuntimeError);
+        assert.equal(instance.exports.panic_code.value, 1);
+      } else {
+        assert.equal(instance.exports.main(), expected);
+        assert.equal(instance.exports.panic_code.value, 0);
+      }
+    }
+  }
+  for (const bad of [
+    source(0).replace('throw err;', 'return 42;'),
+    source(0).replace('throw err;', 'throw other;'),
+    source(0).replace('finally {}', 'finally { return 42; }'),
+    `import fnc ratio from './ratio.atto'; ${source(0)}`,
+  ]) {
+    assert.equal(compile(Buffer.from(bad), api.compile), null, bad);
+    assert.equal(compile(pack([['main.atto', bad]])), null, bad);
+  }
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));

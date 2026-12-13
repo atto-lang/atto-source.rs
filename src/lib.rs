@@ -544,6 +544,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    if typed_overflow_wasm_v1::division_handler(&lexical) {
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     if allocation_guarantees::present(&lexical) {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
             "annotated linked-source compilation requires a verified cross-file effect contract"));
@@ -681,6 +684,11 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    if typed_overflow_wasm_v1::division_handler(&tokens) {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)

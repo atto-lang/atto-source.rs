@@ -467,6 +467,13 @@ fn compile_package_graph(
     entry: &str,
     loaded: &BTreeMap<String, String>,
 ) -> R<Vec<u8>> {
+    if loaded.len() == 1 {
+        if let Some(source) = loaded.get(entry) {
+            if crate::lexer::lex(source).is_ok_and(|tokens| crate::typed_overflow_wasm_v1::division_handler(&tokens)) {
+                return crate::typed_overflow_wasm_v1::compile_browser(source);
+            }
+        }
+    }
     let identity = metadata.identity();
     let units: Vec<LinkUnit<'_>> = loaded
         .iter()
