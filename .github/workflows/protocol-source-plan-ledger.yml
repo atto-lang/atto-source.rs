@@ -1,0 +1,26 @@
+name: Protocol source plan host refinement
+on:
+  pull_request:
+    paths:
+      - 'tests/protocol_source_plan_ledger.rs'
+      - 'src/actor_protocol_typestate.rs'
+      - 'src/protocol_session_ledger_v1.rs'
+      - 'tests/fixtures/actor-protocol-typestate-v1/**'
+      - '.github/workflows/protocol-source-plan-ledger.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Test real source plan and host ledger, preserve guest denial
+        run: cargo test --locked --test protocol_source_plan_ledger --test actor_protocol_typestate_source
