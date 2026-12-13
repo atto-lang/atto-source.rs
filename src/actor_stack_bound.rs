@@ -16,8 +16,9 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
         match item {
             Work::Stmt(stmt) => match stmt {
                 TStmt::Set(_, v) | TStmt::GlobalSet(_, v) | TStmt::Expr(v) |
-                TStmt::Throw(v) | TStmt::Raise(v) | TStmt::StateRegister(v) =>
-                    work.push(Work::Expr(v)),
+                TStmt::StateRegister(v) => work.push(Work::Expr(v)),
+                TStmt::Throw(v) | TStmt::Raise(v) =>
+                    work.push(Work::Expr(v.as_expr())),
                 TStmt::FieldSet { obj, value, .. } |
                 TStmt::StateFieldWrite { obj, value, .. } |
                 TStmt::CollectionStore { array: obj, value, .. } => {
@@ -61,6 +62,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     calls.push(*idx as usize);
                     work.extend(args.iter().map(Work::Expr));
                 }
+                TExpr::ErrorNew { message: v, .. } |
                 TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |
                 TExpr::Not(v) | TExpr::AdtPayload(v) | TExpr::FieldGet { obj: v, .. } |
@@ -91,6 +93,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 }
                 TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
                 TExpr::Local(_) | TExpr::PrintStr { .. } | TExpr::EnumVal(_) |
+                TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
                 TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::CollectionAlloc(_) |
                 TExpr::Spawn(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => {}
             }
@@ -277,6 +280,26 @@ mod tests {
         bodies[MAX_ACTOR_STATIC_CALL_DEPTH].push(call(1));
         assert!(verify(&program(bodies, 0)).is_err());
     }
+    #[test]
+    fn shared_leaf_first_counts_exact_longest_path() {
+        for frames in [MAX_ACTOR_STATIC_CALL_DEPTH, MAX_ACTOR_STATIC_CALL_DEPTH + 1] {
+            let mut bodies = vec![vec![]; frames];
+            // Visit the shared leaf before the long chain. The final edge
+            // in the chain reaches a completed node, not a new DFS frame.
+            bodies[0] = vec![call(1), call(2)];
+            for (i, body) in bodies.iter_mut().enumerate().take(frames - 1).skip(2) {
+                body.push(call((i + 1) as u32));
+            }
+            bodies[frames - 1].push(call(1));
+            let result = verify(&program(bodies, 0));
+            if frames == MAX_ACTOR_STATIC_CALL_DEPTH {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().code, "E_ACTOR_STACK_DEPTH");
+            }
+        }
+    }
+
     #[test] fn rejects_deep_acyclic_chains() {
         let mut bodies = vec![vec![]; MAX_ACTOR_STATIC_CALL_DEPTH + 1];
         for (i, body) in bodies.iter_mut().enumerate().take(MAX_ACTOR_STATIC_CALL_DEPTH) {
@@ -323,6 +346,27 @@ mod tests {
             ty: Type::Int,
         });
         assert!(verify(&program(vec![vec![wrapped], vec![]], 0)).is_ok());
+    }
+    #[test]
+    fn checked_error_message_keeps_call_graph_edges() {
+        use crate::check::CheckedErrorOperand;
+        let error = CheckedErrorOperand::literal_message(0, 1, 0, 1);
+        let TExpr::ErrorNew { handle_tmp, .. } = &error.as_expr().e else {
+            panic!("expected fresh Error");
+        };
+        let with_call = TE {
+            e: TExpr::ErrorNew {
+                message: Box::new(TE { e: TExpr::Call(0, vec![]), ty: Type::Str }),
+                message_tmp: 0,
+                handle_tmp: *handle_tmp,
+            },
+            ty: Type::Error,
+        };
+        assert_eq!(direct_calls(vec![Work::Expr(&with_call)]), vec![0]);
+        let recursive = program(vec![vec![TStmt::Expr(with_call)]], 0);
+        assert_eq!(verify(&recursive).unwrap_err().code, "E_ACTOR_STACK_RECURSION");
+        let literal_only = program(vec![vec![TStmt::Throw(error.clone()), TStmt::Raise(error)]], 0);
+        assert!(verify(&literal_only).is_ok());
     }
     #[test] fn rejects_bad_typed_indices() {
         let p = program(vec![vec![call(999)]], 0);
