@@ -51,12 +51,9 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
-    UnicodeNot,
     Question,
     Pipe,
     PipeGt,
-    /// Right-associative functional application: f <| value.
-    PipeLt,
     Amp,
     Caret,
     Tilde,
@@ -74,15 +71,6 @@ pub const MAX_TOKENS: usize = 32_768;
 pub const MAX_STRING_BYTES: usize = 4_096;
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
-    // Scan raw source before comments or quoted literals can hide controls.
-    let (mut raw_line, mut raw_col) = (1u32, 1u32);
-    for c in source.chars() {
-        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
-                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
-        }
-        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
-    }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
@@ -103,7 +91,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == '\0' {
             return Err(Diagnostic::new(pos, "E_NUL", "NUL characters are not allowed in source"));
         }
-        if matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c') {
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
             bump!();
             continue;
         }
@@ -139,27 +127,39 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
         }
-        if matches!(c, '⧖' | '∂') {
-            bump!();
-            out.push(Token { tok: Tok::Ident("suspends".to_owned()), pos });
-            continue;
-        }
-        if c.is_alphabetic() || c == '_' || c == '〇' {
+        if c.is_alphabetic() || c == '_' {
             let mut s = String::new();
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 s.push(chars[i]);
                 bump!();
             }
-            // Transfer aliases have exactly the same source separator rule.
-            // Preserve comparison spellings and ordinary longer identifiers.
-            if matches!(s.as_str(), "take" | "move") && chars.get(i) == Some(&'!')
+            // Mandatory separator for complete Atto keyword suffixes.
+            // Keep != and exact !eq comparison token boundaries unchanged.
+            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
+                | "take" | "borrow" | "share" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand")
+                && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).is_none_or(|c| !(c.is_alphanumeric() || *c == '_' || *c == '〇')))
-                && !chars.get(i + 1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c'))
+                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
             {
-                return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
-                    "whitespace required after the complete transfer keyword bang"));
+                let after = i + if s == "copy" && chars.get(i + 1) == Some(&'!') { 2 } else { 1 };
+                if !chars.get(after).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}')) {
+                    return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
+                        "whitespace required after bang keyword"));
+                }
+            }
+            // Exception-control bangs are contiguous contextual spellings.
+            // Keep !eq and != intact; do not consume whitespace or alter
+            // unrelated ownership-bang / boolean-not syntax.
+            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic")
+                && chars.get(i) == Some(&'!')
+                && chars.get(i + 1) != Some(&'=')
+                && !(chars.get(i + 1) == Some(&'e')
+                    && chars.get(i + 2) == Some(&'q')
+                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+            {
+                s.push('!');
+                bump!();
             }
             // Generator delegation is a single contiguous lexical spelling.
             // Do not consume a separated star: `yield *value` is not `yield*`.
@@ -167,7 +167,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
+                Tok::Ident(s)
             };
             out.push(Token { tok, pos });
             continue;
@@ -192,7 +192,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     bump!();
                 }
                 if bits.is_empty() || i < chars.len() &&
-                    (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
+                    (chars[i].is_alphanumeric() || chars[i] == '_') {
                     return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL",
                         "malformed binary integer literal"));
                 }
@@ -244,14 +244,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     bump!();
                 }
             }
-            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_' || *d == '〇') {
+            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_') {
                 return Err(Diagnostic::new(
                     pos,
                     "E_UNSUPPORTED_TYPE",
                     "imaginary literals are not supported by the browser compiler yet",
                 ));
             }
-            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_' || chars[i] == '〇') {
+            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_') {
                 return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL", "malformed integer literal"));
             }
             if floating {
@@ -370,15 +370,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('!', _) => (Tok::Bang, 1),
-            ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
             // '='. This also protects unspaced triple generic closers
             // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
             ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
                 (Tok::Lt, 1),
             ('<', Some('-')) => (Tok::LeftArrow, 2),
-            ('•', _) => (Tok::LeftArrow, 1),
-            ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
             ('>', Some('=')) if i >= 2 && chars[i - 1] == '>' && chars[i - 2] == '>' =>
@@ -387,7 +384,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('>', _) => (Tok::Gt, 1),
             ('*', _) => (Tok::Star, 1),
             ('/', _) => (Tok::Slash, 1),
-            ('%', _) => {
+            ('%', _) | ('^', Some('^')) => {
                 return Err(Diagnostic::new(
                     pos,
                     "E_UNSUPPORTED",
@@ -430,23 +427,74 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
 }
 
 #[cfg(test)]
-mod suspension_alias_lex_tests {
+mod bang_exception_keyword_tests {
     use super::*;
+
     #[test]
-    fn exact_aliases_share_the_existing_effect_word() {
-        for spelling in ["suspends", "susp", "⧖", "∂"] {
-            let source = format!("{spelling} fnc");
-            let tokens = lex(&source).expect("valid alias");
-            assert_eq!(tokens[0].tok, Tok::Ident("suspends".into()));
-            assert_eq!(tokens[1].tok, Tok::Ident("fnc".into()));
-            assert_eq!(tokens[0].pos.col, 1);
-            assert_eq!(tokens[1].pos.col, spelling.chars().count() as u32 + 2);
+    fn canonical_exception_bang_lexical_boundaries() {
+        // Mirrors atto-spec PR #146; this checks lexer identity, never
+        // compiled Error/Result guest execution or actor supervision.
+        let cases: &[(&str, &str)] = &[
+            ("trap! parse_id(\"42\")", "trap!"),
+            ("throw! Error(\"bad\")", "throw!"),
+            ("raise! Error(\"bad\")", "raise!"),
+            ("panic! Error(\"bad\")", "panic!"),
+            ("trap parse_id(\"42\")", ""),
+            ("throw Error(\"bad\")", ""),
+            ("raise Error(\"bad\")", ""),
+            ("panic Error(\"bad\")", ""),
+            ("trap !ready", ""),
+            ("trap!=next", ""),
+            ("trap!eq next", ""),
+            ("trapped! parse_id()", ""),
+            ("copy! owned", ""),
+            ("\"trap! throw! raise! panic!\"", ""),
+            ("// trap! throw! raise! panic!\n42", ""),
+            ("/* trap! throw! raise! panic! */ 42", ""),
+        ];
+        assert_eq!(cases.len(), 16);
+        for (source, expected) in cases {
+            let tokens = lex(source).unwrap();
+            let got: Vec<&str> = tokens.iter().filter_map(|t| match &t.tok {
+                Tok::Ident(s) if matches!(s.as_str(), "trap!" | "throw!" | "raise!" | "panic!") =>
+                    Some(s.as_str()),
+                _ => None,
+            }).collect();
+            let want: Vec<&str> = if expected.is_empty() { vec![] } else { vec![expected] };
+            assert_eq!(got, want, "lexical exception-bang mismatch in {source:?}");
         }
-        let tokens = lex("suspension susp2 π \"⧖ ∂ susp\" // ⧖ ∂").unwrap();
-        for (i, name) in ["suspension", "susp2", "π"].iter().enumerate() {
-            assert_eq!(tokens[i].tok, Tok::Ident((*name).into()));
+    }
+
+    #[test]
+    fn contiguous_keywords_are_single_tokens_without_comparison_collisions() {
+        let tokens = lex("trap! f(); throw! err; raise! err; panic! err").unwrap();
+        let names: Vec<&str> = tokens.iter().filter_map(|t| match &t.tok {
+            Tok::Ident(s) => Some(s.as_str()), _ => None,
+        }).collect();
+        assert_eq!(names, vec!["trap!", "f", "throw!", "err", "raise!", "err", "panic!", "err"]);
+
+        let separate = lex("trap !f; trap!eq throw!= other_trap!").unwrap();
+        assert!(matches!(&separate[0].tok, Tok::Ident(s) if s == "trap"));
+        assert_eq!(separate[1].tok, Tok::Bang);
+        assert!(matches!(&separate[4].tok, Tok::Ident(s) if s == "trap"));
+        assert_eq!(separate[5].tok, Tok::Bang);
+        assert!(matches!(&separate[6].tok, Tok::Ident(s) if s == "eq"));
+        assert!(matches!(&separate[7].tok, Tok::Ident(s) if s == "throw"));
+        assert_eq!(separate[8].tok, Tok::NotEq);
+        assert!(matches!(&separate[9].tok, Tok::Ident(s) if s == "other_trap"));
+        assert_eq!(separate[10].tok, Tok::Bang);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mandatory_bang_keyword_separator_rejects_compact_forms() {
+    for keyword in ["trap!", "throw!", "raise!", "panic!", "copy!", "copy!!",
+        "take!", "borrow!", "share!", "pin!", "drop!", "pipe!", "rpipe!", "stop!", "expand!"] {
+        for tail in ["value", "(42)", "/*comment*/ value", "", "\u{a0}value"] {
+            let source = format!("{keyword}{tail}");
+            assert!(lex(&source).is_err(), "{source}");
         }
-        assert_eq!(tokens[3].tok, Tok::Str("⧖ ∂ susp".into()));
-        assert_eq!(tokens[4].tok, Tok::Eof);
+        assert!(lex(&format!("{keyword} value")).is_ok(), "{keyword}");
     }
 }

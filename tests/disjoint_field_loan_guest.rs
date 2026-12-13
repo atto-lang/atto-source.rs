@@ -50,3 +50,38 @@ fn overlapping_or_unauthenticated_field_operations_fail_closed() {
         rejected(name, src, diagnostic);
     }
 }
+
+#[test]
+fn long_gap_before_last_use_keeps_loan_live_without_repeated_suffix_scans() {
+    let mut source = String::from(
+        "define class Person as pub let string name = \"Alice\"; pub let int age = 42; end\n\
+         pub fnc main(): int { let person = new Person(); val name_view = borrow! person.name; let int n = 0;\n",
+    );
+    for _ in 0..220 {
+        source.push_str("n = n + 1;\n");
+    }
+    let positive = format!("{source}stdio.println(name_view); person.name = \"Bob\"; return person.age; }}");
+    accepted("long_gap_last_use", &positive);
+    let negative = format!("{source}person.name = \"Bob\"; stdio.println(name_view); return person.age; }}");
+    rejected("long_gap_still_live", &negative, "E_BORROW");
+}
+
+#[test]
+fn whole_owner_loan_conflict_precedes_write_authority_diagnostic() {
+    let immutable = include_str!("fixtures/core-borrow-v1/fail/read-loan.atto");
+    rejected("immutable_owner_live_shared_loan", immutable, "E_BORROW");
+    let mutable = immutable.replace("val m = new Meter()", "let m = new Meter()");
+    rejected("mutable_owner_live_shared_loan", &mutable, "E_BORROW");
+
+    let dead = r#"define class Meter as pub let int reading = 42; end
+pub fnc main(): int {
+    val m = new Meter();
+    val view = borrow! m;
+    val before = view.reading;
+    m.reading = 3;
+    return before;
+}"#;
+    rejected("immutable_owner_after_last_use", dead, "E_OWNERSHIP");
+    accepted("mutable_owner_after_last_use",
+        &dead.replace("val m = new Meter()", "let m = new Meter()"));
+}
