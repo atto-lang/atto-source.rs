@@ -1,0 +1,4 @@
+pub fnc main(): int {
+    const f = <int> |int x| -> { stdio.println(x); };
+    return f(21);
+}
