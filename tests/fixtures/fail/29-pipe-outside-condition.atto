@@ -1,0 +1,8 @@
+// `|` outside a condition is the bitwise operator and requires int operands;
+// applying it to two bools is a type error.
+// expect-error: E_TYPE
+// java: rejects
+pub fnc main(): int {
+  val b = false | true;
+  return 0;
+}
