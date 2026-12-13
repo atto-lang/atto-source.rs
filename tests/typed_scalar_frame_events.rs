@@ -32,11 +32,17 @@ fn refuses_missing_effect_or_redefinition_evidence(){
  "pub fnc main(): int { val x=1; val y=x+2; return y; }",
  "pub fnc main(): int { val x=1; if x eq 1 then return x; fi return 2; }",
  "fnc f(): int {return 42;} pub fnc main(): int {val x=f();return x;}",
- "pub susp fnc main(): int {val x=3;return await x;}",
+ "pub susp fnc main(): int {await sleeper(1ms);return 3;}",
  ]{
   assert!(compile(src).is_ok(),"{src}");
   assert_eq!(compile_with_scalar_frame_events(src).unwrap_err().code,"E_FRAME_EVENTS","{src}");
  }
+}
+#[test]
+fn scalar_await_is_rejected_by_current_checker(){
+ let src="pub susp fnc main(): int {val x=3;return await x;}";
+ assert!(compile(src).is_err(),"ordinary integer must not be promoted to a suspension operand");
+ assert!(compile_with_scalar_frame_events(src).is_err(),"invalid program cannot produce a frame graph");
 }
 fn input(g:&FrameGraph,cap:u64)->String{
  let mut s=format!("1\n{} {} {} 8\n",g.cells.len(),g.events.len(),cap);
