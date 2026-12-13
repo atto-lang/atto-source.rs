@@ -1,0 +1,61 @@
+name: AI tool generation and refund reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ai-tool-generation-refund-v1.smt2'
+      - 'formal/ai-tool-generation-u64-v1.smt2'
+      - 'formal/ai-tool-multislot-accounting-v1.smt2'
+      - 'formal/ai-tool-inventory-u64-v1.smt2'
+      - '.github/workflows/ai-tool-generation-refund-reference.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and proof blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/ai-tool-generation-refund-v1.smt2)" = '878b3f4f01d03cec7926d3f4916d12bb35c7a95d'
+          test "$(git hash-object formal/ai-tool-generation-u64-v1.smt2)" = '65c48dae8d4c982aca1e7e6e33419a41c6ea9b61'
+          test "$(git hash-object formal/ai-tool-multislot-accounting-v1.smt2)" = 'ab41c34d2052439ee69528751f96b62500f53fed'
+          test "$(git hash-object formal/ai-tool-inventory-u64-v1.smt2)" = '9b3b6af71f831cfa6e0811ca3dfbfff3c754c292'
+      - name: Run Z3 and mutation controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          node - <<'NODE'
+          const fs=require('node:fs'), cp=require('node:child_process'), assert=require('node:assert/strict');
+          function check(file,unsats,sats,mutants){
+            const src=fs.readFileSync(file,'utf8');
+            const solve=s=>cp.execFileSync('z3',['-in'],{input:s,encoding:'utf8',timeout:60000}).trim().split(/\r?\n/);
+            const actual=solve(src);assert.deepEqual(actual,[...Array(unsats).fill('unsat'),...Array(sats).fill('sat')]);console.log(file,actual.join(' '));
+            for(const [old,next,q] of mutants){
+              assert(src.includes(old),'missing mutation anchor '+old);
+              const result=solve(src.replace(old,()=>next));assert.equal(result.length,unsats+sats);assert.equal(result[q-1],'sat');console.log('DETECTED',old,q);
+            }
+          }
+          check('formal/ai-tool-generation-refund-v1.smt2',8,5,[['(= gen handleGen)','true',4],['(= seenEpoch epoch)','true',7],['(= seenGen gen)','true',7]]);
+          check('formal/ai-tool-generation-u64-v1.smt2',11,5,[['(distinct gen MAX)))','true))',2],['(and revoke (distinct epoch MAX))','revoke',5],['(not revoke) (not admit)','(not admit)',6],['(= handleGen gen)))','true))',7],['(= seenGen gen)','true',8],['(= seenEpoch epoch)','true',8],['(distinct epoch MAX)))','true))',5]]);
+          check('formal/ai-tool-multislot-accounting-v1.smt2',10,5,[['and inRange authority reserve','and authority reserve',2],['and inRange authority reserve','and inRange reserve',3],['and inRange authority (not reserve) (> oldCost 0) (= handle oldGen)','and inRange authority (not reserve) (> oldCost 0)',4],['and inRange authority (not reserve) (> oldCost 0)','and inRange authority (not reserve)',5],['reserve (= oldCost 0)','reserve',6],['(and book (= target 1))','book',9]]);
+          {
+            const file='formal/ai-tool-inventory-u64-v1.smt2', s=fs.readFileSync(file,'utf8');
+            const solve=t=>cp.execFileSync('z3',['-in'],{input:t,encoding:'utf8',timeout:60000}).trim().split(/\r?\n/);
+            const expected=[...Array(13).fill('unsat'),...Array(5).fill('sat'),...Array(3).fill('unsat'),...Array(2).fill('sat')];
+            assert.deepEqual(solve(s),expected);console.log(file,expected.join(' '));
+            for(const [old,next,q] of [['(bvule amount (bvsub cap used))','true',2],['(distinct gen MAX)','true',5],['(= seen gen)','true',6],['inRange authority ownerMatch reserve','inRange authority reserve',7],['inRange authority ownerMatch reserve','inRange ownerMatch reserve',8],['inRange authority ownerMatch reserve','authority ownerMatch reserve',9],['(distinct cost ZERO)','true',10],['(= cost ZERO)','true',11]]){
+              assert(s.includes(old));const r=solve(s.replace(old,()=>next));assert.equal(r.length,23);assert.equal(r[q-1],'sat');console.log('DETECTED',q,old);
+            }
+          }
+          NODE
+          git diff --exit-code HEAD --

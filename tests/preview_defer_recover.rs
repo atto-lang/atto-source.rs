@@ -688,31 +688,41 @@ fn cleanup_pipeline_chain_preserves_scalar_call_checks() {
 }
 
 #[test]
-fn cleanup_factory_orientations_share_checked_registration_lowering() {
+fn prefix_cleanup_factory_spellings_share_checked_registration_lowering() {
     for registration in [
         "defer seed() |> (|int x| -> || -> { stdio.println(x); });",
         "defer seed() |> |int x| -> || -> { stdio.println(x); };",
-        "seed() |> defer |int x| -> || -> { stdio.println(x); };",
     ] {
         pass(&format!("fnc seed(): int {{ return 5; }} pub fnc main(): int {{ {registration} return 42; }}"));
     }
     for registration in [
         "recover 42 |> (|int x| -> |err, context| -> { return x; });",
         "recover 42 |> |int x| -> |err, context| -> { return x; };",
-        "42 |> recover |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };",
     ] {
         pass(&format!("pub fnc main(): int {{ {registration} raise Error(\"original\"); }}"));
     }
 }
 
 #[test]
-fn input_first_cleanup_is_terminal_and_keeps_checker_gates() {
+fn postfix_registration_is_rejected_and_prefix_keeps_checker_gates() {
     reject("E_TYPE", r#"pub fnc main(): int {
-        "bad" |> defer |int x| -> || -> {}; return 0;
+        defer "bad" |> |int x| -> || -> {}; return 0;
     }"#);
     reject("E_DUPLICATE", r#"pub fnc main(): int {
-        5 |> recover |int x| -> |x, context| -> { return 1; }; return 0;
+        recover 5 |> |int x| -> |x, context| -> { return 1; }; return 0;
     }"#);
+    for src in [
+        r#"pub fnc main(): int { 5 |> defer |int x| -> || -> {}; return 0; }"#,
+        r#"pub fnc main(): int { 5 |> recover |int x| -> |e,c| -> { return x; }; return 0; }"#,
+        r#"pub fnc main(): int { const v = 5 |> defer |int x| -> || -> {}; return 0; }"#,
+        r#"pub fnc main(): int { return 5 |> recover |int x| -> |e,c| -> { return x; }; }"#,
+        r#"fnc id(int x): int { return x; } pub fnc main(): int { 5 |> id |> defer |int x| -> || -> {}; return 0; }"#,
+        r#"fnc id(int x): int { return x; } pub fnc main(): int { id(5 |> recover |int x| -> |e,c| -> { return x; }); return 0; }"#,
+        r#"pub fnc main(): int { 5 |> defer; return 0; }"#,
+        r#"pub fnc main(): int { 5 |> recover; return 0; }"#,
+    ] {
+        reject("E_SYNTAX", src);
+    }
     for s in [
         r#"pub fnc main(): int { 5 |> defer |int x| -> |int y| -> {}; return 0; }"#,
         r#"pub fnc main(): int { 5 |> recover |int x| -> || -> {}; return 0; }"#,
@@ -724,4 +734,162 @@ fn input_first_cleanup_is_terminal_and_keeps_checker_gates() {
     ] {
         assert!(compile(s).is_err(), "invalid registration emitted guest Wasm: {s}");
     }
+}
+
+
+#[test]
+fn lexical_caught_error_can_be_rethrown_without_becoming_a_string_value() {
+    pass(r#"pub fnc main(): int {
+        try {
+            try { throw Error("original"); }
+            catch (Error original) { throw original; }
+        } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }"#);
+    pass(r#"pub fnc main(): int {
+        try {
+            try { throw Error("original"); }
+            catch (Error original) {
+                try { throw Error("inner"); }
+                catch (Error inner) { stdio.println(inner.message); }
+                throw original;
+            }
+        } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        val string fake = "original";
+        throw fake;
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error expired) { stdio.println(expired.message); }
+        throw expired;
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error caught) { throw caught.message; }
+    }"#);
+    reject("E_UNSUPPORTED", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error caught) { val x = caught; return 0; }
+    }"#);
+}
+
+
+#[test]
+fn caught_error_identity_is_nominal_and_lexically_scoped() {
+    pass(r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) {
+            stdio.println(first.is_same_instance(first));
+            try { throw Error("same"); }
+            catch (Error other) { stdio.println(first.is_same_instance(other)); }
+            try { throw first; }
+            catch (Error again) { stdio.println(first.is_same_instance(again)); }
+            return 42;
+        }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { stdio.println(first.is_same_instance("same")); return 0; }
+    }"#);
+    reject("E_ARITY", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { stdio.println(first.is_same_instance()); return 0; }
+    }"#);
+    reject("E_UNSUPPORTED", r#"pub fnc main(): int {
+        try { throw Error("same"); }
+        catch (Error first) { val x = first; return 0; }
+    }"#);
+}
+
+
+#[test]
+fn checked_exception_operands_reject_non_error_carriers() {
+    for source in [
+        r#"pub fnc main(): int { throw 16; }"#,
+        r#"pub fnc main(): int { raise 16; }"#,
+        r#"pub fnc main(): int { throw "message"; }"#,
+        r#"pub fnc main(): int { raise "message"; }"#,
+        r#"pub fnc main(): int { val int n = 16; throw n; }"#,
+        r#"pub fnc main(): int { val int n = 16; raise n; }"#,
+    ] {
+        reject("E_TYPE", source);
+    }
+    reject("E_RESERVED", r#"pub fnc main(): int {
+        val int Error = 16;
+        throw Error("shadowed");
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("message"); }
+        catch (Error caught) { raise caught; }
+    }"#);
+    pass(r#"fnc message(): string {
+        stdio.println("once");
+        return "constructed";
+    }
+    pub fnc main(): int {
+        try { throw Error(message()); }
+        catch (Error caught) { stdio.println(caught.message); return 42; }
+    }"#);
+}
+
+
+#[test]
+fn explicit_immutable_error_local_has_observation_and_throw_only() {
+    pass(r#"pub fnc main(): int {
+        val Error first = Error("same");
+        val Error second = new Error("same");
+        stdio.println(first.message);
+        stdio.println(first.is_same_instance(second));
+        try { throw first; }
+        catch (Error caught) {
+            stdio.println(first.is_same_instance(caught));
+            return 42;
+        }
+    }"#);
+    for source in [
+        r#"pub fnc main(): int { let Error e = Error("x"); return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); val Error alias = e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); while true do val Error f = Error("y"); done return 0; }"#,
+    ] { reject("E_ERROR_LOCAL_PROFILE", source); }
+    for source in [
+        r#"pub fnc main(): int { val Error e = Error("x"); val alias = e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); val alias = take! e; return 0; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); return e; }"#,
+        r#"pub fnc main(): int { val Error e = Error("x"); stdio.println(e); return 0; }"#,
+    ] { reject("E_ERROR_ESCAPE", source); }
+    reject("E_IMMUTABLE", r#"pub fnc main(): int {
+        val Error e = Error("x"); e = Error("y"); return 0;
+    }"#);
+}
+
+
+#[test]
+fn sequential_affine_error_take_rejects_every_moved_source_observation() {
+    pass(r#"pub fnc main(): int {
+        val Error a = Error("original");
+        val Error b = take! a;
+        val Error c = take! b;
+        stdio.println(c.message);
+        try { throw c; }
+        catch (Error err) { stdio.println(c.is_same_instance(err)); return 42; }
+    }"#);
+    let prefix = "pub fnc main(): int { val Error a = Error(\"original\"); val Error b = take! a; ";
+    for tail in [
+        "stdio.println(a.message); return 0; }",
+        "stdio.println(a.is_same_instance(b)); return 0; }",
+        "stdio.println(b.is_same_instance(a)); return 0; }",
+        "throw a; }",
+        "val Error c = take! a; return 0; }",
+        "val x = a; return 0; }",
+    ] { reject("E_MOVED", &format!("{prefix}{tail}")); }
+    reject("E_ERROR_LOCAL_PROFILE", r#"pub fnc main(): int {
+        val Error a = Error("original");
+        if true { val Error b = take! a; }
+        return 0;
+    }"#);
+    reject("E_ERROR_LOCAL_PROFILE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error err) { val Error b = take! err; return 0; }
+    }"#);
 }

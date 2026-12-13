@@ -305,3 +305,107 @@ fn angle_inline_class_method_headers_are_typed() {
         }
     }
 }
+
+
+#[test]
+fn receiverless_mtd_and_bare_left_returns_execute_identically() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let script = r#"
+      const fs = require('node:fs');
+      (async () => {
+        const deny = () => { throw Error('unexpected host import'); };
+        const {instance} = await WebAssembly.instantiate(fs.readFileSync(0), {
+          atto: {print_i64:deny,print_bool:deny,print_str:deny,print_newline:deny,
+                 actor_spawn:deny,actor_send:deny}
+        });
+        if (instance.exports.main() !== 42n) throw Error('wrong guest main result');
+        if (instance.exports.panic_code && instance.exports.panic_code.value !== 0)
+          throw Error('guest panic');
+      })().catch(e => {console.error(e); process.exitCode=1;});
+    "#;
+    for intro in ["", "mtd "] {
+        for result in ["int <-", "int •", "<int>", "<int> <-", "<int> •"] {
+            let source = format!("pub {intro}{result} main() {{ return 42; }}");
+            let headers = parse_target_declarations(&lex(&source).unwrap()).unwrap();
+            assert!(headers.receivers.is_empty(), "{source}");
+            assert_eq!(headers.function_sites.len(), 1, "{source}");
+            let bytes = compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+            let mut child = Command::new("node").arg("-e").arg(script)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().expect("Node required for real guest execution");
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{source}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+#[test]
+fn receiverless_mtd_rejects_name_first_and_mixed_markers() {
+    for source in [
+        "pub mtd main(): int { return 42; }",
+        "pub mtd <int> <- • main() { return 42; }",
+        "pub mtd <int> • <- main() { return 42; }",
+        "pub mtd <int> <- <- main() { return 42; }",
+        "pub mtd <int> main(): int { return 42; }",
+        "pub mtd <> main() { return 42; }",
+        "pub mtd<int> main() { return 42; }",
+    ] {
+        assert!(parse_target_declarations(&lex(source).unwrap()).is_err(), "{source}");
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+
+#[test]
+fn wrapped_infer_and_explicit_end_bodies_execute_real_guests() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for intro in ["", "mtd ", "fnc "] {
+        for ty in ["int", "infer"] {
+            for sep in ["", "<-", "•"] {
+                for body in ["{ return 42; }", "begin return 42; end", "return 42; end"] {
+                    let source = format!("pub {intro}<{ty}> {sep} main() {body}");
+                    let tokens = lex(&source).unwrap();
+                    parse_target_declarations(&tokens).unwrap_or_else(|e| panic!("{source}: {e}"));
+                    let program = Parser::new(tokens).parse_program().unwrap_or_else(|e| panic!("{source}: {e}"));
+                    assert_eq!(program.funcs[0].ret, Type::Int, "{source}");
+                    let bytes = compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+                    let script = "const fs=require('node:fs');const m=new WebAssembly.Module(fs.readFileSync(0));const i=new WebAssembly.Instance(m,{});if(i.exports.main()!==42n)process.exit(1)";
+                    let mut child = Command::new("node").args(["-e",script]).stdin(Stdio::piped()).spawn().expect("Node required");
+                    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+                    assert!(child.wait().unwrap().success(), "{source}");
+                }
+            }
+        }
+    }
+    for source in [
+        "pub <infer> main(): int { return 42; }",
+        "pub <infer> <- • main() { return 42; }",
+        "pub <int> main() 42; end",
+        "pub <int> main() return 42;",
+    ] {
+        assert!(compile(source).is_err(), "unexpected artifact: {source}");
+    }
+}
+
+
+// Recover unique negative controls from #854 without replacing the newer
+// shared parser/target scanner or repeating the already expanded guest suite.
+#[test]
+fn bare_wrapped_return_headers_reject_mixed_markers_and_duplicates() {
+    for source in [
+        "pub <int> <- • main() { return 42; }",
+        "pub <int> • <- main() { return 42; }",
+        "pub <int> <- <- main() { return 42; }",
+        "pub <int> main(): int { return 42; }",
+        "pub <> main() { return 42; }",
+        "pub <int,string> main() { return 42; }",
+        "pub <int> main() {}",
+        "pub <int> main();",
+        "int <- foo() { return 1; } <int> • foo() { return 2; } pub fnc main(): int { return foo(); }",
+    ] {
+        assert!(compile(source).is_err(), "unexpected executable artifact: {source}");
+    }
+}
