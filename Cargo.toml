@@ -448,3 +448,7 @@ path = "tests/task_cleanup_live_successors.rs"
 [[test]]
 name = "task_cleanup_three_frames"
 path = "tests/task_cleanup_three_frames.rs"
+
+[[test]]
+name = "allocation_census"
+path = "tests/allocation_census.rs"
