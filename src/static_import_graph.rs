@@ -231,6 +231,40 @@ impl Scope {
         Ok(NominalId(target))
     }
 
+    /// Canonical incremental metadata for a checked external nominal declaration
+    /// in a named namespace. The view supplies the already authenticated lock.
+    /// Do not infer a file scope or enclosing type from an ambiguous dotted path.
+    /// No runtime ABI, cache authorization or external package acquisition.
+    pub fn resolve_incremental_nominal_decl_id(&self, reference: &str, view: &ExportView) -> R<Vec<u8>> {
+        let NominalId(target) = self.resolve_nominal(reference, view)?;
+        let Origin::External(package) = &target.origin else {
+            return Err(err("E_IMPORT_KIND", "incremental identity requires pinned external package"));
+        };
+        // Re-check the actual canonical declaration, not just its exported alias.
+        if view.lookup(&target.declaration)? != target {
+            return Err(err("E_IMPORT_KIND", "canonical nominal declaration view mismatch"));
+        }
+        let (scope, name) = target.declaration.rsplit_once('.')
+            .ok_or_else(|| err("E_IMPORT_KIND", "incremental identity requires named namespace metadata"))?;
+        // Every canonical prefix must be a true named namespace, not a module
+        // or remapped alias. Unnamespaced and nested owners need richer facts.
+        for end in scope.match_indices('.').map(|(i,_)| i).chain(std::iter::once(scope.len())) {
+            let prefix = &scope[..end];
+            let parent = view.lookup(prefix)?;
+            if parent.kind != Kind::Namespace || parent.declaration != prefix || parent.origin != target.origin {
+                return Err(err("E_IMPORT_KIND", "incremental identity requires canonical namespace prefixes"));
+            }
+        }
+        // PackageId restricts name/version separators and the digest to hex.
+        // This external-instance representation is conservative, snapshot-bound.
+        let instance = format!("package:{}@{}#{}", package.name, package.version, package.digest);
+        let kind = if target.kind == Kind::Actor { "actor" } else { "type" };
+        crate::incremental_declaration_id::DeclId {
+            package_instance: &instance, scope_kind: "namespace", scope, enclosing: &[],
+            kind, name, overload: &[],
+        }.canonical().map_err(|message| err("E_IMPORT_PATH", message))
+    }
+
     /// Create a namespace alias after resolution of a checked namespace node.
     /// Chains of already resolved constants work; forward/cyclic references
     /// fail closed pending a separate graph-wide alias topological pass.
