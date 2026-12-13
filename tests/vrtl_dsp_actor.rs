@@ -173,3 +173,12 @@ fn rolling_interleaved_instances(){
  let schedule:Vec<_>=(0..a.len()).flat_map(|_|[0,1]).collect();
  run_scheduled("dsp-interleaved","VirtualMovingAverage",source,&[&a,&b],&schedule,&expected);
 }
+
+// The guest oracle can begin with a negative value; Node must treat it as data.
+#[test]
+fn negative_oracle_is_not_a_node_option(){
+    let output=Command::new("node").args(["-e",
+        "if(process.argv[1]!=='-4,-1,0'||process.argv[2]!=='[0,0,0]')process.exit(1)",
+        "--","-4,-1,0","[0,0,0]"]).output().expect("Node.js is required");
+    assert!(output.status.success(),"negative oracle argv regression: {}",String::from_utf8_lossy(&output.stderr));
+}
