@@ -1,6 +1,6 @@
 // Execute native-compiled AttoLang bitwise guests; not merely parser acceptance.
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ const cases = [
   ['12 & 10', 8n], ['12 | 10', 14n], ['12 ^^ 10', 6n],
   ['~12', -13n], ['8 <<< 2', 32n], ['32 >>> 2', 8n],
   ['-8 ashr 1', -4n], ['-1 >>> 1', 9223372036854775807n],
-  ['1 <<< 64', 1n], ['1 + 2 <<< 3', 24n], ['64 >>> 1 + 1', 16n],
+  ['1 <<< 0', 1n], ['1 + 2 <<< 3', 24n], ['64 >>> 1 + 1', 16n],
   ['12 & 10 | 2 ^^ 6', 12n],
   ['(1 | 2) <<< 1', 6n],
   ['(1 <<< 63) >>> 63', 1n],
@@ -44,7 +44,22 @@ try {
     assert.equal(instance.exports.main(), expected, expression);
     assert.equal(instance.exports.panic_code.value, 0, expression);
   }
-  console.log('PASS', i, 'bitwise Wasm guest execution cases');
+  // The merged operator specification explicitly rejects out-of-range shift
+  // counts; WebAssembly's implicit modulo-64 behavior is not Atto semantics.
+  // Constant invalid counts must produce a checked diagnostic and no artifact.
+  const bad = ['1 <<< 64', '1 >>> 64', '1 ashr 64', '1 <<< -1', '1 >>> -1', '1 ashr -1'];
+  for (const expression of bad) {
+    const src = join(tmp, 'bad-' + i + '.atto');
+    const bin = join(tmp, 'bad-' + i++ + '.wasm');
+    await writeFile(src, `pub fnc main(): int { return ${expression}; }\n`);
+    const result = spawnSync(attoc, [src, '-o', bin], { encoding: 'utf8', timeout: 30000 });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, expression);
+    assert.equal(result.status, 1, expression + ': ' + result.stderr);
+    assert.match(result.stderr, /\bE_SHIFT_DISTANCE\b/, expression);
+    await assert.rejects(access(bin), {code:'ENOENT'}, expression);
+  }
+  console.log('PASS', cases.length + compounds.length, 'bitwise Wasm guest execution cases;', bad.length, 'checked no-artifact shift denials');
 } finally {
   await rm(tmp, { recursive: true, force: true });
 }
