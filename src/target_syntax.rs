@@ -1186,3 +1186,63 @@ fn validate_spawned_actor_calls(
     }
     Ok(())
 }
+
+/// Complete a bounded v2 file-local class group and reuse the existing checked
+/// class lowering. No source files are flattened, no foreign attachment is
+/// admitted, and no field, contract, or actor layout is guessed. The normal
+/// compiler must still parse, typecheck, enforce ownership and emit the result.
+pub(crate) fn complete_file_classes_v2(toks: &[Token]) -> R<Option<Vec<Token>>> {
+    // The ordinary parser remains responsible for non-proposal programs.
+    // Only a lexer-recognized declaration triggers this restricted route;
+    // even a nested occurrence must pass the full file declaration parser.
+    if !toks.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
+        (Tok::Ident(a), Tok::Ident(b)) if a == "declare" && (b == "class" || b == "pub"))) {
+        return Ok(None);
+    }
+    let mut headers = parse_target_declarations_normalized(toks)?;
+    let pos = toks.first().map_or(Pos::default(), |t| t.pos);
+    if headers.class_forwards.is_empty() || headers.namespace.is_some() ||
+        !headers.imports.is_empty() ||
+        !headers.actors.is_empty() || !headers.definitions.is_empty() ||
+        !headers.struct_forwards.is_empty() || !headers.state_owners.is_empty() ||
+        !headers.classes.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "v2 file completion supports only declared fieldless classes and local functions; no mixed or shared owners"));
+    }
+    // A concrete constructor or method is an explicit completion witness.
+    // Check every owner, including unused declarations, before lowering.
+    for owner in &headers.class_forwards {
+        if !headers.receivers.iter().any(|m| &m.owner == owner) &&
+            !headers.constructors.iter().any(|c| &c.owner == owner) {
+            return Err(Diagnostic::new(pos, "E_UNLINKED",
+                format!("declared class '{owner}' has no completion witness")));
+        }
+    }
+    let mut augmented = toks[..toks.len()-1].to_vec();
+    // Append internal empty layouts before EOF. The user did not author
+    // these definitions; the existing production class parser validates
+    // nominal names and layout invariants. Original source spans remain intact.
+    for owner in &headers.class_forwards {
+        if augmented.len() + 6 > crate::lexer::MAX_TOKENS {
+            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "completed class token budget exceeded"));
+        }
+        let start = augmented.len();
+        for name in ["define", "class", owner.as_str(), "as", "end"] {
+            augmented.push(Token { tok: Tok::Ident(name.to_owned()), pos });
+        }
+        let mut parse = augmented[start..].to_vec();
+        parse.push(Token { tok: Tok::Eof, pos });
+        let (class, end) = Parser::parse_target_class_at(&parse, 0)?;
+        if end != 5 || !class.fields.is_empty() ||
+            !class.methods.is_empty() || class.ctor.is_some() {
+            return Err(Diagnostic::new(pos, "E_UNLINKED", "invalid synthesized empty class layout"));
+        }
+        headers.classes.push(owner.clone());
+        headers.class_definitions.push(class);
+        headers.class_ends.push(start + end - 1);
+    }
+    augmented.push(toks[toks.len()-1].clone());
+    let result = lower_class_receivers(&augmented, &headers)?;
+    // Public/package forward declarations remain unsupported by this parser.
+    Ok(Some(result))
+}
