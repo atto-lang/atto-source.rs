@@ -31,12 +31,6 @@ pub enum Claim<T> {
     AlreadyClaimed,
 }
 
-/// Supervisor-owned retention anchor. Keep this alive until disposition.
-/// Dropping every endpoint still destroys the cell; this is not durable storage.
-pub struct Custodian<T> {
-    cell: Arc<Mutex<State<T>>>,
-}
-
 enum State<T> {
     Local,
     Offered(T),
@@ -63,37 +57,6 @@ pub fn channel<T>() -> (Publisher<T>, Receiver<T>) {
     (Publisher { cell: Arc::clone(&cell) }, Receiver { cell })
 }
 
-/// Setup-time retained channel. The custodian can recreate a receiver after
-/// worker/supervisor endpoint loss. Ordinary channels remain compatibility-only.
-pub fn retained_channel<T>() -> (Publisher<T>, Receiver<T>, Custodian<T>) {
-    let (publisher, receiver) = channel();
-    let custodian = Custodian { cell: Arc::clone(&receiver.cell) };
-    (publisher, receiver, custodian)
-}
-impl<T> Custodian<T> {
-    pub fn receiver(&self) -> Receiver<T> {
-        Receiver { cell: Arc::clone(&self.cell) }
-    }
-    /// Explicit recovery authority; never clears poison or reopens a claimed cell.
-    /// Safe because the private critical sections only move values, with no
-    /// user callback or destructor invoked under the lock.
-    pub fn recover_poisoned(&mut self) -> Claim<T> {
-        let mut state = match self.cell.try_lock() {
-            Ok(_) => return Claim::Empty,
-            Err(TryLockError::WouldBlock) => return Claim::Busy,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-        };
-        match &*state {
-            State::Local => Claim::Empty,
-            State::Claimed => Claim::AlreadyClaimed,
-            State::Offered(_) => match std::mem::replace(&mut *state, State::Claimed) {
-                State::Offered(value) => Claim::Acquired(value),
-                _ => unreachable!("exclusive lock"),
-            },
-        }
-    }
-}
-
 impl<T> Publisher<T> {
     /// Nonblocking offer; errors return the exact moved value.
     pub fn offer(&mut self, value: T) -> Result<(), Rejected<T>> {
@@ -113,23 +76,35 @@ impl<T> Publisher<T> {
         Err(Rejected { reason, value })
     }
 }
+impl<T> Publisher<T> {
+    /// Withdraw an offered value if no receiver has acquired it. This is
+    /// terminal, not a reset: AlreadyClaimed means consumed by either side.
+    /// Busy, Empty and Poisoned leave the value and state unchanged.
+    pub fn cancel(&mut self) -> Claim<T> {
+        take_once(&self.cell)
+    }
+}
 impl<T> Receiver<T> {
     /// The winning receiver takes the stored value, not a borrowed pointer.
+    /// AlreadyClaimed also includes a successful publisher cancellation.
     pub fn claim(&self) -> Claim<T> {
-        let mut state = match self.cell.try_lock() {
-            Ok(state) => state,
-            Err(TryLockError::WouldBlock) => return Claim::Busy,
-            Err(TryLockError::Poisoned(_)) => return Claim::Poisoned,
-        };
-        match &*state {
-            State::Local => return Claim::Empty,
-            State::Claimed => return Claim::AlreadyClaimed,
-            State::Offered(_) => {}
-        }
-        match std::mem::replace(&mut *state, State::Claimed) {
-            State::Offered(value) => Claim::Acquired(value),
-            _ => unreachable!("state guarded by exclusive mutex"),
-        }
+        take_once(&self.cell)
+    }
+}
+fn take_once<T>(cell: &Mutex<State<T>>) -> Claim<T> {
+    let mut state = match cell.try_lock() {
+        Ok(state) => state,
+        Err(TryLockError::WouldBlock) => return Claim::Busy,
+        Err(TryLockError::Poisoned(_)) => return Claim::Poisoned,
+    };
+    match &*state {
+        State::Local => return Claim::Empty,
+        State::Claimed => return Claim::AlreadyClaimed,
+        State::Offered(_) => {}
+    }
+    match std::mem::replace(&mut *state, State::Claimed) {
+        State::Offered(value) => Claim::Acquired(value),
+        _ => unreachable!("state guarded by exclusive mutex"),
     }
 }
 
@@ -204,36 +179,72 @@ mod tests {
     }
 
     #[test]
-    fn retained_channel_survives_both_endpoint_drops() {
-        let (mut p, r, custodian) = retained_channel::<String>();
+    fn cancel_and_claim_share_one_terminal_transition() {
+        let (mut p, r) = channel::<String>();
+        assert!(matches!(p.cancel(), Claim::Empty));
         let value = String::from("retained");
         let ptr = value.as_ptr();
         p.offer(value).unwrap();
-        drop(p);
-        drop(r);
-        let replacement = custodian.receiver();
-        let Claim::Acquired(value) = replacement.claim() else { panic!("lost value") };
+        let guard = r.cell.lock().unwrap();
+        assert!(matches!(p.cancel(), Claim::Busy));
+        drop(guard);
+        let Claim::Acquired(value) = p.cancel() else { panic!("lost value") };
         assert_eq!(value.as_ptr(), ptr);
-        assert!(matches!(replacement.claim(), Claim::AlreadyClaimed));
+        assert!(matches!(r.claim(), Claim::AlreadyClaimed));
+        assert!(matches!(p.cancel(), Claim::AlreadyClaimed));
+        let refused = p.offer(value).unwrap_err();
+        assert_eq!(refused.reason, Refusal::AlreadyClaimed);
+        assert_eq!(refused.value.as_ptr(), ptr);
     }
 
     #[test]
-    fn custodian_recovers_poisoned_offer_once() {
-        let (mut p, r, mut custodian) = retained_channel::<String>();
-        let value = String::from("poisoned");
-        let ptr = value.as_ptr();
-        p.offer(value).unwrap();
-        assert!(thread::spawn(move || {
-            let _guard = r.cell.lock().unwrap();
-            panic!("test poison");
-        }).join().is_err());
-        drop(p);
-        let replacement = custodian.receiver();
-        assert!(matches!(replacement.claim(), Claim::Poisoned));
-        let Claim::Acquired(value) = custodian.recover_poisoned() else { panic!("lost poison") };
-        assert_eq!(value.as_ptr(), ptr);
-        assert!(matches!(custodian.recover_poisoned(), Claim::AlreadyClaimed));
-        assert!(matches!(replacement.claim(), Claim::Poisoned));
+    fn claim_cancel_race_has_exactly_one_owner() {
+        for round in 0..2000u64 {
+            let (mut p, r) = channel::<(u64, String)>();
+            p.offer((round, String::from("error"))).unwrap();
+            let gate = Barrier::new(5);
+            let winners = AtomicUsize::new(0);
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    let r = r.clone();
+                    let gate = &gate;
+                    let winners = &winners;
+                    scope.spawn(move || {
+                        gate.wait();
+                        loop {
+                            match r.claim() {
+                                Claim::Acquired((id, payload)) => {
+                                    assert_eq!(id, round);
+                                    assert_eq!(payload, "error");
+                                    winners.fetch_add(1, Ordering::Relaxed);
+                                    break;
+                                }
+                                Claim::AlreadyClaimed => break,
+                                Claim::Busy => thread::yield_now(),
+                                _ => panic!("unexpected claim outcome"),
+                            }
+                        }
+                    });
+                }
+                gate.wait();
+                loop {
+                    match p.cancel() {
+                        Claim::Acquired((id, payload)) => {
+                            assert_eq!(id, round);
+                            assert_eq!(payload, "error");
+                            winners.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                        Claim::AlreadyClaimed => break,
+                        Claim::Busy => thread::yield_now(),
+                        _ => panic!("unexpected cancellation outcome"),
+                    }
+                }
+            });
+            assert_eq!(winners.load(Ordering::Relaxed), 1);
+            assert!(matches!(r.claim(), Claim::AlreadyClaimed));
+            assert!(matches!(p.cancel(), Claim::AlreadyClaimed));
+        }
     }
 
     #[test]
