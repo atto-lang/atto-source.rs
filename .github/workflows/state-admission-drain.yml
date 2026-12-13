@@ -1,9 +1,9 @@
 name: State admission physical drain
 on:
   pull_request:
-    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'verification/verify_state_admission_packed_refinement.rs', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
   push:
-    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', '.github/workflows/state-admission-drain.yml']
+    paths: ['verification/state_admission_drain.rs', 'src/state_admission.rs', 'verification/state_admission_packed_refinement_v1.smt2', 'verification/verify_state_admission_packed_refinement.rs', 'docs/STATE_ADMISSION_PACKED_REFINEMENT_V1.md', '.github/workflows/state-admission-drain.yml']
 permissions:
   contents: read
 jobs:
@@ -39,4 +39,15 @@ jobs:
             grep -F 'STATE_ADMISSION_DIFFERENTIAL transitions=813615' "$RUNNER_TEMP/gate-$mode.out"
             grep -E 'test result: ok\. 12 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/gate-$mode.out"
           done
+          git diff --exit-code HEAD --
+
+      - name: Abstract scheduler/packed-snapshot refinement contract
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 verification/state_admission_packed_refinement_v1.smt2 > "$RUNNER_TEMP/refinement.out"
+          rustc --edition=2021 -D warnings verification/verify_state_admission_packed_refinement.rs -o "$RUNNER_TEMP/verify-refinement"
+          "$RUNNER_TEMP/verify-refinement" "$RUNNER_TEMP/refinement.out"
           git diff --exit-code HEAD --
