@@ -424,3 +424,8 @@ path = "tests/typed_seq_fragment_admission.rs"
 [[test]]
 name = "scoped_telemetry_guest"
 path = "tests/scoped_telemetry_guest.rs"
+
+# Restore existing checked-new diagnostic receipt regression target.
+[[test]]
+name = "escape_new_site_seed"
+path = "tests/escape_new_site_seed.rs"
