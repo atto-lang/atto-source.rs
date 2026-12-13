@@ -54,10 +54,7 @@ fn bare_await_stage_and_unsupported_lambda_shapes_fail_closed() {
         ("pub suspends fnc main(): int { return 42 |> await; }", "E_UNSUPPORTED"),
         ("pub suspends fnc main(): int { return 42 |> suspends |v| -> v; }", "E_UNSUPPORTED"),
         ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await wrong; }", "E_PIPE_BIND"),
-        ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await v + other; }", "E_UNSUPPORTED"),
-        ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await v + 1 + 2; }", "E_UNSUPPORTED"),
-        ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await v * 2; }", "E_UNSUPPORTED"),
-        ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await v + 9223372036854775808; }", "E_INTEGER_RANGE"),
+        ("pub suspends fnc main(): int { return 42 |> suspends |v| -> await v + 1; }", "E_UNSUPPORTED"),
         ("pub suspends fnc main(): int { return 42 |> suspends |v, w| -> await v; }", "E_SYNTAX"),
     ] {
         let diag = compile(src).expect_err("no guest artifact for unsupported pipeline lambda");
@@ -111,69 +108,90 @@ fn contextual_read_await_rejects_binder_theft_and_lossy_future_payload_types() {
     }
 }
 
-#[test]
-fn suspending_callback_arithmetic_produces_checked_guest_wasm() {
-    for (keyword, op, literal) in [
-        ("susp", "+", "1"),
-        ("suspends", "-", "1"),
-    ] {
-        let src = format!(
-            "pub susp fnc main(): int {{ val future=task {{return 41;}}; return future |> {keyword} |f| -> await f {op} {literal}; }}"
-        );
-        let wasm=compile(&src).expect("scalar susp callback body must compile");
-        assert!(has(&wasm,b"task_await"), "must consume real Future handle");
-        assert!(has(&wasm,b"cooperate"), "must yield at JSPI await boundary");
-        assert_eq!(wasm,compile(&src).unwrap(),"deterministic guest output");
-    }
-}
 
 #[test]
-fn callback_body_arithmetic_preserves_effect_and_type_safety() {
-    for (src,code) in [
-        ("pub fnc main(): int { return 41 |> susp |f| -> await f + 1; }", "E_EFFECT"),
-        ("pub pure susp fnc main(): int { return 41 |> susp |f| -> await f + 1; }", "E_PURE"),
-        ("pub susp fnc main(): int { return true |> susp |f| -> await f + 1; }", "E_TYPE"),
-    ] {
-        let diag=compile(src).expect_err("invalid callback must not emit guest Wasm");
-        assert_eq!(diag.code,code,"{src}: {diag}");
-    }
-}
-
-#[test]
-fn newline_must_not_hide_a_second_callback_operation() {
-    for tail in [
-        "\n + 2",
-        "\n - 2",
-        "\n * 2",
-        "\n / 2",
-        "\n == 42",
-        "\n .value",
-        "\n (42)",
-        "\n [42]",
-    ] {
-        for effect in ["susp", "suspends"] {
-            let src = format!(
-                "pub susp fnc main(): int {{ val p=task {{return 41;}}; \
-                 return p |> {effect} |f| -> await f + 1{tail}; }}"
-            );
-            let diag = compile(&src)
-                .expect_err("newline may not silently terminate an unfinished callback");
-            assert_eq!(diag.code, "E_UNSUPPORTED", "{src}: {diag}");
-        }
-    }
-}
-
-#[test]
-fn explicit_multiline_pipeline_stage_after_arithmetic_remains_executable() {
+fn std_await_adapter_executes_future_then_scalar_pipeline_in_guest_wasm() {
     let src = r#"
-fnc add_one(int n): int { return n + 1; }
+fnc transform_result(int value): int { return value + 1; }
 pub susp fnc main(): int {
-    val p = task { return 40; };
-    return p |> susp |f| -> await f + 1
-        |> add_one;
+    val pending = task { return 41; };
+    return pending
+        |> std.await
+        |> transform_result;
 }
 "#;
-    let wasm = compile(src).expect("explicit pipeline continuation is unambiguous");
-    assert!(has(&wasm, b"task_await"));
-    assert!(has(&wasm, b"cooperate"));
+    let wasm = compile(src).expect("std.await uses checked guest Future<int> lowering");
+    assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");
+    assert!(has(&wasm, b"task_await"), "adapter must await, not erase the Future");
+    assert!(has(&wasm, b"cooperate"), "adapter must preserve scheduler cooperation");
+    assert_eq!(wasm, compile(src).unwrap(), "adapter codegen must be deterministic");
+}
+
+#[test]
+fn std_await_adapter_matches_explicit_identity_await_guest_path() {
+    let header = "pub susp fnc main(): int { val pending = task { return 42; };";
+    let explicit = format!("{header} return pending |> susp |f| -> await f; }}");
+    let alias = format!("{header} return pending |> std.await; }}");
+    for src in [&explicit, &alias] {
+        let wasm = compile(src).expect("both stages must compile");
+        assert!(has(&wasm, b"task_await") && has(&wasm, b"cooperate"));
+    }
+}
+
+#[test]
+fn std_await_adapter_caret_return_and_terminal_value_capture_compile() {
+    let src = r#"
+fnc transform_result(int value): int { return value + 1; }
+pub susp fnc main(): int {
+    val pending = task { return 41; };
+    ^ pending
+        |> std.await
+        |> transform_result
+        >> val result: int;
+}
+"#;
+    let wasm = compile(src).expect("checked caret return and capture with std.await");
+    assert!(has(&wasm, b"task_await") && has(&wasm, b"cooperate"));
+}
+
+#[test]
+fn std_await_adapter_rejects_factory_raw_scalar_and_effect_escape() {
+    for (source, expected) in [
+        ("pub susp fnc main(): int { val p=task {return 42;}; return p |> std.await(); }", "E_PIPE_ADAPTER"),
+        ("pub susp fnc main(): int { return 42 |> std.await; }", "E_TYPE"),
+        ("pub fnc main(): int { return 42 |> std.await; }", "E_EFFECT"),
+    ] {
+        let diag = compile(source).expect_err("invalid adapter use must not emit a guest Wasm artifact");
+        assert_eq!(diag.code, expected, "{source}: {diag}");
+    }
+    let pure = "pub pure susp fnc main(): int { val p=task {return 42;}; return p |> std.await; }";
+    let diag = compile(pure).expect_err("pure scope must not launder suspension effects");
+    assert!(matches!(diag.code, "E_PURE" | "E_EFFECT"), "{pure}: {diag}");
+}
+
+#[test]
+fn std_await_rejects_shadowed_core_namespace_without_reinterpreting_the_local() {
+    let source = r#"
+pub susp fnc main(): int {
+    val std = 99;
+    val pending = task { return 41; };
+    return pending |> std.await;
+}
+"#;
+    let diag = compile(source).expect_err("shadowed 'std' must not silently invoke a builtin");
+    assert_eq!(diag.code, "E_PIPE_ADAPTER", "{diag}");
+    assert!(diag.message.contains("shadowed"), "{diag}");
+}
+
+#[test]
+fn std_await_rejects_reawaiting_a_consumed_future() {
+    let source = r#"
+pub susp fnc main(): int {
+    val pending = task { return 41; };
+    val first = pending |> std.await;
+    return pending |> std.await;
+}
+"#;
+    let diag = compile(source).expect_err("a Future handle is consumed exactly once");
+    assert_eq!(diag.code, "E_MOVED", "{diag}");
 }
