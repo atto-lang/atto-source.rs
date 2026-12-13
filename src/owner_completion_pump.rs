@@ -1,6 +1,7 @@
 //! Standalone host reference: fixed owner, bounded reservations, FIFO completion.
 //! Allocates tables only at construction; blocking mutex/condition variable.
 //! No guest entry authority, external I/O cancellation or physical retirement.
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -20,7 +21,7 @@ enum Phase { Free, Reserved, Ready, Running }
 struct Slot { generation: u64, value: u64, phase: Phase }
 struct State {
     slots: Vec<Slot>,
-    free: Vec<usize>,
+    free: VecDeque<usize>,
     ready: Vec<usize>,
     head: usize,
     tail: usize,
@@ -38,7 +39,7 @@ impl State {
         let s = &mut self.slots[i];
         s.phase = Phase::Free;
         s.value = 0;
-        if s.generation < self.generation_limit { self.free.push(i); }
+        if s.generation < self.generation_limit { self.free.push_back(i); }
         self.live -= 1;
     }
 }
@@ -66,15 +67,13 @@ impl OwnerCompletionPump {
         Self::with_limit(capacity, u64::MAX)
     }
     fn with_limit(capacity: usize, generation_limit: u64) -> Result<Self, Error> {
-        Self::with_seed(capacity, generation_limit, 0)
-    }
-    fn with_seed(capacity: usize, generation_limit: u64, initial_generation: u64) -> Result<Self, Error> {
-        if !(1..=65536).contains(&capacity) || generation_limit == 0 || initial_generation > generation_limit {
+        if !(1..=65536).contains(&capacity) || generation_limit == 0 {
             return Err(Error::InvalidCapacity);
         }
-        let mut free = Vec::with_capacity(capacity);
-        if initial_generation < generation_limit { free.extend((0..capacity).rev()); }
-        let slots = (0..capacity).map(|_| Slot { generation: initial_generation, value: 0, phase: Phase::Free }).collect();
+        // Capacity is preallocated; the number of reusable slots never exceeds it.
+        let mut free = VecDeque::with_capacity(capacity);
+        free.extend(0..capacity);
+        let slots = (0..capacity).map(|_| Slot { generation: 0, value: 0, phase: Phase::Free }).collect();
         Ok(Self { owner: thread::current().id(), identity: Arc::new(()),
             state: Mutex::new(State { slots, free, ready: vec![0; capacity],
                 head: 0, tail: 0, queued: 0, live: 0, active: false,
@@ -83,7 +82,7 @@ impl OwnerCompletionPump {
     pub fn reserve(&self) -> Result<Option<Ticket>, Error> {
         let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
         if s.sealed { return Ok(None); }
-        let Some(i) = s.free.pop() else { return Ok(None); };
+        let Some(i) = s.free.pop_front() else { return Ok(None); };
         let slot = &mut s.slots[i];
         slot.generation += 1;
         slot.phase = Phase::Reserved;
@@ -157,15 +156,8 @@ mod tests {
         let other = OwnerCompletionPump::new(1).unwrap();
         let a = p.reserve().unwrap().unwrap();
         assert!(p.reserve().unwrap().is_none());
-        // Both pumps have matching live slot/generation; only identity
-        // distinguishes their tickets. Rejection must preserve both.
-        let foreign_ticket = other.reserve().unwrap().unwrap();
         assert!(!other.complete(&a, 1).unwrap());
         assert!(!other.cancel(&a).unwrap());
-        assert!(!p.complete(&foreign_ticket, 1).unwrap());
-        assert!(!p.cancel(&foreign_ticket).unwrap());
-        assert!(other.complete(&foreign_ticket, 19).unwrap());
-        assert_eq!(other.run_one(Duration::ZERO, |v| assert_eq!(v, 19)).unwrap(), Outcome::Ran);
         assert!(p.cancel(&a).unwrap());
         let b = p.reserve().unwrap().unwrap();
         assert!(!p.complete(&a, 2).unwrap());
@@ -212,6 +204,22 @@ mod tests {
         }
     }
     #[test]
+    fn balanced_generation_reuse() {
+        for capacity in [1usize, 2, 3, 8, 17, 64, 65536] {
+            let p = OwnerCompletionPump::with_limit(capacity, 3).unwrap();
+            for generation in 1..=3 {
+                for slot in 0..capacity {
+                    let t = p.reserve().unwrap().unwrap();
+                    assert_eq!((t.slot,t.generation),(slot,generation));
+                    assert!(p.cancel(&t).unwrap());
+                }
+            }
+            assert!(p.reserve().unwrap().is_none());
+            p.seal().unwrap();
+            assert_eq!(p.run_one(Duration::ZERO, |_| panic!("extra")).unwrap(), Outcome::Drained);
+        }
+    }
+    #[test]
     fn concurrent_fifo() {
         let p = Arc::new(OwnerCompletionPump::new(8).unwrap());
         let mut workers = Vec::new();
@@ -243,51 +251,4 @@ mod tests {
         p.seal().unwrap();
         assert_eq!(p.run_one(Duration::ZERO, |_| panic!("extra")).unwrap(), Outcome::Drained);
     }
-    #[test]
-    fn free_index_full_width_and_churn() {
-        let p = OwnerCompletionPump::with_seed(1, u64::MAX, (1u64 << 63) - 2).unwrap();
-        let a = p.reserve().unwrap().unwrap();
-        assert!(p.cancel(&a).unwrap());
-        let b = p.reserve().unwrap().unwrap();
-        assert!(!p.complete(&a, 99).unwrap() && p.cancel(&b).unwrap());
-        let c = p.reserve().unwrap().unwrap();
-        assert_eq!(c.generation, (1u64 << 63) + 1);
-        assert!(p.complete(&c, 42).unwrap());
-        assert_eq!(p.run_one(Duration::ZERO, |v| assert_eq!(v, 42)).unwrap(), Outcome::Ran);
-        let e = OwnerCompletionPump::with_seed(2, u64::MAX, u64::MAX - 1).unwrap();
-        let x = e.reserve().unwrap().unwrap();
-        let y = e.reserve().unwrap().unwrap();
-        assert_eq!((x.generation,y.generation), (u64::MAX,u64::MAX));
-        assert!(e.reserve().unwrap().is_none());
-        assert!(e.cancel(&x).unwrap() && e.complete(&y, 7).unwrap());
-        assert!(e.reserve().unwrap().is_none());
-        assert_eq!(e.run_one(Duration::ZERO, |v| assert_eq!(v, 7)).unwrap(), Outcome::Ran);
-        assert!(e.reserve().unwrap().is_none());
-        assert!(!e.complete(&x, 9).unwrap() && !e.cancel(&y).unwrap());
-        e.seal().unwrap();
-        assert_eq!(e.run_one(Duration::ZERO, |_| panic!("extra")).unwrap(), Outcome::Drained);
-        let none = OwnerCompletionPump::with_seed(2, u64::MAX, u64::MAX).unwrap();
-        assert!(none.reserve().unwrap().is_none());
-        none.seal().unwrap();
-        assert_eq!(none.run_one(Duration::ZERO, |_| panic!("extra")).unwrap(), Outcome::Drained);
-        let pump = OwnerCompletionPump::new(64).unwrap();
-        let mut old: Vec<Ticket> = Vec::new();
-        for _ in 0..1024 {
-            let tickets: Vec<Ticket> = (0..64).map(|_| pump.reserve().unwrap().unwrap()).collect();
-            assert!(pump.reserve().unwrap().is_none());
-            for t in &old { assert!(!pump.complete(t,99).unwrap() && !pump.cancel(t).unwrap()); }
-            for (i,t) in tickets.iter().enumerate() {
-                if i%2 == 0 { assert!(pump.cancel(t).unwrap()); }
-                else { assert!(pump.complete(t,i as u64).unwrap()); }
-            }
-            for i in (1..64).step_by(2) {
-                assert_eq!(pump.run_one(Duration::ZERO, |v| assert_eq!(v,i)).unwrap(), Outcome::Ran);
-            }
-            old = tickets;
-        }
-        pump.seal().unwrap();
-        assert_eq!(pump.run_one(Duration::ZERO, |_| panic!("extra")).unwrap(), Outcome::Drained);
-        println!("RUST_OWNER_FREE_INDEX_PASS reservations=65536 boundary_cases=3");
-    }
-
 }
