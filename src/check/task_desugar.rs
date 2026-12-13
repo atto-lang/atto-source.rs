@@ -76,7 +76,7 @@ struct Binding { ty: Option<Type>, mutable: bool }
 impl Cx {
     fn function(&mut self, f: &mut Func) -> R<()> {
         // Environment of every binding visible somewhere in the function. A
-        // name bound twice with different types or mutability is ambiguous
+        // name bound twice, even with the same type and mutability, is ambiguous
         // and can only be captured after the user renames one binding.
         let mut env: BTreeMap<String, Option<Binding>> = BTreeMap::new();
         for q in &f.params {
@@ -154,6 +154,10 @@ impl Cx {
         let ExprKind::Task { body, detached } = &mut e.kind else { return Ok(()) };
         let body = std::mem::take(body);
         let detached = *detached;
+        // The existing flat capture census cannot resolve lexical shadowing.
+        // Reject ambiguity before it can suppress a transitive capture.
+        let outer = env.keys().cloned().collect();
+        reject_capture_shadowing(&body, &outer, e.pos)?;
         // Names used inside the body that it does not bind itself.
         let mut used = BTreeSet::new();
         let mut assigned = BTreeSet::new();
@@ -165,7 +169,7 @@ impl Cx {
             let Some(binding) = env.get(name) else { continue };
             let Some(Binding { ty, mutable }) = *binding else {
                 return Err(err(e.pos, "E_TASK_CAPTURE", format!(
-                    "task captures '{name}', which is bound more than once with different types; rename one binding")));
+                    "task captures '{name}', which has ambiguous binding identity; rename one binding")));
             };
             if mutable {
                 return Err(err(e.pos, "E_TASK_CAPTURE", format!(
@@ -238,6 +242,9 @@ impl Cx {
             }
             let mut lambda_env = env.clone();
             for (p, t) in &typed {
+                if lambda_env.contains_key(p) {
+                    return Err(err(pos, "E_TASK_CAPTURE", "suspending lambda parameter shadows enclosing binding"));
+                }
                 lambda_env.insert(p.clone(), Some(Binding { ty: Some(*t), mutable: false }));
             }
             let ret = match ret {
@@ -248,6 +255,8 @@ impl Cx {
                 },
             };
             let (mut used, mut assigned, mut bound) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+            let outer = lambda_env.keys().cloned().collect();
+            reject_capture_shadowing(&lambda_body, &outer, pos)?;
             uses_in_stmts(&lambda_body, &mut used, &mut assigned, &mut bound);
             let mut captures = Vec::new();
             for c in used.iter().filter(|u| !bound.contains(*u) && !typed.iter().any(|(p, _)| p == *u)) {
@@ -542,12 +551,18 @@ fn collect_bindings(body: &[Stmt], env: &mut BTreeMap<String, Option<Binding>>,
         binds.push((name.clone(), *kind == BindKind::Let, *ty, init.clone()));
     });
     let _ = depth;
+    // These binders do not have a flat, function-wide capture identity.
+    // Poison their names, including otherwise identical enclosing locals.
+    visit_stmts(body, &mut |s| {
+        for name in special_capture_binders(s) {
+            env.insert(name.to_owned(), None);
+        }
+    });
     for (name, mutable, ty, init) in binds {
         let ty = ty.or_else(|| infer(&init, env, rets));
         let next = Binding { ty, mutable };
         match env.get(&name) {
             None => { env.insert(name, Some(next)); }
-            Some(Some(prev)) if prev.ty == next.ty && prev.mutable == next.mutable => {}
             Some(_) => { env.insert(name, None); }
         }
     }
@@ -663,6 +678,88 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// Binders which the existing flat capture census does not represent
+/// consistently. Their lexical regions are deliberately not inferred.
+fn special_capture_binders(s: &Stmt) -> Vec<&str> {
+    match s {
+        Stmt::ForIn { name, .. } => vec![name.as_str()],
+        Stmt::Try { catch: Some((name, _)), .. } => vec![name.as_str()],
+        Stmt::UsingTelemetry { alias, .. } => vec![alias.as_str()],
+        Stmt::Defer { params, .. } => params.iter().map(|(n, _, _)| n.as_str()).collect(),
+        Stmt::Recover { params, err, cursor, .. } => {
+            let mut names: Vec<_> = params.iter().map(|(n, _, _)| n.as_str()).collect();
+            names.extend([err.as_str(), cursor.as_str()]);
+            names
+        }
+        Stmt::Match { arms, .. } => arms.iter().filter_map(|arm| match &arm.pattern {
+            Pattern::Bind(name) | Pattern::Adt(_, Some(name)) |
+            Pattern::Approval { binding: name, .. } => Some(name.as_str()),
+            _ => None,
+        }).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Conservative guard for the existing name-set capture profile. A local
+/// shadow can hide a free use outside its lexical scope, or in its own
+/// initializer. Reject those names rather than treating them as no capture.
+/// This is not a general lexical resolver; disjoint local names remain valid.
+fn reject_capture_shadowing(body: &[Stmt], outer: &BTreeSet<String>, pos: Pos) -> R<()> {
+    fn scope(body: &[Stmt], outer: &BTreeSet<String>, pos: Pos,
+        depth: usize, fuel: &mut usize) -> R<()> {
+        if depth > MAX_DEPTH { return Err(err(pos, "E_TASK_CAPTURE", "capture scope depth")); }
+        let mut locals = BTreeSet::new();
+        let mut invalid = false;
+        visit_stmts(body, &mut |s| {
+            if invalid { return; }
+            if let Some(left) = fuel.checked_sub(1) { *fuel = left; } else {
+                invalid = true;
+                return;
+            }
+            // Reject binder-bearing constructs until the census understands
+            // their exact lexical regions (including pattern guards).
+            if !special_capture_binders(s).is_empty() {
+                invalid = true;
+                return;
+            }
+            let binder = match s {
+                Stmt::Bind { name, .. } => Some(name),
+                _ => None,
+            };
+            if let Some(name) = binder {
+                if outer.contains(name) || !locals.insert(name.clone()) { invalid = true; }
+            }
+        });
+        if invalid { return Err(err(pos, "E_TASK_CAPTURE", "ambiguous task capture shadow or scope budget")); }
+        let visible = outer.union(&locals).cloned().collect();
+        fn expression(e: &Expr, visible: &BTreeSet<String>, depth: usize, fuel: &mut usize) -> R<()> {
+            if depth > MAX_DEPTH { return Err(err(e.pos, "E_TASK_CAPTURE", "capture expression depth")); }
+            *fuel = fuel.checked_sub(1).ok_or_else(|| err(e.pos, "E_TASK_CAPTURE", "capture scope budget"))?;
+            if let ExprKind::Task { body, .. } = &e.kind {
+                return scope(body, visible, e.pos, depth + 1, fuel);
+            }
+            // The flat name census does not enter ordinary or suspending
+            // lambda expressions. Do not silently certify a nested closure.
+            if matches!(&e.kind, ExprKind::Lambda { .. } | ExprKind::SuspLambda { .. }) {
+                return Err(err(e.pos, "E_TASK_CAPTURE", "nested lambda capture requires lexical proof"));
+            }
+            let mut result = Ok(());
+            for_child_exprs(e, &mut |c| {
+                if result.is_ok() { result = expression(c, visible, depth + 1, fuel); }
+            });
+            result
+        }
+        let mut result = Ok(());
+        visit_stmts(body, &mut |s| {
+            for_stmt_exprs(s, &mut |e| {
+                if result.is_ok() { result = expression(e, &visible, depth + 1, fuel); }
+            });
+        });
+        result
+    }
+    scope(body, outer, pos, 0, &mut 100_000)
+}
+
 /// Names used (read or assigned) and bound inside a task body.
 fn uses_in_stmts(body: &[Stmt], used: &mut BTreeSet<String>,
     assigned: &mut BTreeSet<String>, bound: &mut BTreeSet<String>) {
@@ -772,5 +869,55 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
         ExprKind::SuspLambda { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod capture_shadow_tests {
+    use super::*;
+    fn parsed(source: &str) -> Program {
+        crate::parser::Parser::new(crate::lexer::lex(source).unwrap()).parse_program().unwrap()
+    }
+    #[test]
+    fn rejects_shadowed_outer_capture_before_lowering() {
+        for source in [
+            "pub susp fnc main(): int { val x=21; val t=task { val y=x; val x=1; return y; }; return await t; }",
+            "pub susp fnc main(): int { val x=21; val t=task { val x=x+1; return x; }; return await t; }",
+            "pub susp fnc main(): int { val x=21; val t=task { val u=task { val x=x+1; return x; }; return await u; }; return await t; }",
+            "pub susp fnc main(): int { val x=20; val x=21; val t=task { return x; }; return await t; }",
+        ] {
+            let error = desugar(&parsed(source)).unwrap_err();
+            assert_eq!(error.code, "E_TASK_CAPTURE", "{source}");
+        }
+    }
+    #[test]
+    fn disjoint_local_names_preserve_transitive_capture() {
+        let source = "pub susp fnc main(): int { val x=21; val t=task { val u=task { val y=x; return y; }; return await u; }; return await t; }";
+        let lowered = desugar(&parsed(source)).unwrap();
+        let captures: Vec<_> = lowered.funcs.iter().filter(|f| f.name.contains("__task"))
+            .map(|f| f.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()).collect();
+        assert_eq!(captures, vec![vec!["x"], vec!["x"]]);
+    }
+
+    #[test]
+    fn special_binder_inventory_includes_pattern_and_cleanup_names() {
+        let pos = Pos { line: 1, col: 1 };
+        let expr = Expr { kind: ExprKind::Int(Some(1)), pos };
+        let match_stmt = Stmt::Match {
+            subject: expr.clone(),
+            arms: vec![MatchArm { pattern: Pattern::Adt("Some".into(), Some("x".into())),
+                guard: None, body: vec![], pos }],
+            pos,
+        };
+        let recovery = Stmt::Recover {
+            params: vec![("arg".into(), Type::Int, pos)], err: "error".into(),
+            cursor: "cursor".into(), body: vec![], args: vec![expr], pos,
+        };
+        assert_eq!(special_capture_binders(&match_stmt), vec!["x"]);
+        assert_eq!(special_capture_binders(&recovery), vec!["arg", "error", "cursor"]);
+        for statement in [match_stmt, recovery] {
+            assert_eq!(reject_capture_shadowing(&[statement], &BTreeSet::new(), pos)
+                .unwrap_err().code, "E_TASK_CAPTURE");
+        }
     }
 }
