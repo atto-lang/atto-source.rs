@@ -72,3 +72,13 @@ pub fnc main(): int { return guarded(84, 2); }
     assert_eq!(ordinary.message,audited.message);
     assert_eq!(ordinary.code,"E_UNSUPPORTED");
 }
+
+#[test]
+fn equivalent_constant_operand_order_preserves_compiled_audit() {
+    let reversed=GUARDED.replace("b > 0","0 < b");
+    let (guest,report)=compile_with_gradual_scalar_audit(&reversed,"reversed.atto","guarded").unwrap();
+    assert_eq!(guest,compile_with_scalar_cfg(&reversed,"reversed.atto").unwrap().0);
+    assert_eq!(report.matches(r#""result":"model_safe""#).count(),1);
+    assert_eq!(report.matches(r#""result":"unknown""#).count(),1);
+    assert_eq!(report.matches(r#""disposition":"no_change_requested""#).count(),2);
+}

@@ -144,7 +144,7 @@ pub(crate) fn compile(tokens: Vec<Token>) -> Result<Vec<u8>, Diagnostic> {
         eligible.push(local);
         graph.push(calls);
     }
-    let ranks = call_ranks(&graph, &eligible).ok_or_else(&deny)?;
+    let ranks = call_ranks(&graph, &eligible).ok_or_else(deny)?;
     if ranks.contains(&0) { return Err(deny()); }
     crate::actor_stack_bound::verify(&typed)?;
     let bytes = crate::wasm::emit(&typed);
@@ -203,7 +203,7 @@ mod tests {
                 (0..3).filter(|&j| edges & (1 << (i * 3 + j)) != 0).collect()).collect();
             for mask in 0u8..8 {
                 let eligible: Vec<bool> = (0..3).map(|i| mask & (1 << i) != 0).collect();
-                let mut old = vec![false; 3];
+                let mut old = [false; 3];
                 for _ in 0..3 {
                     for i in 0..3 {
                         if eligible[i] && graph[i].iter().all(|&j| old[j]) { old[i] = true; }
