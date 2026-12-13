@@ -1343,6 +1343,34 @@ mod tests {
     }
 
     #[test]
+    fn raw_release_cannot_retire_handle_owned_storage() {
+        for size in [16usize, 2048, 2049, 8192] {
+            let mut config = Config::new(1 << 20, 1 << 20);
+            config.handle_capacity = 1;
+            config.handle_generation_bits = 3;
+            let mut heap = ActorSlabHeap::new(config).unwrap();
+            let anchor = heap.allocate(size, 8).unwrap();
+            let h = heap.allocate_handle(size, 8).unwrap();
+            let raw = heap.resolve_handle(h).unwrap();
+            heap.bytes_mut(raw, size).unwrap().fill(0x5a);
+            let before = heap.stats();
+            assert_eq!(heap.free(raw), Err(SlabError::InvalidRef));
+            assert_eq!(heap.stats(), before);
+            assert_eq!(heap.resolve_handle(h), Ok(raw));
+            assert!(heap.bytes(raw, size).unwrap().iter().all(|&b| b == 0x5a));
+            heap.free_handle(h).unwrap();
+            assert_eq!(heap.resolve_handle(h), Err(SlabError::StaleHandle));
+            let plain = heap.allocate(size, 8).unwrap();
+            assert_eq!(plain, raw);
+            assert_eq!(heap.resolve_handle(h), Err(SlabError::StaleHandle));
+            assert!(heap.bytes(plain, size).unwrap().iter().all(|&b| b == 0));
+            heap.free(plain).unwrap();
+            heap.free(anchor).unwrap();
+            assert_eq!(heap.stats().live_objects, 0);
+        }
+    }
+
+    #[test]
     fn handles_fifo_stale_quarantine() {
         let mut c = Config::new(1 << 20, 1 << 20);
         c.handle_capacity = 4;
