@@ -386,3 +386,35 @@ path = "tests/scalar_generic_specialization.rs"
 [[test]]
 name = "inline_self_receiver_parity"
 path = "tests/inline_self_receiver_parity.rs"
+
+[[test]]
+name = "actor_protocol_typestate_source"
+path = "tests/actor_protocol_typestate_source.rs"
+
+[[test]]
+name = "protocol_unary_plan_v1"
+path = "tests/protocol_unary_plan_v1.rs"
+
+[[test]]
+name = "protocol_unary_cfg_v1"
+path = "tests/protocol_unary_cfg_v1.rs"
+
+[[test]]
+name = "agent_diagnostics"
+path = "tests/agent_diagnostics.rs"
+
+[[test]]
+name = "move_origin_diagnostics"
+path = "tests/move_origin_diagnostics.rs"
+
+[[test]]
+name = "move_origin_match_diagnostics"
+path = "tests/move_origin_match_diagnostics.rs"
+
+[[test]]
+name = "portable_move_spans_v1"
+path = "tests/portable_move_spans_v1.rs"
+
+[[test]]
+name = "portable_diagnostics_v1"
+path = "tests/portable_diagnostics_v1.rs"
