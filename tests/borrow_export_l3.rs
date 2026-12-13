@@ -357,7 +357,7 @@ fn break_and_continue_release_loop_locals_on_their_edges() {
     assert_eq!(code(&r), None);
     let blocks = cfg(&r);
     // break edge releases `k` before leaving to the exit block.
-    assert!(blocks.iter().any(|b| b.contains("Drop(2)]->[") && b.ends_with("->[]") == false), "{blocks:?}");
+    assert!(blocks.iter().any(|b| b.contains("Drop(2)]->[") && !b.ends_with("->[]")), "{blocks:?}");
     assert!(blocks.last().unwrap().ends_with("[Read(1) Return]->[]"), "{blocks:?}");
 }
 
@@ -369,11 +369,16 @@ fn loop_without_break_has_no_exit_block() {
 }
 
 #[test]
-fn conditionally_moved_loop_local_owner_fails_closed() {
+fn conditionally_moved_loop_local_owner_is_released_by_a_drop_flag() {
     let r = main_record(
         "pub fnc main(): int { val int n = 3; while n > 0 { val c = new C(); if n > 1 then val d = take! c; fi } return n; }",
     );
-    assert!(matches!(&r.mir, Err(why) if why.contains("drop-if-owned")), "{:?}", r.mir);
+    // Consumed on one path only: the loop-scope end releases it with a
+    // drop flag (canonical DropIfOwned) so the next iteration re-initializes.
+    assert_eq!(code(&r), None);
+    assert!(r.mir.is_ok(), "{:?}", r.mir);
+    let blocks = cfg(&r);
+    assert!(blocks.iter().any(|b| b.contains("DropIfOwned(")), "{blocks:?}");
 }
 
 #[test]
@@ -408,4 +413,35 @@ fn rejection_deep_in_a_loop_body_fails_closed() {
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     assert!(matches!(&r.mir, Err(why) if why.contains("loop body")), "{:?}", r.mir);
+}
+
+// Cleanup/capture semantics are exercised by defer_recover_guest.mjs.
+// The canonical borrow wire has no complete unwind/cleanup representation:
+// a successful source compilation must not manufacture a complete MIR
+// graph by silently omitting the registration and destruction effects.
+#[test]
+fn pipeline_cleanup_registration_has_explicit_unavailable_borrow_mir() {
+    for source in [
+        r#"fnc stage(int input): int {
+            defer input |> (|int captured| -> || -> { stdio.println(captured); });
+            return input;
+        }
+        pub fnc main(): int { return 42 |> stage; }"#,
+        r#"fnc stage(int input): int {
+            recover input |> (|int captured| -> |err, cursor| -> { return captured; });
+            raise Error("stage failure");
+        }
+        pub fnc main(): int { return 42 |> stage; }"#,
+    ] {
+        borrow_export::begin();
+        let compiled = atto_compiler::compile(source);
+        let records = borrow_export::finish();
+        assert!(compiled.is_ok(), "pipeline guest must compile: {:?}", compiled.err());
+        let stage = records.iter().find(|r| r.function == "stage")
+            .expect("stage must be recorded by actual source checker");
+        assert_eq!(code(stage), None);
+        assert!(!stage.prefix_at_error);
+        assert!(matches!(&stage.mir, Err(reason) if reason.contains("unwind, cleanup or failure")),
+            "unrepresented cleanup cannot be certified: {:?}", stage.mir);
+    }
 }

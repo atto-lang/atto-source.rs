@@ -1,0 +1,38 @@
+name: Generated checked trap epoch matrix
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/typed_checked_trap_matrix.rs'
+      - '.github/workflows/typed-checked-trap-matrix.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify typed extraction and pinned shared native planner
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/frame/$(dirname 'tests/closure_frame_cross_language.cpp')"
+          curl -fsSL https://raw.githubusercontent.com/atto-lang/atto-common-source/e0874e8d7f2fa08226237d50540f2a40e26942a1/tests/closure_frame_cross_language.cpp -o "$RUNNER_TEMP/frame/tests/closure_frame_cross_language.cpp"
+          test "$(git hash-object "$RUNNER_TEMP/frame/tests/closure_frame_cross_language.cpp")" = 64b32da4c6602dbd8f22ff52bcaa0e95ed765ccf
+          mkdir -p "$RUNNER_TEMP/frame/$(dirname 'reference/closure_frame_certificate_producer.hpp')"
+          curl -fsSL https://raw.githubusercontent.com/atto-lang/atto-common-source/e0874e8d7f2fa08226237d50540f2a40e26942a1/reference/closure_frame_certificate_producer.hpp -o "$RUNNER_TEMP/frame/reference/closure_frame_certificate_producer.hpp"
+          test "$(git hash-object "$RUNNER_TEMP/frame/reference/closure_frame_certificate_producer.hpp")" = b05fe9e66da5411a9f481ab78971f88f511aa1b1
+          mkdir -p "$RUNNER_TEMP/frame/$(dirname 'reference/closure_frame_planner.hpp')"
+          curl -fsSL https://raw.githubusercontent.com/atto-lang/atto-common-source/e0874e8d7f2fa08226237d50540f2a40e26942a1/reference/closure_frame_planner.hpp -o "$RUNNER_TEMP/frame/reference/closure_frame_planner.hpp"
+          test "$(git hash-object "$RUNNER_TEMP/frame/reference/closure_frame_planner.hpp")" = 148c34bdfa5ce6cc025ae183043e2be472d54ce1
+          mkdir -p "$RUNNER_TEMP/frame/$(dirname 'reference/closure_frame_pair_certificate.hpp')"
+          curl -fsSL https://raw.githubusercontent.com/atto-lang/atto-common-source/e0874e8d7f2fa08226237d50540f2a40e26942a1/reference/closure_frame_pair_certificate.hpp -o "$RUNNER_TEMP/frame/reference/closure_frame_pair_certificate.hpp"
+          test "$(git hash-object "$RUNNER_TEMP/frame/reference/closure_frame_pair_certificate.hpp")" = ed65f54fa6da079b55c682170b3efea1bdee2f33
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/frame/tests/closure_frame_cross_language.cpp" -o "$RUNNER_TEMP/frame/native"
+          cargo test --locked --test typed_scalar_frame_events
+          cargo test --locked --test typed_scalar_frame_cfg
+          cargo test --locked --test typed_scalar_loop_frame
+          cargo test --locked --test typed_checked_trap_frame
+          ATTO_FRAME_NATIVE="$RUNNER_TEMP/frame/native" cargo test --locked --test typed_checked_trap_matrix -- --ignored --nocapture

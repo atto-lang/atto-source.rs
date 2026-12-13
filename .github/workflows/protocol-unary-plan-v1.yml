@@ -1,0 +1,27 @@
+name: Protocol unary plan outcome metadata
+on:
+  pull_request:
+    paths:
+      - 'src/protocol_unary_plan_v1.rs'
+      - 'tests/protocol_unary_plan_v1.rs'
+      - 'src/actor_protocol_typestate.rs'
+      - 'src/lib.rs'
+      - '.github/workflows/protocol-unary-plan-v1.yml'
+permissions:
+  contents: read
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact head and run metadata plus denial tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cargo test --locked --test protocol_unary_plan_v1 --test actor_protocol_typestate_source --test protocol_source_plan_ledger
