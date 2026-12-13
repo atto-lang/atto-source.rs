@@ -115,14 +115,14 @@ fn main() -> ExitCode {
         return write_diagnostic_report(result);
     }
     if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
         let mut source=String::new();
         if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
-        let compiled=if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
+        let compiled=if raw[0]=="--typed-overflow-recovery-v1" {atto_compiler::typed_overflow_wasm_v1::compile(&source)} else if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
         return match compiled{
             Ok(bytes)=>{
                 use std::io::Write;
@@ -197,6 +197,11 @@ fn main() -> ExitCode {
             Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
         };
     }
+    let runtime_check_transport = matches!(
+        raw.as_slice(),
+        [policy, flag, entry]
+            if policy == "--permission-check=runtime" && flag == "--check" && !entry.starts_with('-')
+    );
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
@@ -294,6 +299,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
+        // The public atto launcher always supplies the default runtime-only
+        // policy. This exact check-only transport cannot execute a guest or
+        // grant permissions. Other policy modes, scope flags, duplicates and
+        // artifact-producing invocations remain unsupported (usage status 2).
+        [_, _, entry] if runtime_check_transport => (Input::Check(entry.clone()), None),
         [flag, entry] if flag == "--check" => (Input::Check(entry.clone()), None),
         [i] if !i.starts_with('-') => (Input::Single(i.clone()), None),
         [i, o, out] if !i.starts_with('-') && o == "-o" => (Input::Single(i.clone()), Some(out.clone())),
