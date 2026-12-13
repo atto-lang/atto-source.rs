@@ -1392,3 +1392,6 @@ pub use ssa_typed_transfer::{CandidateTransferPlace, CandidateTransferOpcode, Ca
 
 mod ssa_target_register;
 pub use ssa_target_register::{CandidateTarget, CandidateRegRoot, CandidateRegView, CandidateRegister, CandidateRegisterProfile, CandidateTargetPlace, CandidateTargetTransfer, CandidateTargetInst, CandidateTargetEdge, candidate_register_alias, verify_candidate_register_profile, candidate_target_edges};
+
+mod ssa_target_assembly;
+pub use ssa_target_assembly::{CandidateAssemblyEdge, candidate_assembly_edges};

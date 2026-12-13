@@ -9,6 +9,7 @@ on:
       - 'src/type_declarations/ssa_stack_frame.rs'
       - 'src/type_declarations/ssa_typed_transfer.rs'
       - 'src/type_declarations/ssa_target_register.rs'
+      - 'src/type_declarations/ssa_target_assembly.rs'
       - 'src/lib.rs'
       - 'tests/type_declarations.rs'
       - 'tests/preview_data_shapes.rs'
@@ -35,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain=v1)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/type_declarations.rs)" = eb8621360c744083f6bf0177a6e1f7fb190d2a30
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = 8947ffff975cbf376bf6d90617a17dfdeeb56e8f
           test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
           test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
           test "$(git hash-object --no-filters src/type_declarations/ssa_liveness.rs)" = 22da2f2a9537979f945145b38357746595c2e7a1
@@ -44,6 +45,7 @@ jobs:
           test "$(git hash-object --no-filters src/type_declarations/ssa_stack_frame.rs)" = 0de1ec0fbf9520acea18c0637c4209d6586b13e0
           test "$(git hash-object --no-filters src/type_declarations/ssa_typed_transfer.rs)" = 7aa47596dab084f4716bffbd7424b88e3812c498
           test "$(git hash-object --no-filters src/type_declarations/ssa_target_register.rs)" = 07a71280f6c075681ac6143f01bb5b9f3c17bc75
+          test "$(git hash-object --no-filters src/type_declarations/ssa_target_assembly.rs)" = c9700cf25be4f572f5c919444d75aa39ebac8ee6
           rustc --version
           cargo --version
           cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
@@ -53,6 +55,9 @@ jobs:
           cargo test --locked --offline --lib ssa_stack_frame -- --nocapture
           cargo test --locked --offline --lib ssa_typed_transfer -- --nocapture
           cargo test --locked --offline --lib ssa_target_register -- --nocapture
+          cargo test --locked --offline --lib ssa_target_assembly -- --nocapture | tee /tmp/ssa-target-assembly-tests.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed' /tmp/ssa-target-assembly-tests.log
+          echo 'SSA_TARGET_ASSEMBLY_PASS edge snippets only'
           echo 'SSA_TARGET_PROFILE_PASS restricted register roots only'
           echo 'SSA_TYPED_TRANSFER_PASS abstract instructions only'
           echo 'SSA_TYPED_FRAME_PASS abstract frame only'
