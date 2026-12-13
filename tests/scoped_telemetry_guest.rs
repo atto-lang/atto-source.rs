@@ -157,3 +157,29 @@ fn span_alias_cannot_escape_or_shadow_an_existing_binding() {
         assert_eq!(denied.code, "E_TELEMETRY_ALIAS", "{denied}");
     }
 }
+
+#[test]
+fn closed_imported_scopes_have_file_linker_and_browser_byte_parity() {
+    use std::path::Path;
+    for source in [
+        include_str!("fixtures/pass/205-play-scoped-span.atto"),
+        include_str!("fixtures/pass/206-play-nested-scoped-spans.atto"),
+    ] {
+        let expected = compile(source).expect("closed browser profile");
+        let linked = atto_compiler::compile_with_imports(source, Path::new("main.atto"), |_| {
+            panic!("closed compiler-owned imports must not invoke external loader")
+        }).expect("same closed file profile");
+        assert_eq!(linked, expected);
+        for (from, to) in [
+            ("core.telemetry", "core.unknown"),
+            ("std.time", "../external"),
+            ("import sleep from pkg", "import sleep from"),
+        ] {
+            let invalid = source.replace(from, to);
+            assert!(compile(&invalid).is_err(), "invalid closed import must fail");
+            assert!(atto_compiler::compile_with_imports(&invalid, Path::new("main.atto"), |_| {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not admitted"))
+            }).is_err(), "invalid linked import must fail");
+        }
+    }
+}
