@@ -86,8 +86,18 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             format!("{prefix}{i}({})", args.iter().map(|arg| expr(arg, recursive)).collect::<R<Vec<_>>>()?.join(","))
         }
         TExpr::Builtin(op, a, b) => {
-            let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^" };
-            format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)
+            match op {
+                Builtin::IntRem | Builtin::IntMod => {
+                    let lhs = expr(a, recursive)?;
+                    let rhs = expr(b, recursive)?;
+                    let correction = if *op == Builtin::IntMod { "if(r<0n)r=b<0n?r-b:r+b;" } else { "" };
+                    format!("((a,b)=>{{if(b===0n){{panic_code.value=2;throw new Error('E_PANIC:2')}}let r=a%b;{correction}return r;}})({lhs},{rhs})")
+                }
+                _ => {
+                    let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^", _ => unreachable!() };
+                    format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)
+                }
+            }
         }
         TExpr::Print { value, newline } => {
             let name = match value.ty { Type::Int => "print_i64", Type::Bool => "print_bool", Type::Float => "print_f64", _ => return Err(unsupported()) };
