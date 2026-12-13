@@ -35,3 +35,14 @@ fn reject_invalid_declarations() {
         "define arch X as end unexpected",
     ] { assert!(inspect(source).is_err(), "{source}"); }
 }
+
+#[test]
+fn common_preview_admission() {
+    for word in ["abstract","actor","arr","as","async","await","block","break","catch","cb","class","conforms","const","continue","contract","cpu","def","default","defer","define","do","done","elif","else","elseif","end","eq","export","extends","false","fi","finally","fnc","for","from","generator","gpu","guard","if","ifnot","impl","implements","import","interface","is","isoactor","let","loop","match","matches","module","mut","namespace","nb","neq","new","nlex","null","obj","of","over","panic","private","pub","quantum","raise","readch","recover","return","routine","rt","select","self","shared","spawn","static","stop","struct","super","susp","suspends","switch","then","throw","trait","trap","true","try","type","typeof","types","unless","unsafe","untrusted","val","void","while","writech","yield"] {
+        assert!(inspect(&format!("define arch {word} as end")).is_err(), "{word}");
+    }
+    assert!(inspect("define arch Class as end").is_ok());
+    assert_eq!(inspect("define arch X as end").unwrap(), inspect("define arch X as\r\nend\r\n").unwrap());
+    for source in ["define arch X as end // é", "define arch X as\rend"] { assert!(inspect(source).is_err()); }
+    assert!(inspect(&format!("define arch X as end{}", " ".repeat(32768))).is_err());
+}
