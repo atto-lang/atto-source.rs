@@ -134,6 +134,8 @@ pub mod shape_lower;
 pub mod value_class_admission;
 /// Checked source-local trait and class composition.
 pub mod nominal_lower;
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;
 /// Source-located actor/struct conformance admission; never an executable ABI.
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.

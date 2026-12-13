@@ -418,3 +418,7 @@ path = "tests/portable_move_spans_v1.rs"
 [[test]]
 name = "portable_diagnostics_v1"
 path = "tests/portable_diagnostics_v1.rs"
+
+[[test]]
+name = "nominal_enum_local_dispatch_v1"
+path = "tests/nominal_enum_local_dispatch_v1.rs"
