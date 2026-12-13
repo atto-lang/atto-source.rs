@@ -105,6 +105,8 @@ pub struct FrozenRegistry {
     declaration_sources: BTreeMap<String,String>,
     literals: BTreeMap<String,Vec<crate::lexer::Tok>>,
     mixed_functions: BTreeMap<String,Vec<crate::lexer::Token>>,
+    // Derived only from verified manifest and complete namespace inventory.
+    isolated_check_keys: BTreeMap<String,[u8;32]>,
 }
 impl FrozenRegistry {
     pub fn verify(expected_name: &str, manifest: &str, lock: &str, expected_lock: &str,
@@ -124,6 +126,8 @@ impl FrozenRegistry {
         let mut enum_metadata = BTreeMap::new();
         let mut literals = BTreeMap::new();
         let mut mixed_functions = BTreeMap::new();
+        let mut isolated_check_keys = BTreeMap::new();
+        let manifest_digest=crate::sha256::sha256(manifest.as_bytes());
         // Nested namespace parents must be declared independently. For now
         // overlapping source directories are forbidden, even if pinned.
         for (ns, dir) in &parsed.namespaces {
@@ -143,6 +147,20 @@ impl FrozenRegistry {
             if matching.len()>16 || matching.iter().any(|(path,_)|path[dir.len()..].contains('/')){
                 return Err(err("E_UNSUPPORTED","namespace requires at most 16 direct pinned files"));
             }
+            // Frame each logical path, and hash the exact authenticated bytes.
+            // The entire manifest remains a conservative package/layout fence.
+            // All files participate, including non-first files and literals.
+            let mut identity=b"atto.registry.isolated-namespace.v1\0".to_vec();
+            identity.extend_from_slice(&manifest_digest);
+            identity.extend_from_slice(&(ns.len() as u32).to_be_bytes());
+            identity.extend_from_slice(ns.as_bytes());
+            identity.extend_from_slice(&(matching.len() as u32).to_be_bytes());
+            for (&path,&bytes) in matching.iter().copied(){
+                identity.extend_from_slice(&(path.len() as u32).to_be_bytes());
+                identity.extend_from_slice(path.as_bytes());
+                identity.extend_from_slice(&crate::sha256::sha256(bytes.as_bytes()));
+            }
+            isolated_check_keys.insert(ns.clone(),crate::sha256::sha256(&identity));
             let header=lexer::lex(&format!("use namespace {ns};"))?;
             let end=header.len()-1;
             let mut files=Vec::new();
@@ -292,7 +310,7 @@ impl FrozenRegistry {
                 .ok_or_else(|| err("E_MANIFEST", "subpath targets undeclared namespace directory"))?;
             subpaths.insert(sub,target.clone());
         }
-        Ok(Self { name: name.clone(), id, namespaces, subpaths, view, sources: verified_sources, class_metadata, enum_metadata, declaration_sources, literals, mixed_functions })
+        Ok(Self { name: name.clone(), id, namespaces, subpaths, view, sources: verified_sources, class_metadata, enum_metadata, declaration_sources, literals, mixed_functions, isolated_check_keys })
     }
 
     pub fn view(&self) -> &ExportView { &self.view }
@@ -387,7 +405,7 @@ pub fn bind_registry_aliases(scope: &mut Scope, declarations: &str,
 /// namespace objects are possible. The ordinary compiler still handles
 /// type checking, private module lowering and Wasm emission.
 pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, None, None)
+    compile_registry_guest_inner(source, packages, None, None, None)
 }
 
 /// Compile an application root using an explicitly supplied, verified current
@@ -396,11 +414,54 @@ pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<V
 /// is trusted package-relative metadata for default namespace normalization.
 pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
     packages: &[&FrozenRegistry], logical: Option<&Path>) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, Some(current), logical)
+    compile_registry_guest_inner(source, packages, Some(current), logical, None)
+}
+
+/// A bounded process-local memo of successful isolated namespace checks.
+/// Each package must still be constructed through FrozenRegistry::verify.
+/// The complete joined program is still checked on every successful build.
+#[derive(Default)]
+pub struct RegistryCheckSession {
+    prior: BTreeSet<[u8;32]>,
+    target: Option<crate::library::TargetOs>,
+}
+#[derive(Debug)]
+pub struct RegistryCheckBuild {
+    pub bytes: Vec<u8>,
+    pub checked_namespaces: usize,
+    pub reused_namespaces: usize,
+}
+struct RegistryCheckPass<'a> {
+    prior: Option<&'a BTreeSet<[u8;32]>>,
+    next: BTreeSet<[u8;32]>,
+    checked: usize,
+    reused: usize,
+}
+impl RegistryCheckSession {
+    pub fn build(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool) -> R<RegistryCheckBuild> {
+        self.build_for_target(source,packages,cold,crate::library::target_os())
+    }
+    pub fn build_for_target(&mut self, source: &str, packages: &[&FrozenRegistry], cold: bool, target: crate::library::TargetOs) -> R<RegistryCheckBuild> {
+        let evidence=crate::borrow_export::enabled();
+        let mut pass=RegistryCheckPass {
+            prior: if !cold && !evidence && self.target==Some(target) {Some(&self.prior)} else {None},
+            next:BTreeSet::new(),checked:0,reused:0,
+        };
+        let bytes=crate::library::with_target_os(target,||
+            compile_registry_guest_inner(source,packages,None,None,Some(&mut pass)))?;
+        let result=RegistryCheckBuild {bytes,checked_namespaces:pass.checked,reused_namespaces:pass.reused};
+        // Do not let a failed build or report-mode compilation replace a
+        // previous ordinary successful generation.
+        if !evidence {
+            self.prior=pass.next;
+            self.target=Some(target);
+        }
+        Ok(result)
+    }
 }
 
 fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry],
-    current: Option<&'a FrozenRegistry>, logical: Option<&Path>) -> R<Vec<u8>> {
+    current: Option<&'a FrozenRegistry>, logical: Option<&Path>, mut memo: Option<&mut RegistryCheckPass<'_>>) -> R<Vec<u8>> {
     use crate::lexer::{self, Tok, Token};
     use crate::import_v2::{self, Source};
     fn word(t: Option<&Token>, value: &str) -> bool {
@@ -1006,11 +1067,22 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
                     }
                 }
             }
-            let mut isolated=funcs[..funcs.len()-1].to_vec();
-            isolated.extend(lexer::lex("pub fnc main(): int { return 0; }")?);
-            let parsed=crate::parser::Parser::new(isolated).parse_program()?;
-            let checked=crate::check::check(&parsed)?;
-            if !checked.imports.is_empty() { return Err(err("E_UNSUPPORTED","registry dependency cannot request ambient host imports")); }
+            // All raw files in this closed unit have been reauthenticated
+            // against the current lock. Only the isolated check is reused.
+            // Resolver origin and visibility still use the current PackageId.
+            let key=*p.isolated_check_keys.get(ns).ok_or_else(||err("E_INTERNAL","missing verified namespace check identity"))?;
+            let hit=memo.as_ref().is_some_and(|pass|pass.prior.is_some_and(|prior|prior.contains(&key)));
+            if !hit {
+                let mut isolated=funcs[..funcs.len()-1].to_vec();
+                isolated.extend(lexer::lex("pub fnc main(): int { return 0; }")?);
+                let parsed=crate::parser::Parser::new(isolated).parse_program()?;
+                let checked=crate::check::check(&parsed)?;
+                if !checked.imports.is_empty() { return Err(err("E_UNSUPPORTED","registry dependency cannot request ambient host imports")); }
+            }
+            if let Some(pass)=memo.as_deref_mut(){
+                if hit {pass.reused+=1;}else{pass.checked+=1;}
+                pass.next.insert(key);
+            }
             let pos=normalized[0].pos;
             linked.extend([id("define",pos),id("module",pos),id(&owner,pos),id("as",pos)]);
             for (j,t) in funcs.iter().enumerate() {
