@@ -18,12 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact local compiler checkout and PR source blob identities
         shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "ATTO_COMPILER_HEAD=$(git rev-parse HEAD)"
           echo "ATTO_COMPILER_TREE=$(git rev-parse HEAD^{tree})"
           test "$(git hash-object tests/virtual-hardware/nic.atto)" = "703d7a0ebe06901b97b9c5802bd115854b317c21"
@@ -37,6 +40,8 @@ jobs:
           test "$(git hash-object tests/virtual-hardware/router_actor.atto)" = "0e19ba399777b0bfcc27f414625f978bd1bf2e75"
           test "$(git hash-object tests/virtual-hardware/switch_actor.atto)" = "b4200bba81e0c76fb3a80190d82f71e9a9d77991"
           test "$(git hash-object tests/virtual-hardware/modem_actor.atto)" = "cfe9e1b9115960f3f91eb5e17ebd499ddae54f9d"
+      - name: Verify Atto lifecycle runtime source blob
+        run: test "$(git hash-object tests/virtual-hardware/device_runtime.atto)" = "fad916d118eeed5802115f939cc15371643a9fc2"
       - name: Install pinned compiler toolchain
         run: |
           rustup toolchain install 1.85.1 --profile minimal
