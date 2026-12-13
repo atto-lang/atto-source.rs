@@ -168,6 +168,8 @@ pub mod actor_protocol_typestate;
 pub mod protocol_unary_plan_v1;
 /// Restricted protocol outcome CFG; no executable lowering.
 pub mod protocol_unary_cfg_v1;
+/// Logical protocol settlement instructions; not production MIR.
+pub mod protocol_settlement_ir_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.

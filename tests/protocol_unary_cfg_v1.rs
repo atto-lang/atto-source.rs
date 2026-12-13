@@ -32,11 +32,11 @@ fn exits(cfg: &Cfg, i: usize) -> (usize, usize, usize, usize) {
 fn materializes_all_await_outcomes_and_peer_obligations() {
     let p = inspect(SOURCE).unwrap().unwrap();
     let g = lower(&p).unwrap();
-    assert_eq!(g.blocks.len(), 23); // 10 operations + success + 12 failure exits
+    assert_eq!(g.blocks.len(), 36); // 10 operations + success + 25 failure exits
     assert_eq!(verify(&p, &g), Ok(()));
     let p = pair();
     let g = lower(&p).unwrap();
-    assert_eq!(g.blocks.len(), 25);
+    assert_eq!(g.blocks.len(), 39);
     let (_, e, t, c) = exits(&g, 4);
     for (id, outcome) in [(e, Failure::Error), (t, Failure::Timeout), (c, Failure::Cancel)] {
         assert_eq!(g.blocks[id], Block::Failure { source: 4, outcome, obligations: vec![
@@ -57,6 +57,10 @@ fn independent_verifier_accepts_renumbered_blocks() {
     for block in &mut g.blocks {
         match block {
             Block::Step { next, .. } => *next = flip(*next),
+            Block::Spawn { success, denied, .. } => { *success = flip(*success); *denied = flip(*denied); }
+            Block::Call { success, not_started, retired, prepared_failed, .. } => {
+                *success = flip(*success); *not_started = flip(*not_started); *retired = flip(*retired); *prepared_failed = flip(*prepared_failed);
+            }
             Block::Await { success, error, timeout, cancel, .. } => {
                 *success = flip(*success); *error = flip(*error);
                 *timeout = flip(*timeout); *cancel = flip(*cancel);
@@ -90,4 +94,35 @@ fn rejects_mutated_control_flow_and_failure_obligations() {
     let mut m = g.clone(); m.blocks[0] = Block::Step { source: 0, next: usize::MAX }; cases.push(m);
     assert_eq!(cases.len(), 14);
     for (i, m) in cases.iter().enumerate() { assert!(verify(&p, m).is_err(), "mutant {i} survived"); }
+}
+
+#[test]
+fn admission_failures_preserve_exact_pre_or_post_authority() {
+    let p = pair();
+    let g = lower(&p).unwrap();
+    let Block::Spawn { denied, .. } = g.blocks[1] else { panic!("spawn"); };
+    assert_eq!(g.blocks[denied], Block::Failure { source: 1, outcome: Failure::SpawnDenied,
+        obligations: vec![Obligation::Owner { site: 0, binding: "left".into() }] });
+    let Block::Call { success, not_started, retired, prepared_failed, .. } = g.blocks[3] else { panic!("call"); };
+    let peer = Obligation::Pending { site: 0, binding: "l".into() };
+    for (id, outcome, obligations) in [
+        (not_started, Failure::CallNotStarted, vec![peer.clone(), Obligation::Owner { site: 1, binding: "right".into() }]),
+        (retired, Failure::CallRetired, vec![peer.clone()]),
+        (prepared_failed, Failure::CallPreparedFailure, vec![peer.clone(), Obligation::Pending { site: 1, binding: "r".into() }]),
+    ] {
+        assert_eq!(g.blocks[id], Block::Failure { source: 3, outcome, obligations });
+    }
+    let mut bad = g.clone();
+    bad.blocks[3] = Block::Call { source: 3, success, not_started: retired, retired: not_started, prepared_failed };
+    assert!(verify(&p, &bad).is_err());
+    let mut bad = g.clone();
+    if let Block::Failure { obligations, .. } = &mut bad.blocks[retired] {
+        obligations.push(Obligation::Owner { site: 1, binding: "right".into() });
+    }
+    assert!(verify(&p, &bad).is_err());
+    let mut bad = g.clone();
+    if let Block::Failure { obligations, .. } = &mut bad.blocks[denied] {
+        obligations.push(Obligation::Owner { site: 1, binding: "right".into() });
+    }
+    assert!(verify(&p, &bad).is_err());
 }

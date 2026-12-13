@@ -17,7 +17,7 @@ pub enum Obligation {
     Pending { site: usize, binding: String },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure { Error, Timeout, Cancel }
+pub enum Failure { Error, Timeout, Cancel, SpawnDenied, CallNotStarted, CallRetired, CallPreparedFailure }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureEdge {
     pub outcome: Failure,
