@@ -188,6 +188,15 @@ fn class_for(bytes: usize, align: usize) -> Option<u8> {
         .map(|c| c as u8)
 }
 
+// Clamp the mathematical rounded extent before narrowing. If the product
+// overflows usize, it necessarily exceeds the representable reserve.
+fn rounded_commit_target(end: usize, granule: usize, reserve: usize) -> usize {
+    end.div_ceil(granule)
+        .checked_mul(granule)
+        .unwrap_or(reserve)
+        .min(reserve)
+}
+
 pub struct ActorSlabHeap {
     issuer: std::sync::Arc<()>,
     mem: Vec<u8>,
@@ -265,8 +274,7 @@ impl ActorSlabHeap {
         let first = self.high_water;
         let end = needed * PAGE_BYTES;
         let target = if end <= self.mem.len() { self.mem.len() } else {
-            (((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-                .min(self.reserve as u64) as usize).min(self.budget)
+            rounded_commit_target(end, self.granule, self.reserve).min(self.budget)
         };
         let mut remaining = cap.checked_sub(self.aggregate_backing_capacity_bytes().ok_or(SlabError::BudgetExceeded)?)
             .ok_or(SlabError::BudgetExceeded)?;
@@ -423,8 +431,7 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-            .min(self.reserve as u64) as usize;
+        let mut target = rounded_commit_target(end, self.granule, self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -1157,6 +1164,15 @@ mod tests {
         history(&[0,1,0,1,0,1,0,1,0,1,0,1,0], true, &mut checks);
         assert_eq!(checks, 233358);
         println!("HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons={checks}");
+    }
+
+    #[test]
+    fn commit_rounding_clamps_before_target_width_overflow() {
+        let reserve = usize::MAX / PAGE_BYTES * PAGE_BYTES;
+        let granule = reserve - PAGE_BYTES;
+        assert_eq!(rounded_commit_target(reserve, granule, reserve), reserve);
+        assert_eq!(rounded_commit_target(PAGE_BYTES + 1, PAGE_BYTES, reserve), 2 * PAGE_BYTES);
+        assert_eq!(rounded_commit_target(PAGE_BYTES, PAGE_BYTES, reserve), PAGE_BYTES);
     }
 
     #[test]

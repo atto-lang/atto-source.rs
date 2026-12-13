@@ -25,8 +25,6 @@ pub mod temporal_check_plan_v1;
 pub mod actor_stack_bound;
 /// Opt-in checked scalar task work bounds, not physical execution time.
 pub mod task_turn_bound;
-/// Pure typed scheduling policy planning; no guest or OS placement admission.
-pub mod task_actor_scheduling_policy_v1;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
@@ -55,8 +53,6 @@ pub mod borrow_export;
 pub mod index_export;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
-/// Partial diagnostic graph of checked IR, never a proof receipt.
-pub mod error_path_census;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
@@ -72,8 +68,6 @@ pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
-/// Declaration-only architecture metadata preview; not executable admission.
-pub mod architecture_metadata_v1;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
@@ -113,9 +107,6 @@ pub mod owner_arena;
 pub mod actor_arena;
 /// Host-only serialized task polling meter; no guest checkpoint lowering.
 pub mod host_cooperation_gate;
-/// Native host-only ownership transfer; not guest or actor lowering.
-#[cfg(not(target_arch = "wasm32"))]
-pub mod supervisor_handoff_v1;
 pub mod actor_placement;
 pub mod layout_trace;
 pub mod layout_plan;
@@ -260,9 +251,6 @@ pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit)
 /// Ordinary closed guest compile plus a bounded projection of its final checked IR.
 /// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
-        return Err(index_scalar_cfg::denied("receipt byte budget"));
-    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
@@ -276,31 +264,10 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
 }
 
 
-/// Compile normally and project the actual checked main IR. Specialized
-/// paths without a capture are unsupported; no admission or lowering changes.
-/// This is not an AttoIndex lexical path wire: the IR ordinal must not be
-/// mistaken for a checked source declaration identity.
-pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
-    let deny=error_path_census::denied;
-    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
-        return Err(deny("invalid source"));
-    }
-    let expanded=library::expand(source)?;
-    if expanded!=source{return Err(deny("library-expanded units require dependency manifests"));}
-    let mut typed=None;
-    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
-    let census=error_path_census::from_checked(&program,source,&bytes)?;
-    Ok((bytes,census))
-}
-
 /// Opt-in diagnostic only. Uses the same checked guest capture and SSA
 /// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
 /// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
-    if !index_scalar_cfg::fits_unit_receipt_budget(unit) {
-        return Err(index_scalar_cfg::denied("receipt byte budget"));
-    }
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
     }
@@ -504,12 +471,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
-    parser::Parser::check_named_stage_profile(&lexical)?;
     *origin = None;
-    // Named stage lowering is closed-file only; bypass the cross-file linker.
-    if parser::Parser::has_named_stage(&lexical) {
-        return compile_inner(source, Some(logical_path));
-    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -524,12 +486,14 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // The closed scoped-resource profile is compiler-owned, not a file or
+    // external package link. Use the same strict admission and lowering as
+    // the browser entry; never fall back on an arbitrary linker error.
+    if is_scoped_span_guest(&lexical)? {
+        return compile_with_path(source, logical_path);
+    }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
-        if lexer::lex(&loaded).ok().is_some_and(|t| parser::Parser::has_named_stage(&t)) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "named pipeline stages require a closed single-file source"));
-        }
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
@@ -644,7 +608,6 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -795,7 +758,6 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
-    parser::Parser::check_named_stage_profile(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
