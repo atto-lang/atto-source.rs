@@ -367,25 +367,6 @@ pub fn try_lower(tokens:&[Token])->R<Option<TProgram>> {
     build(parse(&mut Cursor{tokens,at:0})?).map(Some)
 }
 
-#[cfg(test)]
-mod placement_tests {
-    use super::*;
-    #[test]
-    fn logical_frame_admission_matches_closed_profile_budget() {
-        let mut cases = 0;
-        for n in 0..=MAX_CELLS+1 {
-            for budget in 0..=LOGICAL_FRAME_BYTES+8 {
-                let expected = (1..=MAX_CELLS).contains(&n) && (n as u64+2)*8 <= budget;
-                assert_eq!(admit_scalar_frame(n,budget).ok(), expected.then_some(n));
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 2754);
-        assert!(admit_scalar_frame(usize::MAX,u64::MAX).is_err());
-        println!("CLOSED_SEQUENCE_PLACEMENT_PASS cases={cases} oversized_control=1");
-    }
-}
-
 // Explicit closed profile: one pre-admitted private linear-memory slot.
 // No exported pointer, no memory growth, no general slab allocator claim.
 // The immutable host budget is an admission ceiling, not ownership authority.
@@ -501,6 +482,10 @@ fn parse_growing(p:&mut Cursor<'_>)->R<(i64,Vec<GrowOp>)>{
 }
 
 pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
+    emit_growing_heap32_with_backing(tokens,false)
+}
+
+pub(crate) fn emit_growing_heap32_with_backing(tokens:&[Token],host_backed:bool)->R<Vec<u8>>{
     use crate::wasm::{name,section,sleb,uleb};
     let (selected,ops)=parse_growing(&mut Cursor{tokens,at:0})?;
     // Param 0 i64; locals 1..6 i32: length, capacity, base, used, next capacity,
@@ -527,13 +512,17 @@ pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
     fn body(code:&mut Vec<u8>,b:Vec<u8>){uleb(code,b.len() as u64);code.extend(b);}
     let mut module=b"\0asm\x01\0\0\0".to_vec();
     section(&mut module,1,vec![4,0x60,1,0x7e,0,0x60,0,0,0x60,1,0x7e,1,0x7f,0x60,0,1,0x7f]);
-    let mut imports=vec![3];
+    let mut imports=vec![if host_backed {4} else {3}];
     for (symbol,ty) in [("print_i64",0u64),("print_newline",1)]{
         name(&mut imports,"atto");name(&mut imports,symbol);imports.push(0);uleb(&mut imports,ty);
     }
     name(&mut imports,"atto");name(&mut imports,"sequence_heap32_budget");imports.extend([3,0x7f,0]);
+    if host_backed {
+        name(&mut imports,"atto");name(&mut imports,"sequence_heap32_memory");
+        imports.extend([2,1,1,1]); // fixed one-page unshared memory import
+    }
     section(&mut module,2,imports);section(&mut module,3,vec![2,2,3]);
-    section(&mut module,5,vec![1,1,1,1]); // private fixed 64KiB page
+    if !host_backed {section(&mut module,5,vec![1,1,1,1]);}
     section(&mut module,6,vec![1,0x7f,1,0x41,0,0x0b]);
     let mut exports=vec![2];name(&mut exports,"main");exports.extend([0,3]);
     name(&mut exports,"__atto_sequence_run");exports.extend([0,2]);section(&mut module,7,exports);
@@ -571,4 +560,23 @@ pub(crate) fn emit_growing_heap32(tokens:&[Token])->R<Vec<u8>>{
     // A throwing host print callback leaves busy set: fail closed thereafter.
     let mut main=vec![0];v(&mut main,selected);call(&mut main,2);main.push(0x0b);
     let mut code=vec![2];body(&mut code,run);body(&mut code,main);section(&mut module,10,code);Ok(module)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    #[test]
+    fn logical_frame_admission_matches_closed_profile_budget() {
+        let mut cases = 0;
+        for n in 0..=MAX_CELLS+1 {
+            for budget in 0..=LOGICAL_FRAME_BYTES+8 {
+                let expected = (1..=MAX_CELLS).contains(&n) && (n as u64+2)*8 <= budget;
+                assert_eq!(admit_scalar_frame(n,budget).ok(), expected.then_some(n));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 2754);
+        assert!(admit_scalar_frame(usize::MAX,u64::MAX).is_err());
+        println!("CLOSED_SEQUENCE_PLACEMENT_PASS cases={cases} oversized_control=1");
+    }
 }

@@ -38,3 +38,10 @@ overflow-checks = true
 [[bin]]
 name = "atto-shared-class-loan-wire"
 path = "src/bin/atto-shared-class-loan-wire.rs"
+
+# Shared ledger is included by native integration tests and by the separate
+# verification/loom-ledger crate, which alone defines/enables the loom feature.
+# Recognize this cfg value in the root crate without enabling it or importing
+# Loom into the dependency-free browser compiler. Other unknown cfgs still warn.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))'] }
