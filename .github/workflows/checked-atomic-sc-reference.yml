@@ -1,0 +1,34 @@
+name: Checked atomic SC reference model
+on:
+  pull_request:
+    paths: ['formal/checked_atomic_refinement.smt2','formal/checked_atomic_expected.txt','.github/workflows/checked-atomic-sc-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact reference and solve full-width obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/checked_atomic_refinement.smt2)" = 6bae04ccafadefbf58a038a30fbefcfb2f6cb0fe
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 90s z3 -smt2 formal/checked_atomic_refinement.smt2 > "$RUNNER_TEMP/atomic.out" 2> "$RUNNER_TEMP/atomic.err"
+          test ! -s "$RUNNER_TEMP/atomic.err"
+          diff -u formal/checked_atomic_expected.txt "$RUNNER_TEMP/atomic.out"
+          test "$(grep -xc unsat "$RUNNER_TEMP/atomic.out")" -eq 10
+          test "$(grep -xc sat "$RUNNER_TEMP/atomic.out")" -eq 5
+          cat "$RUNNER_TEMP/atomic.out"
+          echo 'CHECKED_ATOMIC_REFINEMENT_PASS 10 UNSAT 5 SAT'
+          test -z "$(git status --porcelain --untracked-files=all)"

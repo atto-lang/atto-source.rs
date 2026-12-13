@@ -1,0 +1,4 @@
+pub fnc main(): int {
+    const f = int • |int x| -> x * 2;
+    return f(21);
+}
