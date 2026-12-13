@@ -389,3 +389,23 @@ fn wrapped_infer_and_explicit_end_bodies_execute_real_guests() {
         assert!(compile(source).is_err(), "unexpected artifact: {source}");
     }
 }
+
+
+// Recover unique negative controls from #854 without replacing the newer
+// shared parser/target scanner or repeating the already expanded guest suite.
+#[test]
+fn bare_wrapped_return_headers_reject_mixed_markers_and_duplicates() {
+    for source in [
+        "pub <int> <- • main() { return 42; }",
+        "pub <int> • <- main() { return 42; }",
+        "pub <int> <- <- main() { return 42; }",
+        "pub <int> main(): int { return 42; }",
+        "pub <> main() { return 42; }",
+        "pub <int,string> main() { return 42; }",
+        "pub <int> main() {}",
+        "pub <int> main();",
+        "int <- foo() { return 1; } <int> • foo() { return 2; } pub fnc main(): int { return foo(); }",
+    ] {
+        assert!(compile(source).is_err(), "unexpected executable artifact: {source}");
+    }
+}

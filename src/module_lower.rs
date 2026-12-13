@@ -16,10 +16,15 @@ const MAX_MODULES: usize = 64;
 const MAX_MEMBERS: usize = 128;
 const MAX_NAME: usize = 64;
 
+pub(crate) fn member_name(owner: &str, name: &str) -> String {
+    format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
     public: bool,
+    class: bool,
 }
 #[derive(Default)]
 struct Module {
@@ -130,6 +135,60 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     return Err(Diagnostic::new(current.pos, "E_SOURCE_LIMIT", "module member budget exceeded"));
                 }
                 let member_start = i;
+                // `define [pub] class Name as ... end`: flattened to a mangled
+                // top-level class; references are rewritten below.
+                // Both `define pub class` and `pub define class` spellings.
+                let define_pub = word(&toks, i, "define") && word(&toks, i + 1, "pub")
+                    && word(&toks, i + 2, "class");
+                let pub_define = word(&toks, i, "pub") && word(&toks, i + 1, "define")
+                    && word(&toks, i + 2, "class");
+                let class_public = define_pub || pub_define;
+                if class_public || (word(&toks, i, "define") && word(&toks, i + 1, "class")) {
+                    let name_at = if class_public { i + 3 } else { i + 2 };
+                    let class_name = ident(&toks, name_at, "module class name")?;
+                    if module.members.contains_key(&class_name) {
+                        return Err(Diagnostic::new(
+                            toks[name_at].pos,
+                            "E_DUPLICATE",
+                            format!("duplicate module member '{owner}.{class_name}'"),
+                        ));
+                    }
+                    let (mut close, mut depth) = (name_at + 1, 0usize);
+                    loop {
+                        match toks.get(close).map(|t| &t.tok) {
+                            Some(Tok::LBrace) => depth += 1,
+                            Some(Tok::RBrace) => depth = depth.saturating_sub(1),
+                            Some(Tok::Eof) | None => {
+                                return Err(Diagnostic::new(toks[name_at].pos, "E_EOF", "unterminated module class"))
+                            }
+                            _ => {}
+                        }
+                        if depth == 0 && word(&toks, close, "end") {
+                            close += 1;
+                            break;
+                        }
+                        close += 1;
+                    }
+                    let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, class_name.len(), class_name);
+                    // Emit the frontend's canonical `pub define class` order.
+                    let mut head: Vec<Token> = toks[member_start..name_at].to_vec();
+                    if define_pub {
+                        head.swap(0, 1);
+                    }
+                    for token in head {
+                        expanded.push((token, Some(owner.clone())));
+                    }
+                    for (index, original) in toks[name_at..close].iter().enumerate() {
+                        let mut token = original.clone();
+                        if index == 0 {
+                            token.tok = Tok::Ident(generated.clone());
+                        }
+                        expanded.push((token, Some(owner.clone())));
+                    }
+                    module.members.insert(class_name, Member { generated, public: class_public, class: true });
+                    i = close;
+                    continue;
+                }
                 let public = word(&toks, i, "pub");
                 if public {
                     i += 1;
@@ -144,6 +203,26 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 let name_at = i;
                 let name = ident(&toks, i, "module function name")?;
                 i += 1;
+                // A generic parameter list stays attached to the flattened
+                // function; the ordinary frontend checks and instantiates it.
+                if toks.get(i).map(|t| &t.tok) == Some(&Tok::Lt) {
+                    let mut depth = 0usize;
+                    while let Some(token) = toks.get(i) {
+                        match token.tok {
+                            Tok::Lt => depth += 1,
+                            Tok::Gt => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            Tok::LParen | Tok::LBrace | Tok::Semi | Tok::Eof => break,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
                 if toks.get(i).map(|t| &t.tok) != Some(&Tok::LParen) {
                     return Err(unsupported(
                         toks[i.min(toks.len() - 1)].pos,
@@ -190,7 +269,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     }
                     close += 1;
                 }
-                let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name);
+                let generated = member_name(&owner, &name);
                 for (index, original) in toks[member_start..close].iter().enumerate() {
                     let mut token = original.clone();
                     if member_start + index == name_at {
@@ -198,7 +277,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     }
                     expanded.push((token, Some(owner.clone())));
                 }
-                module.members.insert(name, Member { generated, public });
+                module.members.insert(name, Member { generated, public, class: false });
                 i = close;
             }
             i += 1; // consume module's own 'end'
@@ -228,6 +307,39 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     let mut out = Vec::with_capacity(expanded.len());
     let mut i = 0;
     while i < expanded.len() {
+        // Unqualified reference to a sibling class inside its own module.
+        if let (Tok::Ident(name), Some(scope)) = (&expanded[i].0.tok, expanded[i].1.as_ref()) {
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            if !after_dot {
+                if let Some(member) = modules.get(scope).and_then(|m| m.members.get(name)).filter(|m| m.class) {
+                    out.push(Token { tok: Tok::Ident(member.generated.clone()), pos: expanded[i].0.pos });
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        // `Owner.Class` in a type, constructor or static position.
+        if let (Tok::Ident(owner), Some(Tok::Dot), Some(Tok::Ident(member))) = (
+            &expanded[i].0.tok,
+            expanded.get(i + 1).map(|x| &x.0.tok),
+            expanded.get(i + 2).map(|x| &x.0.tok),
+        ) {
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            if let Some(found) = modules.get(owner).and_then(|m| m.members.get(member)).filter(|m| m.class) {
+                if !after_dot {
+                    if !found.public && expanded[i].1.as_deref() != Some(owner.as_str()) {
+                        return Err(Diagnostic::new(
+                            expanded[i].0.pos,
+                            "E_PRIVATE",
+                            format!("private module class '{owner}.{member}' is not externally accessible"),
+                        ));
+                    }
+                    out.push(Token { tok: Tok::Ident(found.generated.clone()), pos: expanded[i].0.pos });
+                    i += 3;
+                    continue;
+                }
+            }
+        }
         if let Tok::Ident(owner) = &expanded[i].0.tok {
             if let Some(module) = modules.get(owner) {
                 let pos = expanded[i].0.pos;

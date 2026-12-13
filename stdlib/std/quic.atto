@@ -40,15 +40,16 @@ pub fnc quic_varint_fits_width(int value, int width): bool {
 
 // Encode byte `index` (0-based), using an explicitly requested width.
 // Width may be non-minimal as RFC 9000 permits. Returns -1 for invalid args.
-// At most seven bounded multiply-by-256 steps, always within signed i64.
+// At most seven divisions by a proven-safe literal. For nonnegative value,
+// floor(floor(value / 256^k) / 256) = floor(value / 256^(k+1)).
 pub fnc quic_varint_octet(int value, int width, int index): int {
   if !quic.quic_varint_fits_width(value, width) then return -1; fi
   if index < 0 || index >= width then return -1; fi
-  let divisor: int = 1;
+  let quotient: int = value;
   for (let int i = index + 1; i < width; i = i + 1) {
-    divisor = divisor * 256;
+    quotient = quotient / 256;
   }
-  let octet: int = ((value / divisor) - ((value / divisor) / 256) * 256);
+  let octet: int = quotient - (quotient / 256) * 256;
   if index == 0 then
     if width == 2 then return octet + 64; fi
     if width == 4 then return octet + 128; fi
