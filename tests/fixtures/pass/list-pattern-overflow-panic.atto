@@ -1,3 +1,5 @@
+// expect-panic: 1
+// java: target-only
 // Expected runtime checked-i64 overflow panic, code 1. Source MUST compile.
 pub fnc main(): int {
   val items: List<int> = List.of(9223372036854775807, 1, 0);
