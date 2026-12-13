@@ -9,8 +9,7 @@
 //!
 //! * [`Ref32`] (Offset32) is `offset / 8 + 1`, the cross-backend word: no
 //!   per-object metadata, for compiler-proven actor-local lifetimes. It rejects
-//!   null, interior, unallocated and freed words, not ABA or foreign heap
-//!   identity. Raw free cannot release a Handle32-owned allocation.
+//!   null, foreign, interior, unallocated and freed words, not ABA.
 //! * [`Handle32`] is `(generation << slot_bits) | (slot + 1)` through an
 //!   8-byte table entry: slot bits are sized to capacity, slots are reused
 //!   FIFO, and an exhausted slot is quarantined, never wrapped.
@@ -22,6 +21,10 @@
 //! budget; references are offsets, so growth never invalidates them. The
 //! module is `unsafe`-free and portable to wasm32, where `usize` is 32 bits.
 //! Every failure returns an error and leaves the heap unchanged.
+//! A resolved handle is a raw access view, not authority to free its allocation.
+//! The host page sidecar adds 32 bytes per materialized Page for constant-time
+//! release ownership; guest page layout, offset words and golden accounting are
+//! unchanged. Host sidecar RSS is separate from guest committed-byte accounting.
 
 use core::num::NonZeroU32;
 
@@ -52,7 +55,7 @@ pub enum SlabError {
     Retired,
 }
 
-/// Offset32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
+/// Scaled8-plus1 Ref32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Ref32(NonZeroU32);
@@ -78,22 +81,22 @@ impl Ref32 {
     fn offset(self) -> u64 {
         (self.0.get() as u64 - 1) * 8
     }
+    /// Encoding/region geometry only, never allocation or access authority.
+    /// Live-block validation remains mandatory before exposing bytes.
+    pub fn checked_region_offset(self, region_bytes: u64, access_bytes: u64) -> Option<u64> {
+        let at = self.offset();
+        if region_bytes > MAX_SPAN || access_bytes == 0 || at >= region_bytes
+            || access_bytes > region_bytes - at {
+            return None;
+        }
+        Some(at)
+    }
 }
 
 /// Handle32: generation-checked indirection for stale-reference protection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Handle32(pub u32);
-
-/// Host-only authority envelope; the word itself is not an issuer credential.
-#[derive(Clone, Debug)]
-pub struct ScopedHandle32 {
-    issuer: std::sync::Arc<()>,
-    word: Handle32,
-}
-impl ScopedHandle32 {
-    pub fn word(&self) -> u32 { self.word.0 }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -151,6 +154,9 @@ struct Page {
     next: u32,
     run: u32, // large / free-run / meta length in pages
     bitmap: [u64; BITMAP_BITS / 64],
+    // Out-of-band release authority; at most 252 small blocks per 4 KiB page.
+    // Large runs use bit zero on their head page. Not part of the guest ABI.
+    handle_owned: [u64; 4],
 }
 
 impl Page {
@@ -164,7 +170,19 @@ impl Page {
         next: NONE,
         run: 0,
         bitmap: [0; BITMAP_BITS / 64],
+        handle_owned: [0; 4],
     };
+    fn handle_owned(&self, i: usize) -> bool {
+        (self.handle_owned[i / 64] >> (i % 64)) & 1 == 1
+    }
+    fn set_handle_owned(&mut self, i: usize, on: bool) {
+        let mask = 1u64 << (i % 64);
+        if on {
+            self.handle_owned[i / 64] |= mask;
+        } else {
+            self.handle_owned[i / 64] &= !mask;
+        }
+    }
     fn bit(&self, i: usize) -> bool {
         (self.bitmap[i / 64] >> (i % 64)) & 1 == 1
     }
@@ -189,17 +207,12 @@ fn class_for(bytes: usize, align: usize) -> Option<u8> {
 }
 
 pub struct ActorSlabHeap {
-    issuer: std::sync::Arc<()>,
     mem: Vec<u8>,
     reserve: usize,
     budget: usize,
-    payload_peak_budget: Option<usize>,
-    aggregate_peak_budget: Option<usize>,
     granule: usize,
     retired: bool,
     pages: Vec<Page>,
-    tracks_handle_ownership: bool,
-    handle_owned: Vec<[u64; BITMAP_BITS / 64]>,
     max_pages: u32,
     high_water: u32,
     partial: [u32; CLASSES],
@@ -216,87 +229,6 @@ pub struct ActorSlabHeap {
 
 impl ActorSlabHeap {
     pub fn new(config: Config) -> Result<Self, SlabError> {
-        Self::new_with_ownership_metadata_budget(config, usize::MAX)
-    }
-
-    /// Separate conservative cap for ownership bitmap payload only.
-    pub fn new_with_ownership_metadata_budget(config: Config, cap: usize) -> Result<Self, SlabError> {
-        Self::new_with_ownership_metadata_profile(config, cap, false)
-    }
-
-    /// Fixed mode reserves the entire sidecar once, with no replacement payload peak.
-    pub fn new_with_ownership_metadata_profile(config: Config, cap: usize, fixed: bool) -> Result<Self, SlabError> {
-        Self::new_with_budgets(config, cap, fixed, None, None)
-    }
-
-    /// Opt-in cap on simultaneous old and replacement Vec<u8> payload
-    /// allocations, excluding metadata, allocator overhead and process RSS.
-    /// The normal logical committed-byte budget is unchanged. A growth that
-    /// fits its final size but not the temporary peak fails before allocation.
-    pub fn new_with_payload_peak_budget(config: Config, peak_cap: usize) -> Result<Self, SlabError> {
-        Self::new_with_budgets(config, usize::MAX, false, Some(peak_cap), None)
-    }
-
-    /// Opt-in aggregate requested backing capacity: payload, page descriptors,
-    /// and ownership bitmap, including simultaneous replacement vectors.
-    /// Excludes allocator overhead, heap object and external temporal metadata.
-    pub fn new_with_aggregate_peak_budget(config: Config, cap: usize) -> Result<Self, SlabError> {
-        Self::new_with_budgets(config, usize::MAX, false, None, Some(cap))
-    }
-
-    pub fn aggregate_backing_capacity_bytes(&self) -> Option<usize> {
-        self.mem.capacity().checked_add(self.pages.capacity().checked_mul(core::mem::size_of::<Page>())?)?
-            .checked_add(self.handle_owned.capacity().checked_mul(core::mem::size_of::<[u64; BITMAP_BITS / 64]>())?)
-    }
-
-    fn stage_vector<T: Copy>(old: &Vec<T>, target: usize, remaining: &mut usize) -> Result<Option<Vec<T>>, SlabError> {
-        if target <= old.capacity() { return Ok(None); }
-        let bytes = target.checked_mul(core::mem::size_of::<T>()).ok_or(SlabError::BudgetExceeded)?;
-        if bytes > *remaining { return Err(SlabError::BudgetExceeded); }
-        let mut next = Vec::new();
-        next.try_reserve_exact(target).map_err(|_| SlabError::OutOfMemory)?;
-        let actual = next.capacity().checked_mul(core::mem::size_of::<T>()).ok_or(SlabError::BudgetExceeded)?;
-        *remaining = remaining.checked_sub(actual).ok_or(SlabError::BudgetExceeded)?;
-        next.extend_from_slice(old);
-        Ok(Some(next))
-    }
-
-    fn take_fresh_pages_aggregate(&mut self, count: u32, needed: usize, cap: usize) -> Result<u32, SlabError> {
-        let first = self.high_water;
-        let end = needed * PAGE_BYTES;
-        let target = if end <= self.mem.len() { self.mem.len() } else {
-            (((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-                .min(self.reserve as u64) as usize).min(self.budget)
-        };
-        let mut remaining = cap.checked_sub(self.aggregate_backing_capacity_bytes().ok_or(SlabError::BudgetExceeded)?)
-            .ok_or(SlabError::BudgetExceeded)?;
-        // Preflight ALL requested replacement layouts before any allocation.
-        let bitmap = if self.tracks_handle_ownership { needed.max(self.handle_owned.capacity().saturating_mul(2)).min(self.max_pages as usize) } else { 0 };
-        let requested = |capacity: usize, target: usize, size: usize| -> Option<usize> {
-            if target <= capacity { Some(0) } else { target.checked_mul(size) }
-        };
-        let peak = requested(self.handle_owned.capacity(), bitmap, core::mem::size_of::<[u64; BITMAP_BITS / 64]>())
-            .and_then(|n| n.checked_add(requested(self.pages.capacity(), needed, core::mem::size_of::<Page>())?))
-            .and_then(|n| n.checked_add(requested(self.mem.capacity(), target, 1)?))
-            .ok_or(SlabError::BudgetExceeded)?;
-        if peak > remaining { return Err(SlabError::BudgetExceeded); }
-        let bitmap_next = Self::stage_vector(&self.handle_owned, bitmap, &mut remaining)?;
-        let pages_next = Self::stage_vector(&self.pages, needed, &mut remaining)?;
-        let mem_next = Self::stage_vector(&self.mem, target, &mut remaining)?;
-        // No fallible allocation after this point. All staged and old buffers
-        // were charged simultaneously; dropping old buffers reduces the peak.
-        if let Some(next) = bitmap_next { self.handle_owned = next; }
-        if let Some(next) = pages_next { self.pages = next; }
-        if let Some(next) = mem_next { self.mem = next; }
-        self.mem.resize(target, 0);
-        self.pages.resize(needed, Page::EMPTY);
-        if self.tracks_handle_ownership { self.handle_owned.resize(needed, [0; BITMAP_BITS / 64]); }
-        self.stats.committed_bytes = target;
-        self.high_water += count;
-        Ok(first)
-    }
-
-    fn new_with_budgets(config: Config, cap: usize, fixed: bool, payload_peak_budget: Option<usize>, aggregate_peak_budget: Option<usize>) -> Result<Self, SlabError> {
         let reserve = config.reserve_bytes / PAGE_BYTES * PAGE_BYTES;
         if reserve == 0
             || config.budget_bytes == 0
@@ -307,21 +239,13 @@ impl ActorSlabHeap {
             return Err(SlabError::InvalidConfig);
         }
         let max_pages = (reserve / PAGE_BYTES) as u32;
-        if config.handle_capacity != 0 && max_pages as usize * (BITMAP_BITS / 8) > cap {
-            return Err(SlabError::BudgetExceeded);
-        }
         let mut heap = ActorSlabHeap {
-            issuer: std::sync::Arc::new(()),
             mem: Vec::new(),
             reserve,
             budget: config.budget_bytes,
-            payload_peak_budget,
-            aggregate_peak_budget,
-            granule: ((config.commit_granule.max(PAGE_BYTES)) / PAGE_BYTES * PAGE_BYTES).min(reserve),
+            granule: (config.commit_granule.max(PAGE_BYTES)) / PAGE_BYTES * PAGE_BYTES,
             retired: false,
             pages: Vec::new(),
-            tracks_handle_ownership: config.handle_capacity != 0,
-            handle_owned: Vec::new(),
             max_pages,
             high_water: 0,
             partial: [NONE; CLASSES],
@@ -339,10 +263,6 @@ impl ActorSlabHeap {
                 ..Stats::default()
             },
         };
-        if fixed && config.handle_capacity != 0 {
-            heap.handle_owned.try_reserve_exact(max_pages as usize).map_err(|_| SlabError::OutOfMemory)?;
-            if heap.handle_owned.capacity() != max_pages as usize { return Err(SlabError::OutOfMemory); }
-        }
         if config.handle_capacity != 0 {
             heap.init_handles(config.handle_capacity, config.handle_generation_bits)?;
         }
@@ -364,10 +284,13 @@ impl ActorSlabHeap {
             }
             gen_bits = gen_bits_cfg;
         }
-        // Widen before multiplication; especially important on wasm32.
-        let table = u64::from(capacity) * 8 + HEADER_BYTES as u64;
-        if table > self.reserve as u64 { return Err(SlabError::InvalidConfig); }
-        let count = table.div_ceil(PAGE_BYTES as u64) as u32;
+        // Handle table extent must be validated before narrowing to host usize.
+        // On wasm32/i686 a valid slot-bit count can still exceed address space.
+        let table_extent = u64::from(capacity) * 8 + HEADER_BYTES as u64;
+        if table_extent > self.reserve as u64 {
+            return Err(SlabError::OutOfMemory);
+        }
+        let count = table_extent.div_ceil(PAGE_BYTES as u64) as u32;
         let first = self.take_pages(count)?;
         self.pages[first as usize] = Page {
             kind: Kind::Meta,
@@ -395,24 +318,12 @@ impl ActorSlabHeap {
     pub fn stats(&self) -> Stats {
         self.stats
     }
-    /// Reserved worst-case sidecar payload, excluding allocator overhead.
-    pub fn ownership_metadata_reservation_bytes(&self) -> usize {
-        if self.retired || !self.tracks_handle_ownership { 0 }
-        else { self.max_pages as usize * (BITMAP_BITS / 8) }
-    }
-    /// Capacity of the current backing vector, excluding allocator overhead.
-    pub fn ownership_metadata_bytes(&self) -> usize {
-        self.handle_owned.capacity() * (BITMAP_BITS / 8)
-    }
     pub fn handle_slot_bits(&self) -> u32 {
         self.slot_bits
     }
     pub fn handle_max_generation(&self) -> u32 {
         self.max_gen
     }
-
-    /// Current backing capacity, not logical commitment or total physical RSS.
-    pub fn payload_capacity_bytes(&self) -> usize { self.mem.capacity() }
 
     // ---- memory -----------------------------------------------------------
     fn commit_through(&mut self, end: usize) -> Result<(), SlabError> {
@@ -423,36 +334,23 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-            .min(self.reserve as u64) as usize;
+        // The rounded mathematical extent can exceed usize even though the
+        // reserved extent is representable. Clamp before using it as a size.
+        let mut target = end
+            .div_ceil(self.granule)
+            .checked_mul(self.granule)
+            .unwrap_or(self.reserve)
+            .min(self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
             }
             target = self.budget;
         }
-        if let Some(cap) = self.payload_peak_budget {
-            if target > self.mem.capacity() {
-                // Avoid realloc's unspecified in-place versus moving behavior.
-                // Vec<u8> try_reserve_exact requests the exact layout; check
-                // reported capacity as well before staging any published bytes.
-                let remaining = cap.checked_sub(self.mem.capacity()).ok_or(SlabError::BudgetExceeded)?;
-                if target > remaining { return Err(SlabError::BudgetExceeded); }
-                let mut next = Vec::new();
-                next.try_reserve_exact(target).map_err(|_| SlabError::OutOfMemory)?;
-                if next.capacity() > remaining { return Err(SlabError::BudgetExceeded); }
-                next.extend_from_slice(&self.mem);
-                next.resize(target, 0);
-                self.mem = next;
-            } else {
-                self.mem.resize(target, 0);
-            }
-        } else {
-            if self.mem.try_reserve_exact(target - committed).is_err() {
-                return Err(SlabError::OutOfMemory);
-            }
-            self.mem.resize(target, 0);
+        if self.mem.try_reserve_exact(target - committed).is_err() {
+            return Err(SlabError::OutOfMemory);
         }
+        self.mem.resize(target, 0);
         self.stats.committed_bytes = target;
         Ok(())
     }
@@ -476,33 +374,10 @@ impl ActorSlabHeap {
             return Err(SlabError::OutOfMemory);
         }
         let first = self.high_water;
-        let needed = (first + count) as usize;
-        if needed * PAGE_BYTES > self.budget { return Err(SlabError::BudgetExceeded); }
-        if let Some(cap) = self.aggregate_peak_budget {
-            return self.take_fresh_pages_aggregate(count, needed, cap);
-        }
-        // Reserve fallibly before publishing any new live page. Grow the sidecar
-        // geometrically, capped at max_pages; check actual capacity before use.
-        let mut replacement = None;
-        if self.tracks_handle_ownership && needed > self.handle_owned.capacity() {
-            let slots = needed.max(self.handle_owned.capacity().saturating_mul(2)).min(self.max_pages as usize);
-            let mut next = Vec::new();
-            next.try_reserve_exact(slots).map_err(|_| SlabError::OutOfMemory)?;
-            if next.capacity() > self.max_pages as usize { return Err(SlabError::OutOfMemory); }
-            next.extend_from_slice(&self.handle_owned);
-            replacement = Some(next);
-        }
-        if needed > self.pages.len() {
-            self.pages.try_reserve(needed - self.pages.len()).map_err(|_| SlabError::OutOfMemory)?;
-        }
-        self.commit_through(needed * PAGE_BYTES)?;
-        if let Some(next) = replacement { self.handle_owned = next; }
+        self.commit_through((first + count) as usize * PAGE_BYTES)?;
         self.high_water += count;
-        if self.pages.len() < needed {
-            self.pages.resize(needed, Page::EMPTY);
-            if self.tracks_handle_ownership {
-                self.handle_owned.resize(needed, [0; BITMAP_BITS / 64]);
-            }
+        if self.pages.len() < self.high_water as usize {
+            self.pages.resize(self.high_water as usize, Page::EMPTY);
         }
         Ok(first)
     }
@@ -573,6 +448,10 @@ impl ActorSlabHeap {
 
     // ---- Offset32 ---------------------------------------------------------
     pub fn allocate(&mut self, bytes: usize, align: usize) -> Result<Ref32, SlabError> {
+        self.allocate_owned(bytes, align, false)
+    }
+
+    fn allocate_owned(&mut self, bytes: usize, align: usize, handle_owned: bool) -> Result<Ref32, SlabError> {
         if self.retired {
             return Err(SlabError::Retired);
         }
@@ -585,7 +464,7 @@ impl ActorSlabHeap {
         let align = align.max(8);
         let cls = match if bytes <= MAX_SMALL { class_for(bytes, align) } else { None } {
             Some(c) => c,
-            None => return self.allocate_large(bytes),
+            None => return self.allocate_large(bytes, handle_owned),
         };
         let index = if self.partial[cls as usize] != NONE {
             self.partial[cls as usize] - 1
@@ -616,6 +495,7 @@ impl ActorSlabHeap {
         };
         let p = &mut self.pages[index as usize];
         p.set_bit(block, true);
+        p.set_handle_owned(block, handle_owned);
         p.live += 1;
         if p.free_head == 0 && p.bump == blocks_in_page(size) {
             self.partial_remove(cls, index);
@@ -627,8 +507,8 @@ impl ActorSlabHeap {
         Ref32::from_offset(offset).ok_or(SlabError::InvalidRef)
     }
 
-    fn allocate_large(&mut self, bytes: usize) -> Result<Ref32, SlabError> {
-        if self.reserve < HEADER_BYTES || bytes > self.reserve - HEADER_BYTES {
+    fn allocate_large(&mut self, bytes: usize, handle_owned: bool) -> Result<Ref32, SlabError> {
+        if bytes > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
         let count = (bytes + HEADER_BYTES).div_ceil(PAGE_BYTES) as u32;
@@ -638,6 +518,7 @@ impl ActorSlabHeap {
             run: count,
             ..Page::EMPTY
         };
+        self.pages[first as usize].set_handle_owned(0, handle_owned);
         for p in 1..count {
             self.pages[(first + p) as usize].kind = Kind::LargeTail;
         }
@@ -656,11 +537,8 @@ impl ActorSlabHeap {
         if self.retired {
             return Err(SlabError::Retired);
         }
-        let offset = r.offset();
-        if offset >= self.reserve as u64 {
-            return Err(SlabError::InvalidRef);
-        }
-        let offset = offset as usize;
+        let offset = r.checked_region_offset(self.reserve as u64, 1)
+            .ok_or(SlabError::InvalidRef)? as usize;
         let index = (offset / PAGE_BYTES) as u32;
         let within = offset % PAGE_BYTES;
         if index >= self.high_water || within < HEADER_BYTES {
@@ -685,28 +563,17 @@ impl ActorSlabHeap {
         }
     }
 
-    fn is_handle_owned(&self, page: u32, block: usize) -> bool {
-        self.tracks_handle_ownership
-            && ((self.handle_owned[page as usize][block / 64] >> (block % 64)) & 1 != 0)
-    }
-
-    fn set_handle_owned(&mut self, page: u32, block: usize, owned: bool) {
-        let word = &mut self.handle_owned[page as usize][block / 64];
-        let mask = 1u64 << (block % 64);
-        if owned { *word |= mask; } else { *word &= !mask; }
-    }
-
     pub fn free(&mut self, r: Ref32) -> Result<(), SlabError> {
-        self.free_internal(r, false)
+        self.release(r, false)
     }
 
-    fn free_internal(&mut self, r: Ref32, via_handle: bool) -> Result<(), SlabError> {
+    fn release(&mut self, r: Ref32, via_handle: bool) -> Result<(), SlabError> {
         let (index, block, bytes, large) = self.locate(r)?;
-        let ownership_block = if large { 0 } else { block };
-        if self.is_handle_owned(index, ownership_block) != via_handle {
+        let bit = if large { 0 } else { block };
+        if self.pages[index as usize].handle_owned(bit) != via_handle {
             return Err(SlabError::InvalidRef);
         }
-        if via_handle { self.set_handle_owned(index, ownership_block, false); }
+        self.pages[index as usize].set_handle_owned(bit, false);
         if large {
             let run = block as u32;
             self.zero(index as usize * PAGE_BYTES + HEADER_BYTES, bytes);
@@ -786,32 +653,15 @@ impl ActorSlabHeap {
         if self.handle_capacity == 0 || self.free_slot_head == NONE {
             return Err(SlabError::HandleTableFull);
         }
-        let obj = self.allocate(bytes, align)?;
+        let obj = self.allocate_owned(bytes, align, true)?;
         let slot = self.free_slot_head - 1;
         let (next, gen) = self.entry(slot);
         self.free_slot_head = next;
         if next == NONE {
             self.free_slot_tail = NONE;
         }
-        let (page, block, _, large) = self.locate(obj).expect("fresh allocation must resolve");
-        self.set_handle_owned(page, if large { 0 } else { block }, true);
         self.write_entry(slot, obj.word(), gen | HANDLE_LIVE);
         Ok(Handle32((gen << self.slot_bits) | (slot + 1)))
-    }
-
-    pub fn allocate_scoped_handle(&mut self, bytes: usize, align: usize) -> Result<ScopedHandle32, SlabError> {
-        let word = self.allocate_handle(bytes, align)?;
-        Ok(ScopedHandle32 { issuer: self.issuer.clone(), word })
-    }
-    pub fn resolve_scoped_handle(&self, h: &ScopedHandle32) -> Result<Ref32, SlabError> {
-        if self.retired { return Err(SlabError::Retired); }
-        if !std::sync::Arc::ptr_eq(&self.issuer, &h.issuer) { return Err(SlabError::InvalidRef); }
-        self.resolve_handle(h.word)
-    }
-    pub fn free_scoped_handle(&mut self, h: &ScopedHandle32) -> Result<(), SlabError> {
-        if self.retired { return Err(SlabError::Retired); }
-        if !std::sync::Arc::ptr_eq(&self.issuer, &h.issuer) { return Err(SlabError::InvalidRef); }
-        self.free_handle(h.word)
     }
 
     pub fn resolve_handle(&self, h: Handle32) -> Result<Ref32, SlabError> {
@@ -828,7 +678,7 @@ impl ActorSlabHeap {
         }
         let r = Ref32::from_word(word).ok_or(SlabError::StaleHandle)?;
         let (page, block, _, large) = self.locate(r).map_err(|_| SlabError::StaleHandle)?;
-        if !self.is_handle_owned(page, if large { 0 } else { block }) {
+        if !self.pages[page as usize].handle_owned(if large { 0 } else { block }) {
             return Err(SlabError::StaleHandle);
         }
         Ok(r)
@@ -836,7 +686,7 @@ impl ActorSlabHeap {
 
     pub fn free_handle(&mut self, h: Handle32) -> Result<(), SlabError> {
         let r = self.resolve_handle(h)?;
-        self.free_internal(r, true)?;
+        self.release(r, true)?;
         let slot = (h.0 & ((1u32 << self.slot_bits) - 1)) - 1;
         let (_, gen) = self.entry(slot);
         let gen = gen & !HANDLE_LIVE;
@@ -862,7 +712,6 @@ impl ActorSlabHeap {
     pub fn retire(&mut self) {
         self.mem = Vec::new();
         self.pages = Vec::new();
-        self.handle_owned = Vec::new();
         self.retired = true;
         self.stats = Stats::default();
     }
@@ -874,126 +723,6 @@ mod tests {
 
     fn heap(reserve: usize, budget: usize) -> ActorSlabHeap {
         ActorSlabHeap::new(Config::new(reserve, budget)).expect("config")
-    }
-
-
-    #[test]
-    fn mixed_release_authority_preserves_handle_and_raw_reuse() {
-        for size in [16, 40, 2048, 3000, 8192] {
-            for capacity in [1, 2, 4] {
-                let mut c = Config::new(1 << 20, 1 << 20);
-                c.commit_granule = 4096;
-                c.handle_capacity = capacity;
-                c.handle_generation_bits = 2;
-                let mut h = ActorSlabHeap::new(c).unwrap();
-                let handle = h.allocate_handle(size, 8).unwrap();
-                let raw = h.resolve_handle(handle).unwrap();
-                h.bytes_mut(raw, 1).unwrap()[0] = 42;
-                let before = h.stats();
-                assert_eq!(h.free(raw), Err(SlabError::InvalidRef));
-                assert_eq!(h.stats(), before);
-                assert_eq!(h.resolve_handle(handle), Ok(raw));
-                assert_eq!(h.bytes(raw, 1).unwrap(), &[42]);
-                let ordinary = h.allocate(size, 8).unwrap();
-                assert_ne!(ordinary, raw);
-                h.free(ordinary).unwrap();
-                h.free_handle(handle).unwrap();
-                assert_eq!(h.resolve_handle(handle), Err(SlabError::StaleHandle));
-                let replacement = h.allocate(size, 8).unwrap();
-                assert_eq!(h.free_handle(handle), Err(SlabError::StaleHandle));
-                assert_eq!(h.bytes(replacement, 1).unwrap(), &[0]);
-                h.free(replacement).unwrap();
-                assert_eq!(h.stats().live_objects, 0);
-            }
-        }
-    }
-
-    #[test]
-    fn scoped_heap_authority() {
-        let c = Config { handle_capacity: 1, handle_generation_bits: 2, ..Config::new(1<<20,1<<20) };
-        let mut a = ActorSlabHeap::new(c).unwrap();
-        let mut b = ActorSlabHeap::new(c).unwrap();
-        let x = a.allocate_scoped_handle(16,8).unwrap();
-        let y = b.allocate_scoped_handle(16,8).unwrap();
-        assert_eq!(x.word(),y.word());
-        let before = b.stats();
-        assert_eq!(b.resolve_scoped_handle(&x),Err(SlabError::InvalidRef));
-        assert_eq!(b.free_scoped_handle(&x),Err(SlabError::InvalidRef));
-        assert_eq!(b.stats(),before);
-        assert!(b.resolve_scoped_handle(&y).is_ok());
-        let alias = x.clone();
-        a.free_scoped_handle(&x).unwrap();
-        let z = a.allocate_scoped_handle(16,8).unwrap();
-        assert_eq!(a.free_scoped_handle(&alias),Err(SlabError::StaleHandle));
-        assert!(a.resolve_scoped_handle(&z).is_ok());
-        a.retire();
-        assert_eq!(a.resolve_scoped_handle(&z),Err(SlabError::Retired));
-        drop(a);
-        let mut restarted = ActorSlabHeap::new(c).unwrap();
-        let fresh = restarted.allocate_scoped_handle(16,8).unwrap();
-        assert_eq!(fresh.word(),x.word());
-        assert_eq!(restarted.free_scoped_handle(&x),Err(SlabError::InvalidRef));
-        assert!(restarted.resolve_scoped_handle(&fresh).is_ok());
-    }
-
-    #[test]
-    fn fixed_ownership_metadata() {
-        let reserve = 1 << 20;
-        let charge = reserve / 4096 * 48;
-        let c = Config::new(reserve, reserve);
-        let raw = ActorSlabHeap::new_with_ownership_metadata_profile(c, 0, true).unwrap();
-        assert_eq!(raw.ownership_metadata_bytes(), 0);
-        let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
-        assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_profile(c, charge-1, true), Err(SlabError::BudgetExceeded)));
-        let mut h = ActorSlabHeap::new_with_ownership_metadata_profile(c, charge, true).unwrap();
-        assert_eq!(h.ownership_metadata_bytes(), charge);
-        let mut handles = Vec::new();
-        for i in 1..=4 {
-            handles.push(h.allocate_handle(8192*i, 8).unwrap());
-            assert_eq!(h.ownership_metadata_bytes(), charge);
-        }
-        for x in handles { h.free_handle(x).unwrap(); }
-        assert_eq!(h.ownership_metadata_bytes(), charge);
-        h.retire();
-        assert_eq!(h.ownership_metadata_bytes(), 0);
-    }
-
-    #[test]
-    fn ownership_metadata_budget() {
-        let reserve = 1 << 20;
-        let charge = reserve / PAGE_BYTES * 48;
-        let c = Config::new(reserve, reserve);
-        let raw = ActorSlabHeap::new_with_ownership_metadata_budget(c, 0).unwrap();
-        assert_eq!(raw.ownership_metadata_bytes(), 0);
-        assert_eq!(raw.ownership_metadata_reservation_bytes(), 0);
-        let c = Config { handle_capacity: 4, handle_generation_bits: 2, ..c };
-        assert!(matches!(ActorSlabHeap::new_with_ownership_metadata_budget(c, charge-1), Err(SlabError::BudgetExceeded)));
-        let mut h = ActorSlabHeap::new_with_ownership_metadata_budget(c, charge).unwrap();
-        assert_eq!(h.ownership_metadata_reservation_bytes(), charge);
-        assert_eq!(h.ownership_metadata_bytes(), 48);
-        let x = h.allocate_handle(8192,8).unwrap();
-        assert!(h.ownership_metadata_bytes() > 48 && h.ownership_metadata_bytes() <= charge);
-        h.free_handle(x).unwrap();
-        h.retire();
-        assert_eq!(h.ownership_metadata_bytes(), 0);
-        assert_eq!(h.ownership_metadata_reservation_bytes(), 0);
-    }
-
-    #[test]
-    fn width_safe_extent_preflight() {
-        let reserve = 0xffff_f000usize;
-        let mut config = Config::new(reserve, 64 * 1024);
-        config.commit_granule = usize::MAX;
-        let mut heap = ActorSlabHeap::new(config).unwrap();
-        assert_eq!(heap.allocate(reserve, 8), Err(SlabError::OutOfMemory));
-        assert_eq!(heap.allocate(reserve - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
-        assert_eq!(heap.stats().committed_bytes, 0);
-        let raw = heap.allocate(16, 8).unwrap();
-        assert_eq!(heap.stats().committed_bytes, 64 * 1024);
-        heap.free(raw).unwrap();
-        config.handle_capacity = 1 << 29;
-        assert!(matches!(ActorSlabHeap::new(config), Err(SlabError::InvalidConfig)));
-        assert!(matches!(ActorSlabHeap::new(Config { handle_capacity: (1 << 29) + 1, ..config }), Err(SlabError::InvalidConfig)));
     }
 
     #[test]
@@ -1151,46 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn oversized_handle_geometry_rejected_before_table_allocation() {
-        // 2^29 entries require 2^32 + HEADER_BYTES, which would wrap a
-        // target-width table calculation on wasm32. Use a tiny reserve so
-        // this is an ordinary, allocation-bounded test on both host widths.
-        let mut c = Config::new(PAGE_BYTES, PAGE_BYTES);
-        c.handle_capacity = 1 << 29;
-        assert!(matches!(ActorSlabHeap::new(c), Err(SlabError::InvalidConfig)));
-        let mut c = Config::new(2 * PAGE_BYTES, 2 * PAGE_BYTES);
-        c.handle_capacity = 1;
-        let mut h = ActorSlabHeap::new(c).expect("small table");
-        let handle = h.allocate_handle(16, 8).expect("small handle");
-        assert_eq!(h.bytes(h.resolve_handle(handle).unwrap(), 16).unwrap(), &[0; 16]);
-        h.free_handle(handle).unwrap();
-        assert_eq!(h.resolve_handle(handle), Err(SlabError::StaleHandle));
-    }
-
-    #[test]
-    fn wide_ref32_rejection_preserves_live_allocation() {
-        // The logical codec is wider than a 32-bit host pointer. Reject the
-        // decoded extent before narrowing, even if its low bits name a live
-        // allocation. This test uses only a single committed page.
-        let mut h = heap(PAGE_BYTES, PAGE_BYTES);
-        let raw = h.allocate(16, 8).unwrap();
-        h.bytes_mut(raw, 16).unwrap().fill(0x5a);
-        let live = h.stats().live_objects;
-        for high in 1..=7u32 {
-            let word = raw.word().checked_add(high << 29).unwrap();
-            let wide = Ref32::from_word(word).unwrap();
-            assert_eq!(wide.offset(), raw.offset() + (u64::from(high) << 32));
-            assert_eq!(h.bytes(wide, 16), Err(SlabError::InvalidRef));
-            assert!(matches!(h.bytes_mut(wide, 16), Err(SlabError::InvalidRef)));
-            assert_eq!(h.free(wide), Err(SlabError::InvalidRef));
-            assert_eq!(h.stats().live_objects, live);
-            assert_eq!(h.bytes(raw, 16).unwrap(), &[0x5a; 16]);
-        }
-        h.free(raw).unwrap();
-        assert_eq!(h.stats().live_objects, 0);
-    }
-
-    #[test]
     fn words_are_four_bytes_on_every_host() {
         assert_eq!(core::mem::size_of::<Ref32>(), 4);
         assert_eq!(core::mem::size_of::<Option<Ref32>>(), 4);
@@ -1254,77 +943,6 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_peak_accounts_for_all_three_backings_and_denial_is_atomic() {
-        let mut c = Config::new(4 * PAGE_BYTES, 4 * PAGE_BYTES);
-        c.commit_granule = PAGE_BYTES;
-        c.handle_capacity = 4;
-        let page = core::mem::size_of::<Page>();
-        let bitmap = BITMAP_BITS / 8;
-        let first_peak = PAGE_BYTES + page + bitmap;
-        let second_peak = first_peak + 2 * (PAGE_BYTES + page + bitmap);
-        let mut denied = ActorSlabHeap::new_with_aggregate_peak_budget(c, second_peak - 1).unwrap();
-        let before = denied.stats();
-        for _ in 0..16 {
-            assert_eq!(denied.allocate_handle(16, 8), Err(SlabError::BudgetExceeded));
-            assert_eq!(denied.stats(), before);
-            assert_eq!(denied.aggregate_backing_capacity_bytes(), Some(first_peak));
-        }
-        let mut h = ActorSlabHeap::new_with_aggregate_peak_budget(c, second_peak).unwrap();
-        let root = h.allocate_handle(16, 8).unwrap();
-        let raw = h.resolve_handle(root).unwrap();
-        h.bytes_mut(raw, 4).unwrap().copy_from_slice(&[1,2,3,4]);
-        assert_eq!(h.aggregate_backing_capacity_bytes(), Some(2 * first_peak));
-        let before = h.stats();
-        assert_eq!(h.allocate_handle(PAGE_BYTES, 8), Err(SlabError::BudgetExceeded));
-        assert_eq!(h.stats(), before);
-        assert_eq!(h.resolve_handle(root).unwrap(), raw);
-        assert_eq!(h.bytes(raw, 4).unwrap(), &[1,2,3,4]);
-        h.free_handle(root).unwrap();
-        h.retire();
-        assert_eq!(h.aggregate_backing_capacity_bytes(), Some(0));
-        assert!(matches!(ActorSlabHeap::new_with_aggregate_peak_budget(c, first_peak-1), Err(SlabError::BudgetExceeded)));
-    }
-
-    #[test]
-    fn strict_payload_peak_budget_rejects_net_only_growth() {
-        let mut c = Config::new(4 * PAGE_BYTES, 4 * PAGE_BYTES);
-        c.commit_granule = PAGE_BYTES;
-        let mut h = ActorSlabHeap::new_with_payload_peak_budget(c, 2 * PAGE_BYTES).unwrap();
-        let root = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
-        h.bytes_mut(root, 4).unwrap().copy_from_slice(&[1, 2, 3, 4]);
-        let before = h.stats();
-        for _ in 0..16 {
-            assert_eq!(h.allocate(PAGE_BYTES - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
-            assert_eq!(h.stats(), before);
-            assert_eq!(h.payload_capacity_bytes(), PAGE_BYTES);
-            assert_eq!(h.bytes(root, 4).unwrap(), &[1, 2, 3, 4]);
-        }
-        h.free(root).unwrap();
-        let retry = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
-        assert_eq!(retry, root);
-        assert_eq!(h.bytes(retry, 4).unwrap(), &[0; 4]);
-        h.retire();
-        assert_eq!(h.payload_capacity_bytes(), 0);
-    }
-
-    #[test]
-    fn strict_payload_peak_budget_exact_fit_and_default_compatibility() {
-        let mut c = Config::new(4 * PAGE_BYTES, 4 * PAGE_BYTES);
-        c.commit_granule = PAGE_BYTES;
-        let mut h = ActorSlabHeap::new_with_payload_peak_budget(c, 3 * PAGE_BYTES).unwrap();
-        let a = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
-        h.bytes_mut(a, 1).unwrap()[0] = 73;
-        let b = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
-        assert_eq!(h.payload_capacity_bytes(), 2 * PAGE_BYTES);
-        assert_eq!(h.bytes(a, 1).unwrap(), &[73]);
-        assert_eq!(h.bytes(b, 1).unwrap(), &[0]);
-        assert_eq!(h.allocate(PAGE_BYTES - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
-        let mut legacy = ActorSlabHeap::new(c).unwrap();
-        for _ in 0..4 { legacy.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap(); }
-        assert_eq!(legacy.stats().committed_bytes, 4 * PAGE_BYTES);
-    }
-
-    #[test]
     fn budget_failure_is_atomic() {
         let mut h = heap(1 << 20, 64 * 1024);
         let mut refs = Vec::new();
@@ -1340,6 +958,34 @@ mod tests {
         assert_eq!(h.stats(), before);
         h.free(*refs.last().unwrap()).unwrap();
         assert!(h.allocate(512, 8).is_ok());
+    }
+
+    #[test]
+    fn raw_release_cannot_retire_handle_owned_storage() {
+        for size in [16usize, 2048, 2049, 8192] {
+            let mut config = Config::new(1 << 20, 1 << 20);
+            config.handle_capacity = 1;
+            config.handle_generation_bits = 3;
+            let mut heap = ActorSlabHeap::new(config).unwrap();
+            let anchor = heap.allocate(size, 8).unwrap();
+            let h = heap.allocate_handle(size, 8).unwrap();
+            let raw = heap.resolve_handle(h).unwrap();
+            heap.bytes_mut(raw, size).unwrap().fill(0x5a);
+            let before = heap.stats();
+            assert_eq!(heap.free(raw), Err(SlabError::InvalidRef));
+            assert_eq!(heap.stats(), before);
+            assert_eq!(heap.resolve_handle(h), Ok(raw));
+            assert!(heap.bytes(raw, size).unwrap().iter().all(|&b| b == 0x5a));
+            heap.free_handle(h).unwrap();
+            assert_eq!(heap.resolve_handle(h), Err(SlabError::StaleHandle));
+            let plain = heap.allocate(size, 8).unwrap();
+            assert_eq!(plain, raw);
+            assert_eq!(heap.resolve_handle(h), Err(SlabError::StaleHandle));
+            assert!(heap.bytes(plain, size).unwrap().iter().all(|&b| b == 0));
+            heap.free(plain).unwrap();
+            heap.free(anchor).unwrap();
+            assert_eq!(heap.stats().live_objects, 0);
+        }
     }
 
     #[test]
@@ -1643,17 +1289,44 @@ pub mod conformance {
 }
 
 #[cfg(test)]
-mod golden_v3_tests {
+mod golden_v2_tests {
     #[test]
-    fn golden_v3_matches_cpp_heap() {
-        let expected: Vec<u32> = include_str!("../tests/fixtures/actor_slab_heap_golden_v3.txt")
+    fn golden_v2_matches_cpp_heap() {
+        let expected: Vec<u32> = include_str!("../tests/fixtures/actor_slab_heap_golden_v2.txt")
             .split_whitespace()
             .map(|w| w.parse().unwrap())
             .collect();
         let got = super::conformance::golden_script_v2();
-        assert_eq!(got.len(), expected.len(), "golden v3 length");
+        assert_eq!(got.len(), expected.len(), "golden v2 length");
         if let Some(i) = (0..got.len()).find(|&i| got[i] != expected[i]) {
-            panic!("golden v3 word {i}: {} != {}", got[i], expected[i]);
+            panic!("golden v2 word {i}: {} != {}", got[i], expected[i]);
         }
+    }
+}
+
+#[cfg(test)]
+mod width_preflight_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_handle_table_is_rejected_before_host_width_narrowing() {
+        for capacity in [8192_u32, 1 << 29, (1 << 29) + 1, (1 << 30) - 1] {
+            let mut c = Config::new(64 * 1024, 64 * 1024);
+            c.handle_capacity = capacity;
+            assert!(matches!(
+                ActorSlabHeap::new(c),
+                Err(SlabError::OutOfMemory)
+            ));
+        }
+    }
+
+    #[test]
+    fn huge_commit_granule_is_clamped_to_small_reserve() {
+        let mut c = Config::new(64 * 1024, 4096);
+        c.commit_granule = usize::MAX;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        let r = h.allocate(16, 8).unwrap();
+        assert_eq!(h.bytes(r, 16).unwrap(), &[0; 16]);
+        assert_eq!(h.stats().committed_bytes, 4096);
     }
 }

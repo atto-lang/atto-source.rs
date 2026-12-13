@@ -47,7 +47,10 @@ fn replay(g:&FrameGraph,offsets:&[u64])->usize{
 fn cyclic(g:&FrameGraph)->bool{
  for (id,e) in g.events.iter().enumerate(){
   let mut todo=e.next.clone();let mut seen=BTreeSet::new();
-  while let Some(j)=todo.pop(){if j==id{return true;}if seen.insert(j){todo.extend(&g.events[j].next);}}
+  while let Some(j)=todo.pop(){
+   if j==id{return true;}
+   if seen.insert(j){todo.extend(&g.events[j].next);}
+  }
  }
  false
 }
