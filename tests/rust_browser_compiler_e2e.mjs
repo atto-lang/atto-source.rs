@@ -147,3 +147,62 @@ test('native Rust attoc and the wasm32 Rust compiler agree on executed guest res
     await rm(scratch, {recursive:true,force:true});
   }
 });
+
+ // A scalar context must not introduce even a private linear memory or table.
+ // Validate Wasm first; section lengths are then safe to scan as u32 LEB128.
+ function scalarContextGuest(bytes, label) {
+   const m = new WebAssembly.Module(bytes);
+   assert.deepEqual(WebAssembly.Module.imports(m), [], label);
+   let pos=8;
+   while(pos<bytes.length) {
+     const id=bytes[pos++]; let size=0, shift=0, b;
+     do { assert.ok(pos<bytes.length && shift<=28); b=bytes[pos++]; size+=(b&127)*2**shift; shift+=7; } while(b&128);
+     assert.ok(pos+size<=bytes.length);
+     assert.ok(![4,5,9,11].includes(id), label+': unexpected table/memory/element/data section '+id);
+     pos+=size;
+   }
+   assert.equal(new WebAssembly.Instance(m,{}).exports.main(),42n,label);
+ }
+
+ test('scalar contextual specialization has no memory/table and native/browser guests agree', async () => {
+   const declaration='define class Scale as pub static fnc apply::(int factor, int offset)(int value) -> int { return factor * value + offset; } end ';
+   const bodies=[
+     'return Scale::(5,7).apply(7);',
+     'return Scale::(offset=7,factor=5).apply(7);',
+     'let n = 5; const x = Scale::(offset=7,factor=n); const y = x; set n = 9; return y.apply(7);'
+   ];
+   const scratch=await mkdtemp(join(tmpdir(),'atto-context-zero-heap-'));
+   try {
+     const {writeFile,stat}=await import('node:fs/promises');
+     for(const [i,body] of bodies.entries()) {
+       const source=declaration+'fnc main() -> int { '+body+' }';
+       const browser=compileViaBrowserAbi(source);
+       assert.equal(browser.ok,true,browser.message);
+       scalarContextGuest(browser.bytes,'browser '+i);
+       const input=join(scratch,i+'.atto'), output=join(scratch,i+'.wasm');
+       await writeFile(input,source);
+       const result=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+       assert.equal(result.status,0,result.stderr);
+       const native=await readFile(output);
+       scalarContextGuest(native,'native '+i);
+       assert.equal(hash(native),hash(browser.bytes),'native/browser codegen drift');
+     }
+     for(const [i,body] of [
+       'return Scale::(offset=7,offset=5).apply(7);',
+       'const x = Scale::(5,7); return x;',
+       'return 42; const x = Scale::(5,7);',
+       'return Scale::(5,7).apply(7); const x = Scale::(5,7);'
+     ].entries()) {
+       const source=declaration+'fnc main() -> int { '+body+' }';
+       assert.equal(compileViaBrowserAbi(source).ok,false,body);
+       const input=join(scratch,'bad'+i+'.atto'), output=join(scratch,'bad'+i+'.wasm');
+       await writeFile(input,source);
+       const result=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+       assert.notEqual(result.status,0,body);
+       await assert.rejects(stat(output),{code:'ENOENT'});
+     }
+     const recovered=compileViaBrowserAbi(declaration+'fnc main() -> int { '+bodies[0]+' }');
+     assert.equal(recovered.ok,true);
+     scalarContextGuest(recovered.bytes,'recovered');
+   } finally { await rm(scratch,{recursive:true,force:true}); }
+ });

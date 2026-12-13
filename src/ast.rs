@@ -43,6 +43,11 @@ pub enum Type {
     OptionResultIntStr,
     /// Bounded, owned guest-Wasm generator handle for the admitted subset.
     GeneratorInt,
+    /// `Future<int>`: an opaque host-issued task token (atto.task.v1). It is
+    /// only produced by `task { }` and only consumed by `await`.
+    FutureInt,
+    /// Compiler-internal immutable Error identity; source value admission is gated.
+    Error,
 }
 
 impl Type {
@@ -60,6 +65,8 @@ impl Type {
             Type::ResultIntInt => "Result<int,int>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
+            Type::FutureInt => "Future<int>",
+            Type::Error => "Error",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
             _ => "object",
@@ -255,6 +262,13 @@ pub struct ActorPersistenceHook {
     pub body_provided: bool,
 }
 
+/// Explicit application DATA effect; absence is legacy, not Never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorSendEffect {
+    Never,
+    Payload(Type),
+}
+
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
@@ -263,6 +277,8 @@ pub struct ActorDecl {
     pub kind: ActorKind,
     pub persistence: ActorPersistenceMode,
     pub persistence_hooks: Vec<ActorPersistenceHook>,
+    pub receives: Option<Type>,
+    pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
@@ -286,6 +302,9 @@ pub struct Func {
     pub pos: Pos,
     /// Explicit `fnc *gen` modifier; not inferred from `yield`.
     pub is_generator: bool,
+    /// Explicit `susp` / `suspends` effect: lowered to a resumable task
+    /// state machine (atto.task.v1); only such callables may `await`.
+    pub is_suspending: bool,
     /// Explicit effect contract: no externally observable effects or impure calls.
     pub is_pure: bool,
     /// Present when the caller declares one or more exceptional channels.
@@ -436,6 +455,10 @@ pub enum Stmt {
 
 #[derive(Clone, Debug)]
 pub enum Pattern {
+    /// Compiler-only success gate in a conditional-return match. The parser
+    /// never admits this as a user pattern; checking expands it into a typed
+    /// exhaustive match with an ordinary return on the approved branch.
+    Approval { binding: String, selectors: Option<(Vec<i64>, Vec<bool>)> },
     /// `_`, or `else` in the legacy form
     Wild,
     Int(i64),
@@ -530,7 +553,11 @@ pub enum LambdaBody {
 
 /// Explicit Atto ownership operators, not pointer address syntax.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnershipOp { Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop }
+pub enum OwnershipOp {
+    Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop,
+    /// Contextual `<-` in a let/set binding. Distinct from legacy take semantics.
+    BindingTransfer,
+}
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
@@ -580,9 +607,26 @@ pub enum ExprKind {
     /// callable values until closure capture and runtime types are implemented.
     Lambda {
         params: Vec<String>,
+        /// One source type spelling (or inference marker) per parameter.
+        /// The checker rejects malformed lengths rather than truncating zip.
+        parameter_types: Vec<Option<String>>,
         return_type: Option<String>,
         body: LambdaBody,
     },
+    /// `await operand`: legal only inside a suspending callable.
+    Await(Box<Expr>),
+    /// `task { body }` (a Future<int>) or `do task { body }` (detached).
+    /// Desugared by task_lower into a synthetic suspending callable.
+    Task { body: Vec<Stmt>, detached: bool },
+    /// Desugared `task { }`: start the synthetic suspending callable `func`
+    /// with by-value captures `args`.
+    SpawnTask { func: String, args: Vec<Expr>, detached: bool },
+    /// Duration literal in milliseconds (`100ms`, `2s`); only `sleeper(..)`
+    /// admits it in this profile.
+    Duration(u64),
+    /// `susp |[T] p, ..| [: R] -> body`: a direct-call suspending lambda.
+    /// task_desugar lowers a `val` binding of it to a synthetic susp callable.
+    SuspLambda { params: Vec<(String, Option<Type>)>, ret: Option<Type>, body: Vec<Stmt> },
 }
 
 #[derive(Clone, Debug)]
