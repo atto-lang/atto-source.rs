@@ -1604,4 +1604,30 @@ mod named_single_slot_tests {
         let multi = "fnc first<T,U>(T x,U y): T { return x; } pub fnc main(): int { return first<T=int,U=bool>(42,true); }";
         assert!(crate::compile(multi).is_err());
     }
+    #[test]
+    fn mixed_nominal_generic_argument_uses_ordinary_value_lookup() {
+        let source = include_str!("../tests/fixtures/fail/1000-class-type-as-generic-value.atto");
+        let tokens = lex(source).unwrap();
+        let argument = tokens.iter().rev().find(|t| word(t) == Some("Parcel")).unwrap().pos;
+        let rejected = lower(tokens).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+        let rejected = crate::compile(source).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+    }
+
+    #[test]
+    fn diagnostic_projection_never_admits_mixed_nominal_programs() {
+        for source in [
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val int Parcel = 42; return identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity<int>(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return other.identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val identity = 1; return identity(Parcel); }",
+        ] {
+            assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_UNSUPPORTED", "{source}");
+        }
+    }
+
 }
