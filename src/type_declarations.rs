@@ -1386,3 +1386,6 @@ pub use ssa_assigned_copy::{CandidateAssignedCopy, CandidateAssignedEdge, candid
 
 mod ssa_stack_frame;
 pub use ssa_stack_frame::{CandidateSpillSlot, CandidateStackFrame, candidate_stack_frame, verify_candidate_stack_frame};
+
+mod ssa_typed_transfer;
+pub use ssa_typed_transfer::{CandidateTransferPlace, CandidateTransferOpcode, CandidateTransferInst, CandidateTransferEdge, candidate_lower_typed_edges, verify_candidate_typed_edges};
