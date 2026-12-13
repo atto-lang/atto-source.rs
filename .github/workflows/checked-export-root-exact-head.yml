@@ -1,0 +1,33 @@
+name: Rust checked export root exact-head regression
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/preview_visibility.rs'
+      - '.github/workflows/checked-export-root-exact-head.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source receipt
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain)"
+      - name: Compile all targets and execute regression tests
+        run: |
+          set -euo pipefail
+          cargo check --locked --all-targets
+          cargo test --locked --test preview_visibility -- --nocapture
+          cargo test --locked --test incremental_build -- --nocapture
+          cargo test --locked --lib -- --nocapture

@@ -1,0 +1,7 @@
+// Erlang-style bodies require separators and a final value.
+// expect-error: E_SYNTAX
+fnc f(int a) -> int ::
+  let int x = a,
+  x + 1,
+end
+pub fnc main(): int { return f(4); }

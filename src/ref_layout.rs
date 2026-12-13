@@ -2,6 +2,9 @@
 //! No native pointer or ActorRef is represented by this type.
 use std::num::NonZeroU32;
 
+/// Storage ABI identifier for shift=3 only; not an ActorRef or network wire format.
+pub const REF32_OFFSET8_PLUS_ONE_ABI_V1: &str = "offset8_plus_one";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefMode {
     Compressed32,
@@ -128,7 +131,8 @@ impl Region {
             return Err(RefError::BadAlignment);
         }
         let align = 1usize << shift;
-        if !base.is_multiple_of(align) {
+        // Power-of-two alignment; compatible with the pinned Rust MSRV.
+        if base & (align - 1) != 0 {
             return Err(RefError::BadAlignment);
         }
         base.checked_add(byte_len).ok_or(RefError::Overflow)?;
@@ -141,7 +145,7 @@ impl Region {
 
     pub fn encode_offset(self, offset: usize) -> Result<CompressedRef, RefError> {
         let align = 1usize << self.shift;
-        if !offset.is_multiple_of(align) {
+        if offset & (align - 1) != 0 {
             return Err(RefError::BadAlignment);
         }
         if offset >= self.byte_len {
@@ -210,6 +214,8 @@ pub fn aosoa_field_offset(
 /// nonoverlapping lanes, logical row count and the actual backing allocation.
 /// Returns a byte range only; it never creates a pointer or Rust reference.
 /// Caller must still prove ownership, allocation provenance and generation.
+// Keep the public layout-check API explicit; no caller may omit a bound.
+#[allow(clippy::too_many_arguments)]
 pub fn checked_aosoa_field_span(
     row: usize,
     row_count: usize,
@@ -298,6 +304,23 @@ mod tests {
             ManagedRefLayout::compressed32(16),
             Err(RefError::BadAlignment)
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn full_unsigned_high_bit_ref32_range_is_not_a_signed_pointer() {
+        assert_eq!(REF32_OFFSET8_PLUS_ONE_ABI_V1, "offset8_plus_one");
+        let max = ((u32::MAX as u64) - 1) * 8;
+        assert_eq!(max, 34_359_738_352);
+        let r = Region::new(0, (max + 8) as usize, 3).unwrap();
+        assert_eq!(r.decode_offset(CompressedRef::NULL), Ok(None));
+        for word in [1u32, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, u32::MAX] {
+            let encoded = CompressedRef::from_raw(word);
+            let offset = r.decode_offset(encoded).unwrap().unwrap();
+            assert_eq!(r.encode_offset(offset).unwrap().raw(), word);
+        }
+        assert_eq!(r.encode_offset((max + 8) as usize), Err(RefError::OutOfRange));
+        assert_eq!(r.encode_offset((max - 1) as usize), Err(RefError::BadAlignment));
     }
 
     #[test]

@@ -1,0 +1,35 @@
+name: Rust private host mutex coordinator reference
+on:
+  pull_request:
+    paths:
+      - verification/mutex_wait_queue_v1.rs
+      - '.github/workflows/mutex-coordinator-host-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - verification/mutex_wait_queue_v1.rs
+      - '.github/workflows/mutex-coordinator-host-reference.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact host-reference Rust tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          for profile in debug release; do
+            flags=()
+            if [[ "$profile" == release ]]; then flags=(-O); fi
+            rustc --edition=2021 --test "${flags[@]}" verification/mutex_wait_queue_v1.rs -o "$RUNNER_TEMP/mutex-$profile"
+            timeout 90s "$RUNNER_TEMP/mutex-$profile" --test-threads=1
+          done
