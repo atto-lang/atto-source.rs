@@ -407,12 +407,12 @@ path = "tests/task_turn_bound.rs"
 name = "portable_diagnostics_v1"
 path = "tests/portable_diagnostics_v1.rs"
 
-# Retain incremental compiler regression coverage with explicit test discovery.
+# Explicitly register the recovered regression suites.
+
 [[test]]
 name = "incremental_build"
 path = "tests/incremental_build.rs"
 
-# Restore existing List-pattern and scoped-telemetry guest qualification targets.
 [[test]]
 name = "list_pattern_guest"
 path = "tests/list_pattern_guest.rs"
@@ -425,12 +425,10 @@ path = "tests/typed_seq_fragment_admission.rs"
 name = "scoped_telemetry_guest"
 path = "tests/scoped_telemetry_guest.rs"
 
-# Restore existing checked-new diagnostic receipt regression target.
 [[test]]
 name = "escape_new_site_seed"
 path = "tests/escape_new_site_seed.rs"
 
-# Restore existing ownership evidence and executable cleanup guest suites.
 [[test]]
 name = "borrow_export_l3"
 path = "tests/borrow_export_l3.rs"
