@@ -1,0 +1,37 @@
+name: Checked i64 magnitude and first-fault model (host only)
+on:
+  pull_request:
+    paths:
+      - 'formal/atto-mul-threshold-integer-proof.smt2'
+      - 'formal/atto-mul-magnitude-machine-effects.smt2'
+      - '.github/workflows/checked-i64-magnitude-model.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject foreign PR head before checkout
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute mathematical models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object formal/atto-mul-threshold-integer-proof.smt2)" = 6bb80db94550bd81db26ddd9a62845a75994e581
+          test "$(git hash-object formal/atto-mul-magnitude-machine-effects.smt2)" = 1fb1ae9ed62d5b966029a85864873ead0aaad1a5
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          test "$(timeout 60 z3 -smt2 formal/atto-mul-threshold-integer-proof.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          test "$(timeout 60 z3 -smt2 formal/atto-mul-magnitude-machine-effects.smt2 | paste -sd ' ' -)" = 'unsat unsat unsat unsat sat unsat unsat unsat unsat sat sat sat'
+          echo 'HOST_MODEL_ONLY: 15 UNSAT, 7 SAT; not compiler qualification'

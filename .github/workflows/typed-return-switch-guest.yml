@@ -1,0 +1,29 @@
+name: Typed return switch guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/typed-switch-guest.mjs'
+      - '.github/workflows/typed-return-switch-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and execute exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          cargo build --locked --bin attoc
+          ATTOC="$PWD/target/debug/attoc" node tests/typed-switch-guest.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
+          cargo test --locked --lib
