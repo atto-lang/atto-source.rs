@@ -1578,6 +1578,10 @@ pub fn emit(p: &TProgram) -> Vec<u8> {
     emit_inner(p, false, false, None, None, false, false)
 }
 
+pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
+    emit_inner(p, false, false, None, None, false, true)
+}
+
 /// Only called after the compiler's narrow checked mobile admission.
 pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
     emit_inner(p, false, false, None, Some(index), false, false)

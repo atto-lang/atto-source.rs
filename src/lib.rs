@@ -253,6 +253,20 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
+fn checked_wake_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "checked wakes require the ordinary checked suspending entry point")
+}
+
+/// Opt-in per-turn wake epoch ABI; ordinary output remains unchanged.
+/// A specialized path that bypasses final typed emission is not eligible.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    let mut typed = None;
+    let bytes = compile_inner_mode_impl(&source, None, false, false, Some(&mut typed), true)?;
+    if typed.is_none() { return Err(checked_wake_unsupported()); }
+    Ok(bytes)
+}
+
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
 /// and scalar CFG receipts. Transport limits are enforced separately.
 pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
@@ -635,6 +649,11 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode_impl(source, logical_path, javascript, coverage, capture, false)
+}
+
+fn compile_inner_mode_impl(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, checked_wakes: bool)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -681,7 +700,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_mode_impl(tokens, logical_path, javascript, coverage, capture, None, checked_wakes)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -793,6 +812,11 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+    -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode_impl(tokens, logical_path, javascript, coverage, capture, return_origin, false)
+}
+
+fn compile_prelexed_mode_impl(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, checked_wakes: bool)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
@@ -1167,7 +1191,10 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = if coverage {
+    let mut bytes = if checked_wakes {
+        if !typed.task_main || javascript || coverage { return Err(checked_wake_unsupported()); }
+        wasm::emit_checked_task_wakes(&typed)
+    } else if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
     } else {
