@@ -21,6 +21,7 @@ struct Claim {
 }
 struct Slot {
     origin: Origin,
+    converted: bool,
     state: State,
     claim: Option<Claim>,
     disposition: Option<Disposition>,
@@ -41,7 +42,7 @@ impl<'a> Ledger<'a> {
             if snapshot.key(origin.payload.ordinal).as_ref() != Some(&origin.payload) {
                 return Err("foreign origin".into());
             }
-            slots.push(Slot { origin, state: State::Fresh, claim: None, disposition: None });
+            slots.push(Slot { origin, converted: false, state: State::Fresh, claim: None, disposition: None });
         }
         Ok(Self { snapshot, path: path.to_owned(), slots })
     }
@@ -50,6 +51,25 @@ impl<'a> Ledger<'a> {
     }
     pub fn disposition(&self, slot: usize) -> Option<Disposition> {
         self.slots.get(slot).and_then(|s| s.disposition)
+    }
+    pub fn origin(&self, slot: usize) -> Option<&Origin> {
+        self.slots.get(slot).map(|s| &s.origin)
+    }
+    pub fn converted(&self, slot: usize) -> Option<bool> {
+        self.slots.get(slot).map(|s| s.converted)
+    }
+    pub fn effective_channel(&self, slot: usize) -> Option<Channel> {
+        self.slots.get(slot).map(|s| if s.converted { Channel::Err } else { s.origin.channel })
+    }
+    /// Conversion changes representation, never ownership or disposition.
+    pub fn trap(&mut self, expected_path: &str, slot: usize) -> bool {
+        if expected_path != self.path { return false; }
+        let Some(s) = self.slots.get_mut(slot) else { return false; };
+        if s.state != State::Pending || s.converted || s.origin.channel != Channel::Throw {
+            return false;
+        }
+        s.converted = true;
+        true
     }
     pub fn outstanding(&self) -> usize {
         self.slots.iter().filter(|s| matches!(s.state, State::Pending | State::Claimed)).count()
@@ -64,7 +84,8 @@ impl<'a> Ledger<'a> {
     pub fn claim(&mut self, expected_path: &str, slot: usize, channel: Channel, handler: &Key, site: usize) -> bool {
         if expected_path != self.path || site >= 4096 { return false; }
         let Some(s) = self.slots.get_mut(slot) else { return false; };
-        if s.state != State::Pending || channel != s.origin.channel
+        let effective = if s.converted { Channel::Err } else { s.origin.channel };
+        if s.state != State::Pending || channel != effective
             || self.snapshot.match_keys(self.snapshot.digest(), &s.origin.payload, s.origin.mode, handler) != Evidence::Yes {
             return false;
         }
@@ -197,5 +218,199 @@ mod tests {
             assert_eq!(l.disposition(slot),Some(d));
             assert_eq!(l.outstanding(),0);
         }
+    }
+
+    #[test]
+    fn trap_preserves_origin_and_responsibility() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let stale = "c".repeat(64);
+        let s = validate(&scope, &[Type{id:0,parents:vec![]}], true).unwrap();
+        let key = s.key(0).unwrap();
+        for channel in [Channel::Throw, Channel::Raise, Channel::Err] {
+            let origin = Origin { channel, payload:key.clone(), mode:Payload::Exact };
+            let mut l = Ledger::new(&s,&path,vec![origin.clone(),origin.clone()]).unwrap();
+            assert!(!l.trap(&path,0));
+            assert!(l.issue(&path,0) && l.issue(&path,1));
+            assert!(!l.trap(&stale,0));
+            assert!(!l.trap(&path,usize::MAX));
+            assert_eq!(l.trap(&path,0),channel == Channel::Throw);
+            let effective = if channel == Channel::Throw { Channel::Err } else { channel };
+            assert_eq!(l.origin(0),Some(&origin));
+            assert_eq!(l.effective_channel(0),Some(effective));
+            assert_eq!(l.effective_channel(1),Some(channel));
+            assert_eq!(l.converted(0),Some(channel == Channel::Throw));
+            assert_eq!(l.converted(1),Some(false));
+            assert_eq!(l.outstanding(),2);
+            assert!(!l.trap(&path,0));
+            assert!(!l.discharge(&path,0,&key,1,Disposition::Recovered));
+            if channel == Channel::Throw {
+                assert!(!l.claim(&path,0,Channel::Throw,&key,1));
+            }
+            assert!(l.claim(&path,0,effective,&key,1));
+            assert!(!l.trap(&path,0));
+            assert_eq!(l.outstanding(),2);
+            assert!(l.discharge(&path,0,&key,1,Disposition::Recovered));
+            assert!(!l.trap(&path,0));
+            assert_eq!(l.origin(0),Some(&origin));
+            assert_eq!(l.converted(0),Some(channel == Channel::Throw));
+            assert_eq!(l.outstanding(),1);
+            assert_eq!(l.state(1),Some(State::Pending));
+        }
+    }
+}
+
+// Local atomic handoff reference. Opaque receipt identity is local to this
+// instance; it is not a network credential or a durable runtime authority.
+#[derive(Clone, Debug)]
+pub struct TransferReceipt {
+    instance: std::rc::Rc<()>,
+    slot: usize,
+    sequence: u64,
+    sender: usize,
+    receiver: usize,
+}
+struct HandoffSlot {
+    owner: usize,
+    sequence: u64,
+    offer: Option<u64>,
+}
+pub struct HandoffLedger<'a> {
+    ledger: Ledger<'a>,
+    instance: std::rc::Rc<()>,
+    open: [bool; 2],
+    handoff: Vec<HandoffSlot>,
+}
+impl<'a> HandoffLedger<'a> {
+    pub fn new(snapshot: &'a Snapshot, path: &str, origins: Vec<Origin>, owners: &[usize]) -> Result<Self, String> {
+        if owners.len() != origins.len() || owners.iter().any(|&o| o >= 2) {
+            return Err("invalid handoff owner inventory".into());
+        }
+        let ledger = Ledger::new(snapshot, path, origins)?;
+        Ok(Self {
+            ledger, instance: std::rc::Rc::new(()), open: [true; 2],
+            handoff: owners.iter().map(|&owner| HandoffSlot { owner, sequence: 0, offer: None }).collect(),
+        })
+    }
+    pub fn owner(&self, slot: usize) -> Option<usize> { self.handoff.get(slot).map(|h| h.owner) }
+    pub fn state(&self, slot: usize) -> Option<State> { self.ledger.state(slot) }
+    pub fn origin(&self, slot: usize) -> Option<&Origin> { self.ledger.origin(slot) }
+    pub fn converted(&self, slot: usize) -> Option<bool> { self.ledger.converted(slot) }
+    pub fn outstanding(&self) -> usize { self.ledger.outstanding() }
+    pub fn is_open(&self, actor: usize) -> bool { self.open.get(actor).copied().unwrap_or(false) }
+    fn available(&self, path: &str, actor: usize, slot: usize) -> bool {
+        path == self.ledger.path && self.is_open(actor) &&
+            self.handoff.get(slot).is_some_and(|h| h.owner == actor && h.offer.is_none())
+    }
+    pub fn issue(&mut self, path: &str, actor: usize, slot: usize) -> bool {
+        self.available(path, actor, slot) && self.ledger.issue(path, slot)
+    }
+    pub fn trap(&mut self, path: &str, actor: usize, slot: usize) -> bool {
+        self.available(path, actor, slot) && self.ledger.trap(path, slot)
+    }
+    pub fn claim(&mut self, path: &str, actor: usize, slot: usize, channel: Channel, handler: &Key, site: usize) -> bool {
+        self.available(path, actor, slot) && self.ledger.claim(path, slot, channel, handler, site)
+    }
+    pub fn discharge(&mut self, path: &str, actor: usize, slot: usize, handler: &Key, site: usize, disposition: Disposition) -> bool {
+        self.available(path, actor, slot) && self.ledger.discharge(path, slot, handler, site, disposition)
+    }
+    pub fn offer(&mut self, path: &str, sender: usize, receiver: usize, slot: usize) -> Option<TransferReceipt> {
+        if !self.available(path, sender, slot) || sender == receiver || !self.is_open(receiver)
+            || self.ledger.state(slot) != Some(State::Pending) { return None; }
+        let h = self.handoff.get_mut(slot)?;
+        let next = h.sequence.checked_add(1)?;
+        h.sequence = next;
+        h.offer = Some(next);
+        Some(TransferReceipt { instance: self.instance.clone(), slot, sequence: next, sender, receiver })
+    }
+    fn live_receipt(&self, path: &str, receipt: &TransferReceipt) -> bool {
+        path == self.ledger.path && std::rc::Rc::ptr_eq(&self.instance, &receipt.instance)
+            && self.ledger.state(receipt.slot) == Some(State::Pending)
+            && self.handoff.get(receipt.slot).is_some_and(|h| h.owner == receipt.sender && h.offer == Some(receipt.sequence))
+    }
+    pub fn accept(&mut self, path: &str, receiver: usize, receipt: &TransferReceipt) -> bool {
+        if receiver != receipt.receiver || !self.is_open(receiver) || !self.live_receipt(path, receipt) { return false; }
+        let h = &mut self.handoff[receipt.slot];
+        h.owner = receiver;
+        h.offer = None;
+        true
+    }
+    pub fn cancel(&mut self, path: &str, sender: usize, receipt: &TransferReceipt) -> bool {
+        if sender != receipt.sender || !self.is_open(sender) || !self.live_receipt(path, receipt) { return false; }
+        self.handoff[receipt.slot].offer = None;
+        true
+    }
+    pub fn close(&mut self, path: &str, actor: usize) -> bool {
+        if path != self.ledger.path || !self.is_open(actor) || self.handoff.iter().enumerate().any(|(slot,h)|
+            h.owner == actor && matches!(self.ledger.state(slot), Some(State::Pending | State::Claimed))) { return false; }
+        self.open[actor] = false;
+        true
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::nominal_snapshot_reference::{validate, Type};
+
+    #[test]
+    fn transfer_preserves_responsibility_and_fences_stale_receipts() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let stale = "c".repeat(64);
+        let s = validate(&scope, &[Type { id: 0, parents: vec![] }], true).unwrap();
+        let k = s.key(0).unwrap();
+        let origin = Origin { channel: Channel::Throw, payload: k.clone(), mode: Payload::Exact };
+        let mut l = HandoffLedger::new(&s, &path, vec![origin.clone(), origin.clone()], &[0,1]).unwrap();
+        let mut foreign = HandoffLedger::new(&s, &path, vec![origin.clone()], &[0]).unwrap();
+        assert!(l.issue(&path,0,0) && l.issue(&path,1,1) && foreign.issue(&path,0,0));
+        assert!(l.trap(&path,0,0));
+        let old = l.offer(&path,0,1,0).unwrap();
+        assert_eq!((l.owner(0),l.outstanding()),(Some(0),2));
+        assert!(!l.close(&path,0));
+        assert!(!l.claim(&path,0,0,Channel::Err,&k,0));
+        assert!(!l.accept(&stale,1,&old));
+        assert!(!l.accept(&path,0,&old));
+        assert!(!foreign.accept(&path,1,&old));
+        assert!(l.cancel(&path,0,&old));
+        let new = l.offer(&path,0,1,0).unwrap();
+        assert!(!l.accept(&path,1,&old));
+        assert!(!l.cancel(&path,0,&old));
+        assert!(l.accept(&path,1,&new));
+        assert!(!l.accept(&path,1,&new));
+        assert_eq!((l.owner(0),l.outstanding(),l.origin(0),l.converted(0)),(Some(1),2,Some(&origin),Some(true)));
+        assert!(l.close(&path,0));
+        assert!(!l.claim(&path,0,0,Channel::Err,&k,0));
+        assert!(l.claim(&path,1,0,Channel::Err,&k,0));
+        assert!(!l.close(&path,1));
+        assert!(!l.discharge(&path,1,0,&k,1,Disposition::Recovered));
+        assert!(l.discharge(&path,1,0,&k,0,Disposition::Recovered));
+        assert_eq!((l.outstanding(),l.state(1)),(1,Some(State::Pending)));
+        assert!(l.claim(&path,1,1,Channel::Throw,&k,0));
+        assert!(l.discharge(&path,1,1,&k,0,Disposition::Recovered));
+        assert!(l.close(&path,1));
+        assert_eq!(l.outstanding(),0);
+    }
+
+    #[test]
+    fn closed_receiver_and_sequence_exhaustion_are_failure_atomic() {
+        let scope = "a".repeat(64);
+        let path = "b".repeat(64);
+        let s = validate(&scope, &[Type { id: 0, parents: vec![] }], true).unwrap();
+        let k = s.key(0).unwrap();
+        let origin = Origin { channel: Channel::Throw, payload: k, mode: Payload::Exact };
+        let mut l = HandoffLedger::new(&s, &path, vec![origin.clone()], &[0]).unwrap();
+        assert!(l.issue(&path,0,0));
+        let t = l.offer(&path,0,1,0).unwrap();
+        assert!(l.close(&path,1));
+        assert!(!l.accept(&path,1,&t));
+        assert!(l.cancel(&path,0,&t));
+        assert_eq!((l.owner(0),l.outstanding()),(Some(0),1));
+        assert!(l.offer(&path,0,1,0).is_none());
+        let mut fresh = HandoffLedger::new(&s,&path,vec![origin],&[0]).unwrap();
+        assert!(fresh.issue(&path,0,0));
+        fresh.handoff[0].sequence = u64::MAX;
+        assert!(fresh.offer(&path,0,1,0).is_none());
+        assert_eq!((fresh.handoff[0].sequence,fresh.handoff[0].offer,fresh.owner(0),fresh.outstanding()),(u64::MAX,None,Some(0),1));
     }
 }
