@@ -1,4 +1,4 @@
-// expect-error: E_UNSUPPORTED
+// expect-error: E_SYNTAX
 // java: accepts
 pub fnc main(): int {
   val x = 1;
