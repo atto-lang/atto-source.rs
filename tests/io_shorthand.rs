@@ -432,16 +432,19 @@ fn nb_try_explicit_channel_operations_and_select_guard_restrictions() {
 }
 
 #[test]
-fn nb_syntax_cannot_emit_a_fake_guest_wasm_artifact() {
-    for src in [
-        "pub fnc main(): void { nb stdio.out << \"hi\"; }",
-        "pub fnc main(): void { try stdio.out << \"hi\"; }",
-        "pub fnc main(): void { nb stdio.in >> val pending; }",
-        "pub fnc main(): void { nb writech foo, \"hi\"; }",
-        "pub fnc main(): void { val pending = nb readch foo; }",
+fn unsupported_io_and_effectless_nb_reads_cannot_emit_guest_wasm() {
+    for (src, code) in [
+        ("pub fnc main(): void { nb stdio.out << \"hi\"; }", "E_UNSUPPORTED"),
+        ("pub fnc main(): void { try stdio.out << \"hi\"; }", "E_UNSUPPORTED"),
+        ("pub fnc main(): void { nb stdio.in >> val pending; }", "E_UNSUPPORTED"),
+        ("pub fnc main(): void { nb writech foo, \"hi\"; }", "E_UNSUPPORTED"),
+        // Source-level channel reads have real lowering only inside an
+        // explicitly suspending function. A missing effect is E_EFFECT,
+        // never a silently synchronous read or an emitted Wasm artifact.
+        ("pub fnc main(): void { val pending = nb readch foo; }", "E_EFFECT"),
     ] {
         let err = atto_compiler::compile(src).expect_err(src);
-        assert_eq!(err.code, "E_UNSUPPORTED", "{src}: {err}");
+        assert_eq!(err.code, code, "{src}: {err}");
     }
 }
 
@@ -452,4 +455,26 @@ fn deeply_generic_future_annotations_are_not_direction_operators() {
     assert_eq!(parsed.len(), 1, "{parsed:?}");
     assert_eq!(parsed[0].mode, Mode::Nonblocking);
     assert_eq!(parsed[0].binder.as_deref(), Some("p"));
+}
+
+#[test]
+fn standalone_future_read_and_contextual_await_pipeline_are_distinct() {
+    use atto_compiler::io_shorthand::Mode;
+    // Future<T> in a normal nb read type annotation must not cause the
+    // scanner to skip the operation. Nested generic closing >> tokens
+    // belong to the type parser, not another read.
+    let standalone = parse(
+        "nb inbox >> val pending: Future<Result<Option<Result<string, IoError>>, Error>>;"
+    );
+    assert_eq!(standalone.len(), 1, "{standalone:?}");
+    assert_eq!(standalone[0].direction, Direction::Read);
+    assert_eq!(standalone[0].mode, Mode::Nonblocking);
+    assert_eq!(standalone[0].binder.as_deref(), Some("pending"));
+
+    // The checked continuation parser owns this complete production, so
+    // the legacy scanner must not emit a second read or reject nested ops.
+    let contextual = parse(
+        "nb inbox >> val pending: Future<int> |> susp |f| -> await f >> val result: int;"
+    );
+    assert!(contextual.is_empty(), "the explicit continuation owns the read: {contextual:?}");
 }
