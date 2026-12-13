@@ -443,11 +443,10 @@ mod bounded_refinement {
             assert!(q.accounting().pending_bytes <= 3);
         }
     }
-    fn replay(mut code: usize, length: usize) {
+    fn replay_actions(actions: impl IntoIterator<Item=usize>) {
         let mut q = BufferedStdio::new(2, 3, 2, 3).unwrap();
         let mut m = Model { entries: Vec::new(), active: None, sealed: false, failed: false };
-        for _ in 0..length {
-            let op = code % 10; code /= 10;
+        for op in actions {
             match op {
                 0 | 1 => {
                     let owner = if op == 0 { A } else { B };
@@ -521,7 +520,37 @@ mod bounded_refinement {
     fn exhaustive_actual_queue_refinement() {
         // 100,000 length-five histories include every shorter prefix.
         // Each action is checked against the reference and concrete budgets.
-        for code in 0..100_000 { replay(code, 5); }
+        for mut code in 0..100_000 { replay_actions((0..5).map(|_| { let op=code%10;code/=10;op })); }
         println!("100000 bounded histories / 500000 transition comparisons");
+    }
+    #[test]
+    fn exhaustive_depth_six() {
+        for mut code in 0..1_000_000 { replay_actions((0..6).map(|_| { let op=code%10;code/=10;op })); }
+        println!("1000000 depth-six histories / 6000000 transition comparisons");
+    }
+    #[test]
+    fn deterministic_long_nonterminal_histories() {
+        // Fixed seeds, no dependency on wall clock or machine randomness.
+        // Exclude early seal/abort so real queue/receipt states keep evolving.
+        // Inject terminal cases near the end, and exercise post-close actions.
+        for seed in 1..=4096u64 {
+            let mut state=seed;
+            let mut next=||{
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut ops=Vec::with_capacity(128);
+            for i in 0..128 {
+                let n=next();
+                let op=if i==112 { 8+(n%2) as usize }
+                    else if i<112 { (n%8) as usize }
+                    else { (n%10) as usize };
+                ops.push(op);
+            }
+            replay_actions(ops);
+        }
+        println!("4096 seeded length-128 histories / 524288 transition comparisons");
     }
 }
