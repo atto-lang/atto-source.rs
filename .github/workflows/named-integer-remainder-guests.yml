@@ -1,0 +1,38 @@
+name: Named integer remainder actual Rust compiler guests
+on:
+  pull_request:
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
+  push:
+    branches: [main]
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/named_integer_remainder.rs','tests/named_integer_remainder_guest.rs','.github/workflows/named-integer-remainder-guests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual Rust frontend and execute Wasm and ESM guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          node --version
+          cargo check --locked --lib --bins
+          cargo test --locked --test named_integer_remainder -- --nocapture | tee "$RUNNER_TEMP/named-remainder.log"
+          grep -Fx 'test named_remainder_runtime ... ok' "$RUNNER_TEMP/named-remainder.log"
+          grep -Fx 'test named_remainder_admission_fails_closed ... ok' "$RUNNER_TEMP/named-remainder.log"
+          test "$(git hash-object tests/named_integer_remainder_guest.rs)" = 13d9e4f150913c14e6235910256cfd8086828f5c
+          cargo test --locked --offline --test named_integer_remainder_guest -- --nocapture | tee "$RUNNER_TEMP/shared-named-remainder.log"
+          grep -Fx 'NAMED_INTEGER_SHARED_CORPUS_PASS cases=168' "$RUNNER_TEMP/shared-named-remainder.log"
+          grep -Fx 'test invalid_named_integer_calls_do_not_compile ... ok' "$RUNNER_TEMP/shared-named-remainder.log"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
