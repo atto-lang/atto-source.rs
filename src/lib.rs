@@ -773,8 +773,27 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+fn compile_prelexed_mode(mut tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    // Existing nominal and export preflights recognize the legacy prefix.
+    // Normalize only the exact class-header spelling before those passes;
+    // retain lexical positions and leave other declaration kinds untouched.
+    let is_word = |token: &lexer::Token, word: &str| {
+        matches!(&token.tok, lexer::Tok::Ident(value) if value == word)
+    };
+    for i in 0..tokens.len().saturating_sub(2) {
+        if is_word(&tokens[i], "define")
+            && is_word(&tokens[i + 1], "pub")
+            && is_word(&tokens[i + 2], "class")
+        {
+            if i > 0 && is_word(&tokens[i - 1], "pub") {
+                return Err(Diagnostic::new(tokens[i].pos, "E_SYNTAX",
+                    "duplicate public class visibility"));
+            }
+            tokens[i].tok = lexer::Tok::Ident("pub".into());
+            tokens[i + 1].tok = lexer::Tok::Ident("define".into());
+        }
+    }
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     if contextual_specialization::present(&tokens) {
