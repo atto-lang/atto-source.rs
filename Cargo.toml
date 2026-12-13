@@ -387,6 +387,26 @@ path = "tests/scalar_generic_specialization.rs"
 name = "try_keyword_end"
 path = "tests/try_keyword_end.rs"
 
+[[test]]
+name = "task_abi_v1"
+path = "tests/task_abi_v1.rs"
+
+[[test]]
+name = "host_backed_task_v1"
+path = "tests/host_backed_task_v1.rs"
+
+[[test]]
+name = "task_sync_admission"
+path = "tests/task_sync_admission.rs"
+
+[[test]]
+name = "task_turn_bound"
+path = "tests/task_turn_bound.rs"
+
+[[test]]
+name = "portable_diagnostics_v1"
+path = "tests/portable_diagnostics_v1.rs"
+
 # Retain incremental compiler regression coverage with explicit test discovery.
 [[test]]
 name = "incremental_build"
