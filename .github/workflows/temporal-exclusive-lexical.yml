@@ -1,0 +1,48 @@
+name: Temporal heap exclusive lexical access (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/actor_slab_temporal_heap.rs'
+      - 'src/actor_slab_heap.rs'
+      - 'verification/temporal-exclusive-lexical-v1.smt2'
+      - 'verification/exclusive-lexical-bulk-range-u64.smt2'
+      - '.github/workflows/temporal-exclusive-lexical.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute entire temporal heap suite and exclusive lexical regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/actor_slab_temporal_heap.rs)" = a42967a542463ed1301c09235dd074438856b480
+          rustc --version
+          cargo test --locked --lib actor_slab_temporal_heap::tests -- --nocapture | tee /tmp/exclusive-debug.txt
+          grep -Fx 'EXCLUSIVE_LEXICAL_PASS cases=128' /tmp/exclusive-debug.txt
+          grep -Fx 'EXCLUSIVE_LEXICAL_BULK_PASS cases=432' /tmp/exclusive-debug.txt
+          cargo test --locked --release --lib actor_slab_temporal_heap::tests::exclusive_lexical -- --nocapture | tee /tmp/exclusive-release.txt
+          grep -Fx 'EXCLUSIVE_LEXICAL_PASS cases=128' /tmp/exclusive-release.txt
+          grep -Fx 'EXCLUSIVE_LEXICAL_BULK_PASS cases=432' /tmp/exclusive-release.txt
+      - name: Check abstract admission proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/temporal-exclusive-lexical-v1.smt2)" = b65f435bde9c268865603fa5ed3ce1679b4b8e7b
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 verification/temporal-exclusive-lexical-v1.smt2 > /tmp/lexical-proof
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/lexical-expected
+          diff -u /tmp/lexical-expected /tmp/lexical-proof
+          test "$(git hash-object verification/exclusive-lexical-bulk-range-u64.smt2)" = 064e67ea70f4ef9ec972006a4a04b5796d9649f7
+          timeout 60 z3 verification/exclusive-lexical-bulk-range-u64.smt2 > /tmp/bulk-proof 2> /tmp/bulk-proof.err
+          test ! -s /tmp/bulk-proof.err
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/bulk-expected
+          diff -u /tmp/bulk-expected /tmp/bulk-proof

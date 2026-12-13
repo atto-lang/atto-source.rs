@@ -30,11 +30,27 @@ impl PayloadBudgetRoot {
         if group>=s.groups.len(){return Err(Error::Authority)}
         Ok(PayloadBudgetScope{root:self.clone(),group})
     }
+    /// Conservative shared charge including in-flight reservations.
     pub fn used(&self)->Result<usize,Error>{Ok(self.inner.lock().map_err(|_|Error::Poisoned)?.used)}
 }
 impl PayloadBudgetScope {
     pub fn used(&self)->Result<usize,Error>{Ok(self.root.inner.lock().map_err(|_|Error::Poisoned)?.groups[self.group].1)}
     fn lock(&self)->Result<MutexGuard<'_,SharedPayload>,Error>{self.root.inner.lock().map_err(|_|Error::Poisoned)}
+    // Commit a conservative charge before the local slab operation. No root
+    // lock escapes this method. A pending charge is part of root.used().
+    fn reserve(&self,n:usize)->Result<(),Error>{
+        let mut b=self.lock()?;
+        let next=b.next(self.group,n,false)?;
+        b.commit(self.group,next);
+        Ok(())
+    }
+    // Only call after known allocation failure or successful physical release.
+    fn refund(&self,n:usize)->Result<(),Error>{
+        let mut b=self.lock()?;
+        let next=b.next(self.group,n,true)?;
+        b.commit(self.group,next);
+        Ok(())
+    }
 }
 impl SharedPayload {
     fn next(&self,group:usize,n:usize,release:bool)->Result<(usize,usize),Error>{
@@ -57,6 +73,20 @@ impl State {
         let next=self.charged_payload.checked_add(bytes).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
         if self.payload_cap.is_some_and(|cap|next>cap){return Err(Error::Slab(SlabError::BudgetExceeded))}
         Ok(next)
+    }
+    fn reserve_shared(&self,n:usize)->Result<(),Error>{
+        if let Some(g)=&self.shared{g.reserve(n)?;} Ok(())
+    }
+    fn refund_failed_allocation(&mut self,n:usize)->Result<(),Error>{
+        if let Some(g)=&self.shared {
+            if g.refund(n).is_err(){
+                // Shared state may be poisoned; retain conservative charge and
+                // close this heap, never retry a possibly completed refund.
+                self.open=false;
+                return Err(Error::Poisoned)
+            }
+        }
+        Ok(())
     }
     fn index(&self,h:&ScopedHandle32)->Result<usize,Error>{
         self.slab.resolve_scoped_handle(h)?;
@@ -138,14 +168,15 @@ impl TemporalHeap {
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
         let next=s.next_payload_charge(bytes)?;
-        let scope=s.shared.clone();
-        let mut shared=scope.as_ref().map(PayloadBudgetScope::lock).transpose()?;
-        let shared_next=match (&scope,&shared){(Some(g),Some(b))=>Some(b.next(g.group,bytes,false)?),_=>None};
-        let h=s.slab.allocate_scoped_handle(bytes,8)?;
+        s.reserve_shared(bytes)?;
+        // Heap lock remains held; unrelated heaps can now allocate concurrently.
+        let h=match s.slab.allocate_scoped_handle(bytes,8){
+            Ok(h)=>h,
+            Err(e)=>{s.refund_failed_allocation(bytes)?;return Err(e.into())}
+        };
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
         s.slots[i]=Some(Slot{handle:h.clone(),extent:bytes,readers:0,writer:false,draining:false});
-        if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
         s.charged_payload=next;
         Ok(h)
     }
@@ -162,10 +193,12 @@ impl TemporalHeap {
         let mut s=lock(&self.state)?;
         if !s.open{return Err(Error::Closed)}
         let next=s.next_payload_charge(N)?;
-        let scope=s.shared.clone();
-        let mut shared=scope.as_ref().map(PayloadBudgetScope::lock).transpose()?;
-        let shared_next=match (&scope,&shared){(Some(g),Some(b))=>Some(b.next(g.group,N,false)?),_=>None};
-        let h=s.slab.allocate_scoped_handle(N,8)?;
+        s.reserve_shared(N)?;
+        // Heap lock remains held; unrelated heaps can now allocate concurrently.
+        let h=match s.slab.allocate_scoped_handle(N,8){
+            Ok(h)=>h,
+            Err(e)=>{s.refund_failed_allocation(N)?;return Err(e.into())}
+        };
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
         let copied=s.slab.resolve_scoped_handle(&h).and_then(|r|s.slab.bytes_mut(r,N)).map(|dst|dst.copy_from_slice(input));
@@ -177,18 +210,28 @@ impl TemporalHeap {
                 // Keep the unpublished allocation represented for diagnostic accounting
                 // and retirement retry; never reopen admission on this heap.
                 s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:true});
-            if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
+                // The shared reservation already covers this retained slot.
                 s.charged_payload=next;
-                drop(shared); // stop reacquires the shared root for reclamation
                 let _=s.stop();return Err(Error::Poisoned)
             }
+            s.refund_failed_allocation(N)?;
             return Err(e.into())
         }
         s.slots[i]=Some(Slot{handle:h.clone(),extent:N,readers:0,writer:false,draining:false});
-        if let (Some(g),Some(b),Some(n))=(&scope,&mut shared,shared_next){b.commit(g.group,n);}
         s.charged_payload=next;
         *source=None;
         Ok(h)
+    }
+    /// Host adapter validation without acquiring a loan or exposing storage.
+    /// Caller must separately serialize any subsequent operation.
+    pub(crate) fn validate_live_extent(&self,h:&ScopedHandle32,extent:usize)->Result<(),Error>{
+        let s=lock(&self.state)?;
+        if !s.open{return Err(Error::Closed)}
+        let i=s.index(h)?;
+        let slot=s.slots[i].as_ref().ok_or(Error::Authority)?;
+        if slot.draining{return Err(Error::Draining)}
+        if slot.extent!=extent{return Err(Error::Authority)}
+        Ok(())
     }
     pub fn acquire(&self,h:&ScopedHandle32,mode:Mode)->Result<Lease,Error>{
         let mut s=lock(&self.state)?;
@@ -207,6 +250,26 @@ impl TemporalHeap {
     pub fn with_loan<R>(&self,h:&ScopedHandle32,mode:Mode,body:impl for<'a> FnOnce(LoanView<'a>)->R)->Result<R,Error>{
         let mut lease=self.acquire(h,mode)?;
         Ok(body(LoanView{lease:&mut lease}))
+    }
+    /// Exclusive lexical host access. Requires unique ownership of the entire
+    /// temporal state (not just an unborrowed slot). No mutex lock, Arc clone,
+    /// dynamic loan admission or per-byte handle resolution inside the body.
+    /// Arc::get_mut may perform atomic reference-count checks at admission.
+    /// The higher-ranked view cannot escape as a safe reference or owned lease.
+    /// The callback can change bytes before unwinding, but no loan is published.
+    pub fn with_exclusive_loan<R>(&mut self,h:&ScopedHandle32,mode:Mode,body:impl for<'a> FnOnce(ExclusiveLoanView<'a>)->R)->Result<R,Error>{
+        let mutex=Arc::get_mut(&mut self.state).ok_or(Error::Conflict)?;
+        let s=mutex.get_mut().map_err(|_|Error::Poisoned)?;
+        if !s.open{return Err(Error::Closed)}
+        if s.active!=0{return Err(Error::Conflict)}
+        let i=s.index(h)?;
+        let slot=s.slots[i].as_ref().ok_or(Error::Authority)?;
+        if slot.draining{return Err(Error::Draining)}
+        if slot.writer||slot.readers!=0{return Err(Error::Conflict)}
+        let extent=slot.extent;
+        let r=s.slab.resolve_scoped_handle(h)?;
+        let bytes=s.slab.bytes_mut(r,extent)?;
+        Ok(body(ExclusiveLoanView{bytes,mode}))
     }
     pub fn destroy(&self,h:&ScopedHandle32)->Result<(),Error>{
         let mut s=lock(&self.state)?;
@@ -256,6 +319,30 @@ impl Lease {
         s.slab.bytes_mut(r,extent)?[offset]=value;Ok(())
     }
 }
+/// Exclusive byte view: no address or owned loan is exposed.
+pub struct ExclusiveLoanView<'a>{bytes:&'a mut [u8],mode:Mode}
+impl ExclusiveLoanView<'_>{
+    pub fn read(&self,offset:usize)->Result<u8,Error>{
+        self.bytes.get(offset).copied().ok_or(Error::Bounds)
+    }
+    pub fn write(&mut self,offset:usize,value:u8)->Result<(),Error>{
+        if self.mode!=Mode::Write{return Err(Error::Authority)}
+        *self.bytes.get_mut(offset).ok_or(Error::Bounds)?=value;Ok(())
+    }
+    /// A denied range leaves the caller's output unchanged.
+    pub fn read_bytes(&self,offset:usize,out:&mut [u8])->Result<(),Error>{
+        let end=offset.checked_add(out.len()).ok_or(Error::Bounds)?;
+        let src=self.bytes.get(offset..end).ok_or(Error::Bounds)?;
+        out.copy_from_slice(src);Ok(())
+    }
+    /// Validate authority and the entire range before modifying any byte.
+    pub fn write_bytes(&mut self,offset:usize,input:&[u8])->Result<(),Error>{
+        if self.mode!=Mode::Write{return Err(Error::Authority)}
+        let end=offset.checked_add(input.len()).ok_or(Error::Bounds)?;
+        let dst=self.bytes.get_mut(offset..end).ok_or(Error::Bounds)?;
+        dst.copy_from_slice(input);Ok(())
+    }
+}
 /// Restricted lexical view, deliberately not an owned Lease or raw pointer.
 pub struct LoanView<'a>{lease:&'a mut Lease}
 impl LoanView<'_>{
@@ -291,6 +378,82 @@ mod tests {
         drop(r);a.destroy(&z).unwrap();let n=a.allocate(1).unwrap();assert!(a.acquire(&x,Mode::Read).is_err());
         let r=a.acquire(&n,Mode::Read).unwrap();assert_eq!(r.read(0).unwrap(),0);
         drop(a);assert_eq!(r.read(0).unwrap(),0);
+    }
+    #[test] fn exclusive_lexical_admission_and_unwind(){
+        use std::panic::{catch_unwind,AssertUnwindSafe};
+        for i in 0..128u8{
+            let mut h=heap();let a=h.allocate(3).unwrap();let b=h.allocate(1).unwrap();
+            let foreign=heap();let f=foreign.allocate(3).unwrap();
+            assert!(h.with_exclusive_loan(&f,Mode::Read,|_|panic!("foreign admitted")).is_err());
+            let before=h.memory_usage().unwrap();
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                v.write(2,i).unwrap();
+                assert_eq!(v.write(3,1),Err(Error::Bounds));
+                assert_eq!(v.read(usize::MAX),Err(Error::Bounds));v.read(2)
+            }).unwrap(),Ok(i));
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Read,|mut v|{
+                assert_eq!(v.write(0,1),Err(Error::Authority));v.read(2)
+            }).unwrap(),Ok(i));
+            assert_eq!(h.memory_usage().unwrap(),before);
+            let hold=h.acquire(&b,Mode::Read).unwrap();
+            assert_eq!(h.with_exclusive_loan(&a,Mode::Write,|_|()),Err(Error::Conflict));
+            drop(hold);
+            let panic=catch_unwind(AssertUnwindSafe(||{
+                h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                    v.write(0,73).unwrap();std::panic::panic_any(i)
+                }).unwrap();
+            }));
+            assert_eq!(*panic.unwrap_err().downcast::<u8>().unwrap(),i);
+            assert_eq!(h.counts().unwrap(),(true,2,0));
+            assert_eq!(h.with_loan(&a,Mode::Read,|v|v.read(0)).unwrap(),Ok(73));
+            h.destroy(&a).unwrap();
+            let fresh=h.allocate(3).unwrap();
+            assert!(h.with_exclusive_loan(&a,Mode::Read,|_|panic!("stale admitted")).is_err());
+            assert_eq!(h.with_exclusive_loan(&fresh,Mode::Read,|v|v.read(0)).unwrap(),Ok(0));
+            h.stop().unwrap();
+            assert_eq!(h.with_exclusive_loan(&fresh,Mode::Read,|_|()),Err(Error::Closed));
+            assert_eq!(h.counts().unwrap(),(false,0,0));
+        }
+        println!("EXCLUSIVE_LEXICAL_PASS cases=128");
+    }
+    #[test] fn exclusive_lexical_bulk_ranges(){
+        let mut cases=0usize;
+        for extent in 1usize..=8{
+            let mut h=heap();let a=h.allocate(extent).unwrap();
+            let before=h.memory_usage().unwrap();
+            h.with_exclusive_loan(&a,Mode::Write,|mut v|{
+                for offset in (0..=extent+1).chain([usize::MAX]){
+                    for count in 0usize..=extent+1{
+                        let initial=[0x55u8;8];
+                        v.write_bytes(0,&initial[..extent]).unwrap();
+                        let input=[0xabu8;9];let mut out=[0xceu8;9];
+                        let allowed=(offset as u128)+(count as u128)<=extent as u128;
+                        let expected=if allowed{Ok(())}else{Err(Error::Bounds)};
+                        assert_eq!(v.write_bytes(offset,&input[..count]),expected);
+                        assert_eq!(v.read_bytes(offset,&mut out[..count]),expected);
+                        if allowed{assert!(out[..count].iter().all(|&x|x==0xab));}
+                        else{assert!(out.iter().all(|&x|x==0xce));}
+                        assert!(out[count..].iter().all(|&x|x==0xce));
+                        let mut actual=[0u8;8];v.read_bytes(0,&mut actual[..extent]).unwrap();
+                        for (index,&value) in actual[..extent].iter().enumerate(){
+                            let changed=allowed&&index>=offset&&index-offset<count;
+                            assert_eq!(value,if changed{0xab}else{0x55});
+                        }
+                        cases+=1;
+                    }
+                }
+            }).unwrap();
+            h.with_exclusive_loan(&a,Mode::Read,|mut v|{
+                assert_eq!(v.write_bytes(0,&[1]),Err(Error::Authority));
+                assert_eq!(v.write_bytes(extent,&[]),Err(Error::Authority));
+                assert_eq!(v.write_bytes(usize::MAX,&[1]),Err(Error::Authority));
+                assert_eq!(v.read_bytes(extent,&mut []),Ok(()));
+            }).unwrap();
+            assert_eq!(h.memory_usage().unwrap(),before);
+            h.stop().unwrap();assert_eq!(h.counts().unwrap(),(false,0,0));
+        }
+        assert_eq!(cases,432);
+        println!("EXCLUSIVE_LEXICAL_BULK_PASS cases={cases}");
     }
     #[test] fn lexical_cleanup_normal_and_unwind(){
         use std::panic::{catch_unwind,AssertUnwindSafe};
@@ -607,6 +770,51 @@ mod tests {
             c.destroy(&x).unwrap();a.stop().unwrap();b.stop().unwrap();c.stop().unwrap();
             assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(0,0,0));
         }
+    }
+    #[test] fn split_reservation_refunds_slab_error_matrix(){
+        for _ in 0..64 {
+            let root=PayloadBudgetRoot::new(131072,&[131072]).unwrap();
+            let group=root.scope(0).unwrap();
+            let mut cfg=Config::new(65536,8192);cfg.commit_granule=4096;cfg.handle_capacity=4;
+            let h=TemporalHeap::new_with_hierarchical_budget(cfg,4,4,131072,None,group.clone()).unwrap();
+            let a=h.allocate(1).unwrap();
+            let check=||{
+                assert_eq!(root.used().unwrap(),1);
+                assert_eq!(group.used().unwrap(),1);
+                assert_eq!(h.memory_usage().unwrap().charged_payload_bytes,1);
+                assert_eq!(h.counts().unwrap(),(true,1,0));
+            };
+            check();
+            assert!(matches!(h.allocate(0),Err(Error::Slab(SlabError::InvalidSize))));check();
+            assert!(matches!(h.allocate(65536),Err(Error::Slab(SlabError::OutOfMemory))));check();
+            assert!(matches!(h.allocate(4096),Err(Error::Slab(SlabError::BudgetExceeded))));check();
+            let mut empty=Some([]);assert!(matches!(h.promote_bytes(&mut empty),Err(Error::Slab(SlabError::InvalidSize))));
+            assert_eq!(empty,Some([]));check();
+            let mut large=Some([9u8;4096]);assert!(matches!(h.promote_bytes(&mut large),Err(Error::Slab(SlabError::BudgetExceeded))));
+            assert_eq!(large,Some([9;4096]));check();
+            h.destroy(&a).unwrap();assert_eq!(root.used().unwrap(),0);
+            let b=h.allocate(1).unwrap();assert_eq!(root.used().unwrap(),1);
+            h.destroy(&b).unwrap();h.stop().unwrap();assert_eq!(root.used().unwrap(),0);
+        }
+    }
+    #[test] fn split_reservation_charges_pending_and_failed_allocation(){
+        let root=PayloadBudgetRoot::new(8,&[8,8]).unwrap();
+        let g0=root.scope(0).unwrap();let g1=root.scope(1).unwrap();
+        let mut cfg=Config::new(65536,65536);cfg.commit_granule=4096;cfg.handle_capacity=1;
+        let h=TemporalHeap::new_with_hierarchical_budget(cfg,1,2,8,None,g1.clone()).unwrap();
+        // Simulate a pending reservation in another heap. No root lock is held.
+        g0.reserve(8).unwrap();
+        assert_eq!(root.used().unwrap(),8);
+        assert!(matches!(h.allocate(1),Err(Error::Slab(SlabError::BudgetExceeded))));
+        g0.refund(8).unwrap();
+        let a=h.allocate(4).unwrap();
+        assert!(matches!(h.allocate(1),Err(Error::Slab(SlabError::HandleTableFull))));
+        assert_eq!((root.used().unwrap(),g0.used().unwrap(),g1.used().unwrap()),(4,0,4));
+        h.destroy(&a).unwrap();
+        let mut src=Some([1u8;4]);
+        assert!(matches!(h.promote_bytes_impl::<4,true>(&mut src),Err(Error::Slab(SlabError::InvalidRef))));
+        assert_eq!(src,Some([1;4]));assert_eq!(root.used().unwrap(),0);
+        h.stop().unwrap();
     }
     #[test] fn concurrent_stop(){
         for _ in 0..100 {
