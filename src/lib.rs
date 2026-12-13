@@ -253,6 +253,23 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
+/// Opt-in checked wake epochs, using the ordinary checked compiler capture.
+/// Specialized paths without checked IR fail closed.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let deny = || Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
+        "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
+    let expanded = library::expand(source)?;
+    if expanded.len() > SOURCE_CAP { return Err(deny()); }
+    let mut typed = None;
+    let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    if !p.task_main { return Err(deny()); }
+    // Use the ordinary output path for visibility metadata, never bypass its
+    // checks or regenerate guest bytes with a different admission result.
+    let tokens = lexer::lex(&expanded)?;
+    compile_prelexed_mode_with_wakes(tokens, None, false, false, None, None, true)
+}
+
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
 /// and scalar CFG receipts. Transport limits are enforced separately.
 pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
@@ -794,6 +811,11 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode_with_wakes(tokens, logical_path, javascript, coverage, capture, return_origin, false)
+}
+
+fn compile_prelexed_mode_with_wakes(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>, checked_wakes: bool)
+    -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if contextual_specialization::present(&tokens) {
@@ -1167,7 +1189,11 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    let mut bytes = if coverage {
+    let mut bytes = if checked_wakes {
+        if !typed.task_main { return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
+            "checked wake epochs require a suspending Wasm main in the ordinary task compiler")); }
+        wasm::emit_checked_task_wakes(&typed)
+    } else if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
     } else {
