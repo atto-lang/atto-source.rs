@@ -258,3 +258,19 @@ fn lexical_tokens_prevent_fake_state_reads_from_comments_or_strings() {
             self.handle_state(critical-write |s| -> {s.count = 1;});
         }");
 }
+
+#[test]
+fn reconciled_import_header_forms_preserve_namespace_bindings() {
+    for (source, expected) in [
+        ("import module m from pkg \"acme.widgets\";", "m"),
+        ("import pkg \"acme.widgets\";", "widgets"),
+        ("import pkg \"acme.widgets\" as alias;", "alias"),
+        ("import module m from \"./file.atto\";", "m"),
+        ("import module m from \"std.io\";", "m"),
+    ] {
+        assert_eq!(parse(source).imports, vec![expected], "{source}");
+    }
+    reject("import module m from pkg \"../file.atto\";", "E_SYNTAX");
+    reject("import module m from \"bare-file.atto\";", "E_SYNTAX");
+    reject("import pkg \"acme.widgets\" as m; import module m from pkg \"acme.other\";", "E_DUPLICATE");
+}
