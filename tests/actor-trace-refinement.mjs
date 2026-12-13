@@ -103,5 +103,40 @@ export function verify_actor_trace(events) {
       'message conservation');
   }
   assert.equal(accepted, completed, 'accepted work was lost');
+  // Independently project the observed guest trace into the scalar mailbox
+  // conservation model; the identity/FIFO oracle above remains mandatory.
+  const projection = verifyMailboxProjection(events);
+  assert.deepEqual({actor_count: projection.actor_count, admitted: projection.admitted, completed: projection.completed},
+    {actor_count: actors.size, admitted: accepted, completed});
   return { actor_count: actors.size, admitted: accepted, completed };
+}
+
+// Projection of verification/formal/scalar-actor-mailbox-conservation-v1.smt2:
+// q=queued, i=in-flight, a=admitted, c=completed, d=0 (successful serial subset).
+// This verifier is used on validated events; it does not replace identity/FIFO checks.
+export function verifyMailboxProjection(events){
+ const actors=new Map();
+ let totalAdmitted=0,totalCompleted=0,peakOutstanding=0;
+ const require=(condition,message)=>{if(!condition)throw Error("mailbox projection: "+message)};
+ for(const e of events){
+  if(e.kind==="actor_spawn"){
+   require(!actors.has(e.actor_id),"duplicate actor");
+   actors.set(e.actor_id,{generation:e.generation,q:0,i:0,a:0,c:0,closed:false});
+   continue;
+  }
+  const s=actors.get(e.actor_id);
+  require(s&&s.generation===e.generation&&!s.closed,"invalid actor lifecycle");
+  switch(e.kind){
+   case "send_accept": require(s.q<BROWSER_MAX_MAILBOX,"capacity");s.q++;s.a++;totalAdmitted++;break;
+   case "receive_start":require(s.q>0&&s.i===0,"invalid claim");s.q--;s.i=1;break;
+   case "receive_complete":require(s.i===1,"invalid settlement");s.i=0;s.c++;totalCompleted++;break;
+   case "actor_close":require(s.q===0&&s.i===0,"terminal debt");s.closed=true;break;
+   default:throw Error("mailbox projection: unknown action");
+  }
+  require(s.q>=0&&s.q<=BROWSER_MAX_MAILBOX&&(s.i===0||s.i===1)&&s.a===s.q+s.i+s.c,"conservation invariant");
+  peakOutstanding=Math.max(peakOutstanding,s.q+s.i);
+ }
+ require([...actors.values()].every(s=>s.closed&&s.a===s.c),"incomplete lifecycle");
+ require(totalAdmitted===totalCompleted,"global conservation");
+ return {actor_count:actors.size,admitted:totalAdmitted,completed:totalCompleted,peak_outstanding:peakOutstanding};
 }
