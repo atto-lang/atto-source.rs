@@ -150,6 +150,8 @@ pub mod buffered_stdio;
 pub mod stdio_scheduler;
 /// Bounded host-locality selection and diagnostic counters.
 pub mod locality_budget;
+/// Fixed-capacity ready-slot list for serialized owner-lane dispatch.
+pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
