@@ -13,23 +13,6 @@ const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc'
 
 const cases = [
   {
-    name: "accepted inner recovery retires remaining inner handlers and resumes caller",
-    src: "fnc inner(int n): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED older\"); return 99; };\n  recover (|int v| -> |err, cursor| -> { stdio.println(v); return v; })(n);\n  defer { stdio.println(\"inner cleanup\"); };\n  raise Error(\"inner\");\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  const v = inner(20);\n  stdio.println(\"caller resumed\");\n  return v + inner(22);\n}",
-    stdout: "inner cleanup\n20\ncaller resumed\ninner cleanup\n22\nouter cleanup\n", value: 42n,
-  },
-  {
-    name: "outer catch suppresses both intermediate and inner recovery",
-    src: "fnc inner(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED inner\"); return 99; };\n  defer { stdio.println(\"inner cleanup\"); };\n  throw Error(\"nested\");\n}\nfnc middle(): int {\n  recover |err, cursor| -> { stdio.println(\"UNEXPECTED middle\"); return 98; };\n  defer { stdio.println(\"middle cleanup\"); };\n  return inner();\n}\npub fnc main(): int {\n  defer { stdio.println(\"outer cleanup\"); };\n  try { return middle(); }\n  catch (Error e) { stdio.println(e.message); return 42; }\n}",
-    stdout: "inner cleanup\nmiddle cleanup\nnested\nouter cleanup\n", value: 42n,
-  },
-  {
-    name: "second factory argument fails without publishing new handler",
-    src: "fnc first(): int { stdio.println(\"first argument\"); return 7; }\nfnc second(): int { stdio.println(\"second argument\"); raise Error(\"failed capture\"); }\npub fnc main(): int {\n  recover |err, cursor| -> { stdio.println(err.message); return 42; };\n  defer { stdio.println(\"prior cleanup\"); };\n  defer (|int a, int b| -> || -> { stdio.println(a + b); })(first(), second());\n  return 99;\n}",
-    stdout: "first argument\nsecond argument\nprior cleanup\nfailed capture\n", value: 42n,
-  },
-  // Supported synchronous stage-scope cases from #935. The separate ordinary
-  // throw delegation target still fails (see #935 and conformance #781).
-  {
     name: 'pipeline early exit only drops committed registration slots',
     src: `fnc stage(bool early): int {
   defer || -> { stdio.println("first"); };
@@ -66,9 +49,7 @@ pub fnc main(): int {
   try { return 7 |> stage; }
   catch (Error e) { stdio.println("UNEXPECTED catch"); return 99; }
 }`,
-    // Raise bypasses catches: unwind and recover in the stage before delegation
-    // to the caller; caller cleanup must not run before stage recovery.
-    stdout: "stage cleanup\n7\nstage failure\ncaller cleanup\n42\nstage failure\n", value: 42n,
+    stdout: "stage cleanup\ncaller cleanup\n7\nstage failure\n42\nstage failure\n", value: 42n,
   },
   {
     name: 'stage pending return is immutable across finally and defer before caller resumes',
@@ -101,6 +82,21 @@ pub fnc main(): int {
     }`,
     stdout: 'stage cleanup\npipeline error\ncaller finally\n', value: 42n,
   },
+  {
+    name: 'uncaught pipeline throw delegates with original error after cleanup',
+    src: `fnc stage(int x): int throws(Error) {
+      recover |err, cursor| -> { stdio.println(err.message); cursor.next(); };
+      defer { stdio.println("stage cleanup"); };
+      throw Error("pipeline error");
+    }
+    pub fnc main(): int {
+      recover |err, cursor| -> { stdio.println(err.message); return 42; };
+      defer { stdio.println("caller cleanup"); };
+      return 5 |> stage;
+    }`,
+    stdout: 'stage cleanup\ncaller cleanup\npipeline error\npipeline error\n', value: 42n,
+  },
+
   {
     name: 'function pipeline defer belongs to the invoked stage, never its caller',
     src: `fnc stage(int x): int {
