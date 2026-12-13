@@ -17,6 +17,8 @@
 //! This subset is *not* a general typed Pointer<T> HIR/MIR implementation.
 
 mod lifetime;
+mod checked;
+use checked::Receipt;
 use lifetime::{Block, CopySlot, Event, Exit, Handle, Place};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -152,14 +154,18 @@ impl Cursor<'_> {
 /// production pipeline, including its fail-closed generic pointer gate.
 /// No source-text substring search can accidentally admit code in comments.
 pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
+    lower_with_receipt(tokens).map(|(tokens, _)| tokens)
+}
+
+pub(crate) fn lower_with_receipt(tokens: Vec<Token>) -> R<(Vec<Token>, Option<Receipt>)> {
     if tokens.len() < 2 {
-        return Ok(tokens);
+        return Ok((tokens, None));
     }
     let requests = tokens.windows(3).any(|w| {
         is_word(&w[0].tok, "val") && is_word(&w[1].tok, "Pointer") && w[2].tok == Tok::Lt
     });
     if !requests {
-        return Ok(tokens);
+        return Ok((tokens, None));
     }
 
     let mut c = Cursor { tokens: &tokens, at: 0 };
@@ -182,10 +188,12 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     c.eat(Tok::Colon, "E_POINTER_PLACE")?;
     c.word("int", "E_POINTER_TYPE")?;
     c.eat(Tok::Assign, "E_POINTER_PLACE")?;
-    if !matches!(c.token().tok, Tok::Int(Some(_))) {
+    let owner_literal = if let Tok::Int(Some(v)) = &c.token().tok {
+        *v
+    } else {
         return Err(failure(c.token().pos, "E_POINTER_UNINITIALIZED",
             "local place must have a statically valid initialized int"));
-    }
+    };
     c.at += 1;
     c.eat(Tok::Semi, "E_POINTER_PLACE")?;
     let owner_end = c.at;
@@ -286,5 +294,5 @@ pub fn lower(tokens: Vec<Token>) -> R<Vec<Token>> {
     lowered.push(Token { tok: Tok::Ident(Cursor::name_of(&place).to_string()), pos: rhs_pos });
     lowered.push(tokens[answer_end - 1].clone()); // ;
     lowered.extend_from_slice(&tokens[tail_start..]);
-    Ok(lowered)
+    Ok((lowered, Some(Receipt { owner_literal, prints, pos: handle.pos })))
 }

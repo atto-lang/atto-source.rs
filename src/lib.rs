@@ -690,7 +690,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_lower::lower(lowered_modules.tokens)?)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
-    let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
+    let (toks, pointer_proof) = pointer_local::lower_with_receipt(tuple_binding_lower::lower(toks)?)?;
     // Detached tasks require ownership, completion callbacks and supervisor
     // error routing. Parse-check early; NEVER execute them as synchronous I/O.
     if let Some(detached) = detached_io::inspect(&toks)?.first() {
@@ -717,6 +717,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
     if is_scoped_span_guest(&toks) {
+        if pointer_proof.is_some() {
+            return Err(Diagnostic::new(Pos::default(), "E_POINTER_TYPED_PROOF", "pointer proof requires ordinary checked scalar emission"));
+        }
         if coverage { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
@@ -812,6 +815,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower_map(&mut program);
     }
     let typed = check::check(&program)?;
+    if let Some(proof) = pointer_proof {
+        proof.reconcile(&typed)?;
+    }
     actor_stack_bound::verify(&typed)?;
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
