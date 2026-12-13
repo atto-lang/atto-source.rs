@@ -391,3 +391,16 @@ path = "tests/try_keyword_end.rs"
 [[test]]
 name = "incremental_build"
 path = "tests/incremental_build.rs"
+
+# Restore existing List-pattern and scoped-telemetry guest qualification targets.
+[[test]]
+name = "list_pattern_guest"
+path = "tests/list_pattern_guest.rs"
+
+[[test]]
+name = "typed_seq_fragment_admission"
+path = "tests/typed_seq_fragment_admission.rs"
+
+[[test]]
+name = "scoped_telemetry_guest"
+path = "tests/scoped_telemetry_guest.rs"
