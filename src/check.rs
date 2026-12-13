@@ -365,6 +365,13 @@ pub fn check(p: &Program) -> R<TProgram> {
             body,
         });
     }
+    let host_effects = actor_host_effects(&funcs);
+    for &(_, idx) in &actor_handlers {
+        if host_effects[idx as usize] {
+            return Err(Diagnostic::new(all_funcs[idx as usize].pos, "E_UNSUPPORTED",
+                "actor receive() transitively requires host capabilities not granted to the worker"));
+        }
+    }
     imports.sort();
     imports.dedup();
     Ok(TProgram {
@@ -375,6 +382,70 @@ pub fn check(p: &Program) -> R<TProgram> {
         heap_used,
         actor_handlers,
     })
+}
+
+
+ // Closed-world capability analysis. Walk bounded typed syntax once per
+ // function; propagate direct host effects to callers with a worklist.
+ // No recursive traversal of the call graph or exponential path revisits.
+fn actor_host_effects(funcs: &[TFunc]) -> Vec<bool> {
+    fn expr(e: &TE, calls: &mut Vec<usize>, host: &mut bool) {
+        match &e.e {
+            TExpr::Print { .. } | TExpr::PrintStr { .. } |
+            TExpr::SpawnActor(_) | TExpr::ActorSend(_, _) | TExpr::ActorClose(_) => *host = true,
+            TExpr::SendResultCheck(v, _) | TExpr::Field(v, _) | TExpr::Neg(v) | TExpr::Not(v) => expr(v, calls, host),
+            TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
+                expr(a, calls, host); expr(b, calls, host);
+            }
+            TExpr::Ternary(a, b, c) => {
+                expr(a, calls, host); expr(b, calls, host); expr(c, calls, host);
+            }
+            TExpr::Call(index, args) => {
+                calls.push(*index as usize);
+                for arg in args { expr(arg, calls, host); }
+            }
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::EnumTag(_) |
+            TExpr::NewClass { .. } | TExpr::Local(_) => {}
+        }
+    }
+    fn body(stmts: &[TStmt], calls: &mut Vec<usize>, host: &mut bool) {
+        for stmt in stmts {
+            match stmt {
+                TStmt::Set(_, e) | TStmt::Expr(e) | TStmt::Return(Some(e)) => expr(e, calls, host),
+                TStmt::If(arms, other) => {
+                    for (cond, b) in arms { expr(cond, calls, host); body(b, calls, host); }
+                    if let Some(b) = other { body(b, calls, host); }
+                }
+                TStmt::Loop { cond, body: b, update } => {
+                    if let Some(e) = cond { expr(e, calls, host); }
+                    body(b, calls, host); body(update, calls, host);
+                }
+                TStmt::Block(b) => body(b, calls, host),
+                TStmt::Return(None) | TStmt::Break | TStmt::Continue => {}
+            }
+        }
+    }
+    let mut reverse = vec![Vec::new(); funcs.len()];
+    let mut effect = vec![false; funcs.len()];
+    let mut work = Vec::new();
+    for (i, f) in funcs.iter().enumerate() {
+        let mut calls = Vec::new();
+        body(&f.body, &mut calls, &mut effect[i]);
+        for callee in calls {
+            if let Some(callers) = reverse.get_mut(callee) { callers.push(i); }
+            else { effect[i] = true; } // fail closed on invalid typed call
+        }
+        if effect[i] { work.push(i); }
+    }
+    let mut cursor = 0;
+    while cursor < work.len() {
+        let callee = work[cursor];
+        cursor += 1;
+        for &caller in &reverse[callee] {
+            if !effect[caller] { effect[caller] = true; work.push(caller); }
+        }
+    }
+    effect
 }
 
 /// Definite-return analysis matching the Java reference: an `if` returns
