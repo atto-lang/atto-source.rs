@@ -2,6 +2,10 @@
 name = "atto-compiler-browser"
 version = "0.2.0"
 edition = "2021"
+# Only the browser compiler CLI is an executable target in this crate.
+# Legacy src/main.rs and src/bin/ci_verify.rs belong to a separate host
+# program and must not be auto-built without their own dependencies.
+autobins = false
 license = "MIT"
 description = "AttoLang subset compiler targeting browser WebAssembly, itself built for wasm32"
 
@@ -19,3 +23,25 @@ strip = true
 [[bin]]
 name = "attoc"
 path = "src/bin/attoc.rs"
+
+# Opt-in host compiler development builds; release settings remain unchanged.
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 0
+debug = 1
+lto = false
+codegen-units = 256
+incremental = true
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "atto-shared-class-loan-wire"
+path = "src/bin/atto-shared-class-loan-wire.rs"
+
+# Shared ledger is included by native integration tests and by the separate
+# verification/loom-ledger crate, which alone defines/enables the loom feature.
+# Recognize this cfg value in the root crate without enabling it or importing
+# Loom into the dependency-free browser compiler. Other unknown cfgs still warn.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))'] }
