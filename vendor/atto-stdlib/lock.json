@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "upstream": {
+    "commit": "ed0843e53922c4d7e46b52f2045d69b29e196516",
+    "tree": "5ca436ea32b2cccfad5801903dbec78d463d847c"
+  },
+  "units": [
+    {
+      "source": "stdlib/core/cmp.atto",
+      "output": "stdlib/core/cmp.atto",
+      "source_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379",
+      "output_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379"
+    }
+  ]
+}

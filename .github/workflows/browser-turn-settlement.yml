@@ -1,0 +1,46 @@
+name: Browser synchronous turn settlement
+on:
+  pull_request:
+    paths:
+      - 'tests/browser/state-runtime.mjs'
+      - 'tests/browser/worker.mjs'
+      - 'tests/browser/turn-settlement.test.mjs'
+      - 'tests/state-runtime.test.mjs'
+      - 'formal/TurnSettlement.smt2'
+      - '.github/workflows/browser-turn-settlement.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact-head host state settlement tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/browser/state-runtime.mjs)" = 7ddc8e1734e1362568792fa99926299913d83cfc
+          test "$(git hash-object --no-filters tests/browser/turn-settlement.test.mjs)" = 4fb7ee3c5828d1dfacfa82dee65bbbd676281bad
+          node --version
+          node --check tests/browser/worker.mjs
+          timeout 60s node --test tests/browser/turn-settlement.test.mjs tests/state-runtime.test.mjs tests/browser/abi-admission.test.mjs
+          test "$(git hash-object --no-filters formal/TurnSettlement.smt2)" = a29d9a8dbbd5f3f8e3931071fa46c34e1af34f96
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/TurnSettlement.smt2 > "$RUNNER_TEMP/turn-settlement.out" 2> "$RUNNER_TEMP/turn-settlement.err"
+          test ! -s "$RUNNER_TEMP/turn-settlement.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/turn-settlement.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
