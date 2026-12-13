@@ -4,23 +4,30 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sourceIntact, rejectedOutputClean } from './borrow-admission-output-v1.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const compiler = process.env.ATTOC ?? resolve(root, 'target/debug/attoc');
+const compiler = resolve(process.env.ATTOC ?? resolve(root, 'target/debug/attoc'));
 const sha256 = input => createHash('sha256').update(input).digest('hex');
 const gitBlob = bytes => createHash('sha1')
   .update(Buffer.from('blob ' + bytes.length + '\0'))
   .update(bytes).digest('hex');
 
 assert.ok(existsSync(compiler), 'real native attoc must be built before guest tests: ' + compiler);
-const compilerStat = statSync(compiler);
+const compilerStat = lstatSync(compiler);
 assert.ok(compilerStat.isFile() && compilerStat.size > 1024,
   'refuse stub or missing compiler binary');
 const compilerDigest = sha256(readFileSync(compiler));
+function verifyCompilerIdentity() {
+  const current = lstatSync(compiler);
+  assert.ok(current.isFile() && current.dev === compilerStat.dev &&
+    current.ino === compilerStat.ino && current.mode === compilerStat.mode &&
+    sha256(readFileSync(compiler)) === compilerDigest, 'compiler identity changed');
+}
 const manifest = JSON.parse(readFileSync(
   resolve(root, 'tests/fixtures/core-borrow-v1/manifest.json'), 'utf8'));
 assert.equal(manifest.schema, 'atto.core.borrow-checker-guest-candidate-v1');
@@ -43,17 +50,30 @@ try {
   for (const fixture of manifest.cases) {
     assert.match(fixture.path, /^tests\/fixtures\/core-borrow-v1\/(pass|fail)\/[a-z-]+\.atto$/);
     assert.equal(fixture.status, 'NOT_EXECUTED', 'manifest must not inject a PASS receipt');
-    const source = resolve(root, fixture.path);
-    const bytes = readFileSync(source);
+    const original = resolve(root, fixture.path);
+    const bytes = readFileSync(original);
     assert.equal(gitBlob(bytes), fixture.git_blob_sha, 'fixture blob identity changed');
-    const output = join(temp, String(passed + rejected) + '.wasm');
+    const dir = join(temp, String(passed + rejected));
+    mkdirSync(dir);
+    const source = join(dir, 'input.atto');
+    const output = join(dir, 'guest.wasm');
+    writeFileSync(source, bytes, {flag: 'wx'});
+    const directoryIdentity = lstatSync(dir), sourceIdentity = lstatSync(source);
+    const intact = () => sourceIntact(dir, source, bytes, directoryIdentity, sourceIdentity);
+    verifyCompilerIdentity();
     assert.equal(existsSync(output), false, 'guest artifact preexists');
     const result = runCompiler(source, output);
     assert.equal(result.error, undefined, fixture.path + ': compiler process error');
     assert.equal(result.signal, null, fixture.path + ': compiler killed/timed out');
+    verifyCompilerIdentity();
+    assert.ok(intact(), fixture.path + ': compiler altered input identity or bytes');
+    assert.equal(gitBlob(readFileSync(original)), fixture.git_blob_sha, 'original fixture changed');
     if (fixture.expected === 'EXECUTE_GUEST_EXIT_42') {
       assert.equal(result.status, 0, fixture.path + ': compilation failed: ' + result.stderr);
       assert.equal(existsSync(output), true, fixture.path + ': compiled artifact missing');
+      const artifact = lstatSync(output);
+      assert.ok(artifact.isFile() && artifact.nlink === 1, 'guest must be a regular unaliased artifact');
+      assert.deepEqual(readdirSync(dir).sort(), ['guest.wasm', 'input.atto'], 'unexpected case output');
       const wasm = readFileSync(output);
       assert.ok(WebAssembly.validate(wasm), fixture.path + ': invalid Wasm');
       const mod = new WebAssembly.Module(wasm);
@@ -66,6 +86,8 @@ try {
       assert.equal(typeof instance.exports.main, 'function', 'missing compiled guest main');
       assert.equal(instance.exports.main(), 42n, fixture.path + ': incorrect actual guest exit');
       assert.equal(instance.exports.panic_code?.value, 0, fixture.path + ': unexpected guest panic');
+      assert.ok(intact(), fixture.path + ': execution changed staged source');
+      verifyCompilerIdentity();
       receipts.push({case: fixture.path, kind: 'COMPILED_WASM_GUEST_CANDIDATE',
         source_git_blob_sha: fixture.git_blob_sha, wasm_sha256: sha256(wasm),
         guest_exit: 42, panic_code: 0, executed: true});
@@ -74,8 +96,8 @@ try {
       assert.equal(fixture.expected, 'REJECT_BEFORE_CODEGEN');
       assert.match(fixture.expected_error, /^E_[A-Z_]+$/);
       assert.equal(result.status, 1, fixture.path + ': invalid program not rejected');
-      assert.equal(existsSync(output), false,
-        fixture.path + ': invalid source emitted a guest artifact');
+      assert.ok(rejectedOutputClean(dir, source, bytes, directoryIdentity, sourceIdentity),
+        fixture.path + ': invalid source changed input or left case-local output');
       assert.match(result.stderr, new RegExp('\\b' + fixture.expected_error + '\\b'),
         fixture.path + ': wrong compiler diagnostic: ' + result.stderr);
       assert.doesNotMatch(result.stderr, /\bE_(SYNTAX|UNSUPPORTED|UNKNOWN_NAME)\b/,
