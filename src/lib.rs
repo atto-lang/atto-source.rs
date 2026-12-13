@@ -23,6 +23,8 @@ pub mod actor_adt_data_wire_v1;
 pub mod actor_adt_mailbox_v1;
 /// Bounded typed-IR application DATA effect closure.
 pub mod actor_send_effect_graph;
+/// Host-only bounded e-graph and equality-saturation reference; not lowerings.
+pub mod egraph_reference;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
@@ -166,6 +168,8 @@ pub mod nominal_lower;
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
+/// Bounded actor protocol source analysis; no guest transition runtime yet.
+pub mod actor_protocol_typestate;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -686,6 +690,15 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode_with_direct_declarations(source,logical_path,javascript,coverage,capture,None)
 }
+// Static protocol inspection is deliberately before specialized emitters.
+// A checked source graph is not a runtime capability.
+fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
+        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
+            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
+    }
+    Ok(())
+}
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
     -> Result<Vec<u8>, Diagnostic> {
@@ -709,6 +722,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
         }
     }
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -866,6 +880,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if direct.is_some() && parser::Parser::has_named_stage(&tokens) {
         return Err(Diagnostic::new(tokens[0].pos, "E_UNSUPPORTED", "named stages require a verified source identity census"));
@@ -954,7 +969,7 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
         return Err(Diagnostic::new(original_tokens[0].pos, "E_UNSUPPORTED",
-            "type declarations require verified union layout and nominal linking before browser Wasm emission"));
+            "type and structural alias declarations require verified type resolution, layout and linking before browser Wasm emission"));
     }
     // Only fully validated actor-local interface methods are attached to
     // an existing actor receive. No generic ActorRef or struct shortcut.
