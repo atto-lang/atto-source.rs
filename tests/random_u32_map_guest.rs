@@ -4,7 +4,17 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn random_u32_map_shared_guest() {
-    let source = include_str!("fixtures/random-u32-map-guest-v1.atto");
+    execute_guest(include_str!("fixtures/random-u32-map-guest-v1.atto"));
+    println!("RANDOM_U32_MAP_GUEST_PASS cases=14");
+}
+
+#[test]
+fn philox_word_at_shared_guest() {
+    execute_guest(include_str!("fixtures/philox-word-at-v1.atto"));
+    println!("PHILOX_WORD_AT_GUEST_PASS cases=26");
+}
+
+fn execute_guest(source: &str) {
     let wasm = atto_compiler::compile(source).expect("compile shared RNG guest");
     assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
     let runner = r#"
@@ -23,7 +33,7 @@ if (typeof main !== 'function' || !(panic_code instanceof WebAssembly.Global) ||
  throw Error('invalid guest ABI');
 const result = main();
 if (result !== 42n || panic_code.value !== 0) throw Error('guest failed: '+result);
-console.log('RANDOM_U32_MAP_GUEST_PASS cases=14');
+console.log('ACTUAL_GUEST_EXIT_42');
 "#;
     let mut child = Command::new("node").args(["-e", runner])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -31,6 +41,5 @@ console.log('RANDOM_U32_MAP_GUEST_PASS cases=14');
     child.stdin.take().expect("wasm stdin").write_all(&wasm).expect("write wasm");
     let out = child.wait_with_output().expect("guest completion");
     assert!(out.status.success(), "guest failure: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "RANDOM_U32_MAP_GUEST_PASS cases=14\n");
-    println!("RANDOM_U32_MAP_GUEST_PASS cases=14");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "ACTUAL_GUEST_EXIT_42\n");
 }
