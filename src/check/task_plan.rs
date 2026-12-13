@@ -306,11 +306,16 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
 // timer requests and static print observations. General failure/recovery,
 // actor receivers, owned values, child waits and arbitrary calls remain denied.
 pub(super) fn scalar_cleanup_profile(f: &TFunc) -> bool {
-    if !matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })) ||
-        !matches!(f.body.last(), Some(TStmt::Return(_))) ||
+    let Some(TStmt::UnwindFrame { msg, .. }) = f.body.first() else { return false; };
+    if !matches!(f.body.last(), Some(TStmt::Return(_))) ||
         cleanup_slots::layout(f).is_err() ||
-        !f.params.iter().chain(&f.locals).all(|t| matches!(t, Type::Int | Type::Bool | Type::Float))
+        !f.params.iter().chain(&f.locals).enumerate().all(|(index, t)|
+            matches!(t, Type::Int | Type::Bool | Type::Float) ||
+            (index == *msg as usize && *t == Type::Error))
     { return false; }
+    // Only the reserved, unused pending-failure local is allowed to have
+    // Error type. The scalar profile below admits no failure expressions,
+    // recovery, Error captures or ordinary uses of an Error value.
     fn scalar(e: &TE) -> bool {
         matches!(e.ty, Type::Int | Type::Bool | Type::Float) &&
             matches!(&e.e, TExpr::I64(_) | TExpr::Bool(_) | TExpr::F64(_) | TExpr::Local(_))
@@ -375,7 +380,7 @@ mod persistent_cleanup_gate_tests {
         let pos = Pos { line: 1, col: 1 };
         let f = TFunc {
             name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
-            locals: vec![Type::Int,Type::Bool,Type::Int,Type::Bool,Type::Bool,Type::Int,Type::Bool],
+            locals: vec![Type::Int,Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Int,Type::Bool],
             body: vec![
                 TStmt::UnwindFrame { ret: Some(1), saved:2, msg:3, kind:4, pending:5 },
                 TStmt::Defer { flag:7, args:vec![(6,TE{e:TExpr::I64(42),ty:Type::Int})], body:vec![], pos }
@@ -394,7 +399,7 @@ mod cleanup_slot_plan_tests {
         let pos = Pos { line: 1, col: 1 };
         TFunc {
             name: "candidate".into(), params: vec![Type::Int], ret: Type::Int,
-            locals: vec![Type::Int, Type::Bool, Type::Int, Type::Bool, Type::Bool,
+            locals: vec![Type::Int, Type::Bool, Type::Error, Type::Bool, Type::Bool,
                          Type::Int, Type::Bool, Type::Bool],
             body: vec![
                 TStmt::UnwindFrame { ret: Some(1), saved: 2, msg: 3, kind: 4, pending: 5 },
