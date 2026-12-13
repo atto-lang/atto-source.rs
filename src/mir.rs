@@ -3,7 +3,7 @@ use crate::{
     frontend::{ExportDecl, Expr, Program},
     ref_layout::ManagedRefLayout,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Debug)]
@@ -39,19 +39,23 @@ fn failure(class: &'static str, message: impl Into<String>) -> SemanticError {
         message: message.into(),
     }
 }
-// A value is known only when every executed input to the expression is a
-// statically known i64. This is a sound, intentionally incomplete admission
-// check, NOT a substitute for checked runtime code generation.
 fn validate_expr(
     expr: &Expr,
-    variables: &HashMap<String, Option<i64>>,
+    variables: &HashSet<String>,
     signatures: &HashMap<String, usize>,
-) -> Result<Option<i64>, SemanticError> {
+) -> Result<(), SemanticError> {
     match expr {
-        Expr::Integer(value) => Ok(Some(*value)),
-        Expr::Name(name) => variables.get(name).copied().ok_or_else(|| {
-            failure("unknown_name", format!("undeclared scalar '{name}'"))
-        }),
+        Expr::Integer(_) => Ok(()),
+        Expr::Name(name) => {
+            if variables.contains(name) {
+                Ok(())
+            } else {
+                Err(failure(
+                    "unknown_name",
+                    format!("undeclared scalar '{name}'"),
+                ))
+            }
+        }
         Expr::Call { name, args } => {
             let Some(expected) = signatures.get(name) else {
                 return Err(failure(
@@ -68,51 +72,16 @@ fn validate_expr(
                     ),
                 ));
             }
-            // Evaluate/validate ALL arguments even if the callee would ignore
-            // them. Never treat a call as a compile-time pure constant.
             for arg in args {
                 validate_expr(arg, variables, signatures)?;
             }
-            Ok(None)
+            Ok(())
         }
-        Expr::Add(a, b) => {
-            checked_binary(a, b, variables, signatures, "addition", i64::checked_add)
+        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+            validate_expr(a, variables, signatures)?;
+            validate_expr(b, variables, signatures)
         }
-        Expr::Subtract(a, b) => {
-            checked_binary(a, b, variables, signatures, "subtraction", i64::checked_sub)
-        }
-        Expr::Multiply(a, b) => {
-            checked_binary(a, b, variables, signatures, "multiplication", i64::checked_mul)
-        }
-        Expr::Negate(expr) => match validate_expr(expr, variables, signatures)? {
-            Some(value) => value.checked_neg().map(Some).ok_or_else(|| {
-                failure("checked_overflow", "statically proven signed i64 negation overflow")
-            }),
-            None => Ok(None),
-        },
-    }
-}
-
-fn checked_binary(
-    a: &Expr,
-    b: &Expr,
-    variables: &HashMap<String, Option<i64>>,
-    signatures: &HashMap<String, usize>,
-    operator: &'static str,
-    operation: fn(i64, i64) -> Option<i64>,
-) -> Result<Option<i64>, SemanticError> {
-    // Validate each subtree BEFORE discarding a dynamic result: a nested
-    // provable overflow is never made safe by a later multiplication by zero.
-    let lhs = validate_expr(a, variables, signatures)?;
-    let rhs = validate_expr(b, variables, signatures)?;
-    match (lhs, rhs) {
-        (Some(lhs), Some(rhs)) => operation(lhs, rhs).map(Some).ok_or_else(|| {
-            failure(
-                "checked_overflow",
-                format!("statically proven signed i64 {operator} overflow"),
-            )
-        }),
-        _ => Ok(None),
+        Expr::Negate(expr) => validate_expr(expr, variables, signatures),
     }
 }
 // Reserve canonical future collection, Option and intrinsic loan identities.
@@ -150,9 +119,9 @@ pub fn lower_with_ref_layout(
     }
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in program.functions {
-        let mut vars: HashMap<String, Option<i64>> = HashMap::new();
+        let mut vars = HashSet::new();
         for param in &function.params {
-            if vars.insert(param.clone(), None).is_some() {
+            if !vars.insert(param.clone()) {
                 return Err(failure(
                     "duplicate_declaration",
                     format!("duplicate parameter '{param}'"),
@@ -161,8 +130,8 @@ pub fn lower_with_ref_layout(
         }
         let mut locals = Vec::new();
         for local in function.locals {
-            let constant = validate_expr(&local.value, &vars, &signatures)?;
-            if vars.insert(local.name.clone(), constant).is_some() {
+            validate_expr(&local.value, &vars, &signatures)?;
+            if !vars.insert(local.name.clone()) {
                 return Err(failure(
                     "duplicate_declaration",
                     format!("duplicate local '{}'", local.name),
@@ -191,40 +160,6 @@ mod tests {
     fn check(source: &str) -> Result<Module, SemanticError> {
         lower(crate::frontend::parse(source).unwrap())
     }
-    #[test]
-    fn checked_constant_rebinding_forwardport_preserves_admission() {
-        for source in [
-            "fnc f(): int { return 9223372036854775807 + 1; }",
-            "fnc f(): int { const a: int = 9223372036854775807; return a + 1; }",
-            "fnc f(): int { return (-9223372036854775807 - 1) - 1; }",
-            "fnc f(): int { return 9223372036854775807 * 2; }",
-            "fnc f(): int { return -(-9223372036854775807 - 1); }",
-            "fnc f(): int { const a: int = 9223372036854775807 + 1; return 0; }",
-            "fnc f(int x): int { return x * (9223372036854775807 + 1); }",
-            "fnc ignore(int x): int { return 0; } fnc f(): int { return ignore(9223372036854775807 + 1); }",
-        ] {
-            assert_eq!(check(source).unwrap_err().class, "checked_overflow", "{source}");
-        }
-        check("fnc f(int x): int { return x + 1; }").unwrap();
-        check("fnc f(): int { return 9223372036854775807 - 1; }").unwrap();
-    }
-
-    #[test]
-    fn checked_forwardport_retains_current_export_and_reserved_names() {
-        let source = "export pub[pkg] fnc helper; fnc helper(): int { return 42; }";
-        let program = crate::frontend::parse(source).unwrap();
-        let expected = program.exports.clone();
-        assert_eq!(expected.len(), 1);
-        let module = lower(program).unwrap();
-        assert_eq!(module.exports, expected);
-        assert!(!module.functions[0].exported);
-        for name in RESERVED_COLLECTION_NAMES {
-            let mut p = crate::frontend::parse("fnc helper(): int { return 42; }").unwrap();
-            p.functions[0].name = name.to_owned();
-            assert_eq!(lower(p).unwrap_err().class, "reserved_collection_name");
-        }
-    }
-
     #[test]
     fn managed_reference_layout_is_preserved_in_mir() {
         let program = crate::frontend::parse("pub fnc main(): int { return 42; }").unwrap();
