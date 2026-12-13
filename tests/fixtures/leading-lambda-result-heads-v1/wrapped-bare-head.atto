@@ -1,0 +1,4 @@
+pub fnc main(): int {
+    const f = <int> x -> x;
+    return f(21);
+}
