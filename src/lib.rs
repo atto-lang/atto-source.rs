@@ -471,7 +471,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
+    parser::Parser::check_named_stage_profile(&lexical)?;
     *origin = None;
+    // Named stage lowering is closed-file only; bypass the cross-file linker.
+    if parser::Parser::has_named_stage(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -488,6 +493,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
+        if lexer::lex(&loaded).ok().is_some_and(|t| parser::Parser::has_named_stage(&t)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "named pipeline stages require a closed single-file source"));
+        }
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
@@ -602,6 +611,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -752,6 +762,7 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;

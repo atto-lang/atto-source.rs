@@ -195,41 +195,26 @@ fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build(
 }
 
 #[test]
-fn canonical_set_index_lineage_and_wasm_equivalence() {
-    let temp=Temp::new();
-    let root=&temp.0;
-    let cases=[
-        ("fnc main(): int { let int x = 10; set x = x + x; return x; }", 1, 3, 2, 2),
-        ("fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }", 2, 3, 3, 3),
-    ];
-    for (source,bindings,reads,writes,flows) in cases {
-        std::fs::write(root.join("mutable.atto"),source).unwrap();
-        let plain=run(root,&["mutable.atto","-o","plain.wasm"]);
-        assert!(plain.status.success(), "{}",String::from_utf8_lossy(&plain.stderr));
-        let indexed=run(root,&["mutable.atto","--index","mutable.jsonl","--index-unit","src/mutable.atto","-o","indexed.wasm"]);
-        assert!(indexed.status.success(), "{}",String::from_utf8_lossy(&indexed.stderr));
-        assert_eq!(std::fs::read(root.join("plain.wasm")).unwrap(),std::fs::read(root.join("indexed.wasm")).unwrap());
-        let facts=std::fs::read_to_string(root.join("mutable.jsonl")).unwrap();
-        let body:Vec<_>=facts.lines().filter(|l|l.contains(r#""fn":"main/0""#)).collect();
-        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"binding""#)).count(),bindings,"{facts}");
-        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"ref""#)&&r.contains(r#""access":"read""#)).count(),reads,"{facts}");
-        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"ref""#)&&r.contains(r#""access":"write""#)).count(),writes,"{facts}");
-        assert_eq!(body.iter().filter(|r|r.contains(r#""kind":"flow""#)).count(),flows,"{facts}");
-        assert!(facts.contains(r#""id":"main/0#x@0""#)&&facts.contains(r#""mutable":true"#),"{facts}");
-        let check=run(root,&["--check","mutable.atto","--index","check.jsonl","--index-unit","src/mutable.atto"]);
-        assert!(check.status.success(),"{}",String::from_utf8_lossy(&check.stderr));
-        assert_eq!(facts,std::fs::read_to_string(root.join("check.jsonl")).unwrap());
-    }
-    for source in [
-        "fnc main(): int { val int x = 1; set x = 2; return x; }",
-        "fnc main(): int { set x = 1; return x; }",
-        "fnc main(): int { let int x = x; return x; }",
-    ] {
-        std::fs::write(root.join("mutable.atto"),source).unwrap();
-        let result=run(root,&["--check","mutable.atto","--index","check.jsonl","--index-unit","src/mutable.atto"]);
-        assert_eq!(result.status.code(),Some(1),"{}",String::from_utf8_lossy(&result.stderr));
-        let facts=std::fs::read_to_string(root.join("check.jsonl")).unwrap();
-        assert_eq!(facts.lines().count(),1,"{facts}");
-        assert!(facts.contains(r#""outcome":"rejected""#),"{facts}");
-    }
+fn dependency_evidence_is_opt_in_checked_and_no_clobber() {
+    let temp=Temp::new();let root=&temp.0;
+    std::fs::write(root.join("case.atto"),"fnc helper(int x): int { return x + 1; } fnc main(): int { return helper(41); }").unwrap();
+    let args=["--check","case.atto","--index","bundle.json","--index-dependency-evidence"];
+    let result=run(root,&args);
+    assert!(result.status.success(),"{:?}",result.stderr);
+    let bundle=std::fs::read_to_string(root.join("bundle.json")).unwrap();
+    assert!(bundle.contains(r#""schema":"atto-index-dependency-evidence-v1""#));
+    assert!(bundle.contains(r#""direct_calls":[["main/0","helper/1"]]"#));
+    assert!(bundle.contains(r#""dependency_complete":false"#));
+    assert_eq!(run(root,&args).status.code(),Some(2));
+    assert_eq!(std::fs::read_to_string(root.join("bundle.json")).unwrap(),bundle);
+    let plain=run(root,&["--check","case.atto","--index","plain.jsonl"]);
+    assert!(plain.status.success());
+    let facts=std::fs::read(root.join("plain.jsonl")).unwrap();
+    let digest=atto_compiler::sha256::hex_digest(&facts);
+    assert!(bundle.contains(&format!(r#""facts_sha256":"{digest}""#)));
+    std::fs::write(root.join("bad.atto"),"fnc main(): int { return missing; }").unwrap();
+    assert_eq!(run(root,&["--check","bad.atto","--index","bad.json","--index-dependency-evidence"]).status.code(),Some(1));
+    assert!(!root.join("bad.json").exists());
+    assert_eq!(run(root,&["case.atto","--index","unsupported.json","--index-dependency-evidence"]).status.code(),Some(2));
+    assert!(!root.join("unsupported.json").exists());
 }

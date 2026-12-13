@@ -1,0 +1,38 @@
+name: Typed braced return-match guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/typed-braced-return-match-guest.mjs'
+      - 'tests/nested-closed-int-match-guest.mjs'
+      - '.github/workflows/typed-braced-return-match-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          rustc --version
+          cargo --version
+          node --version
+      - name: Compile and execute actual guest and regression
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin attoc
+          ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/nested-closed-int-match-guest.mjs
+          cargo test --locked --lib
