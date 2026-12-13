@@ -122,3 +122,23 @@ fn canonical_aosoa_boundary_widths_are_distinct() {
     assert_eq!(p.array_types[0].layout, atto_compiler::collection_layout_plan::Storage::Aosoa(1));
     assert_eq!(p.array_types[1].layout, atto_compiler::collection_layout_plan::Storage::Aosoa(1024));
 }
+
+
+#[test]
+fn all_bounded_aosoa_widths_match_production_parser() {
+    use atto_compiler::collection_layout_plan::Storage;
+    for lanes in 0u16..=1025 {
+        let source = format!(
+            "fnc main() -> int {{ let x: Array<Particle, layout=aosoa({lanes})> = []; return 0; }}"
+        );
+        let result = Parser::new(lexer::lex(&source).unwrap()).parse_program();
+        let expected = matches!(lanes, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024);
+        if expected {
+            let program = result.unwrap();
+            assert_eq!(program.array_types.len(), 1, "{lanes}");
+            assert_eq!(program.array_types[0].layout, Storage::Aosoa(lanes), "{lanes}");
+        } else {
+            assert_eq!(result.unwrap_err().code, "E_LAYOUT_SIZE", "{lanes}");
+        }
+    }
+}
