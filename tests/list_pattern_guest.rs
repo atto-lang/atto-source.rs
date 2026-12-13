@@ -283,3 +283,41 @@ fn interior_rest_dp_has_bounded_guest_locals_and_never_expands_decompositions() 
     assert!(checked.funcs[0].locals.len() > 1);
     assert!(compile(&source).unwrap().starts_with(b"\0asm"));
 }
+
+#[test]
+fn restricted_fixed_int_tuple_match_admission() {
+    let source=|ty:&str,values:&str,pat:&str| format!("pub fnc main(): int {{ val items: Tuple<{ty}> = ({values}); return match<int> items over on Tuple.of({pat}) -> 42, on _ -> 9 end; }}");
+    for (ty,values,pat) in [
+        ("int,int,int","7,7,8","...(2 of 7), is int"),
+        ("int","42,","is int"),
+        ("int,int","1,2","is int"),
+        ("","","...(0 of int)")
+    ] {
+        assert!(compile(&source(ty,values,pat)).unwrap().starts_with(b"\0asm"));
+    }
+    for (ty,values,pat) in [
+        ("int,int","1,2","..."),
+        ("int,int","1,2","is int, ..."),
+        ("int","42","is int"),
+        ("int,int","1","is int"),
+        ("int","1,","...(0 of int as val x)")
+    ] {
+        assert!(compile(&source(ty,values,pat)).is_err());
+    }
+}
+
+#[test]
+fn typed_tuple_has_exact_scalar_locals_and_no_collection_heap() {
+    let source="pub fnc main(): int { val items: Tuple<int,bool> = (42,true); return match<int> items over on Tuple.of(is int as val x, is bool as val flag) when flag eq true -> x, on _ -> 9 end; }";
+    let p=list_pattern_guest::try_lower(&lexer::lex(source).unwrap()).unwrap().unwrap();
+    assert!(!p.heap);
+    assert_eq!(p.funcs[0].locals,vec![atto_compiler::ast::Type::Int,atto_compiler::ast::Type::Bool]);
+    assert!(compile(source).unwrap().starts_with(b"\0asm"));
+    for (bad,code) in [
+        (source.replace("(42,true)","(42,1)"),"E_TYPE"),
+        (source.replace("flag eq true","flag > true"),"E_TYPE"),
+        (source.replace("flag eq true","flag eq 1"),"E_TYPE"),
+        (source.replace("-> x,","-> flag,"),"E_TYPE"),
+        (source.replace("is bool as val flag","is bool as val x"),"E_PATTERN_BINDING"),
+    ] { rejection(&bad,code); }
+}
