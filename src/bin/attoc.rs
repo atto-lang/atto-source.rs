@@ -1,5 +1,6 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
+//! Explicit package linkage: --link=static (single linked guest); dynamic/hybrid unsupported.
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -9,6 +10,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
+mod attoc_publish;
 
 enum Input {
     Single(String),
@@ -19,20 +21,36 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc <input.atto> [-o out.wasm] [--link=static]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut args = Vec::new();
-    let mut strict = false;
+    let mut explicit_linkage = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
-        if a == "--verify=strict" {
-            if strict { return usage(); }
-            strict = true;
+        if let Some(mode) = a.strip_prefix("--link=") {
+            if explicit_linkage {
+                eprintln!("E_LINK_MODE: duplicate --link selection");
+                return ExitCode::from(2);
+            }
+            explicit_linkage = true;
+            match mode {
+                // Existing source linker emits one linked guest Wasm artifact.
+                // This is not independently cached object emission or OS static linkage.
+                "static" => {},
+                "dynamic" | "hybrid" => {
+                    eprintln!("E_LINK_MODE_UNSUPPORTED: {mode} package linkage requires a verified separate-module ABI");
+                    return ExitCode::from(2);
+                }
+                _ => {
+                    eprintln!("E_LINK_MODE: expected static|dynamic|hybrid");
+                    return ExitCode::from(2);
+                }
+            }
             continue;
         }
         if let Some(os) = a.strip_prefix("--target-os=") {
@@ -59,10 +77,6 @@ fn main() -> ExitCode {
             None => return usage(),
         }
     }
-    if strict && (report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
-        eprintln!("strict verification cannot be combined with borrow reports");
-        return ExitCode::from(2);
-    }
     if report_path.is_some() {
         let sha_ok = compiler_sha.as_deref().is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         if !sha_ok {
@@ -75,7 +89,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc <input.atto> [-o out.wasm] [--link=static]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -98,10 +112,6 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
-    if strict && !matches!(&input, Input::Single(_) | Input::Check(_)) {
-        eprintln!("strict verification currently supports only single-source inputs");
-        return ExitCode::from(2);
-    }
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -113,9 +123,6 @@ fn main() -> ExitCode {
                 }
             };
             if report_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
-            if strict {
-                (path, atto_compiler::compile_verified_strict(&source))
-            } else {
             // A caller-relative logical path enables use default namespace(N)
             // without leaking the host's absolute directory into symbol IDs.
             let source_path = Path::new(&path);
@@ -150,7 +157,6 @@ fn main() -> ExitCode {
                 None => atto_compiler::compile(&source),
             };
             (path, result)
-            }
         }
         Input::Discovered(path) => {
             let label = path.clone();
@@ -198,8 +204,8 @@ fn main() -> ExitCode {
         Ok(bytes) => {
             if check_only { return ExitCode::SUCCESS; }
             if let Some(output) = output {
-                if std::fs::write(&output, &bytes).is_err() {
-                    eprintln!("{output}: cannot write Wasm output");
+                if let Err(error) = attoc_publish::publish_artifact(&output, &bytes) {
+                    eprintln!("{output}: E_ARTIFACT_PUBLICATION: {error}");
                     return ExitCode::from(2);
                 }
             } else {
