@@ -211,6 +211,27 @@ fn package_rebind_is_reported_as_edit_even_when_source_is_unchanged() {
 }
 
 #[test]
+fn cross_package_rebind_rechecks_package_private_namespace_access() {
+    let package_private_math = MATH.replace("export pub module", "export pub[pkg] module");
+    let entry = "src/main.atto";
+    let mut units = graph3(&package_private_math);
+    let mut compiler = IncrementalCompiler::default();
+    let original = compiler.compile(entry, &units).unwrap();
+
+    // Only the provider's package changes. No source bytes or paths change.
+    units[2].package = "external@1.0.0";
+    let clean = compile_linked(entry, &units).unwrap_err();
+    assert_eq!(clean.code, "E_VISIBILITY");
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+
+    units[2].package = units[1].package;
+    assert_eq!(compiler.compile(entry, &units).unwrap(), original);
+    assert_eq!(compiler.stats().misses, 2);
+    assert_eq!(compiler.stats().hits, 2);
+}
+
+#[test]
 fn cached_compile_does_not_suppress_borrow_export() {
     let u = graph3(MATH);
     let mut c = IncrementalCompiler::default();
