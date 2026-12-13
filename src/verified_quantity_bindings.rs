@@ -1,6 +1,6 @@
 //! Typed source slice for i64 quantity bindings and earlier private helpers.
 //! Units are checked structurally before erasure into the scalar Wasm IR.
-//! Inclusive signed-i64 refinement ranges; no contracts, i32 arithmetic, dynamic conversion, FFI or exported quantity ABI.
+//! Bounded private scalar contracts and refinement ranges; no general contracts, dynamic conversion, FFI or exported quantity ABI.
 use super::{Parser, Unit, Value, error, convert, attach, R};
 use crate::ast::{BinOp, Type};
 use crate::check::{TE, TExpr, TFunc, TProgram, TStmt};
@@ -212,13 +212,13 @@ fn read_contracts(p:&mut Parser<'_>,params:&mut [Refined],locals:&mut Locals,res
         let require=p.word("requires");if !require&&!p.word("ensures"){break;}
         count+=1;if public||count>16{return Err(p.err("E_REFINEMENT_CONTRACT","contract budget or entrypoint"));}
         let name=p.name()?;let op=match &p.token().tok{
-            Tok::Lt=>BinOp::Lt,Tok::Le=>BinOp::Le,Tok::Gt=>BinOp::Gt,Tok::Ge=>BinOp::Ge,Tok::EqEq=>BinOp::Eq,
+            Tok::Lt=>BinOp::Lt,Tok::Le=>BinOp::Le,Tok::Gt=>BinOp::Gt,Tok::Ge=>BinOp::Ge,Tok::EqEq=>BinOp::Eq,Tok::NotEq if require=>BinOp::Ne,
             Tok::Ident(n) if n=="eq"=>BinOp::Eq,_=>return Err(p.err("E_REFINEMENT_CONTRACT","comparison required"))};
         p.at+=1;
         if require{
             let (slot,want)=locals.get(&name).cloned().ok_or_else(||p.err("E_REFINEMENT_CONTRACT","unknown parameter"))?;
             let n=contract_bound(p,&want)?;
-            let bound=match op{BinOp::Lt=>n.checked_sub(1).map(|v|Range::new(i64::MIN,v)),BinOp::Gt=>n.checked_add(1).map(|v|Range::new(v,i64::MAX)),BinOp::Le=>Some(Range::new(i64::MIN,n)),BinOp::Ge=>Some(Range::new(n,i64::MAX)),_=>Some(Range::exact(n))};
+            let bound=match op{BinOp::Ne=>{if !matches!(n,0|-1){return Err(p.err("E_REFINEMENT_CONTRACT","only zero and minus-one exclusions are represented"));}Range::FULL.exclude(n)},BinOp::Lt=>n.checked_sub(1).map(|v|Range::new(i64::MIN,v)),BinOp::Gt=>n.checked_add(1).map(|v|Range::new(v,i64::MAX)),BinOp::Le=>Some(Range::new(i64::MIN,n)),BinOp::Ge=>Some(Range::new(n,i64::MAX)),_=>Some(Range::exact(n))};
             let range=bound.and_then(|b|want.range.intersect(b)).ok_or_else(||p.err("E_REFINEMENT_EMPTY","contradictory requires"))?;
             params[slot as usize].range=range;locals.get_mut(&name).unwrap().1.range=range;
         }else{
@@ -320,15 +320,24 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         if public && (!params.is_empty() || result != Refined::scalar()) {
             return Err(p.err("E_UNIT_ERASURE", "main must be zero-argument plain int"));
         }
+        let before_contracts=p.at;
         let checks=read_contracts(p,&mut params,&mut locals,&result,public)?;
-        p.expect(Tok::LBrace)?;
+        let contracted=p.at!=before_contracts;
+        let end_delimited=if p.take(Tok::LBrace){false}
+            else if p.take(Tok::ColonColon){true}
+            else if p.word("begin"){
+                if contracted && p.tokens[p.at-1].pos.line<=p.tokens[p.at-2].pos.line {
+                    return Err(p.err("E_SYNTAX","contracted begin must start on a later line"));
+                }
+                true
+            }else{return Err(p.err("E_SYNTAX","expected callable body opener"));};
         let mut body = Vec::new();
         let mut slots = Vec::new();
         if p.strict {
             if !checks.is_empty(){return Err(p.err("E_VERIFY_UNSUPPORTED","strict ensures with control flow require separate proof"));}
             let mut mutable = Aliases::new();
             let (stmts, returns) = strict_block(p, &aliases, &signatures, &result,
-                &mut locals, &mut mutable, &mut slots, params.len(), 0, None)?;
+                &mut locals, &mut mutable, &mut slots, params.len(), 0, end_delimited)?;
             if !returns { return Err(p.err("E_VERIFY_RETURN", "not every path returns")); }
             body = stmts;
         } else {
@@ -368,16 +377,15 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
         boundary(&result, &value, pos, "E_REFINEMENT_RETURN")?;
         prove_contracts(p,&checks,&value,&params,&body,&signatures)?;
         p.expect(Tok::Semi)?;
-        p.expect(Tok::RBrace)?;
+        if end_delimited {p.expect_word("end")?;}else{p.expect(Tok::RBrace)?;}
         body.push(TStmt::Return(Some(value.ir)));
         }
         let index = funcs.len() as u32;
         funcs.push(TFunc { name: name.clone(), params: vec![Type::Int;params.len()], ret: Type::Int, locals: slots, body });
         if public {
             p.expect(Tok::Eof)?;
-            let heap=funcs.iter().any(|f|f.locals.iter().any(|t|matches!(t,Type::Array(_))));
             return Ok(TProgram { funcs, generators: vec![], main: index, imports: vec![], data: vec![],
-                heap, globals: vec![], actors: vec![], strings: false, guest_eh: false,
+                heap: false, globals: vec![], actors: vec![], strings: false, guest_eh: false,
                 raise_tag: false, catch_depth: false });
         }
         signatures.insert(name, Signature { index, params, result, ensures:checks });
@@ -385,7 +393,7 @@ pub(super) fn lower(p: &mut Parser<'_>) -> R<TProgram> {
 }
 
  // Closed strict CFG: while uses declared scalar invariants; no aliases,
-// suspension, shadowing, or external calls. Lexical loop exits are checked.
+// suspension, shadowing, break/continue or external calls.
  // Each local has a stable physical slot; mutable assignments replace its fact.
 fn loop_writes(p: &Parser<'_>) -> R<std::collections::BTreeSet<String>> {
     let mut writes = std::collections::BTreeSet::new();
@@ -407,35 +415,19 @@ fn loop_writes(p: &Parser<'_>) -> R<std::collections::BTreeSet<String>> {
     }
     Err(p.err("E_SYNTAX","unterminated strict loop"))
 }
-struct StrictLoopExit { invariants: Aliases, has_break: bool }
 fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
     result: &Refined, locals: &mut Locals, mutable: &mut Aliases,
-    slots: &mut Vec<Type>, param_count: usize, depth: usize, mut active_loop: Option<&mut StrictLoopExit>) -> R<(Vec<TStmt>, bool)> {
+    slots: &mut Vec<Type>, param_count: usize, depth: usize, end_delimited: bool) -> R<(Vec<TStmt>, bool)> {
     if depth > 16 { return Err(p.err("E_UNIT_LIMIT", "strict block depth")); }
     let mut body = Vec::new();
     let mut returned = false;
-    while !p.take(Tok::RBrace) {
+    while !(if end_delimited {p.word("end")}else{p.take(Tok::RBrace)}) {
+        if matches!(p.token().tok,Tok::Eof|Tok::RBrace) || matches!(&p.token().tok,Tok::Ident(n) if n=="end") {return Err(p.err("E_SYNTAX","missing or mismatched body closer"));}
         if returned { return Err(p.err("E_VERIFY_UNSUPPORTED", "statement after unconditional return")); }
         if p.budget == 0 { return Err(p.err("E_UNIT_LIMIT", "strict statement budget")); }
         p.budget -= 1;
         let pos = p.token().pos;
-        if matches!(&p.token().tok, Tok::Ident(word) if word=="break" || word=="continue") {
-            let breaking=p.word("break");
-            if !breaking { p.expect_word("continue")?; }
-            p.expect(Tok::Semi)?;
-            let context=active_loop.as_deref_mut().ok_or_else(||error(pos,"E_VERIFY_UNSUPPORTED","loop exit outside strict while"))?;
-            if breaking { context.has_break=true; body.push(TStmt::Break); }
-            else {
-                for (name,declared) in &context.invariants {
-                    let (_,fact)=locals.get(name).ok_or_else(||error(pos,"E_VERIFY_UNSUPPORTED","continue outside local scope"))?;
-                    if !declared.range.contains(fact.range) || declared.unit!=fact.unit {
-                        return Err(error(pos,"E_REFINEMENT_BINDING","continue invariant not preserved"));
-                    }
-                }
-                body.push(TStmt::Continue);
-            }
-            returned=true;
-        } else if p.word("return") {
+        if p.word("return") {
             let v = expr(p, aliases, locals, funcs, 0, 0)?;
             boundary(result, &v, pos, "E_REFINEMENT_RETURN")?;
             p.expect(Tok::Semi)?;
@@ -463,9 +455,8 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
             }
             let (cond, mut yes, no) = strict_condition(p, aliases, &header, funcs)?;
             p.expect(Tok::LBrace)?;
-            let mut context=StrictLoopExit{invariants:mutable.iter().filter(|(name,_)|writes.contains(*name)).map(|(name,want)|(name.clone(),want.clone())).collect(),has_break:false};
             let (loop_body, always_returns) = strict_block(p, aliases, funcs, result,
-                &mut yes, &mut mutable.clone(), slots, param_count, depth+1, Some(&mut context))?;
+                &mut yes, &mut mutable.clone(), slots, param_count, depth+1, false)?;
             if !always_returns {
                 for (name, declared) in mutable.iter() {
                     let (_, fact) = yes.get(name).ok_or_else(||
@@ -475,8 +466,9 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                     }
                 }
             }
-            // A possible break invalidates the false-header assumption.
-            *locals = if context.has_break { header } else { no };
+            // Only the false guard edge can continue: break/continue remain
+            // unsupported. Zero iterations are included by header widening.
+            *locals = no;
             body.push(TStmt::Loop {cond:Some(cond),body:loop_body,update:Vec::new()});
         } else if p.word("if") {
             let (cond, yes, no) = strict_condition(p, aliases, locals, funcs)?;
@@ -484,11 +476,11 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
             let mut yes = yes;
             let mut no = no;
             let (a, ar) = strict_block(p, aliases, funcs, result, &mut yes,
-                &mut mutable.clone(), slots, param_count, depth+1, active_loop.as_deref_mut())?;
+                &mut mutable.clone(), slots, param_count, depth+1, false)?;
             let (b, br) = if p.word("else") {
                 p.expect(Tok::LBrace)?;
                 strict_block(p, aliases, funcs, result, &mut no,
-                    &mut mutable.clone(), slots, param_count, depth+1, active_loop.as_deref_mut())?
+                    &mut mutable.clone(), slots, param_count, depth+1, false)?
             } else { (Vec::new(), false) };
             // Only incoming bindings survive lexical exit. Returning arms
             // contribute no continuation; otherwise take the interval hull.
@@ -518,38 +510,7 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
                 };
                 if locals.contains_key(&name) { return Err(p.err("E_UNIT_DUPLICATE", "duplicate strict binding")); }
                 if is_let && wanted.is_none() { return Err(p.err("E_VERIFY_UNSUPPORTED", "mutable binding needs explicit type")); }
-                if p.token().tok==Tok::Semi {return Err(p.err("E_MISSING_INITIALIZER","explicit initializer required"));}
                 p.expect(Tok::Assign)?;
-                if matches!(&p.token().tok,Tok::Ident(n) if n=="Array") {
-                    if !is_val || wanted.is_some() || depth!=0 {
-                        return Err(p.err("E_VERIFY_UNSUPPORTED","fixed array requires a function-local inferred val outside control flow"));
-                    }
-                    p.at+=1;p.expect(Tok::Dot)?;p.expect_word("of")?;p.expect(Tok::LParen)?;
-                    let mut values=Vec::new();
-                    loop {
-                        if values.len()>=16{return Err(p.err("E_UNIT_LIMIT","fixed array cell budget"));}
-                        let v=expr(p,aliases,locals,funcs,0,0)?;
-                        compatible(&Unit::scalar(),&v.unit,pos)?;
-                        values.push(v);
-                        if p.take(Tok::RParen){break;}
-                        p.expect(Tok::Comma)?;
-                    }
-                    p.expect(Tok::Semi)?;
-                    let slot=(param_count+slots.len()) as u32;
-                    slots.push(Type::Array(0));
-                    let count=values.len() as u32;
-                    let range=values.iter().map(|v|v.range).reduce(Range::join).expect("nonempty");
-                    body.push(TStmt::Set(slot,TE{ty:Type::Array(0),e:TExpr::CollectionAlloc(count*8)}));
-                    for (index,v) in values.into_iter().enumerate(){
-                        body.push(TStmt::CollectionStore{array:TE{ty:Type::Array(0),e:TExpr::Local(slot)},
-                            offset:(index as u32)*8,value:v.ir});
-                    }
-                    // Internal length marker is not a source identifier. A receiver
-                    // cannot be returned, aliased, passed or used as scalar storage.
-                    locals.insert(format!("$array:{name}"),(slot,Refined{unit:Unit::scalar(),range:Range::exact(i64::from(count)),width:64}));
-                    locals.insert(name,(slot,Refined{unit:Unit::scalar(),range,width:64}));
-                    continue;
-                }
                 let v = expr(p, aliases, locals, funcs, 0, 0)?;
                 if let Some(want) = &wanted { boundary(want, &v, pos, "E_REFINEMENT_BINDING")?; }
                 p.expect(Tok::Semi)?;
@@ -776,26 +737,6 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
         return Ok(Checked { width:sig.result.width,unit: sig.result.unit.clone(), range: sig.result.range, ir: int(TExpr::Call(sig.index,args)) });
     }
     let (slot,unit) = locals.get(&name).ok_or_else(|| error(pos,"E_UNIT_NAME","unknown immutable quantity binding"))?;
-    if let Some((_,length))=locals.get(&format!("$array:{name}")){
-        if !p.take(Tok::LBracket){return Err(error(pos,"E_VERIFY_UNSUPPORTED","array cannot escape or be used as scalar"));}
-        let index=expr(p,aliases,locals,funcs,0,depth+1)?;
-        p.expect(Tok::RBracket)?;
-        compatible(&Unit::scalar(),&index.unit,pos)?;
-        let count=length.range.lo;
-        if index.range.lo<0 || index.range.hi>=count{
-            return Err(error(pos,"E_VERIFY_UNPROVEN","index not proved within receiver bounds"));
-        }
-        if !matches!(&index.ir.e,TExpr::Local(_)|TExpr::I64(_)){
-            return Err(error(pos,"E_VERIFY_UNSUPPORTED","fixed array index requires scalar local or literal"));
-        }
-        let load=|i:i64|int(TExpr::CollectionLoad{array:Box::new(TE{ty:Type::Array(0),e:TExpr::Local(*slot)}),offset:(i as u32)*8});
-        let mut ir=load(index.range.hi);
-        for i in (index.range.lo..index.range.hi).rev(){
-            let test=bool_ir(TExpr::Bin(BinOp::Eq,Box::new(index.ir.clone()),Box::new(int(TExpr::I64(i)))));
-            ir=int(TExpr::Ternary(Box::new(test),Box::new(load(i)),Box::new(ir)));
-        }
-        return Ok(Checked{unit:Unit::scalar(),range:unit.range,ir,width:64});
-    }
     Ok(Checked { width:unit.width,unit:unit.unit.clone(), range: unit.range, ir:int(TExpr::Local(*slot)) })
 }
 fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Functions, precedence: u8, depth: usize) -> R<Checked> {
@@ -813,7 +754,7 @@ fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Function
             BinOp::Add | BinOp::Sub => { compatible(&left.unit,&right.unit,pos)?; left.unit.clone() }
             BinOp::Mul => left.unit.combine(&right.unit,false,pos)?,
             BinOp::Div => {
-                if !p.strict && aliases.is_empty() && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
+                if !p.strict && aliases.is_empty() && !p.scalar_contract_profile && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
                     return Err(error(pos,"E_UNIT_SCALAR_DIVISION","ordinary int division remains outside quantity profile"));
                 }
                 left.unit.combine(&right.unit,true,pos)?
