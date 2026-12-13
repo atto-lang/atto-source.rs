@@ -496,3 +496,119 @@ fn invalid_inventory_uses_cold_linker_diagnostic_precedence() {
         assert_eq!(cache.compile("src/main.atto", &good).unwrap(), baseline);
     }
 }
+
+
+// Common-source #316 uses the same three-name inventory census. This
+// independently exercises the production Rust import parser/refresh planner,
+// not the reference QueryEngine, and does not claim guest execution.
+#[test]
+fn refresh_inventory_insert_remove_matches_independent_cone_oracle() {
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    const MODULES: [&str; 3] = ["A", "B", "C"];
+    const PATHS: [&str; 3] = ["lib/a.atto", "lib/b.atto", "lib/c.atto"];
+    const PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let has = |mask: u8, i: usize| mask & (1 << i) != 0;
+    let mut graphs = Vec::new();
+    for present in 0u8..8 {
+        for edges in 0u8..64 {
+            if PAIRS.iter().enumerate().any(|(i, &(a, b))|
+                has(edges, i) && (!has(present, a) || !has(present, b))) {
+                continue;
+            }
+            // Independent acyclicity oracle: a topological permutation exists.
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2],
+                          [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            if orders.iter().any(|rank| PAIRS.iter().enumerate().all(
+                |(i, &(a, b))| !has(edges, i) || rank[a] < rank[b])) {
+                graphs.push((present, edges));
+            }
+        }
+    }
+    assert_eq!(graphs.len(), 38);
+    let sources = |present: u8, edges: u8| -> Vec<(usize, String)> {
+        (0..3).filter(|&i| has(present, i)).map(|i| {
+            let mut source = format!("use namespace inventory_{};\n", NAMES[i]);
+            for (k, &(a, b)) in PAIRS.iter().enumerate() {
+                if a == i && has(edges, k) {
+                    source.push_str(&format!("import module {} from \"./{}.atto\";\n",
+                                             MODULES[b], NAMES[b]));
+                }
+            }
+            source.push_str(&format!("export pub module {};\ndefine module {} as\n    pub fnc value(): int {{ return 1; }}\nend\n",
+                                     MODULES[i], MODULES[i]));
+            (i, source)
+        }).collect()
+    };
+    fn link_units(sources: &[(usize, String)]) -> Vec<LinkUnit<'_>> {
+        sources.iter().map(|(i, source)| LinkUnit {
+            path: PATHS[*i], package: "inventory@1.0.0", source: source.as_str(),
+        }).collect()
+    }
+    let names = |mask: u8| -> BTreeSet<String> {
+        PATHS.iter().enumerate().filter(|(i, _)| has(mask, *i))
+            .map(|(_, name)| name.to_string()).collect()
+    };
+    let row = |edges: u8, i: usize| -> u8 {
+        PAIRS.iter().enumerate().filter(|(k, (a, _))| *a == i && has(edges, *k))
+            .fold(0, |mask, (_, (_, b))| mask | (1 << b))
+    };
+    let mut transitions = 0;
+    for &(old_present, old_edges) in &graphs {
+        for &(new_present, new_edges) in &graphs {
+            let edited = old_present ^ new_present;
+            if edited.count_ones() != 1 {
+                continue;
+            }
+            let common = old_present & new_present;
+            if PAIRS.iter().enumerate().any(|(i, &(a, b))|
+                has(old_edges ^ new_edges, i) && has(common, a) && has(common, b)) {
+                continue;
+            }
+            transitions += 1;
+            let old_sources = sources(old_present, old_edges);
+            let new_sources = sources(new_present, new_edges);
+            let old = link_units(&old_sources);
+            let new = link_units(&new_sources);
+            // A source edit includes surviving modules with changed import text.
+            let mut changed = edited;
+            for i in 0..3 {
+                if has(common, i) && row(old_edges, i) != row(new_edges, i) {
+                    changed |= 1 << i;
+                }
+            }
+            // Independent fixed point of importer reachability on the union.
+            let mut expected = changed;
+            loop {
+                let before = expected;
+                for (i, &(a, b)) in PAIRS.iter().enumerate() {
+                    if has(old_edges | new_edges, i) && has(before, b) {
+                        expected |= 1 << a;
+                    }
+                }
+                if expected == before { break; }
+            }
+            // Assert that generated imports really reach the intended paths.
+            for (units, present, edges) in [(&old, old_present, old_edges),
+                                            (&new, new_present, new_edges)] {
+                if !units.is_empty() {
+                    let actual = ImportGraph::build(units).unwrap();
+                    assert_eq!(actual.edges.len(), present.count_ones() as usize);
+                    for i in 0..3 {
+                        if has(present, i) {
+                            let got: BTreeSet<_> = actual.edges[PATHS[i]].iter().cloned().collect();
+                            assert_eq!(got, names(row(edges, i)));
+                        }
+                    }
+                }
+            }
+            let mut planner = RefreshPlanner::default();
+            assert_eq!(planner.update(&old).unwrap(), names(old_present));
+            assert_eq!(planner.update(&new).unwrap(), names(expected),
+                       "inventory {old_present}/{old_edges} -> {new_present}/{new_edges}");
+            let parsed = planner.parsed_units();
+            assert!(planner.update(&new).unwrap().is_empty());
+            assert_eq!(planner.parsed_units(), parsed);
+        }
+    }
+    assert_eq!(transitions, 192);
+}

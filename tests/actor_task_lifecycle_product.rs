@@ -181,3 +181,86 @@ fn cleanup_receipt_identity_product() {
         (161051,805255,589656,94,18384,2));
     println!("RUST_CLEANUP_IDENTITY_PASS histories={histories} operations={operations} denials={denied} wrong_identity={wrong_identity} quarantines={quarantines} retirements={retirements}");
 }
+
+// Theatre refinement: full capacity remains charged through cancellation,
+// physical turn return, and every cleanup acknowledgement, until retirement.
+// Actual trusted-host ledger only; this does not authenticate the scheduler's
+// physical acknowledgements or exercise guest lowering.
+#[test]
+fn theatre_capacity_reuse_after_cleanup_product() {
+    let mut cycles = 0u64;
+    let mut discharged = 0u64;
+    let mut full_denials = 0u64;
+    for capacity in [1usize, 2, 4] {
+        for width in [0u8, 1, 2, 64] {
+            for mode in 0..3 {
+                let mut ledger = ActorTaskLedger::new(OWNER, capacity).unwrap();
+                // Fill all but one record with ready tasks. The final record
+                // is recycled, but identities must continue increasing.
+                let fillers: Vec<_> = (1..capacity)
+                    .map(|_| ledger.admit_in_authenticated_turn(OWNER, None).unwrap())
+                    .collect();
+                let mut previous = None;
+                for _ in 0..32 {
+                    let id = ledger.admit_in_authenticated_turn(OWNER, None).unwrap();
+                    if let Some(prior) = previous { assert!(id > prior); }
+                    previous = Some(id);
+                    assert_eq!(ledger.outstanding(), capacity);
+                    ledger.start_or_resume(OWNER, id).unwrap();
+                    for ordinal in 0..width {
+                        ledger.commit_cleanup(OWNER, id, ordinal).unwrap();
+                    }
+                    assert_eq!(ledger.admit_in_authenticated_turn(OWNER, None), Err(E::Capacity));
+                    full_denials += 1;
+                    match mode {
+                        0 => ledger.complete_turn(OWNER, id).unwrap(),
+                        1 => {
+                            ledger.request_cancel(OWNER, id).unwrap();
+                            assert_eq!(ledger.cleanup_cancelled(OWNER, id), Err(E::NotQuiescent));
+                            assert_eq!(ledger.retire(OWNER, id), Err(E::NotQuiescent));
+                            ledger.complete_turn(OWNER, id).unwrap();
+                        }
+                        2 => {
+                            let wake = ledger.suspend(OWNER, id).unwrap();
+                            ledger.request_cancel(OWNER, id).unwrap();
+                            assert_eq!(ledger.cleanup_cancelled(OWNER, id), Err(E::NotQuiescent));
+                            assert_eq!(ledger.retire(OWNER, id), Err(E::NotQuiescent));
+                            ledger.confirm_suspended_turn_returned(OWNER, id, wake).unwrap();
+                            ledger.cleanup_cancelled(OWNER, id).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                    for ordinal in (0..width).rev() {
+                        assert_eq!(ledger.stage(id), Some(S::CleanupReady));
+                        assert_eq!(ledger.retire(OWNER, id), Err(E::NotQuiescent));
+                        let receipt = ledger.claim_cleanup(OWNER, id).unwrap();
+                        assert_eq!(receipt.ordinal(), ordinal);
+                        assert_eq!(ledger.retire(OWNER, id), Err(E::NotQuiescent));
+                        assert_eq!(ledger.admit_in_authenticated_turn(OWNER, None), Err(E::Capacity));
+                        full_denials += 1;
+                        ledger.confirm_cleanup_turn_returned(OWNER, id, receipt).unwrap();
+                        discharged += 1;
+                        assert_eq!(ledger.outstanding(), capacity);
+                    }
+                    assert_eq!(ledger.stage(id), Some(S::Done));
+                    assert!(!ledger.is_physically_quiescent());
+                    assert_eq!(ledger.admit_in_authenticated_turn(OWNER, None), Err(E::Capacity));
+                    full_denials += 1;
+                    ledger.retire(OWNER, id).unwrap();
+                    assert_eq!(ledger.outstanding(), capacity - 1);
+                    assert_eq!(ledger.stage(id), None);
+                    assert_eq!(ledger.is_physically_quiescent(), capacity == 1);
+                    cycles += 1;
+                }
+                for id in fillers {
+                    ledger.request_cancel(OWNER, id).unwrap();
+                    ledger.cleanup_cancelled(OWNER, id).unwrap();
+                    ledger.retire(OWNER, id).unwrap();
+                }
+                assert!(ledger.is_physically_quiescent());
+            }
+        }
+    }
+    assert_eq!((cycles, discharged, full_denials), (1152, 19296, 21600));
+    println!("RUST_THEATRE_REUSE_PASS cycles={cycles} cleanup_acks={discharged} full_denials={full_denials}");
+}
