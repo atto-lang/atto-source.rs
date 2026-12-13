@@ -38,6 +38,8 @@ pub mod actor_stack_bound;
 /// Opt-in checked scalar task work bounds, not physical execution time.
 pub mod task_turn_bound;
 pub mod actor_bounded_checkpoint_v2;
+/// Pure typed scheduling policy planning; no guest or OS placement admission.
+pub mod task_actor_scheduling_policy_v1;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
