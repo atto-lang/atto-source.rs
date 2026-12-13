@@ -3218,8 +3218,10 @@ impl<'a> FnCx<'a> {
         r
     }
 
-    /// The message of an admitted `throw`/`raise` operand:
-    /// `Error(message)` or `new Error(message)`.
+    /// Lower a checked Error operand into the legacy private tag payload.
+    /// Constructor operands supply a new message; a lexically caught Error
+    /// may be rethrown using its original snapshot. This is not yet a
+    /// first-class nominal Error handle or identity-preserving object ABI.
     fn guest_error_message(&mut self, error: &Expr, what: &str, pos: Pos) -> R<TE> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -3228,6 +3230,18 @@ impl<'a> FnCx<'a> {
         if self.cleanup_depth > 0 {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 format!("'{what}' inside a defer/recover body would replace the pending failure")));
+        }
+        // The catch snapshot is compiler-issued and lexical. Never accept
+        // an ordinary string local as an Error or expose the snapshot as a
+        // first-class value. Keep raise operands on their existing path.
+        if what == "throw" {
+            if let ExprKind::Var(name) = &error.kind {
+                if let Some((_, slot)) = self.catch_views.iter().rev()
+                    .find(|(binder, _)| binder == name)
+                {
+                    return Ok(TE { e: TExpr::Local(*slot), ty: Type::Str });
+                }
+            }
         }
         let args = match &error.kind {
             ExprKind::Call(name, args) | ExprKind::New(name, args) if name == "Error" => args,

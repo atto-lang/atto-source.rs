@@ -735,3 +735,41 @@ fn postfix_registration_is_rejected_and_prefix_keeps_checker_gates() {
         assert!(compile(s).is_err(), "invalid registration emitted guest Wasm: {s}");
     }
 }
+
+
+#[test]
+fn lexical_caught_error_can_be_rethrown_without_becoming_a_string_value() {
+    pass(r#"pub fnc main(): int {
+        try {
+            try { throw Error("original"); }
+            catch (Error original) { throw original; }
+        } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }"#);
+    pass(r#"pub fnc main(): int {
+        try {
+            try { throw Error("original"); }
+            catch (Error original) {
+                try { throw Error("inner"); }
+                catch (Error inner) { stdio.println(inner.message); }
+                throw original;
+            }
+        } catch (Error outer) { stdio.println(outer.message); return 42; }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        val string fake = "original";
+        throw fake;
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error expired) { stdio.println(expired.message); }
+        throw expired;
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error caught) { throw caught.message; }
+    }"#);
+    reject("E_UNSUPPORTED", r#"pub fnc main(): int {
+        try { throw Error("original"); }
+        catch (Error caught) { val x = caught; return 0; }
+    }"#);
+}
