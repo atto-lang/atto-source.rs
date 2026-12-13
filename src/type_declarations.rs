@@ -1377,3 +1377,6 @@ pub fn candidate_lower_phi_edges(
 
 mod ssa_liveness;
 pub use ssa_liveness::{candidate_ssa_liveness, CandidateSsaLiveness};
+
+mod ssa_allocation;
+pub use ssa_allocation::{CandidateCell, CandidateInterference, CandidateAllocation, candidate_ssa_interference, candidate_allocate_ssa, verify_candidate_allocation};
