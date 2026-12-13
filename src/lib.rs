@@ -1400,5 +1400,5 @@ pub mod owner_lease_runtime_v1;
 /// Structural nominal matching only; no compiler proof or discharge authority.
 pub mod nominal_snapshot_reference;
 
-/// Structural claim ledger; does not certify actual handler or recovery correspondence.
-pub mod nominal_claim_reference;
+/// Bounded structural claim/discharge reference; no proof authority.
+pub mod nominal_claim_ledger;
