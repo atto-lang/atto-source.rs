@@ -97,3 +97,23 @@ fn missing_imperative_else_has_no_inactive_registrations() {
         execute(&source, 42, &[1,4,5]);
     }
 }
+
+#[test]
+fn repeated_selected_calls_retire_each_activation_before_the_next() {
+    for p in [true, false] {
+        let first = if p { 7 } else { 9 };
+        let second = if p { 9 } else { 7 };
+        let source = format!(
+            "{HELPERS}pub fnc main(): int {{ defer {{ stdio.println(5); }}; \
+             val int a = if predicate({p}) then selected(7) else selected(9) fi; \
+             stdio.println(4); \
+             val int b = if predicate({p}) then selected(9) else selected(7) fi; \
+             stdio.println(6); return a * 10 + b; }}"
+        );
+        execute(
+            &source,
+            first * 10 + second,
+            &[1, first, 22, 21, 32, 31, 4, 1, second, 22, 21, 32, 31, 6, 5],
+        );
+    }
+}

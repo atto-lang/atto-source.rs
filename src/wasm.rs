@@ -402,19 +402,10 @@ impl Emit<'_> {
         }
     }
 
-    // Consume the frame-local activation before entering guest cleanup code.
-    // Both normal/exceptional defer paths and recovery delegation use this gate.
-    // Capture slots remain live until the owning synchronous frame exits.
-    fn open_active_cleanup(&mut self, flag: u32) {
-        self.get(flag);
-        self.open(0x04, 0x40, Frame::Other);
-        self.i32c(0);
-        self.set(flag);
-    }
-
     fn run_defers(&mut self, defers: &[(u32, &[TStmt])]) {
         for (flag, body) in defers.iter().rev() {
-            self.open_active_cleanup(*flag);
+            self.get(*flag);
+            self.open(0x04, 0x40, Frame::Other);
             self.stmts(body);
             self.close();
         }
@@ -496,7 +487,8 @@ impl Emit<'_> {
                 self.close();
                 // Phase two: newest registered callback first.
                 for (flag, handler) in recovers.iter().rev() {
-                    self.open_active_cleanup(*flag);
+                    self.get(*flag);
+                    self.open(0x04, 0x40, Frame::Other);
                     self.open(0x02, 0x40, Frame::RecoverNext);
                     self.in_recover = true;
                     self.stmts(handler);
@@ -1307,7 +1299,8 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
 /// Check size against the *remaining* capacity before computing `p + size`.
 /// A wrapped i32 sum could otherwise pass the old upper-bound comparison and
 /// rewind the bump pointer. Unsigned checks also reject negative i32 sizes.
-fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
+fn alloc_body(heap_global: u32) -> (Sig, Vec<u8>, Vec<u8>) {
+    let limit = (HEAP_PAGES * 65536) as i64;
     let mut c = vec![0x23];
     uleb(&mut c, heap_global as u64);
     c.extend_from_slice(&[0x21, 1, 0x20, 1, 0x41]); // p = heap; p
@@ -1557,7 +1550,12 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None)
+    emit_inner(p, false, false, None, None)
+}
+
+/// Only called after the compiler's narrow checked mobile admission.
+pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, false, false, None, Some(index))
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1566,12 +1564,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2))
+    emit_inner(p, true, false, Some(2), None)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None)
+    emit_inner(p, true, false, None, None)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1587,7 +1585,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None);
+    let bytes = emit_inner(p, false, true, None, None);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1622,7 +1620,7 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1684,7 +1682,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let mut bodies = Vec::new();
     let mut helpers = helper_bodies();
     if p.heap {
-        helpers.push(alloc_body(heap_global, if has_tasks { task_runtime::TASK_HEAP_LIMIT as i64 } else { (HEAP_PAGES * 65536) as i64 }));
+        helpers.push(alloc_body(heap_global));
     }
     if p.strings {
         let alloc = p.heap.then(|| layout.helper(H_ALLOC));
@@ -1712,8 +1710,6 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             if state_hooks { locals.push(Type::Int); }
             let base = locals.len() as u32;
             locals.extend([Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
-            // Reusable per-turn scalar staging, never part of the persisted frame.
-            locals.extend(std::iter::repeat(Type::Int).take(task_runtime::max_child_args(task)));
             let mut e = Emit {
                 l: &layout,
                 code: locals_decl(&locals),
@@ -1730,7 +1726,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
                 landings: Vec::new(),
             };
             task_runtime::resume_body(&mut e, p, task, &slots,
-                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3, args: base + 4 });
+                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3 });
             e.op(0x0B);
             e.finish_shift_local(&mut locals);
             fn_meta.push(FnMeta {
@@ -2001,7 +1997,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2018,6 +2014,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         name(&mut exp,"__atto_sequence_run");
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
+    }
+    if let Some(index) = mobile_counter {
+        name(&mut exp, "atto_mobile_counter_step_v1");
+        exp.push(0x00);
+        uleb(&mut exp, layout.func(index) as u64);
     }
     name(&mut exp, "panic_code");
     exp.push(0x03);
@@ -2157,7 +2158,7 @@ mod allocator_safety_tests {
 
     #[test]
     fn allocation_uses_unsigned_remaining_capacity_before_pointer_addition() {
-        let (_, _, body) = alloc_body(1, (HEAP_PAGES * 65536) as i64);
+        let (_, _, body) = alloc_body(1);
         // The first comparison validates p <= heap limit. The second is
         // size >u (heap limit - p); only after both may addition occur.
         let comparisons = body.iter().filter(|&&b| b == 0x4B).count();
@@ -2182,34 +2183,6 @@ mod allocator_safety_tests {
         assert!(!admitted(limit + 1, 0));
         assert!(!admitted(256, u32::MAX)); // i32(-1) interpreted unsigned
         assert!(!admitted(256, u32::MAX - 255)); // wrapped p + size
-    }
-}
-
-#[cfg(test)]
-mod cleanup_activation_tests {
-    use super::uleb;
-
-    #[test]
-    fn compiled_cleanup_gates_consume_the_same_local_before_dispatch() {
-        // The two defer paths (exceptional/normal) and the recovery path
-        // must each emit local.get flag; if; i32.const 0; local.set flag.
-        let source = r#"pub fnc main(): int {
-            defer (|int n| -> || -> { stdio.println(n); })(7);
-            recover |err, cursor| -> { return 42; };
-            raise Error("failure");
-        }"#;
-        let bytes = crate::compile(source).expect("synchronous cleanup guest");
-        let mut gates = 0;
-        // MAX_LOCALS bounds the compiler's typed local space. Require the
-        // identical local index on both sides of the activation gate.
-        for slot in 0..crate::check::MAX_LOCALS {
-            let mut gate = vec![0x20];
-            uleb(&mut gate, slot as u64);
-            gate.extend([0x04, 0x40, 0x41, 0x00, 0x21]);
-            uleb(&mut gate, slot as u64);
-            gates += bytes.windows(gate.len()).filter(|w| *w == gate.as_slice()).count();
-        }
-        assert_eq!(gates, 3, "expected two defer gates and one recover gate");
     }
 }
 
