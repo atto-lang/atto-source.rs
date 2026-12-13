@@ -1389,3 +1389,6 @@ pub use ssa_stack_frame::{CandidateSpillSlot, CandidateStackFrame, candidate_sta
 
 mod ssa_typed_transfer;
 pub use ssa_typed_transfer::{CandidateTransferPlace, CandidateTransferOpcode, CandidateTransferInst, CandidateTransferEdge, candidate_lower_typed_edges, verify_candidate_typed_edges};
+
+mod ssa_target_register;
+pub use ssa_target_register::{CandidateTarget, CandidateRegRoot, CandidateRegView, CandidateRegister, CandidateRegisterProfile, CandidateTargetPlace, CandidateTargetTransfer, CandidateTargetInst, CandidateTargetEdge, candidate_register_alias, verify_candidate_register_profile, candidate_target_edges};
