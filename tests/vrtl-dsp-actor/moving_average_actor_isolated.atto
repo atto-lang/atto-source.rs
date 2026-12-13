@@ -1,0 +1,56 @@
+// Actor-local three-sample trailing average; no implicit file callable.
+// Each branch has a positive literal divisor: used is 2 or 3 after append,
+// and stays 3 during replacement. The signed i16 history bounds sum to
+// [-98304, 98301], so neither addition nor division can overflow.
+// Signed i16 messages are samples; -65536 resets. Other inputs are rejected.
+// Replies are truncated signed averages, 65536 on reset, 65537 on invalid input.
+// All history is actor-owned; no caller can nominate an oldest sample.
+define serial actor VirtualMovingAverage as
+    let int first = 0;
+    let int second = 0;
+    let int third = 0;
+    let int used = 0;
+    let int sum = 0;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -65536 then
+            self.first = 0;
+            self.second = 0;
+            self.third = 0;
+            self.used = 0;
+            self.sum = 0;
+            stdio.println(65536);
+            return;
+        fi
+        if mail.value < -32768 || mail.value > 32767 then
+            stdio.println(65537);
+            return;
+        fi
+        if self.used == 0 then
+            self.first = mail.value;
+            self.sum = mail.value;
+            self.used = 1;
+            stdio.println(self.sum);
+            return;
+        fi
+        if self.used == 1 then
+            self.second = mail.value;
+            self.sum = self.sum + mail.value;
+            self.used = 2;
+            stdio.println(self.sum / 2);
+            return;
+        fi
+        if self.used == 2 then
+            self.third = mail.value;
+            self.sum = self.sum + mail.value;
+            self.used = 3;
+            stdio.println(self.sum / 3);
+            return;
+        fi
+        self.sum = self.sum - self.first + mail.value;
+        self.first = self.second;
+        self.second = self.third;
+        self.third = mail.value;
+        stdio.println(self.sum / 3);
+        return;
+    }
+end

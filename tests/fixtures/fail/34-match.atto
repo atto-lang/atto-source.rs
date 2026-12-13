@@ -1,5 +1,6 @@
-// expect-error: E_UNSUPPORTED
+// expect-error: E_SYNTAX
 // java: accepts
+// Legacy Java-compatible form; Rust's imperative switch requires an explicit procedural or braced form.
 pub fnc main(): int {
   val x = 1;
   switch x

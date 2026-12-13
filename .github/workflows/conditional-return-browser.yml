@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/conditional-return-browser.mjs'
       - 'tests/fixtures/conditional-return-playground.atto'
+      - 'tests/fixtures/conditional-return-boundaries-v1.json'
       - '.github/workflows/conditional-return-browser.yml'
   workflow_dispatch:
 permissions:

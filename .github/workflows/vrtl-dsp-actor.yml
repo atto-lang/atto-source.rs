@@ -1,0 +1,47 @@
+name: Exact Atto moving average actor Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-dsp-actor/**'
+      - 'tests/vrtl_dsp_actor.rs'
+      - '.github/workflows/vrtl-dsp-actor.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and all three source blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-dsp-actor/moving_average.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-dsp-actor/moving_average_actor.atto)" = "89570f028e68d4b7d2daf07de0a58fde7369304c"
+          test "$(git hash-object tests/vrtl-dsp-actor/moving_average_actor_isolated.atto)" = "9b67fcc810711edff3f694e4bb19a407f2fd285e"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+      - name: Prove actor-local arithmetic model and detect mutations
+        run: |
+          set -euo pipefail
+          proof=tests/vrtl-dsp-actor/moving-average-invariants.smt2
+          test "$(git hash-object "$proof")" = "20068cbcc2cc2ce908efdc897e423458487031fa"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          expected="$(mktemp)"
+          observed="$(mktemp)"
+          trap 'rm -f "$expected" "$observed"' EXIT
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat > "$expected"
+          timeout 60s z3 -smt2 "$proof" > "$observed"
+          cat "$observed"
+          diff -u "$expected" "$observed"
+          echo 'ACTOR_ARITHMETIC_MODEL_PASS obligations=10 mutations=2 scope=integer-model-only'
+      - name: Compile and execute real actor guest against independent oracle
+        run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_dsp_actor -- --nocapture

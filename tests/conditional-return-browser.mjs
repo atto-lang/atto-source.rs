@@ -118,6 +118,20 @@ const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
   'val x = ^? 42; return x;', '^?; return 42;', '^? false ? 1 / 0 : 42; return 7;'];
+const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
+const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
+assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
+const canonical=JSON.parse(canonicalRaw.toString('utf8'));
+assert.equal(canonical.schemaVersion,1);
+assert.equal(canonical.feature,'conditional-return-v1-boundaries');
+assert.equal(canonical.cases.length,20);
+assert.equal(new Set(canonical.cases.map(x=>x.id)).size,20);
+const canonicalPositive=canonical.cases.filter(x=>x.expect==='accept');
+const canonicalNegative=canonical.cases.filter(x=>x.expect==='reject');
+assert.equal(canonicalPositive.length,10);
+assert.equal(canonicalNegative.length,10);
+for(const item of canonicalPositive) positives.push(['canonical-'+item.id,item.source,item.expectedReturn,'']);
+const rejectSources=negatives.map(main).concat(canonicalNegative.map(item=>item.source));
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));
@@ -137,12 +151,12 @@ test('conditional return native and browser compiler differential (non-release)'
       executeGuest(bytes,value,trace,id+' native');
       assert.equal(hash(bytes),hash(browser.bytes),id+' byte parity');
     });
-    for (const [i,body] of negatives.entries()) await t.test('reject-'+i,async()=>{
-      const source=main(body),input=join(scratch,'bad-'+i+'.atto'),output=join(scratch,'bad-'+i+'.wasm');
+    for (const [i,source] of rejectSources.entries()) await t.test('reject-'+i,async()=>{
+      const input=join(scratch,'bad-'+i+'.atto'),output=join(scratch,'bad-'+i+'.wasm');
       await writeFile(input,source);
-      assert.equal(compileViaBrowserAbi(source).ok,false,body);
+      assert.equal(compileViaBrowserAbi(source).ok,false,source);
       const native=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
-      assert.ok(Number.isInteger(native.status)&&native.status!==0,body);
+      assert.ok(Number.isInteger(native.status)&&native.status!==0,source);
       await assert.rejects(stat(output),{code:'ENOENT'});
       const recovered=compileViaBrowserAbi(main('return? 42; return 1;'));
       assert.equal(recovered.ok,true,recovered.message);
