@@ -95,9 +95,22 @@ fn analyze(blocks: &[Block]) -> Result<Vec<Candidate>, &'static str> {
                 if !booleans.contains(&cond) { return Err("undefined_boolean_condition"); }
                 for (taken,target) in [(false,no),(true,yes)] {
                     let refined = match comparisons.get(&cond) {
-                        Some(&(cmp,a,b)) => facts.branch(ValueId(a),cmp,ValueId(b),taken)
-                            // Contradictory model paths are not reachability certificates.
-                            .map_err(|_| "unvalidated_contradiction")?,
+                        Some(&(cmp,a,b)) => {
+                            // Symmetric singleton refinement: 0 < b and b > 0
+                            // must give identical facts. Keep the same reference
+                            // and conservatively reject contradictory paths.
+                            let swapped = match cmp {
+                                Compare::Lt => Compare::Gt,
+                                Compare::Le => Compare::Ge,
+                                Compare::Gt => Compare::Lt,
+                                Compare::Ge => Compare::Le,
+                                Compare::Eq => Compare::Eq,
+                                Compare::Ne => Compare::Ne,
+                            };
+                            facts.branch(ValueId(a),cmp,ValueId(b),taken)
+                                .and_then(|f| f.branch(ValueId(b),swapped,ValueId(a),taken))
+                                .map_err(|_| "unvalidated_contradiction")?
+                        },
                         None => facts.clone(),
                     };
                     pending.push((target,refined,comparisons.clone(),booleans.clone()));
@@ -190,6 +203,24 @@ mod tests {
         assert_eq!((rows[2].block, rows[2].result),(5,Outcome::ModelSafe));
         assert_eq!((rows[3].block, rows[3].result),(5,Outcome::Unknown));
         assert_eq!(render(&blocks).matches(r#""disposition":"no_change_requested""#).count(),4);
+    }
+
+    #[test]
+    fn reversed_constant_guard_preserves_division_candidate() {
+        // The dynamic divide is a synthetic model operation; the ordinary
+        // guest compiler still rejects unsupported dynamic division.
+        for (cmp,left,right) in [(Cmp::Gt,1,2),(Cmp::Lt,2,1)] {
+            let blocks=vec![
+                block(vec![(0,Op::IntArgument),(1,Op::IntArgument),(2,Op::Int(0)),
+                    (3,Op::Compare(cmp,left,right))],Term::Branch(3,1,2)),
+                block(vec![(4,Op::Arithmetic(Arith::Divide,0,1))],Term::Return),
+                block(vec![(5,Op::Arithmetic(Arith::Divide,0,1))],Term::Return),
+            ];
+            let rows=analyze(&blocks).unwrap();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0].result,Outcome::ModelSafe);
+            assert_eq!(rows[1].result,Outcome::Unknown);
+        }
     }
 
     #[test]
