@@ -60,7 +60,11 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                     if e.ty == Type::Float { format!("(({l}){op}({r}))") } else { format!("checked(({l}){op}({r}))") }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let op = match op { BinOp::Eq => "===", BinOp::Ne => "!==",
+                    // For typed BigInt/Number only, JS abstract equality compares
+                    // mathematical values exactly, unlike Number(BigInt).
+                    let mixed = matches!((a.ty,b.ty), (Type::Int,Type::Float)|(Type::Float,Type::Int));
+                    let op = match op { BinOp::Eq if mixed => "==", BinOp::Ne if mixed => "!=",
+                        BinOp::Eq => "===", BinOp::Ne => "!==",
                         BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", _ => ">=" };
                     format!("Number(({l}){op}({r}))")
                 }
