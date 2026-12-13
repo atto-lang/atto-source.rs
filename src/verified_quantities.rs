@@ -30,7 +30,8 @@ impl Unit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArithmeticFailure { Overflow, DivisionByZero }
 pub(crate) type Outcome = Result<i64, ArithmeticFailure>;
-pub(crate) enum Lowered { Closed(Outcome), Typed(crate::check::TProgram) }
+// Closed expressions are checked but are not admitted by either typed compiler entry.
+pub(crate) enum Lowered { Closed, Typed(crate::check::TProgram) }
 #[derive(Clone)]
 struct Value { unit: Unit, number: Outcome }
 fn error(pos: Pos, code: &'static str, message: &str) -> Diagnostic { Diagnostic::new(pos, code, message) }
@@ -55,6 +56,26 @@ fn convert(value: Value, unit: Unit, pos: Pos) -> R<Value> {
     Ok(Value { unit, number })
 }
 
+pub(crate) fn scalar_contract_header(tokens: &[Token]) -> bool {
+    let word=|i:usize,n:&str|tokens.get(i).is_some_and(|t|matches!(&t.tok,Tok::Ident(s) if s==n));
+    if !word(0,"fnc") || !tokens.get(1).is_some_and(|t|matches!(&t.tok,Tok::Ident(_))) ||
+        !tokens.get(2).is_some_and(|t|t.tok==Tok::LParen){return false;}
+    let mut i=3;
+    // This subset admits only simple scalar parameters (no nested types).
+    if !tokens.get(i).is_some_and(|t|t.tok==Tok::RParen){
+        loop {
+            if !(word(i,"int")||word(i,"i64")||word(i,"i32")) ||
+                !tokens.get(i+1).is_some_and(|t|matches!(&t.tok,Tok::Ident(_))){return false;}
+            i+=2;
+            if tokens.get(i).is_some_and(|t|t.tok==Tok::RParen){break;}
+            if !tokens.get(i).is_some_and(|t|t.tok==Tok::Comma){return false;}
+            i+=1;
+        }
+    }
+    tokens.get(i+1).is_some_and(|t|t.tok==Tok::Arrow) &&
+        (word(i+2,"int")||word(i+2,"i64")||word(i+2,"i32")) &&
+        (word(i+3,"requires")||word(i+3,"ensures"))
+}
 pub(crate) fn has_declarations(tokens: &[Token]) -> bool {
     tokens.first().is_some_and(|t|matches!(&t.tok,Tok::Ident(n) if n=="type")) && tokens.get(2).is_some_and(|t|t.tok==Tok::Assign) && tokens.get(3).is_some_and(|t|matches!(&t.tok,Tok::Ident(n) if matches!(n.as_str(),"int"|"i64"|"i32"))) && tokens.get(4).is_some_and(|t|matches!(&t.tok,Tok::Ident(n) if n=="where")) || tokens.windows(2).any(|w| matches!((&w[0].tok,&w[1].tok),
         (Tok::Ident(a),Tok::Ident(b)) if a == "define" && (b == "dimension" || b == "unit")))
@@ -63,16 +84,21 @@ pub(crate) fn lower(source: &str, tokens: &[Token]) -> R<Option<Lowered>> {
     lower_mode(source, tokens, false)
 }
 pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Option<Lowered>> {
-    if !has_declarations(tokens) { return Ok(None); }
+    let scalar_contract_profile = !strict && scalar_contract_header(tokens);
+    if !scalar_contract_profile && !has_declarations(tokens) { return Ok(None); }
     let mut p = Parser { tokens, at: 0, lines: source.lines().map(|l| l.chars().collect()).collect(),
-        dimensions: BTreeSet::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict };
+        dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict, scalar_contract_profile };
     let mut declarations = 0;
     while p.word("define") {
         declarations += 1;
         if declarations > 128 { return Err(p.err("E_UNIT_LIMIT", "too many quantity declarations")); }
         p.declaration()?;
     }
-    if matches!(&p.token().tok, Tok::Ident(name) if name == "type") {
+    // The ordinary alias-free main uses the checked typed IR too. Keep strict
+    // admission unchanged and never emit the legacy closed-expression result.
+    let alias_free_main = !strict && declarations != 0
+        && matches!(&p.token().tok, Tok::Ident(name) if name == "pub");
+    if scalar_contract_profile || alias_free_main || matches!(&p.token().tok, Tok::Ident(name) if name == "type") {
         return bindings::lower(&mut p).map(|program| Some(Lowered::Typed(program)));
     }
     if strict {
@@ -86,12 +112,12 @@ pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Opti
     if result.unit != Unit::scalar() { return Err(p.err("E_UNIT_ERASURE", "int return requires scalar scale one")); }
     // Complete grammar and all arithmetic were checked before erasure. Ordinary
     // compiler emits the Wasm guest; there is no runtime solver or source eval.
-    Ok(Some(Lowered::Closed(result.number)))
+    Ok(Some(Lowered::Closed))
 }
 
 struct Parser<'a> {
     tokens: &'a [Token], at: usize, lines: Vec<Vec<char>>,
-    dimensions: BTreeSet<String>, bases: BTreeSet<String>, units: BTreeMap<String,Unit>, budget: usize, strict: bool,
+    dimensions: BTreeMap<String, Powers>, bases: BTreeSet<String>, units: BTreeMap<String,Unit>, budget: usize, strict: bool, scalar_contract_profile: bool,
 }
 impl Parser<'_> {
     fn token(&self) -> &Token { &self.tokens[self.at.min(self.tokens.len()-1)] }
@@ -170,18 +196,40 @@ impl Parser<'_> {
         if crate::parser::is_reserved(&name) || matches!(name.as_str(), "int" | "i64" | "i32" | "bool" | "void" | "float" | "string") {
             return Err(self.err("E_RESERVED", "quantity declaration cannot shadow a reserved type or keyword"));
         }
-        if self.dimensions.contains(&name) || self.units.contains_key(&name) {
+        if self.dimensions.contains_key(&name) || self.units.contains_key(&name) {
             return Err(self.err("E_UNIT_DUPLICATE", "duplicate quantity name"));
         }
         if dimension {
+            let mut powers = BTreeMap::from([(name.clone(),1)]);
+            if self.take(Tok::Assign) {
+                if self.strict { return Err(self.err("E_VERIFY_UNSUPPORTED", "compound dimension pilot is not strict-profile admitted")); }
+                let first = self.name()?;
+                powers = self.dimensions.get(&first).cloned()
+                    .ok_or_else(|| self.err("E_UNIT_NAME", "unknown or forward dimension"))?;
+                let mut factors = 1;
+                loop {
+                    let divide = if self.take(Tok::Slash) { true }
+                        else if self.take(Tok::Star) { false } else { break };
+                    factors += 1;
+                    if factors > 128 { return Err(self.err("E_UNIT_LIMIT", "compound dimension factor budget exceeded")); }
+                    let next = self.name()?;
+                    let rhs = self.dimensions.get(&next).cloned()
+                        .ok_or_else(|| self.err("E_UNIT_NAME", "unknown or forward dimension"))?;
+                    powers = Unit { powers, scale: Scale::ONE }
+                        .combine(&Unit { powers: rhs, scale: Scale::ONE }, divide, self.token().pos)?.powers;
+                }
+                if powers.is_empty() || self.dimensions.values().any(|other| other == &powers) {
+                    return Err(self.err("E_UNIT_DIMENSION", "equal or empty vectors require explicit nominal kind admission"));
+                }
+            }
             self.expect(Tok::Semi)?;
-            self.dimensions.insert(name);
+            self.dimensions.insert(name, powers);
             return Ok(());
         }
         self.expect(Tok::Colon)?;
         let dim = self.name()?;
-        if !self.dimensions.contains(&dim) { return Err(self.err("E_UNIT_NAME", "unknown dimension")); }
-        let powers = BTreeMap::from([(dim.clone(),1)]);
+        let powers = self.dimensions.get(&dim).cloned()
+            .ok_or_else(|| self.err("E_UNIT_NAME", "unknown dimension"))?;
         let unit = if self.take(Tok::Assign) {
             let (base, factor) = if matches!(self.token().tok, Tok::Int(_) | Tok::Minus) {
                 let f = self.factor()?;

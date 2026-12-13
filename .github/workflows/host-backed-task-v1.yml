@@ -1,0 +1,38 @@
+name: Compiled imported task backing
+on:
+  pull_request:
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/host_backed_task_v1.rs','tests/task_abi_v1.rs','.github/workflows/host-backed-task-v1.yml']
+permissions:
+  contents: read
+jobs:
+  task:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual checked compiler and task ABI
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for file in src/wasm.rs src/lib.rs src/bin/attoc.rs tests/host_backed_task_v1.rs src/wasm/task_runtime.rs src/task_turn_bound.rs; do
+            blob="$(git hash-object "$file")"
+            test "$blob" = "$(git rev-parse "$EXPECTED_HEAD:$file")"
+            printf 'SOURCE_BLOB %s %s\n' "$file" "$blob"
+          done
+          cargo test --locked --test host_backed_task_v1 -- --nocapture | tee "$RUNNER_TEMP/task-frame.log"
+          grep -Fx 'REAL_HOST_TASK_FRAME_PASS histories=128' "$RUNNER_TEMP/task-frame.log"
+          cargo test --locked --test task_abi_v1
+          cargo build --locked --bin attoc
+          printf '%s\n' 'pub susp fnc main(): int { val n = 40; await sleeper(1ms); return n + 2; }' > "$RUNNER_TEMP/guest.atto"
+          target/debug/attoc --host-backed-task-v1 "$RUNNER_TEMP/guest.atto" -o "$RUNNER_TEMP/guest.wasm"
+          test -s "$RUNNER_TEMP/guest.wasm"
+          git diff --exit-code HEAD --
