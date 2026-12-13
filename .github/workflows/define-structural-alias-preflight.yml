@@ -1,0 +1,38 @@
+name: Structural define alias preflight (not guest parity)
+on:
+  pull_request:
+    paths:
+      - 'src/type_declarations.rs'
+      - 'src/lib.rs'
+      - 'tests/type_declarations.rs'
+      - 'tests/preview_data_shapes.rs'
+      - 'tests/playground_previews/**'
+      - 'src/shape_lower.rs'
+      - '.github/workflows/define-structural-alias-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and execute real Rust preflight tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/type_declarations.rs)" = d7f78a5bc57912848694dbadfacb03e4128dfdc4
+          test "$(git hash-object --no-filters src/lib.rs)" = 5914ff317ee7576e9a328ce56afafbcd363566c3
+          test "$(git hash-object --no-filters tests/type_declarations.rs)" = b43767bb338634f9ffac0b6ec1ec80345f2e108c
+          rustc --version
+          cargo --version
+          cargo test --locked --offline --test type_declarations --test preview_data_shapes -- --nocapture
+          echo 'STRUCTURAL_DEFINE_PREFLIGHT_PASS no new guest emission'

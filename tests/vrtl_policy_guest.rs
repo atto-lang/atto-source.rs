@@ -58,7 +58,11 @@ fn clock_independent_order_matrix() {
                 for sb in 1..4 {
                     let x = a * 4 + sa;
                     let y = b * 4 + sb;
-                    let want = if x < y { 1 } else if x > y { 2 } else { 0 };
+                    let want = match x.cmp(&y) {
+                        std::cmp::Ordering::Less => 1,
+                        std::cmp::Ordering::Greater => 2,
+                        std::cmp::Ordering::Equal => 0,
+                    };
                     body.push_str(&format!("if virtual_clock_order({a},{sa},{b},{sb}) neq {want} then return 1; fi\n"));
                     cases += 1;
                 }

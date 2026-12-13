@@ -16,6 +16,10 @@ const MAX_MODULES: usize = 64;
 const MAX_MEMBERS: usize = 128;
 const MAX_NAME: usize = 64;
 
+pub(crate) fn member_name(owner: &str, name: &str) -> String {
+    format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
@@ -265,7 +269,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                     }
                     close += 1;
                 }
-                let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name);
+                let generated = member_name(&owner, &name);
                 for (index, original) in toks[member_start..close].iter().enumerate() {
                     let mut token = original.clone();
                     if member_start + index == name_at {

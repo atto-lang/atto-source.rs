@@ -37,3 +37,8 @@ Hard-RT admission is intentionally fail-closed: the compiler now proves a bounde
 acyclic call graph as a precondition, but rejects the final `--hard-rt` request until
 target-specific WCET/deadline evidence is implemented. It does not relabel “native AOT”
 as a hard-real-time proof.
+
+
+## Native routine source-ID candidate (forward port of #456)
+
+The original native compiler moved from the repository root into `native/`. The browser crate remains dependency-free and unchanged. From `native/`, `cargo run --locked --bin atto_telemetry_ids -- check examples/source-ids-main.atto examples/source-ids-main.registry.json` verifies the registry against the checked scalar MIR; `locate` and `sync` retain the original routine-only lookup and exclusive proposal semantics. `oresc --compile-with-source-ids` emits the paired native object and source-map sidecar, with exclusive output creation, but the pair is not transactional and no embedded instrumentation or artifact attestation is claimed. The candidate retains all original registry/CLI regressions. Current source path and regular-file checks are best-effort, not proof against hostile concurrent directory replacement. Native crate tests, formatting, lint and actual linked guest qualification remain required.
