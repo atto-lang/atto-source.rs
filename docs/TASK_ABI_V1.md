@@ -31,7 +31,7 @@ Task bodies capture enclosing **immutable** bindings by value (`val`,
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
 susp methods / actor receive handlers, `try`/`defer`/`recover` in susp
-callables, await inside generator `for-in` bodies, `Future<T>` other than
+callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.
 
 ## Lowering
@@ -44,7 +44,13 @@ segment emitted by the ordinary statement emitter. Each susp callable becomes
 `resume_k() -> i32`; all parameters and locals live in frame slots and are
 reloaded on every resume, so nothing depends on a discarded Wasm stack.
 Back-edges of flattened loops spend a per-turn fuel budget (4096) and then
-`COOPERATE`, so a long suspending loop cannot monopolize the tenant.
+`COOPERATE`. Ordinary loops directly in a task or nested under blocks/if
+also flatten even without explicit awaits. A live enclosing lexical loan
+is conservatively rejected at ordinary loop entry (including for initializer
+and update) in a susp callable; a loan whose lexical scope ends before the
+loop or each back edge remains admissible. This is not a whole-call-graph
+preemption guarantee: synchronous callees and opaque iterator/critical
+scopes still require separate bounded-work and lifetime qualification.
 
 ## Guest surface
 
@@ -53,12 +59,28 @@ Custom section `atto.task.v1` = one byte `01`. Exports (no new imports):
 | Export | Signature | Meaning |
 | --- | --- | --- |
 | `atto_task_main` | `() -> i64` | Frame handle of the root task (main). |
-| `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Run one turn; `wake` is the value the previous suspension resolved to. |
+| `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Ordinary ABI: run one turn with the resolved value. |
 | `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension on a LIVE frame (child frame handle, Future token or milliseconds). DONE/CLOSED/RUNNING handles trap. |
 | `atto_task_result` | `(i64 handle) -> i64` | Result of a DONE task (`bool` widened, `void` = 0). |
 | `atto_task_close` | `(i64 handle)` | Recycle a LIVE/DONE frame. |
+| `atto_task_wake_epoch` | `(i64 handle) -> i32` | Read the current checked-resume epoch on a LIVE frame. |
+| `atto_task_resume_checked` | `(i64 handle, i64 wake, i32 epoch) -> i32` | Consume the matching epoch and run one turn. |
 
-Step status from `atto_task_resume`:
+Build with `attoc --checked-task-wakes-v1 FILE -o OUTPUT.wasm` or call
+`compile_checked_task_wakes` to add the checked exports and the
+`atto.task.checked_wake.v1` marker. The ordinary compiler retains its existing
+exports. The optional checked path starts by resuming a new frame with epoch 0. After every
+suspension or cooperative yield, the host captures the full frame handle and the
+current wake epoch together when it registers a completion. The host supplies that
+pair on resume. Repeated or delayed notifications for an earlier turn trap before
+advancing the frame. The checked guest exports only the epoch-checked resume operation. Legacy hosts
+can continue using ordinary artifacts with `atto_task_resume`.
+At epoch `2147483647` the frame can be closed but cannot resume again. Recycling a
+frame clears its wake epoch and changes its handle generation. These are local
+scheduler checks and assume trusted access to guest memory and the host's callback
+registration. They do not cancel producers or replace select's retirement rules.
+
+Step status from either resume export:
 
 | Status | Name | Request | Host action |
 | --- | --- | --- | --- |
@@ -82,3 +104,7 @@ or cross-actor authentication guarantee. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
+
+## Restricted persistent scalar defer slice
+
+Only top-level explicit identity-free scalar capture factories with non-suspending scalar print handlers, straight-line scalar assignments, literal 0–60000ms timer waits and final scalar return are admitted. No actor receive, recover, try, arbitrary calls or failure edges, child waits, borrowed/owned values, dynamic registration or suspending handlers. Captures and activation slots use existing fixed frame storage, not separate closure allocations. On normal return the result is stored before LIFO drain. Trusted host close of LIVE runs the same static LIFO handlers using a reserved internal PC, after the host has established physical quiescence. DONE close never invokes handlers again. A host observer trap leaves the frame RUNNING and ineligible for recycling. This does not implement general cancellation, physical callback pins, no-allocation admission or guest-wide zero-GC. The host must not resume a closed frame or invoke close from an unquiesced callback. Existing scalar tasks without cleanup retain their previous behavior.
