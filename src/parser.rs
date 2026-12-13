@@ -2633,7 +2633,7 @@ impl Parser {
             // Preserve current-main braceless literal stdout-write profile.
             let expr = self.parse_expr()?;
             if !matches!(&expr.kind, ExprKind::Call(name, args)
-                if matches!(name.as_str(), "stdio.stdout.write" | "process.stdout.write")
+                if matches!(name.as_str(), "stdio.stdout.write" | "stdio.out.write" | "process.stdout.write")
                     && matches!(args.as_slice(), [Expr { kind: ExprKind::Str(_), .. }])) {
                 return Err(unsupported(pos, "braceless defer outside literal stdout write profile"));
             }
@@ -3147,7 +3147,7 @@ impl Parser {
             if params.is_empty() && args.is_empty()
             && matches!(body.as_slice(), [Stmt::Expr(Expr {
                 kind: ExprKind::Call(name, values), ..
-            })] if matches!(name.as_str(), "stdio.stdout.write" | "process.stdout.write")
+            })] if matches!(name.as_str(), "stdio.stdout.write" | "stdio.out.write" | "process.stdout.write")
                 && matches!(values.as_slice(), [Expr { kind: ExprKind::Str(_), .. }])))
     }
 
@@ -3559,6 +3559,26 @@ impl Parser {
             Some("do") if self.word_at(1) == Some("select") => self.parse_default_select(pos),
             Some("do") if matches!(self.word_at(1), Some("nb")) => {
                 Err(unsupported(pos, &format!("'do {}'", self.word_at(1).unwrap())))
+            }
+            // Canonical stdout methods, deliberately limited to the existing
+            // literal-string browser admission profile, not a process fd.
+            Some("stdio" | "process")
+                if *self.peek_at(1) == Tok::Dot
+                    && ((word.as_deref() == Some("stdio") && self.word_at(2) == Some("out"))
+                        || (word.as_deref() == Some("process") && self.word_at(2) == Some("stdout")))
+                    && *self.peek_at(3) == Tok::Dot
+                    && self.word_at(4) == Some("write")
+                    && *self.peek_at(5) == Tok::LParen =>
+            {
+                let name = if word.as_deref() == Some("stdio") {
+                    "stdio.out.write"
+                } else {
+                    "process.stdout.write"
+                };
+                for _ in 0..5 { self.advance(); }
+                let args = self.parse_args()?;
+                self.terminator()?;
+                Ok(Stmt::Expr(Expr { kind: ExprKind::Call(name.to_owned(), args), pos }))
             }
             // Narrow, executable Writable<string/int/bool/float> builtin.
             // Use the existing typed stdio.print lowering, not a new host
