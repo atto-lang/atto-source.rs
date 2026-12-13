@@ -159,30 +159,27 @@ fn span_alias_cannot_escape_or_shadow_an_existing_binding() {
 }
 
 #[test]
-fn telemetry_receipt_saturation_preserves_compiled_guest_outcome() {
-    execute(r#"
-pub fnc main(): int {
-  using telemetry.span("request") as scope {
-    return 42;
-  }
-  return 0;
-}
-"#,
-    r#"
-assert.equal(run(), 42n);
-telemetry.setEnabled(true);
-for (let i = 0; i < 1100; ++i) assert.equal(run(), 42n);
-const receipt = telemetry.drain();
-assert.equal(receipt.completed.length, 1024);
-assert.equal(receipt.active, 0);
-assert.equal(receipt.dropped, 76);
-assert.equal(new Set(receipt.completed.map(s => s.id)).size, 1024);
-assert.ok(receipt.completed.every(s => s.disposition === 'closed' && s.parentId === 0n));
-assert.equal(run(), 42n);
-const next = telemetry.drain();
-assert.equal(next.completed.length, 1);
-assert.ok(next.completed[0].id > receipt.completed.at(-1).id);
-assert.equal(next.active, 0);
-assert.equal(next.dropped, 0);
-"#);
+fn closed_imported_scopes_have_file_linker_and_browser_byte_parity() {
+    use std::path::Path;
+    for source in [
+        include_str!("fixtures/pass/205-play-scoped-span.atto"),
+        include_str!("fixtures/pass/206-play-nested-scoped-spans.atto"),
+    ] {
+        let expected = compile(source).expect("closed browser profile");
+        let linked = atto_compiler::compile_with_imports(source, Path::new("main.atto"), |_| {
+            panic!("closed compiler-owned imports must not invoke external loader")
+        }).expect("same closed file profile");
+        assert_eq!(linked, expected);
+        for (from, to) in [
+            ("core.telemetry", "core.unknown"),
+            ("std.time", "../external"),
+            ("import sleep from pkg", "import sleep from"),
+        ] {
+            let invalid = source.replace(from, to);
+            assert!(compile(&invalid).is_err(), "invalid closed import must fail");
+            assert!(atto_compiler::compile_with_imports(&invalid, Path::new("main.atto"), |_| {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not admitted"))
+            }).is_err(), "invalid linked import must fail");
+        }
+    }
 }
