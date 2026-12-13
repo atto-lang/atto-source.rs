@@ -611,3 +611,71 @@ mod site_identity_tests {
         assert_ne!(site_key("process/1", 0), site_key("other/1", 0));
     }
 }
+
+/// Closed scalar direct-call evidence, NOT a complete dependency manifest.
+/// Facts and the declared lower bound are emitted in a single JSON object.
+/// Do not infer interface/implementation/analysis fingerprints from these.
+pub fn dependency_evidence(records: &[FnRecord], ctx: &FactsContext<'_>) -> Result<String, &'static str> {
+    use std::collections::BTreeMap;
+    if ctx.rejected.is_some() || records.is_empty() || records.len() > 4096 {
+        return Err("dependency evidence requires a nonempty accepted unit");
+    }
+    let mut ids=BTreeSet::new();
+    let mut by_index=BTreeMap::new();
+    let scalar=|s:&str|matches!(s,"int"|"bool"|"void");
+    for r in records {
+        if r.owner!="top" || r.suspends || r.rejected.is_some() || !r.ix.gaps.is_empty()
+            || !r.ix.field_refs.is_empty() || !scalar(&r.ret)
+            || r.qname.is_empty() || r.qname.len()>128
+            || !r.qname.bytes().enumerate().all(|(i,b)|b==b'_' || b.is_ascii_alphabetic() || (i>0 && b.is_ascii_digit()))
+            || r.ix.bindings.iter().any(|b|!scalar(&b.ty) || b.ty=="void" || !matches!(b.role,"param"|"local"))
+        {
+            return Err("unsupported closed scalar dependency evidence profile");
+        }
+        let id=format!("{}/{}",r.qname,r.arity);
+        if !ids.insert(id.clone()) || by_index.insert(r.index,id).is_some() {
+            return Err("ambiguous dependency declaration identity");
+        }
+    }
+    let mut edges=BTreeSet::new();
+    for r in records {
+        let owner=by_index.get(&r.index).ok_or("missing declaration")?;
+        for call in &r.ix.calls {
+            let Callee::Func(index)=&call.callee else {
+                return Err("dependency evidence requires checker-resolved local direct calls");
+            };
+            let target=by_index.get(index).ok_or("unrecorded dependency target")?;
+            edges.insert((owner.clone(),target.clone()));
+            if edges.len()>200000 { return Err("dependency edge budget exceeded"); }
+        }
+    }
+    let facts=facts_lines(records,ctx);
+    if facts.len()>16*1024*1024 { return Err("fact stream budget exceeded"); }
+    let digest=crate::sha256::hex_digest(facts.as_bytes());
+    let nodes=ids.iter().map(|id|esc(id)).collect::<Vec<_>>().join(",");
+    let links=edges.iter().map(|(a,b)|format!("[{},{}]",esc(a),esc(b))).collect::<Vec<_>>().join(",");
+    Ok(format!(r#"{{"schema":"atto-index-dependency-evidence-v1","unit":{},"source_sha256":{},"facts_sha256":{},"facts_jsonl":{},"declarations":[{}],"direct_calls":[{}],"dependency_complete":false}}"#,
+        esc(ctx.unit),esc(ctx.source_sha256),esc(&digest),esc(&facts),nodes,links))
+}
+
+#[cfg(test)]
+mod dependency_evidence_tests {
+    use super::*;
+    #[test]
+    fn direct_edges_and_unsupported_profiles() {
+        let pos=Pos{line:1,col:1};
+        let record=|index,name:&str|FnRecord{index,qname:name.into(),arity:0,owner:"top".into(),pos,
+            ret:"int".into(),suspends:false,rejected:None,ix:FnIx::new()};
+        let mut a=record(0,"a");let b=record(1,"b");
+        a.ix.call(Callee::Func(1),pos,vec![],vec![]);
+        let ctx=FactsContext{unit:"src/a.atto",source:"",source_sha256:"test",compiler:"test",
+            compiler_version:"test",compiler_git_sha:None,rejected:None};
+        let evidence=dependency_evidence(&[a.clone(),b.clone()],&ctx).unwrap();
+        assert!(evidence.contains(r#""direct_calls":[["a/0","b/0"]]"#));
+        assert!(evidence.contains(r#""dependency_complete":false"#));
+        assert!(dependency_evidence(&[a.clone()],&ctx).is_err());
+        a.ix.call(Callee::Named("b".into()),pos,vec![],vec![]);
+        assert!(dependency_evidence(&[a,b],&ctx).is_err());
+        assert!(dependency_evidence(&[record(0,"a"),record(1,"a")],&ctx).is_err());
+    }
+}
