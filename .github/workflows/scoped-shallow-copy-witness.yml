@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - 'formal/scoped-shallow-copy-transition-v1-20261209'
+      - 'formal/scoped-copy-absolute-layout-20261209'
     paths:
       - 'formal/scoped-shallow-copy-*'
       - 'src/copy_graph_v1.rs'
@@ -114,4 +115,6 @@ jobs:
           test "$(z3 formal/scoped-shallow-copy-snapshot-identity-v1.smt2 | paste -sd ' ' -)" = "unsat unsat unsat unsat unsat sat sat sat"
           test "$(git hash-object formal/scoped-shallow-copy-flat-layout-v1.smt2)" = 3922b6eec213207953ad2c5f02202257d9b07566
           test "$(z3 formal/scoped-shallow-copy-flat-layout-v1.smt2 | paste -sd ' ' -)" = "unsat unsat unsat unsat unsat sat sat sat"
+          test "$(git hash-object formal/scoped-shallow-copy-absolute-layout-v1.smt2)" = c1d342c0bea30dcdc5d44ab4762a53472a208df6
+          test "$(z3 formal/scoped-shallow-copy-absolute-layout-v1.smt2 | paste -sd ' ' -)" = "unsat unsat unsat unsat unsat sat sat sat"
           test -z "$(git status --porcelain --untracked-files=all)"
