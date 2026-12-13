@@ -880,10 +880,11 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     -> Result<Vec<u8>, Diagnostic> {
     compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
-fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
+    normalize_define_pub_class(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
@@ -1537,3 +1538,26 @@ pub mod nominal_enum_local_dispatch_v1;
 pub mod protocol_session_ledger_v1;
 pub mod physical_receipt_registry_v1;
 pub mod protocol_physical_bridge_v1;
+
+/// Existing nominal and export preflights recognize the legacy prefix.
+/// Normalize only the exact class-header spelling before those passes;
+/// retain lexical positions and leave other declaration kinds untouched.
+fn normalize_define_pub_class(tokens: &mut [lexer::Token]) -> Result<(), Diagnostic> {
+    let is_word = |token: &lexer::Token, word: &str| {
+        matches!(&token.tok, lexer::Tok::Ident(value) if value == word)
+    };
+    for i in 0..tokens.len().saturating_sub(2) {
+        if is_word(&tokens[i], "define")
+            && is_word(&tokens[i + 1], "pub")
+            && is_word(&tokens[i + 2], "class")
+        {
+            if i > 0 && is_word(&tokens[i - 1], "pub") {
+                return Err(Diagnostic::new(tokens[i].pos, "E_SYNTAX",
+                    "duplicate public class visibility"));
+            }
+            tokens[i].tok = lexer::Tok::Ident("pub".into());
+            tokens[i + 1].tok = lexer::Tok::Ident("define".into());
+        }
+    }
+    Ok(())
+}
