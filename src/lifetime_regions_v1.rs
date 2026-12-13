@@ -186,6 +186,10 @@ pub fn instantiate_shared_return(
         let bit = 1u64 << slot;
         if origins & bit != 0 { return Err(invalid); }
         origins |= bit;
+    }
+    // Validate the complete origin list before any semantic rejection. An
+    // unrelated early slot must not hide a later duplicate malformed slot.
+    for &slot in sig.result_origins {
         if reaches_result & (1u64 << sig.input_binders[slot]) == 0 {
             return Err(CallLifetimeError::UnprovenOrigin);
         }
@@ -255,5 +259,20 @@ mod call_tests {
         let sig = SharedReturnSignature { result_origins: &[0], ..sig };
         assert_eq!(instantiate_shared_return(1,&sig,&args,2),
             Err(CallLifetimeError::Region(RegionError::InvalidInput)));
+    }
+}
+
+#[cfg(test)]
+mod malformed_precedence_tests {
+    use super::*;
+    #[test]
+    fn duplicate_after_unproven_origin_is_always_invalid() {
+        let inputs=[InputLoanRegion{required:0,allowed:1};2];
+        for origins in [&[0usize,0][..],&[1usize,1][..]] {
+            let sig=SharedReturnSignature{binders:2,input_binders:&[1,1],
+                result_binder:0,result_origins:origins,outlives:&[]};
+            assert_eq!(instantiate_shared_return(1,&sig,&inputs,0),
+                Err(CallLifetimeError::Region(RegionError::InvalidInput)));
+        }
     }
 }

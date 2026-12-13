@@ -2,7 +2,10 @@
 //! Not wired to allocators or guest ABI. Refund is an explicit physical reclaim
 //! acknowledgement, not Drop. The owner must prove actual reclamation first.
 //! One mutex serializes aggregate counters and identity state.
+#[cfg(not(feature = "loom"))]
 use std::sync::Mutex;
+#[cfg(feature = "loom")]
+use loom::sync::Mutex;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum LedgerError { InvalidSize, Exhausted, InvalidReceipt, Poisoned }
@@ -55,7 +58,7 @@ impl<const N:usize> ReservationLedger<N> {
         Ok(())
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(feature = "loom")))]
 mod tests {
     use super::*;
     #[test]
@@ -108,5 +111,45 @@ mod tests {
             assert_eq!(a.used(),Ok(0));
         }
         println!("CONCURRENT_LEDGER_PASS rounds=64 competitors=2");
+    }
+}
+
+#[cfg(all(test, feature = "loom"))]
+mod final_generation_loom {
+    use super::*;
+    use loom::{sync::Arc, thread};
+
+    #[test]
+    fn final_slot_generation_reclaims_without_blocking_sibling() {
+        loom::model(|| {
+            let ledger = Arc::new(ReservationLedger::<2>::new(2));
+            {
+                let mut state = ledger.state.lock().unwrap();
+                state.entries[0].generation = u64::MAX - 1;
+                state.entries[1].generation = u64::MAX - 1;
+            }
+            let a = ledger.clone();
+            let b = ledger.clone();
+            let worker = |l: Arc<ReservationLedger<2>>| {
+                thread::spawn(move || {
+                    let receipt = l.reserve(1).unwrap();
+                    thread::yield_now();
+                    l.acknowledge_reclaim(receipt).unwrap();
+                })
+            };
+            let x = worker(a);
+            let y = worker(b);
+            x.join().unwrap();
+            y.join().unwrap();
+            assert_eq!(ledger.used(), Ok(0));
+            assert_eq!(ledger.reserve(1).unwrap_err(), LedgerError::Exhausted);
+            let state = ledger.state.lock().unwrap();
+            assert!(
+                state
+                    .entries
+                    .iter()
+                    .all(|e| e.generation == u64::MAX && e.charge == 0)
+            );
+        });
     }
 }
