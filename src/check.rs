@@ -2749,6 +2749,24 @@ fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
     })
 }
 
+// Internal checked operation: ready integers are ordinary expressions, never
+// scheduler requests. The lexical effect gate has already run.
+enum CheckedSuspension {
+    Ready(TE),
+    Host(TSuspend),
+}
+impl CheckedSuspension {
+    fn statement(self, dest: Option<u32>) -> TStmt {
+        match self {
+            Self::Ready(v) => match dest {
+                Some(slot) => TStmt::Set(slot, v),
+                None => TStmt::Expr(v),
+            },
+            Self::Host(op) => TStmt::Suspend { op, dest },
+        }
+    }
+}
+
 /// Typed operands evaluated by a suspension, in evaluation order.
 pub(crate) fn suspend_operands(op: &TSuspend) -> Vec<&TE> {
     match op {
@@ -5585,7 +5603,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.statement(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
                 let (op, got) = self.suspend_op(value)?;
@@ -5599,11 +5617,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(value.pos, format!(
                         "cannot assign {} to '{name}' of type {}", self.tn(got), self.tn(ty))));
                 }
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.statement(Some(slot))))
             }
             Stmt::Expr(e) if is_suspension(e) => {
                 let (op, _) = self.suspend_op(e)?;
-                Ok(Some(TStmt::Suspend { op, dest: None }))
+                Ok(Some(op.statement(None)))
             }
             Stmt::Return(Some(e), pos) if is_suspension(e) => {
                 let (op, got) = self.suspend_op(e)?;
@@ -5612,11 +5630,11 @@ impl<'a> FnCx<'a> {
                         "return of {} from a callable returning {}", self.tn(got), self.tn(self.ret))));
                 }
                 if got == Type::Void {
-                    return Ok(Some(TStmt::Block(vec![TStmt::Suspend { op, dest: None }, TStmt::Return(None)])));
+                    return Ok(Some(TStmt::Block(vec![op.statement(None), TStmt::Return(None)])));
                 }
                 let tmp = self.temp(got, *pos)?;
                 Ok(Some(TStmt::Block(vec![
-                    TStmt::Suspend { op, dest: Some(tmp) },
+                    op.statement(Some(tmp)),
                     TStmt::Return(Some(TE { e: TExpr::Local(tmp), ty: got })),
                 ])))
             }
@@ -5624,7 +5642,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn suspend_op(&mut self, e: &Expr) -> R<(TSuspend, Type)> {
+    fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
@@ -5646,18 +5664,21 @@ impl<'a> FnCx<'a> {
                             v
                         }
                     };
-                    Ok((TSuspend::Sleep(ms), Type::Void))
+                    Ok((CheckedSuspension::Host(TSuspend::Sleep(ms)), Type::Void))
                 }
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;
-                    Ok((TSuspend::Call { function: idx, args: targs }, ret))
+                    Ok((CheckedSuspension::Host(TSuspend::Call { function: idx, args: targs }), ret))
                 }
                 _ => {
                     self.consuming_future = matches!(op.kind, ExprKind::Var(_));
                     let v = self.value(op);
                     self.consuming_future = false;
                     let v = v?;
+                    if v.ty == Type::Int {
+                        return Ok((CheckedSuspension::Ready(v), Type::Int));
+                    }
                     if v.ty != Type::FutureInt {
                         return Err(type_err(op.pos, format!(
                             "await needs a Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
@@ -5670,7 +5691,7 @@ impl<'a> FnCx<'a> {
                         }
                         self.moved.insert(slot);
                     }
-                    Ok((TSuspend::Await(v), Type::Int))
+                    Ok((CheckedSuspension::Host(TSuspend::Await(v)), Type::Int))
                 }
             },
             ExprKind::SpawnTask { func, args, detached } => {
@@ -5678,7 +5699,7 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| Diagnostic::new(e.pos, "E_UNBOUND", "unknown task body"))?;
                 let targs = self.args(func, args, &params)?;
                 let ty = if *detached { Type::Void } else { Type::FutureInt };
-                Ok((TSuspend::Spawn { function: idx, args: targs, detached: *detached }, ty))
+                Ok((CheckedSuspension::Host(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
             _ => unreachable!("caller checked the suspension form"),
         }
