@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['src/collection_storage_placement.rs','verification/standalone/collection_heap32_extent.rs','.github/workflows/collection-heap32-extent.yml']
   push:
-    branches: [main, 'test/collection-heap32-reconciled-20261203']
+    branches: [main, 'test/collection-heap32-extent-correspondence-20261203', 'test/collection-heap32-reconciled-20261203']
     paths: ['src/collection_storage_placement.rs','verification/standalone/collection_heap32_extent.rs','.github/workflows/collection-heap32-extent.yml']
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
           rustc --edition=2021 --test -D warnings -A dead_code -C overflow-checks=yes verification/standalone/collection_heap32_extent.rs -o "$RUNNER_TEMP/heap32"
           "$RUNNER_TEMP/heap32" --nocapture | tee "$RUNNER_TEMP/heap32.log"
           grep -F 'HEAP32_WIDE_EXTENT_PASS cases=184800' "$RUNNER_TEMP/heap32.log"
-          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/heap32.log"
+          grep -F 'test result: ok. 9 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/heap32.log"
           grep -F 'HEAP32_WIDE_PLACEMENT_PASS cases=18816' "$RUNNER_TEMP/heap32.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           git diff --exit-code HEAD --

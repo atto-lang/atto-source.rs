@@ -1,0 +1,38 @@
+name: Rust copy rejection receipt and real guest reconciliation
+on:
+  pull_request:
+    paths: ['tests/copy_guest_receipt*.mjs', 'tests/copy_doublebang_guest.mjs', 'tests/fixtures/**', 'src/**', '.github/workflows/copy-guest-receipt-reconciliation.yml']
+  push:
+    branches: [main]
+    paths: ['tests/copy_guest_receipt*.mjs', 'tests/copy_doublebang_guest.mjs', 'tests/fixtures/**', 'src/**', '.github/workflows/copy-guest-receipt-reconciliation.yml']
+permissions:
+  contents: read
+jobs:
+  receipt-and-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Execute exact-head host receipt controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/copy_guest_receipt.mjs)" = 7faed7c45fa3bedcb081a0e7e708cd126ba531c1
+          test "$(git hash-object tests/copy_guest_receipt.test.mjs)" = 136310e538ebde456d7286543d1b0fe07113b8ca
+          node --test tests/copy_guest_receipt.test.mjs
+      - name: Compile actual browser compiler and execute unchanged guest fixture inventory
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin attoc
+          ATTOC="$GITHUB_WORKSPACE/target/debug/attoc" node tests/copy_doublebang_guest.mjs | tee "$RUNNER_TEMP/copy-guest.log"
+          grep -Fx 'COPY_DEEP_GUEST_RESULT pass=9 reject=5' "$RUNNER_TEMP/copy-guest.log"
