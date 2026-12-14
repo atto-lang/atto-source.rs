@@ -3553,11 +3553,17 @@ impl Parser {
                 }
                 "Some" | "Ok" | "Err" => {
                     self.advance();
-                    // Explicit new syntax: immutable unary payload capture
-                    // only. Legacy constructor-like patterns remain compatible
-                    // until the new profile is implemented end-to-end.
+                    // Binding-free variant identity tests never project payloads.
+                    if matches!(self.peek(), Tok::Arrow | Tok::LBrace) || self.word_at(0)==Some("when") {
+                        return Ok(Pattern::Adt(w, None));
+                    }
+                    // Preserve legacy explicit unary capture compatibility.
                     let name = if self.eat(&Tok::Dot) {
                         self.expect(Tok::LParen, "'(' after structural pattern dot")?;
+                        if self.eat_word("_") {
+                            self.expect(Tok::RParen, "')' after discarded payload")?;
+                            return Ok(Pattern::Adt(w, None));
+                        }
                         self.expect(Tok::Arrow, "'->' for explicit payload capture")?;
                         let (name, _) = self.ident("a payload binding name")?;
                         self.expect(Tok::RParen, "')' after payload binding")?;
