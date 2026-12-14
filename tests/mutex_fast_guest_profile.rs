@@ -201,3 +201,30 @@ fn closed_ready_mutex_cli_path_does_not_invoke_project_loader() {
     }).expect("same complete file profile as ordinary compile");
     assert_eq!(guest, compile(&s).unwrap());
 }
+
+const INLINE: &str = r#"
+pub susp fnc main(): int {
+    val counter = new Mutex<int>(40);
+    using await counter.lock_async() as first { set first.value += 1; }
+    using counter.lock_async() as second { set second.value += 1; return second.value; }
+}
+"#;
+
+#[test]
+fn same_frame_fallthrough_and_return_scopes_are_admitted() {
+    let bytes = compile(INLINE).unwrap();
+    assert_eq!(bytes, compile(INLINE).unwrap());
+    assert_eq!(bytes, compile(&INLINE.replace("using counter.", "using await counter.")).unwrap());
+    assert!(compile(&INLINE.replace("40", "-9223372036854775808")).is_ok());
+}
+
+#[test]
+fn same_frame_rejects_first_or_second_overflow_and_stale_lease() {
+    for initial in ["9223372036854775807", "9223372036854775806"] {
+        assert_eq!(compile(&INLINE.replace("40", initial)).unwrap_err().code, "E_OVERFLOW");
+    }
+    assert!(compile(&INLINE.replace("return second.value", "return first.value")).is_err());
+    assert!(compile(&INLINE.replace("set first.value", "first.value")).is_err());
+    assert!(compile(&INLINE.replace("set second.value += 1;", "set second.value += await 1;")).is_err());
+    assert!(compile(&INLINE.replace("set first.value += 1;", "set first.value += 1; stdio.println(first.value);")).is_err());
+}
