@@ -413,6 +413,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if is_scoped_span_guest(&lexical)? {
         return compile_with_path(source, logical_path);
     }
+    // A proven complete single-file ready-mutex program cannot load another
+    // file. Retain the ordinary checked single-file entry, as above; never
+    // waive project provenance for an imported or partially matched program.
+    if !lexical.iter().any(|t| matches!(&t.tok, lexer::Tok::Ident(n) if n == "import" || n == "use"))
+        && matches!(mutex_fast_guest::try_lower(&lexical), Ok(Some(_))) {
+        return compile_with_path(source, logical_path);
+    }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
