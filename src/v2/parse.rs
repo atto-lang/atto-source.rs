@@ -522,22 +522,11 @@ impl Parser {
                 self.terminator()?;
                 Ok(Stmt::WriteCh { ch, value, pos })
             }
+            // Future-first do select is supervised and detached. Inlining the
+            // arm as a lexical block permits caller control transfer and
+            // synchronous effects; this scoped lane cannot implement that contract.
             Some("do") if self.word_at(1) == Some("select") => {
-                self.advance();
-                self.advance();
-                if matches!(self.word_at(0), Some("first" | "fair" | "random")) {
-                    self.advance();
-                }
-                let over = self.eat_word("over");
-                if !over { self.expect(Tok::LBrace, "'{'")?; }
-                self.expect_word("default")?;
-                self.expect(Tok::Colon, "':'")?;
-                self.eat(&Tok::Arrow);
-                let body = self.parse_block()?;
-                if over { self.expect_word("end")?; }
-                else { self.expect(Tok::RBrace, "'}'")?; }
-                self.eat(&Tok::Semi);
-                Ok(Stmt::Block(body))
+                Err(unsupported(pos, "supervised detached 'do select' in scoped profile"))
             }
             Some("do") if self.word_at(1) == Some("task") => {
                 self.advance();
