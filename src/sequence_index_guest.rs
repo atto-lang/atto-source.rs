@@ -479,4 +479,3 @@ pub(crate) fn emit_growing_heap32_with_backing(tokens:&[Token],host_backed:bool)
     let mut main=vec![0];v(&mut main,selected);call(&mut main,2);main.push(0x0b);
     let mut code=vec![2];body(&mut code,run);body(&mut code,main);section(&mut module,10,code);Ok(module)
 }
-

@@ -582,7 +582,7 @@ fn infer(e: &Expr, env: &BTreeMap<String, Option<Binding>>,
             .filter(|t| *t != Type::Void),
         ExprKind::Await(op) => match &op.kind {
             ExprKind::Call(name, args) => return rets.get(&(name.clone(), args.len())).copied(),
-            _ => match infer(op, env, rets)? { Type::FutureInt | Type::Int => Type::Int, _ => return None },
+            _ => match infer(op, env, rets)? { Type::Int | Type::FutureInt => Type::Int, _ => return None },
         },
         ExprKind::Task { detached: false, .. } | ExprKind::SpawnTask { detached: false, .. } => Type::FutureInt,
         ExprKind::Unary(UnOp::Not, _) => Type::Bool,
