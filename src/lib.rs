@@ -1609,3 +1609,6 @@ pub mod stdio_scheduler;
 pub mod stdin_lease_host;
 /// Closed literal dual-stdio hosted Wasm guest (opt-in CLI profile).
 pub mod hosted_dual_stdio_v1;
+
+#[cfg(test)]
+mod stdin_lease_trace_tests;
