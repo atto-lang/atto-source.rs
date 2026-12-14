@@ -7,6 +7,13 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+pub mod call_presence_v2;
+pub mod index_export;
+pub mod loan_binding_census;
+mod project_body_origin;
+pub mod incremental_declaration_id;
+pub mod channel_width;
+pub mod browser_project_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
@@ -150,13 +157,39 @@ pub fn compile_with_path(source: &str, logical_path: &std::path::Path)
 
 /// Compile a project entry with trusted caller-supplied relative source loading.
 pub fn compile_with_imports<F>(
-    source: &str, logical_path: &std::path::Path, mut load: F,
+    source: &str, logical_path: &std::path::Path, load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
-    if allocation_guarantees::present(&lexer::lex(source)?) {
+    compile_with_import_origin(source, logical_path, load, &mut None)
+}
+
+pub(crate) fn compile_with_import_origin<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    *origin = Some(logical_path.to_owned());
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
+            format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
+    }
+    let lexical = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&lexical)?;
+    *origin = None;
+    if allocation_guarantees::present(&lexical) {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
             "annotated linked-source compilation requires a verified cross-file effect contract"));
     }
+    // The CLI uses this entry even for files with no imports. Preserve the
+    // same closed typed lane as the ordinary browser entry. Its complete
+    // source grammar rejects imports before any loader can be invoked.
+    // Do not restore the retired closed-expression evaluator.
+    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
+    // The closed scoped-resource profile is compiler-owned, not a file or
+    // external package link. Use the same strict admission and lowering as
+    // the browser entry; never fall back on an arbitrary linker error.
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
@@ -165,15 +198,35 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         }
         Ok(loaded)
     };
-    let source = library::expand_for_file_linker(source)?;
+    let expanded = library::expand_for_file_linker(source)?;
+    let unchanged = expanded == source;
+    let source = expanded;
     // Bounded relative-file scalar `import const` can substitute only
     // verified literal values, before the existing checker and guest emitter.
     // Full package and environment-backed initialization still fail closed.
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
         return compile_prelexed(tokens, Some(logical_path));
     }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
-    compile_prelexed(tokens, Some(logical_path))
+    let mut return_origins = import_link::ReturnOrigins::new();
+    let mut body_origins = project_body_origin::Bodies::new();
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
+    let tokens = lowered?;
+    *origin = None;
+    let mut checked_origin = None;
+    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
+        if d.pos == pos {
+            if verified_body {
+                if let Some((path, _, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
+            } else if d.code == "E_TYPE" {
+                if let Some((path, sites)) = return_origins.get(&name) {
+                    if sites.contains(&pos) { *origin = Some(path.clone()); }
+                }
+            }
+        }
+    }
+    result
 }
 
 // Only select the typed lane for a file-leading sequence of dimension/unit
@@ -235,8 +288,25 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     compile_prelexed(tokens, logical_path)
 }
 
+// The historical scoped-resource emitter is not wired to this mainline.
+pub(crate) fn is_scoped_span_guest(_tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
+    Ok(false)
+}
+
+type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
+
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode(tokens, logical_path, false, false, None, None)
+}
+
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>,
+    javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>,
+    return_origin: Option<ReturnOrigin<'_>>) -> Result<Vec<u8>, Diagnostic> {
+    if javascript || coverage || capture.is_some() {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_UNSUPPORTED",
+            "requested compiler projection is not wired to this profile"));
+    }
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return allocation_guarantees::compile(tokens);
@@ -468,7 +538,10 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
-    let typed = check::check(&program)?;
+    let typed = match return_origin {
+        Some((bodies, origin)) => check::check_with_return_origin(&program, bodies, origin)?,
+        None => check::check(&program)?,
+    };
     actor_stack_bound::verify(&typed)?;
     let mut bytes = wasm::emit(&typed);
     visibility_lower::metadata(&mut bytes, &visibility.exports);
