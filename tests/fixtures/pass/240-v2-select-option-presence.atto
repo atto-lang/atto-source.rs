@@ -1,0 +1,16 @@
+// expect-exit: 42
+pub suspends fnc main(): int {
+  val ch = Channel<int>.bounded(1);
+  val p = SelectPlan.from_list([SelectCase.read(ch)]);
+  val Option<SelectResult> miss = try select fair from p;
+  if miss.is_some() then return 1; fi
+  if !miss.is_none() then return 2; fi
+  writech ch, 0;
+  val Option<SelectResult> hit = try select fair from p;
+  if !hit.is_some() then return 3; fi
+  if hit.is_none() then return 4; fi
+  if hit.unwrap().value != 0 then return 5; fi
+  if !hit.is_some() then return 6; fi
+  if !(try select fair from p).is_none() then return 7; fi
+  return 42;
+}

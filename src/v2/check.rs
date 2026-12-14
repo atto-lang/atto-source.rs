@@ -2671,6 +2671,14 @@ impl Checker<'_> {
         let recv = self.spill(recv);
         match &ty {
             Ty::Option(item) if **item == Ty::SelectResult => match name {
+                "is_some" | "is_none" => {
+                    self.plain_args(name, args, 0, pos)?;
+                    // None is the null wrapper pointer, not a zero payload.
+                    // The receiver was evaluated and spilled exactly once.
+                    let absent = eq(recv, Ir::Const(0));
+                    let present = if name == "is_some" { not(absent) } else { absent };
+                    Ok((present, Ty::Bool, false))
+                }
                 "unwrap" => {
                     self.plain_args(name, args, 0, pos)?;
                     let value = self.spill(recv);
@@ -2686,7 +2694,7 @@ impl Checker<'_> {
                 }
                 _ => Err(type_err(
                     pos,
-                    "Option<SelectResult> supports unwrap() in this bounded select-plan profile",
+                    "Option<SelectResult> supports is_some(), is_none(), and unwrap() in this bounded select-plan profile",
                 )),
             },
             Ty::PipeSetupError => {

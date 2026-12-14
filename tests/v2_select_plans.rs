@@ -13,6 +13,9 @@ const POSITIVES: &[(&str, &str)] = &[
     ),
     ("closed-loser", include_str!("fixtures/pass/236-v2-select-closed-loser.atto")),
     ("closed-buffered", include_str!("fixtures/pass/237-v2-select-closed-buffered.atto")),
+    ("shared-fair-await", include_str!("fixtures/pass/238-v2-select-shared-fair-await.atto")),
+    ("shared-probe-miss", include_str!("fixtures/pass/239-v2-select-shared-probe-miss.atto")),
+    ("presence", include_str!("fixtures/pass/240-v2-select-option-presence.atto")),
 ];
 
 #[test]
@@ -155,4 +158,14 @@ pub fnc main(): int {
     );
     let wasm = atto_compiler::compile(source).expect("real Wasm compilation");
     assert!(wasm.starts_with(b"\0asm\x01\0\0\0"));
+}
+
+#[test]
+fn option_select_presence_is_strictly_zero_argument_and_boolean() {
+    let prefix = "pub suspends fnc main(): int { val ch = Channel<int>.bounded(1); val plan = SelectPlan.from_list([SelectCase.read(ch)]); val got = try select fair from plan; ";
+    for body in ["val bool bad = got.is_some(1);", "val bool bad = got.is_none(1);", "val int bad = got.is_some();", "val int bad = got.is_none();"] {
+        let source = format!("{prefix}{body} return 42; }}");
+        let diagnostic = atto_compiler::compile(&source).expect_err("bad presence method must not emit guest");
+        assert_eq!(diagnostic.code, "E_TYPE", "{body}: {diagnostic}");
+    }
 }
