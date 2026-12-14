@@ -32,3 +32,7 @@ not execution order or a source span. `communication_complete` is always
 false. No actor DATA, dynamic dispatch, deployment, signed provenance or
 cross-edit site identity is claimed. V0 is unchanged and rejects repeated
 caller/callee sites.
+
+### Native CLI
+
+Run `oresc --static-call-sites <source.ores>` to emit the bounded v1 advisory checked-scalar inventory. This mode supports only the default scalar profile; profile overrides, freestanding and checked-i64 flags are rejected. The v0 CLI retains its existing behavior. No actor DATA or runtime invocation count is certified.

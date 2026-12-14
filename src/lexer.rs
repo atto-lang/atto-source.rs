@@ -7,6 +7,8 @@
 //! they can be rejected with a precise diagnostic instead of a generic error.
 
 use crate::diag::{Diagnostic, Pos};
+#[path = "pipe_template_v1.rs"]
+mod pipe_template_v1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -196,6 +198,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         }
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
+        }
+        // Do not tokenize an explicit custom delimiter as annotations/pipes.
+        // This frontend has no typed checked-provider/template lowering yet.
+        if pipe_template_v1::has_opener(&chars, i) {
+            let end = pipe_template_v1::static_end(&chars, i)
+                .map_err(|code| Diagnostic::new(pos, code, "pipe template lexical boundary"))?;
+            debug_assert!(end > i && end <= chars.len());
+            return Err(Diagnostic::new(pos, "E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED",
+                "typed String and checked-provider lowering required"));
+        }
+        // Exact standalone suspension-effect aliases, outside literals/comments.
+        if matches!(c, '⧖' | '∂') {
+            bump!();
+            out.push(Token { tok: Tok::Ident("suspends".into()), pos });
+            continue;
         }
         if c.is_alphabetic() || c == '_' {
             let mut s = String::new();
@@ -598,5 +615,23 @@ fn mandatory_bang_keyword_separator_rejects_compact_forms() {
             assert!(lex(&source).is_err(), "{source}");
         }
         assert!(lex(&format!("{keyword} value")).is_ok(), "{keyword}");
+    }
+}
+
+
+#[cfg(test)]
+mod pipe_template_admission_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_pipe_templates_fail_closed_in_actual_lexer() {
+        for source in ["@|x|", "@@333|A | B333|", "sql<>@@SQL|SELECT 1SQL|"] {
+            assert_eq!(lex(source).unwrap_err().code, "E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED");
+        }
+        assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
+        assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
+        assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
+        assert!(lex("/* @@bad tag| */ 7").is_ok());
+        assert!(matches!(&lex("\"@@EOF| @|\"").unwrap()[0].tok, Tok::Str(s) if s == "@@EOF| @|"));
     }
 }
