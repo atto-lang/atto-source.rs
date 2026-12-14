@@ -1,0 +1,32 @@
+name: Custom pipe template static lexical admission
+on:
+  pull_request:
+    paths:
+      - 'src/lexer.rs'
+      - 'src/pipe_template_v1.rs'
+      - '.github/workflows/pipe-template-v1.yml'
+permissions:
+  contents: read
+jobs:
+  lexical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and run isolated scanner plus actual lexer tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          rustc --edition=2021 --test -D warnings src/pipe_template_v1.rs -o "$work/witness"
+          "$work/witness"
+          cargo test --locked --offline --lib pipe_template
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/lexer.rs src/pipe_template_v1.rs
+          echo 'LEXICAL_ONLY: no typed String, checked provider, or guest evidence'
