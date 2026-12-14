@@ -64,3 +64,25 @@ fn mixed_counted_portable_sources_fail_closed_until_guest_lowering() {
     let control = compile("pub fnc main(): int { do select { default: -> { return 42; } } return 99; }").unwrap();
     assert!(control.starts_with(b"\0asm"));
 }
+
+#[test]
+fn stateful_policy_targets_fail_closed_until_checked_lowering() {
+    // These are target spellings, NOT claims that the default-only browser
+    // compiler implements event-arm registration or policy accounting.
+    // A valid default body must not hide an unsupported event arm.
+    for arm in [
+        "ready readch ch: int v -> { return v; }",
+        "once readch ch: int v -> { return v; }",
+        "case readch ch: int v -> { return v; }",
+        "ready<rl=100, per=1s, burst=20> readch ch: int v -> { return v; }",
+        "ready<MyReadyParams> readch ch: int v -> { return v; }",
+        "once<count=3> readch ch: int v -> { return v; }",
+        "when<all>(readch a, readch b) -> { return 42; }",
+        "ready<rl=2, burst=3> readch ch: int v -> { return v; }",
+    ] {
+        let source = format!("pub fnc main(): int {{ do select {{ {arm} default: -> {{ return 42; }} }} return 99; }}");
+        assert!(compile(&source).is_err(), "unsupported event arm emitted bytes: {arm}");
+    }
+    let control = compile("pub fnc main(): int { do select { default: -> { return 42; } } return 99; }").unwrap();
+    assert!(control.starts_with(b"\0asm"));
+}
