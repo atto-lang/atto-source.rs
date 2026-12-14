@@ -563,7 +563,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         "Future", "AsyncGenerator", "ActorRef", "define", "declare", "class",
         "struct", "interface", "trait", "module", "namespace", "new", "yield",
         "try", "catch", "throw", "raise", "panic", "trap", "defer", "recover",
-        "select", "readch", "writech", "nb", "cb", "critical", "pipe",
+        "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
 
@@ -573,6 +573,19 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         || tokens.iter().filter(|t| word(t,"fnc")).count()!=1
         || tokens.iter().any(|t| matches!(&t.tok,Tok::Ident(s) if BANNED.contains(&s.as_str())))
     { return Ok(false); }
+    // Only procedural sole-default select is admitted to the scoped lane.
+    // The v2 parser independently requires exactly one braced default body.
+    for (index, token) in tokens.iter().enumerate() {
+        if word(token, "select") {
+            if index == 0 || !at(index - 1, "do") { return Ok(false); }
+            let mut j = index + 1;
+            if ["first", "fair", "random"].iter().any(|p| at(j, p)) { j += 1; }
+            if !at(j, "over") && !matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LBrace)) {
+                return Ok(false);
+            }
+            if !at(j + 1, "default") { return Ok(false); }
+        }
+    }
     // Closed, compiler-owned imports only. Validate the entire leading
     // header before allowing either the library expander or the v2 emitter
     // to select this lane. Optional simple aliases cannot grant any extra
