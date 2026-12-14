@@ -31,8 +31,8 @@ jobs:
           node --input-type=module - "$RUNNER_TEMP/mutex.json" <<'JS'
           import fs from 'node:fs';import assert from 'node:assert/strict';
           const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
-          assert.equal(r.pass,true);assert.equal(r.cases.length,15);
-          assert.equal(r.cases.filter(x=>x.kind==='real_compiled_wasm_guest').length,7);
-          assert.equal(r.cases.filter(x=>x.kind==='negative').length,8);
-          console.log('READY_MUTEX_CURRENT_MAIN_GUEST_15_CASE_PASS');
+          assert.equal(r.pass,true);assert.equal(r.cases.length,20);
+          assert.equal(r.cases.filter(x=>x.kind==='real_compiled_wasm_guest').length,9);
+          assert.equal(r.cases.filter(x=>x.kind==='negative').length,11);
+          console.log('READY_MUTEX_CURRENT_MAIN_GUEST_20_CASE_PASS');
           JS
