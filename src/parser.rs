@@ -3085,7 +3085,110 @@ impl Parser {
     /// initialized for the existing IR, but no source path reads that
     /// initial value: the closed tail proof requires every normal exit to
     /// write the slot before breaking.
+    // First value-match slice: a closed explicitly typed int initializer.
+    // Reuse checked statement Match, its once-evaluated subject, exhaustive
+    // coverage and checked assignment. The synthetic slot is not lexable.
+    // Only straight-line arm-local val int declarations (including nested
+    // closed value matches) and one final return are admitted; defer and general expressions
+    // require a dedicated value-region IR.
+    // Nested initializers have already passed parse_closed_int_match_binding
+    // in their own arm scope. Recognize ONLY the exact three-statement
+    // compiler-owned lowering, not arbitrary source statement matches or
+    // other desugarings (e.g. value-loop slots). The lexer cannot create a
+    // NUL-prefixed identifier. Every nested arm ends in assignment to its own
+    // private slot, which is published once by the adjacent immutable bind.
+    fn closed_int_match_prefix(mut prefix: &[Stmt]) -> bool {
+        while let Some(first) = prefix.first() {
+            match first {
+                Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name, .. }
+                    if !name.starts_with('\0') => {
+                    prefix = &prefix[1..];
+                }
+                Stmt::Bind {
+                    kind: BindKind::Let, ty: Some(Type::Int), name: slot,
+                    init: Expr { kind: ExprKind::Int(Some(0)), .. }, ..
+                } if slot.starts_with("\0match_result_") => {
+                    let [_, Stmt::Match { arms, .. },
+                        Stmt::Bind { kind: BindKind::Val, ty: Some(Type::Int), name,
+                            init: Expr { kind: ExprKind::Var(read_slot), .. }, .. },
+                        rest @ ..] = prefix else { return false; };
+                    if name.starts_with('\0') || read_slot != slot || arms.is_empty()
+                        || !arms.iter().all(|arm| matches!(arm.body.last(),
+                            Some(Stmt::Assign { name, .. }) if name == slot)) {
+                        return false;
+                    }
+                    prefix = rest;
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn parse_closed_int_match_binding(&mut self, out: &mut Vec<Stmt>, type_first: bool) -> R<()> {
+        let pos = self.pos();
+        let slot = format!("\0match_result_{}", self.i);
+        self.expect_word("val")?;
+        let name = if type_first {
+            self.expect_word("int")?;
+            self.ident("an int match result binding")?.0
+        } else {
+            let name = self.ident("an int match result binding")?.0;
+            self.expect(Tok::Colon, "':' after result binding")?;
+            self.expect_word("int")?;
+            name
+        };
+        if self.state_method && name == "s" {
+            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                "a local named s would shadow the critical lease binder"));
+        }
+        self.expect(Tok::Assign, "'=' before value match")?;
+        let mut lowered = self.parse_return_match(pos, true)?;
+        let Stmt::Match { arms, .. } = &mut lowered else {
+            return Err(unsupported(pos, "value match requires checked scalar match arms"));
+        };
+        for arm in arms.iter_mut() {
+            // Every admitted normal arm must write the slot exactly once.
+            // No hidden return inside a prefix and no cleanup/suspension
+            // rewrite; the ordinary checker still owns expression typing.
+            let Some(Stmt::Return(Some(value), ret_pos)) = arm.body.pop() else {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "value match arm needs a final return expression"));
+            };
+            if !Self::closed_int_match_prefix(&arm.body) {
+                return Err(Diagnostic::new(arm.pos, "E_MATCH_VALUE",
+                    "value match prefix supports only explicitly typed val int bindings and closed int match initializers"));
+            }
+            arm.body.push(Stmt::Assign { name: slot.clone(), value, pos: ret_pos });
+        }
+        if let Some(bindings) = self.struct_value_bindings.as_mut() {
+            bindings.push(pos);
+        }
+        out.push(Stmt::Bind { kind: BindKind::Let, name: slot.clone(), ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Int(Some(0)), pos }, pos });
+        out.push(lowered);
+        out.push(Stmt::Bind { kind: BindKind::Val, name, ty: Some(Type::Int),
+            init: Expr { kind: ExprKind::Var(slot), pos }, pos });
+        Ok(())
+    }
+
     fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        let int_match_type_first = self.is_word("val")
+            && self.word_at(1) == Some("int")
+            && matches!(self.peek_at(2), Tok::Ident(_))
+            && *self.peek_at(3) == Tok::Assign
+            && self.word_at(4) == Some("match")
+            && *self.peek_at(5) != Tok::Lt;
+        let int_match_name_first = self.is_word("val")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Colon
+            && self.word_at(3) == Some("int")
+            && *self.peek_at(4) == Tok::Assign
+            && self.word_at(5) == Some("match")
+            && *self.peek_at(6) != Tok::Lt;
+        if !self.in_generator && (int_match_type_first || int_match_name_first) {
+            return self.parse_closed_int_match_binding(out, int_match_type_first);
+        }
         let typed_loop = self.is_word("val")
             && matches!(self.peek_at(1), Tok::Ident(_))
             && *self.peek_at(2) == Tok::Colon
@@ -3134,14 +3237,14 @@ impl Parser {
         if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
             return self.parse_scalar_state_loop(pos, None, false, &mut None);
         }
-        if self.is_word("match") {
-            // Return-position match is a value. Generators cannot
-            // return values, including an exhaustive match.
+        if self.is_word("match") || self.is_word("switch") {
+            // Return-position dispatch is a value. Generators cannot
+            // return values, including an exhaustive match or switch.
             if self.in_generator {
                 return Err(Diagnostic::new(pos, "E_RETURN",
                     "generator cannot return a match value"));
             }
-            return self.parse_return_match(pos);
+            return self.parse_return_match(pos, false);
         }
         let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
             || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
@@ -4457,8 +4560,35 @@ impl Parser {
         }
     }
 
-    fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
-        self.expect_word("match")?;
+    // Restricted typed braced arms: every admitted normal path must end in
+    // a valued callable return. Attach the same exact ascription used by
+    // expression arms to each leaf, before ordinary checking/lowering.
+    // Reject cleanup, loop transfers and arbitrary control-flow prefixes
+    // until explicit MIR result-region edges can represent them.
+    fn ascribe_typed_match_arm(body: &mut [Stmt], ty: Type) -> bool {
+        let Some((last, prefix)) = body.split_last_mut() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { kind: BindKind::Val | BindKind::Const, .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(value), at) => {
+                let old = value.clone();
+                *value = Expr { kind: ExprKind::Ascribe(Box::new(old), ty, false), pos: *at };
+                true
+            }
+            Stmt::Block(inner) => Self::ascribe_typed_match_arm(inner, ty),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter_mut().all(|(_, branch)| Self::ascribe_typed_match_arm(branch, ty))
+                    && Self::ascribe_typed_match_arm(other, ty),
+            _ => false,
+        }
+    }
+
+    fn parse_return_match(&mut self, pos: Pos, assigned: bool) -> R<Stmt> {
+        let switch = self.eat_word("switch");
+        if !switch { self.expect_word("match")?; }
         // Restricted return-position typed match: use the existing exact,
         // non-converting type ascription on every value arm.
         let result_type = if self.eat(&Tok::Lt) {
@@ -4470,6 +4600,9 @@ impl Parser {
             }
             Some(ty)
         } else { None };
+        if switch && result_type.is_none() {
+            return Err(unsupported(pos, "return switch requires an explicit primitive result type"));
+        }
         let (subject, _) = self.parse_standalone_match_subject()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -4479,7 +4612,34 @@ impl Parser {
             }
             self.grow(1)?;
             let apos = self.pos();
-            let pattern = if self.eat_word("default") {
+            let pattern = if switch {
+                if self.eat_word("default") {
+                    Pattern::Wild
+                } else {
+                    self.expect_word("case")?;
+                    let negative = self.eat(&Tok::Minus);
+                    let pat = if negative {
+                        let at = self.pos();
+                        let value = match self.peek().clone() {
+                            Tok::Int(Some(v)) => -(v as i64),
+                            Tok::Int(None) => i64::MIN,
+                            _ => return Err(unsupported(at, "negative switch label requires an integer literal")),
+                        };
+                        self.advance();
+                        Pattern::Int(value)
+                    } else {
+                        if !matches!(self.peek(), Tok::Int(_))
+                            && !matches!(self.word_at(0), Some("true" | "false")) {
+                            return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                        }
+                        self.parse_pattern()?
+                    };
+                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_)) {
+                        return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                    }
+                    pat
+                }
+            } else if self.eat_word("default") {
                 Pattern::Wild
             } else if self.eat_word("in") {
                 self.parse_int_membership()?
@@ -4501,11 +4661,26 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                if result_type.is_some() {
-                    return Err(unsupported(apos, "braced typed match arm requires checked result-flow lowering"));
-                }
-                let body = self.parse_block()?;
-                if !Self::return_match_arm_has_result(&body) {
+                let mut body = self.parse_block()?;
+                if let Some(ty) = result_type {
+                    if !Self::ascribe_typed_match_arm(&mut body, ty) {
+                        return Err(Diagnostic::new(apos, "E_RETURN",
+                            "braced typed match arm must produce a value on every admitted normal path"));
+                    }
+                } else if assigned {
+                    let Some((last, prefix)) = body.split_last() else {
+                        return Err(Diagnostic::new(apos, "E_RETURN",
+                            "value match arm requires a final return expression"));
+                    };
+                    if !matches!(last, Stmt::Return(Some(_), _)) {
+                        return Err(Diagnostic::new(apos, "E_RETURN",
+                            "value match arm requires a final return expression"));
+                    }
+                    if !Self::closed_int_match_prefix(prefix) {
+                        return Err(Diagnostic::new(apos, "E_MATCH_VALUE",
+                            "value match prefix supports only explicitly typed val int bindings and closed int match initializers"));
+                    }
+                } else if !Self::return_match_arm_has_result(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
                         "braced return match arm must produce a value on every normal path"));
                 }
@@ -5267,7 +5442,7 @@ impl Parser {
                 return Err(self.expected("return or '^' in named stage"));
             }
             let statement = if self.is_word("match") {
-                self.parse_return_match(pos)?
+                self.parse_return_match(pos, false)?
             } else {
                 let value = self.parse_expr()?;
                 self.terminator()?;
@@ -5352,11 +5527,14 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "pipeline await takes only the left-hand value"));
                 }
-                // This compiler has no Future suspension lowering. A checked
-                // non-converting int ascription is the immediate identity.
+                // Preserve the explicit effect even for immediately-ready values.
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "pipeline await requires a susp/suspends callable"));
+                }
                 self.grow(1)?;
                 links += 1;
-                c = Expr { kind: ExprKind::Ascribe(Box::new(c), Type::Int, false), pos };
+                c = Expr { kind: ExprKind::Await(Box::new(c)), pos };
                 continue;
             }
             if self.is_word("fnc") {
@@ -5782,17 +5960,15 @@ impl Parser {
                 self.advance();
                 return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
             }
-            // Inside a susp callable, await is a real suspension (atto.task.v1).
-            Tok::Ident(s) if s == "await" && self.in_suspending => {
+            // Keep explicit effect admission for both ready and pending operands.
+            Tok::Ident(s) if s == "await" => {
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "await requires a susp/suspends callable"));
+                }
                 self.advance();
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
-            }
-            // Elsewhere keep the immediate int-await identity (#631).
-            Tok::Ident(s) if s == "await" => {
-                self.advance();
-                let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(inner), Type::Int, false), pos });
             },
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with")
                 && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
