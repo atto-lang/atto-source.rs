@@ -5527,11 +5527,14 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "pipeline await takes only the left-hand value"));
                 }
-                // This compiler has no Future suspension lowering. A checked
-                // non-converting int ascription is the immediate identity.
+                // Preserve the explicit effect even for immediately-ready values.
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "pipeline await requires a susp/suspends callable"));
+                }
                 self.grow(1)?;
                 links += 1;
-                c = Expr { kind: ExprKind::Ascribe(Box::new(c), Type::Int, false), pos };
+                c = Expr { kind: ExprKind::Await(Box::new(c)), pos };
                 continue;
             }
             if self.is_word("fnc") {
@@ -5957,17 +5960,15 @@ impl Parser {
                 self.advance();
                 return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
             }
-            // Inside a susp callable, await is a real suspension (atto.task.v1).
-            Tok::Ident(s) if s == "await" && self.in_suspending => {
+            // Keep explicit effect admission for both ready and pending operands.
+            Tok::Ident(s) if s == "await" => {
+                if !self.in_suspending {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "await requires a susp/suspends callable"));
+                }
                 self.advance();
                 let operand = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Await(Box::new(operand)), pos });
-            }
-            // Elsewhere keep the immediate int-await identity (#631).
-            Tok::Ident(s) if s == "await" => {
-                self.advance();
-                let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(inner), Type::Int, false), pos });
             },
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with")
                 && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
