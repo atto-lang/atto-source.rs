@@ -410,3 +410,11 @@ path = "tests/portable_diagnostics_v1.rs"
 [[test]]
 name = "list_pattern_guest"
 path = "tests/list_pattern_guest.rs"
+
+[[test]]
+name = "typed_seq_fragment_admission"
+path = "tests/typed_seq_fragment_admission.rs"
+
+[[test]]
+name = "escape_new_site_seed"
+path = "tests/escape_new_site_seed.rs"
