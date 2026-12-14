@@ -133,6 +133,13 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.deepEqual(js,wasm,file);
     assert.ok(js.events.length>0,file);
   }
+  // Static empty print emits no record; static println preserves only LF.
+  // A dynamic empty string retains the existing value-based sink semantics.
+  const empty='fnc echo(string s):string{return s;} pub fnc main():int{stdio.print("");stdio.println("");stdio.println(echo(""));return 42;}';
+  const emptyJs=await outputGuest(empty,'compile_js'),emptyWasm=await outputGuest(empty,'compile');
+  assert.deepEqual(emptyJs,emptyWasm);
+  assert.deepEqual(emptyJs,{value:42n,events:[['newline'],['str',''],['newline']]});
+  console.log('DUAL_TARGET_EMPTY_OUTPUT_EVENTS_PASS');
   // Both emitters must trap instead of growing the bounded string heap.
   const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; i=i+1) { s=s+s; } return 42; }';
   const jsEx=await run(exhaustion);
