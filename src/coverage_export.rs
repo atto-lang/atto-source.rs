@@ -23,25 +23,39 @@
 //! | `error`    | `throw` / `raise` executed; `catch` body entered; `recover` entered |
 //! | `cleanup`  | `defer` / `finally` body entered                            |
 //!
-//! Semantic IDs: `<unit>::<qname>/<arity>@<line>:<col>#<kind>[.<n>]`, with
-//! exact compiler-issued function and statement keys for linked sites. Other
-//! semantic outcomes retain distinct synthetic keys and are not guessed.
+//! Semantic IDs: exact qualified function and statement keys for common
+//! obligations; coverage-only events use a disjoint /coverage/ namespace.
+//! Ordinals are exact-build identities, never cross-revision hit identities.
 //!
 //! Not yet instrumented (reported as `gaps` in the map, never as covered):
 //! implicit `?` propagation edges, short-circuit conditions (MC/DC), match
 //! arms, loop-not-entered outcomes, closures and task bodies.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::diag::Pos;
 
 pub const MAX: i64 = u32::MAX as i64;
+const MAX_SITES: usize = 1_000_000;
+
+// Reserve space for the physical global prefix as well as the logical slot.
+fn reserved_slot(base: u32, ordinal: usize, limit: usize) -> Option<u32> {
+    if ordinal >= limit { return None; }
+    let slot = base.checked_add(u32::try_from(ordinal).ok()?)?;
+    slot.checked_add(2)?;
+    Some(slot)
+}
 
 #[derive(Clone, Debug)]
 pub struct Site {
-    function_index: u32,
     pub func: String,
+    pub function_index: u32,
+    pub event: usize,
+    pub statement: Option<usize>,
+    /// Shared guard ordinal for branch-arm probes: semantic id `<fn>/g<n>`
+    /// (atto.tool-hooks.v1, branch.arm). `None` for every other obligation.
+    pub guard: Option<u32>,
     pub kind: &'static str,
     pub detail: String,
     pub pos: Pos,
@@ -50,10 +64,13 @@ pub struct Site {
 #[derive(Default)]
 struct State {
     unit: String,
+    site_getters: bool,
     base: u32,
     sites: Vec<Site>,
-    emitted: Option<Vec<Site>>,
-    by_key: BTreeMap<(u32, String, &'static str, String, u32, u32), u32>,
+    emitted: Option<Vec<usize>>,
+    by_key: BTreeMap<(u32, String, usize), u32>,
+    invalid: bool,
+    body_event_counts: BTreeMap<(u32, String), usize>,
 }
 
 thread_local! {
@@ -61,7 +78,16 @@ thread_local! {
 }
 
 pub fn begin(unit: &str) {
-    STATE.with(|s| *s.borrow_mut() = Some(State { unit: unit.to_string(), ..State::default() }));
+    begin_with_site_getters(unit, false);
+}
+
+/// Experimental distinct read-only full-site profile; legacy is the default.
+pub fn begin_with_site_getters(unit: &str, site_getters: bool) {
+    STATE.with(|s| *s.borrow_mut() = Some(State { unit: unit.to_string(), site_getters, ..State::default() }));
+}
+
+pub(crate) fn site_getters() -> bool {
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.site_getters))
 }
 
 pub fn enabled() -> bool { STATE.with(|s| s.borrow().is_some()) }
@@ -72,6 +98,8 @@ pub(crate) fn set_base(base: u32) {
         st.base = base;
         st.sites.clear();
         st.by_key.clear();
+        st.invalid = false;
+        st.body_event_counts.clear();
         st.emitted = None;
     });
 }
@@ -79,31 +107,58 @@ pub(crate) fn set_base(base: u32) {
 /// Number of counter globals to append after the actor-state globals.
 pub(crate) fn count() -> u32 { STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.sites.len() as u32)) }
 
-fn static_key(s: &Site) -> Option<String> {
-    if s.kind == "function" && s.detail.is_empty() {
-        return Some(s.func.clone());
-    }
-    if matches!(s.kind, "region" | "error") {
-        if let Some(ordinal) = s.detail.strip_prefix("site/").and_then(|n| n.parse::<usize>().ok()) {
-            return Some(crate::index_export::site_key(&s.func, ordinal));
-        }
-    }
-    // Branch arms whose guard exists in the index: `<fn>/g<n>`. The implicit
-    // empty else has no static guard and keeps its positional id.
-    if s.kind == "branch" {
-        if let Some(n) = s.detail.strip_prefix("guard/").and_then(|n| n.parse::<usize>().ok()) {
-            return Some(format!("{}/g{n}", s.func));
-        }
-    }
-    None
-}
-fn semantic_id(unit: &str, s: &Site) -> String {
-    if let Some(key) = static_key(s) { return format!("{unit}::{key}"); }
-    let detail = if s.detail.is_empty() { String::new() } else { format!(".{}", s.detail) };
-    format!("{unit}::{}@{}:{}#{}{}", s.func, s.pos.line, s.pos.col, s.kind, detail)
-}
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+}
+
+/// Region probes must name a static statement; coverage-only events have
+/// a separate identity domain. Error probes may represent either form.
+fn valid_site_kind(kind: &str, statement: Option<usize>) -> bool {
+    match kind {
+        "function" | "branch" | "cleanup" => statement.is_none(),
+        "region" => statement.is_some(),
+        "error" => true,
+        _ => false,
+    }
+}
+
+/// The final successful visit of a checked body must have the same event
+/// inventory length as an earlier visit. A shorter retry may otherwise retain
+/// orphaned counters; a longer retry may silently change the map.
+pub(crate) fn finish_body(index: u32, func: &str, event_count: usize) {
+    STATE.with(|s| {
+        let mut b = s.borrow_mut();
+        if let Some(st) = b.as_mut() {
+            st.emitted = None;
+            let key = (index, func.to_string());
+            if let Some(old) = st.body_event_counts.insert(key, event_count) {
+                if old != event_count { st.invalid = true; }
+            }
+        }
+    });
+}
+
+fn semantic_id(unit: &str, s: &Site) -> String {
+    if s.kind == "function" { return format!("{unit}::{}", s.func); }
+    if let Some(ordinal) = s.statement {
+        return format!("{unit}::{}", crate::index_export::site_key(&s.func, ordinal));
+    }
+    if let Some(g) = s.guard { return format!("{unit}::{}/g{g}", s.func); }
+    format!("{unit}::{}/coverage/{}", s.func, s.event)
+}
+
+fn canonical_functions(sites: &[Site]) -> BTreeMap<(u32, String), String> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut names = BTreeMap::new();
+    for s in sites {
+        if names.insert((s.function_index, s.func.clone()), s.func.clone()).is_none() {
+            *counts.entry(s.func.clone()).or_default() += 1;
+        }
+    }
+    for ((index, base), name) in names.iter_mut() {
+        *name = crate::index_export::checked_function_key(base, *index, counts[base] > 1);
+    }
+    names
 }
 
 /// Map temporary checker ordinals to canonical physical global ordinals.
@@ -113,62 +168,125 @@ pub(crate) fn emission_plan(global_count: usize) -> Option<(u32, Vec<u32>)> {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
         st.emitted = None;
-        if st.sites.is_empty() || st.sites.len() > 1_000_000 ||
+        if st.invalid || st.sites.is_empty() || st.sites.len() > MAX_SITES ||
+            reserved_slot(st.base, st.sites.len()-1, MAX_SITES).is_none() ||
             (st.base as usize).checked_add(st.sites.len()) != Some(global_count) {
             return None;
         }
-        let mut bodies = BTreeMap::<String, BTreeSet<u32>>::new();
-        for site in &st.sites {
-            bodies.entry(site.func.clone()).or_default().insert(site.function_index);
-        }
-        let mut resolved = st.sites.clone();
-        for site in &mut resolved {
-            site.func = crate::index_export::checked_function_key(
-                &site.func, site.function_index, bodies[&site.func].len() > 1);
-        }
-        let ids: Vec<_> = resolved.iter().map(|s| semantic_id(&st.unit, s)).collect();
-        if !valid_id(&st.unit) || resolved.iter().zip(&ids).any(|(s, id)|
-            !valid_id(id) || !valid_id(&s.func) || s.pos.line == 0 || s.pos.col == 0 ||
-            !matches!(s.kind, "function" | "region" | "branch" | "condition" | "error" |
-                "cleanup" | "ownership" | "cancellation" | "actor" | "resource")) {
-            return None;
-        }
+        let names = canonical_functions(&st.sites);
+        let ids: Vec<_> = st.sites.iter().map(|s| {
+            let mut resolved = s.clone();
+            resolved.func = names[&(s.function_index, s.func.clone())].clone();
+            semantic_id(&st.unit, &resolved)
+        }).collect();
+        if !valid_id(&st.unit) || ids.iter().any(|id| !valid_id(id)) || st.sites.iter().any(|s| !valid_id(&s.func) || !valid_site_kind(s.kind, s.statement) || s.pos.line == 0 || s.pos.col == 0) { return None; }
         let mut order: Vec<_> = (0..ids.len()).collect();
         order.sort_unstable_by(|&a, &b| ids[a].cmp(&ids[b]));
         if order.windows(2).any(|w| ids[w[0]] == ids[w[1]]) { return None; }
         let mut rank = vec![0; order.len()];
         for (i, &old) in order.iter().enumerate() { rank[old] = i as u32; }
-        st.emitted = Some(order.into_iter().map(|i| resolved[i].clone()).collect());
+        st.emitted = Some(order);
         Some((st.base, rank))
     })
 }
 
 /// True for a coverage counter global (never observable program state).
 pub(crate) fn is_counter(g: u32) -> bool {
-    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| g >= st.base && g < st.base + st.sites.len() as u32))
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|st| g.checked_sub(st.base).is_some_and(|i| (i as usize) < st.sites.len())))
 }
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
-pub(crate) fn site(function_index: u32, func: &str, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
+pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize>, guard: Option<u32>, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();
         let st = b.as_mut()?;
-        let key = (function_index, func.to_string(), kind, detail.to_string(), pos.line, pos.col);
-        if let Some(o) = st.by_key.get(&key) { return Some(st.base + o); }
+        // Any visit after planning invalidates the old snapshot.
+        st.emitted = None;
+        if st.invalid { return None; }
+        let key = (index, func.to_string(), event);
+        if let Some(&o) = st.by_key.get(&key) {
+            let old = &st.sites[o as usize];
+            // Rechecked bodies must not silently alias different obligations.
+            if old.kind != kind || old.detail != detail || old.pos != pos || old.statement != statement || old.guard != guard {
+                st.invalid = true;
+                return None;
+            }
+            return st.base.checked_add(o);
+        }
+        let Some(slot) = reserved_slot(st.base, st.sites.len(), MAX_SITES) else {
+            st.invalid = true;
+            return None;
+        };
         let o = st.sites.len() as u32;
-        st.sites.push(Site { function_index, func: func.to_string(), kind, detail: detail.to_string(), pos });
+        st.sites.push(Site { func: func.to_string(), function_index: index, event, statement, guard, kind, detail: detail.to_string(), pos });
         st.by_key.insert(key, o);
-        Some(st.base + o)
+        Some(slot)
     })
 }
 
 pub fn finish() -> (String, Vec<Site>) {
     STATE.with(|s| {
         let Some(st) = s.borrow_mut().take() else { return Default::default(); };
-        let sites = st.emitted.unwrap_or_default();
+        if st.invalid { return (st.unit, Vec::new()); }
+        let names = canonical_functions(&st.sites);
+        let sites = st.emitted.unwrap_or_default().into_iter().map(|i| {
+            let mut site = st.sites[i].clone();
+            site.func = names[&(site.function_index, site.func.clone())].clone();
+            site
+        }).collect();
         (st.unit, sites)
     })
+}
+
+/// Check linked coverage claims against the separately collected static facts.
+/// This proves metadata consistency of the declared subset, not completeness
+/// of the typed obligation inventory or retention of probes in the executable.
+pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_export::FnRecord]) -> Result<(), &'static str> {
+    use std::collections::BTreeSet;
+    if !valid_id(unit) || sites.is_empty() { return Err("invalid unit or empty coverage inventory"); }
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut bodies = BTreeMap::new();
+    for r in records {
+        if r.rejected.is_some() || bodies.insert(r.index, r).is_some() {
+            return Err("rejected or ambiguous static body");
+        }
+        *counts.entry(format!("{}/{}", r.qname, r.arity)).or_default() += 1;
+    }
+    let mut entries = BTreeSet::new();
+    let mut referenced = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for s in sites {
+        let r = bodies.get(&s.function_index).ok_or("coverage body absent from static inventory")?;
+        let base = format!("{}/{}", r.qname, r.arity);
+        let expected = crate::index_export::checked_function_key(&base, r.index, counts[&base] > 1);
+        if s.func != expected || !valid_id(&s.func) {
+            return Err("coverage body identity differs from static inventory");
+        }
+        if !valid_site_kind(s.kind, s.statement) {
+            return Err("invalid coverage obligation kind or statement identity");
+        }
+        referenced.insert(s.function_index);
+        if s.kind == "function" {
+            if s.statement.is_some() || s.pos != r.pos || !entries.insert(s.function_index) {
+                return Err("invalid or duplicate function entry");
+            }
+        } else if let Some(ordinal) = s.statement {
+            if !matches!(s.kind, "region" | "error") ||
+                r.ix.sites.get(ordinal).map(|(p, _)| *p) != Some(s.pos) {
+                return Err("coverage statement differs from static inventory");
+            }
+        } else if let Some(g) = s.guard {
+            // Branch-arm probe keyed by the index guard: same ordinal, same position.
+            if s.kind != "branch" || r.ix.guards.get(g as usize).map(|x| x.pos) != Some(s.pos) {
+                return Err("coverage branch guard differs from static inventory");
+            }
+        }
+        let id = semantic_id(unit, s);
+        if !valid_id(&id) || !ids.insert(id) { return Err("invalid or duplicate semantic identity"); }
+    }
+    if !referenced.is_subset(&entries) { return Err("instrumented body has no function entry"); }
+    Ok(())
 }
 
 fn esc(s: &str) -> String {
@@ -206,34 +324,10 @@ pub fn map_json(unit: &str, sites: &[Site], ctx: &MapContext<'_>) -> String {
         if i > 0 { out.push(','); }
         let id = semantic_id(unit, s);
         out.push_str(&format!("{{\"semantic_id\":{},\"kind\":{},\"symbol\":{},\"file\":{},\"line\":{},\"column\":{}}}",
-            esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line, s.pos.col));
+            esc(&id), esc(s.kind), esc(&s.func), esc(unit), s.pos.line.max(1), s.pos.col.max(1)));
     }
     out.push_str("]}\n");
     out
-}
-
-/// Validate compiler-issued function and statement keys against actual index
-/// records from the same invocation. Synthetic branch/cleanup keys remain
-/// explicitly unlinked; matching source coordinates alone never establishes a link.
-pub fn validate_index_links(sites: &[Site], records: &[crate::index_export::FnRecord]) -> bool {
-    let mut counts = BTreeMap::<String, usize>::new();
-    for r in records { *counts.entry(format!("{}/{}", r.qname, r.arity)).or_default() += 1; }
-    let mut expected = BTreeMap::new();
-    for r in records {
-        let base = format!("{}/{}", r.qname, r.arity);
-        let key = crate::index_export::checked_function_key(&base, r.index, counts[&base] > 1);
-        if expected.insert(key.clone(), r.pos).is_some() { return false; }
-        for (ordinal, (pos, _)) in r.ix.sites.iter().enumerate() {
-            if expected.insert(crate::index_export::site_key(&key, ordinal), *pos).is_some() { return false; }
-        }
-        for (i, g) in r.ix.guards.iter().enumerate() {
-            if expected.insert(format!("{key}/g{i}"), g.pos).is_some() { return false; }
-        }
-    }
-    sites.iter().all(|site| match static_key(site) {
-        Some(key) => expected.get(&key) == Some(&site.pos),
-        None => true,
-    })
 }
 
 /// AttoIndex facts-v1 single-unit manifest, not a digest of the JSONL file.
@@ -262,87 +356,169 @@ pub fn single_unit_manifest_sha256(unit: &str, source: &str, version: &str, git:
 mod tests {
     use super::*;
     #[test]
+    fn getter_mode_does_not_leak_across_builds() {
+        begin_with_site_getters("src/test.atto", true);
+        assert!(site_getters());
+        set_base(0);
+        assert!(site_getters());
+        finish();
+        assert!(!site_getters());
+        begin("src/test.atto");
+        assert!(!site_getters());
+        finish();
+    }
+    #[test]
     fn canonical_rank_and_map_order_agree() {
         begin("src/test.atto");
         set_base(2);
         let pos = |line| Pos { line, col: 1 };
-        assert_eq!(site(0, "f/0", "region", "", pos(2)), Some(2));
-        assert_eq!(site(0, "f/0", "branch", "", pos(10)), Some(3));
-        assert_eq!(site(0, "f/0", "function", "", pos(1)), Some(4));
+        assert_eq!(site(0, "f/0", 1, Some(0), "region", "", pos(2)), Some(2));
+        assert_eq!(site(0, "f/0", 2, None, "branch", "", pos(10)), Some(3));
+        assert_eq!(site(0, "f/0", 0, None, "function", "", pos(1)), Some(4));
         assert!(emission_plan(4).is_none());
         assert_eq!(emission_plan(5), Some((2, vec![2, 1, 0])));
         let (unit, sites) = finish();
         let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
-        assert_eq!(ids, vec!["src/test.atto::f/0", "src/test.atto::f/0@10:1#branch", "src/test.atto::f/0@2:1#region"]);
+        assert_eq!(ids, vec!["src/test.atto::f/0", "src/test.atto::f/0/coverage/2", "src/test.atto::f/0/site/0"]);
+    }
+    #[test]
+    fn same_span_and_overloads_do_not_alias() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        for index in [0, 1] {
+            site(index, "f/1", 0, None, "function", "", p);
+            site(index, "f/1", 1, Some(0), "region", "", p);
+            site(index, "f/1", 2, Some(1), "error", "", p);
+            site(index, "f/1", 3, None, "cleanup", "defer", p);
+        }
+        assert!(emission_plan(8).is_some());
+        let (unit, sites) = finish();
+        let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
+        assert_eq!(ids.len(), 8);
+        for i in [0, 1] {
+            for suffix in ["", "/site/0", "/site/1", "/coverage/3"] {
+                assert!(ids.contains(&format!("src/x.atto::f/1~{i}{suffix}")));
+            }
+        }
+    }
+    #[test]
+    fn inconsistent_recheck_fails_closed() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        site(0, "f/0", 0, None, "function", "", p);
+        site(0, "f/0", 0, Some(0), "region", "", p);
+        assert!(emission_plan(1).is_none());
+        assert!(finish().1.is_empty());
+    }
+    #[test]
+    fn changed_recheck_length_fails_closed() {
+        for count in [1, 3] {
+            begin("src/x.atto");
+            set_base(0);
+            let p = Pos { line: 1, col: 1 };
+            site(0, "f/0", 0, None, "function", "", p);
+            site(0, "f/0", 1, Some(0), "region", "", p);
+            finish_body(0, "f/0", 2);
+            finish_body(0, "f/0", count);
+            assert!(emission_plan(2).is_none());
+            assert!(finish().1.is_empty());
+        }
+    }
+    #[test]
+    fn equal_recheck_length_retains_counter_order() {
+        begin("src/x.atto");
+        set_base(0);
+        let p = Pos { line: 1, col: 1 };
+        for _ in 0..2 {
+            assert_eq!(site(0, "f/0", 0, None, "function", "", p), Some(0));
+            assert_eq!(site(0, "f/0", 1, Some(0), "region", "", p), Some(1));
+            finish_body(0, "f/0", 2);
+        }
+        assert_eq!(emission_plan(2), Some((0, vec![0, 1])));
+        assert_eq!(finish().1.len(), 2);
+    }
+    #[test]
+    fn invalid_standalone_identity_does_not_emit_map() {
+        for unit in ["", "bad\nunit"] {
+            begin(unit);
+            set_base(0);
+            site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
+            assert!(emission_plan(1).is_none());
+            assert!(finish().1.is_empty());
+        }
+        begin("src/x.atto");
+        set_base(0);
+        site(0, "f/0", 0, None, "function", "", Pos { line: 0, col: 0 });
+        assert!(emission_plan(1).is_none());
+        assert!(finish().1.is_empty());
+    }
+    #[test]
+    fn invalid_site_kind_or_statement_rejects_standalone_map() {
+        let p = Pos { line: 1, col: 1 };
+        for (kind, statement) in [("region", None), ("unknown", None), ("cleanup", Some(0)), ("branch", Some(0))] {
+            begin("src/x.atto");
+            set_base(0);
+            site(0, "f/0", 0, None, "function", "", p);
+            site(0, "f/0", 1, statement, kind, "", p);
+            assert!(emission_plan(2).is_none());
+            assert!(finish().1.is_empty());
+        }
     }
     #[test]
     fn no_emission_no_map() {
         begin("src/test.atto");
         set_base(0);
-        site(0, "f/0", "function", "", Pos { line: 1, col: 1 });
+        site(0, "f/0", 0, None, "function", "", Pos { line: 1, col: 1 });
         assert!(finish().1.is_empty());
         assert!(emission_plan(0).is_none());
     }
     #[test]
-    fn distinct_overloads_and_same_position_statements_never_alias() {
-        begin("src/test.atto");
-        set_base(3);
-        let pos = Pos { line: 7, col: 3 };
-        assert_eq!(site(1, "f/1", "function", "", pos), Some(3));
-        assert_eq!(site(2, "f/1", "function", "", pos), Some(4));
-        assert_eq!(site(1, "f/1", "region", "site/0", pos), Some(5));
-        assert_eq!(site(1, "f/1", "region", "site/1", pos), Some(6));
-        assert_eq!(site(1, "f/1", "region", "site/1", pos), Some(6));
-        assert!(emission_plan(7).is_some());
-        let (unit, sites) = finish();
-        let ids: Vec<_> = sites.iter().map(|s| semantic_id(&unit, s)).collect();
-        assert_eq!(ids, ["src/test.atto::f/1~1", "src/test.atto::f/1~1/site/0",
-            "src/test.atto::f/1~1/site/1", "src/test.atto::f/1~2"]);
-    }
-    #[test]
-    fn linked_keys_must_match_actual_index_records_and_positions() {
+    fn paired_index_records_reject_misattribution() {
         use crate::index_export::{FnIx, FnRecord};
-        let p = Pos { line: 7, col: 3 };
+        let entry = Pos { line: 1, col: 1 };
+        let stmt = Pos { line: 2, col: 3 };
         let record = |index| {
             let mut ix = FnIx::new();
-            ix.site(p);
-            ix.site(p);
-            FnRecord { index, qname: "f".into(), arity: 1, owner: "top".into(),
-                pos: p, ret: "int".into(), suspends: false, rejected: None, ix }
+            ix.site(stmt);
+            FnRecord { index, qname: "f".into(), arity: 1, owner: "top".into(), pos: entry,
+                ret: "int".into(), suspends: false, rejected: None, ix }
         };
-        let records = vec![record(1), record(2)];
-        begin("src/test.atto");
+        let records = vec![record(0), record(1)];
+        begin("src/x.atto");
         set_base(0);
-        site(1, "f/1", "function", "", p);
-        site(2, "f/1", "function", "", p);
-        site(1, "f/1", "region", "site/0", p);
-        site(1, "f/1", "region", "site/1", p);
-        site(1, "f/1", "cleanup", "defer", p);
-        assert!(emission_plan(5).is_some());
-        let (_, sites) = finish();
-        assert!(validate_index_links(&sites, &records));
-        assert!(!validate_index_links(&sites, &records[..1]));
+        for index in [0, 1] {
+            site(index, "f/1", 0, None, "function", "", entry);
+            site(index, "f/1", 1, Some(0), "region", "", stmt);
+        }
+        assert!(emission_plan(4).is_some());
+        let (unit, sites) = finish();
+        assert!(verify_index_sites(&unit, &sites, &records).is_ok());
+        assert!(verify_index_sites(&unit, &sites, &records[..1]).is_err());
+        assert!(verify_index_sites(&unit, &sites[1..], &records).is_err());
         let mut wrong = sites.clone();
-        wrong[0].pos.line += 1;
-        assert!(!validate_index_links(&wrong, &records));
-        let mut wrong = sites.clone();
-        let linked = wrong.iter_mut().find(|s| s.kind == "region").unwrap();
-        linked.detail = "site/99".into();
-        assert!(!validate_index_links(&wrong, &records));
-    }
-    #[test]
-    fn bad_metadata_and_conflicting_statement_positions_fail() {
-        begin("src/test.atto");
-        set_base(0);
-        site(0, "f/0", "region", "site/0", Pos { line: 1, col: 1 });
-        site(0, "f/0", "region", "site/0", Pos { line: 2, col: 1 });
-        assert!(emission_plan(2).is_none());
-        finish();
-        begin("src/test.atto");
-        set_base(0);
-        site(0, "f/0", "function", "", Pos { line: 0, col: 1 });
-        assert!(emission_plan(1).is_none());
-        finish();
+        wrong[1].statement = Some(1);
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].pos = entry;
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].kind = "cleanup";
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].statement = None;
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong[1].kind = "unknown";
+        wrong[1].statement = None;
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        wrong = sites.clone();
+        wrong.push(sites[1].clone());
+        assert!(verify_index_sites(&unit, &wrong, &records).is_err());
+        let mut duplicate = records.clone();
+        duplicate.push(records[0].clone());
+        assert!(verify_index_sites(&unit, &sites, &duplicate).is_err());
     }
     #[test]
     fn manifest_matches_independent_vectors() {
@@ -357,5 +533,48 @@ mod tests {
             assert!(single_unit_manifest_sha256(unit, &source, "0.2.0", None).is_none(), "{unit:?}");
         }
         assert!(single_unit_manifest_sha256("src/a.atto", &source, " ", None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod bounded_reservation_tests {
+    use super::*;
+    #[test]
+    fn slot_reservation_obeys_budget_and_physical_prefix() {
+        for base in [0,1,2,u32::MAX-3,u32::MAX-2,u32::MAX-1,u32::MAX] {
+            for ordinal in 0usize..5 {
+                for limit in 0usize..5 {
+                    let wide = u64::from(base) + ordinal as u64;
+                    let expected = if ordinal < limit && wide+2 <= u64::from(u32::MAX) { Some(wide as u32) } else { None };
+                    assert_eq!(reserved_slot(base,ordinal,limit),expected);
+                }
+            }
+        }
+        assert_eq!(reserved_slot(0,MAX_SITES-1,MAX_SITES),Some((MAX_SITES-1) as u32));
+        assert_eq!(reserved_slot(0,MAX_SITES,MAX_SITES),None);
+    }
+
+    #[test]
+    fn rejected_or_stale_plan_never_publishes_sites() {
+        let p = Pos {line:1,col:1};
+        begin("src/x.atto");
+        set_base(u32::MAX);
+        assert_eq!(site(0,"f/0",0,None,"function","",p),None);
+        assert_eq!(count(),0);
+        assert!(!is_counter(u32::MAX));
+        assert!(emission_plan(0).is_none());
+        assert!(finish().1.is_empty());
+        for case in 0..3 {
+            begin("src/x.atto");
+            set_base(0);
+            assert_eq!(site(0,"f/0",0,None,"function","",p),Some(0));
+            assert!(emission_plan(1).is_some());
+            match case {
+                0 => { assert_eq!(site(0,"f/0",1,Some(0),"region","",p),Some(1)); }
+                1 => { assert_eq!(site(0,"f/0",0,None,"branch","",p),None); }
+                _ => { finish_body(0,"f/0",1); }
+            }
+            assert!(finish().1.is_empty(),"case {case} published stale map");
+        }
     }
 }

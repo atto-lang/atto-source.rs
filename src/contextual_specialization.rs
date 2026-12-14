@@ -436,7 +436,11 @@ mod tests {
         assert!(crate::compile(&src).is_ok());
         let denied = src.replace(&header, &format!("{header}, int c8")).replace(&args, &format!("{args}, 1"));
         assert!(lower(crate::lexer::lex(&denied).unwrap()).is_err());
-        let body: String = (0..64).map(|i| format!("const cap{i} = Scale::(2, 3); ")).collect();
+        let body: String = (0..64).fold(String::new(), |mut body, i| {
+            use std::fmt::Write as _;
+            write!(&mut body, "const cap{i} = Scale::(2, 3); ").expect("writing to String cannot fail");
+            body
+        });
         assert!(lower(crate::lexer::lex(&multi_program(&format!("{body}return cap63.apply(3);"))).unwrap()).is_ok());
         assert!(lower(crate::lexer::lex(&multi_program(&format!("{body}const extra = Scale::(2, 3); return extra.apply(3);"))).unwrap()).is_err());
     }

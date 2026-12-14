@@ -22,12 +22,28 @@ pub struct TaskWakeTicket {
     generation: u64,
 }
 
+/// Logical cleanup receipt. The trusted scheduler must independently prove
+/// return of the exact physical cleanup turn and destruction of its captures.
+/// Each ordinal is consumed once after the task leaves guest execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskCleanupReceipt {
+    owner: ActorIncarnation,
+    task: TaskId,
+    ordinal: u8,
+}
+impl TaskCleanupReceipt {
+    pub fn ordinal(self) -> u8 { self.ordinal }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskStage {
     Ready,
     Running,
     Suspending,
     Suspended,
+    CleanupReady,
+    Cleaning,
+    Quarantined,
     Done,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +61,8 @@ pub enum TaskError {
     ActorBusy,
     WakeRequired,
     InvalidWake,
+    InvalidCleanup,
+    Quarantined,
 }
 #[derive(Clone, Copy, Debug)]
 struct Entry {
@@ -52,6 +70,8 @@ struct Entry {
     stage: TaskStage,
     cancel_requested: bool,
     wake_generation: u64,
+    cleanup_mask: u64,
+    cleanup_receipt: Option<TaskCleanupReceipt>,
 }
 
 /// A bounded per-actor logical task ledger. `Done` records still count toward
@@ -94,7 +114,8 @@ impl ActorTaskLedger {
         self.next_id = self.next_id.checked_add(1).ok_or(TaskError::ExhaustedIds)?;
         let id = TaskId(self.next_id);
         self.tasks.insert(id, Entry {
-            parent, stage: TaskStage::Ready, cancel_requested: false, wake_generation: 0
+            parent, stage: TaskStage::Ready, cancel_requested: false, wake_generation: 0,
+            cleanup_mask: 0, cleanup_receipt: None
         });
         Ok(id)
     }
@@ -112,7 +133,7 @@ impl ActorTaskLedger {
         // Suspended tasks are logical concurrency, not simultaneous
         // mutable execution on two physical carriers for one actor.
         if self.tasks.iter().any(|(other, task)|
-            *other != id && matches!(task.stage, TaskStage::Running | TaskStage::Suspending)) {
+            *other != id && matches!(task.stage, TaskStage::Running | TaskStage::Suspending | TaskStage::Cleaning)) {
             return Err(TaskError::ActorBusy);
         }
         self.tasks.get_mut(&id).expect("validated task").stage = TaskStage::Running;
@@ -134,7 +155,7 @@ impl ActorTaskLedger {
             return Err(TaskError::InvalidWake);
         }
         if self.tasks.iter().any(|(other, task)|
-            *other != id && matches!(task.stage, TaskStage::Running | TaskStage::Suspending)) {
+            *other != id && matches!(task.stage, TaskStage::Running | TaskStage::Suspending | TaskStage::Cleaning)) {
             return Err(TaskError::ActorBusy);
         }
         self.tasks.get_mut(&id).expect("validated task").stage = TaskStage::Running;
@@ -174,7 +195,7 @@ impl ActorTaskLedger {
         self.check_owner(owner)?;
         let task = self.tasks.get_mut(&id).ok_or(TaskError::MissingTask)?;
         if task.stage != TaskStage::Running { return Err(TaskError::InvalidTransition); }
-        task.stage = TaskStage::Done;
+        task.stage = if task.cleanup_mask == 0 { TaskStage::Done } else { TaskStage::CleanupReady };
         Ok(())
     }
     fn is_descendant_or_self(&self, mut id: TaskId, ancestor: TaskId) -> bool {
@@ -218,7 +239,79 @@ impl ActorTaskLedger {
             (task.stage != TaskStage::Ready && task.stage != TaskStage::Suspended) {
             return Err(TaskError::NotQuiescent);
         }
-        task.stage = TaskStage::Done;
+        task.stage = if task.cleanup_mask == 0 { TaskStage::Done } else { TaskStage::CleanupReady };
+        Ok(())
+    }
+    /// Trusted compiler/runtime bridge: commit only a fully initialized
+    /// contiguous capture ordinal. This ledger does not own guest captures.
+    pub fn commit_cleanup(
+        &mut self, owner: ActorIncarnation, id: TaskId, ordinal: u8
+    ) -> Result<(), TaskError> {
+        self.check_owner(owner)?;
+        if self.stopped { return Err(TaskError::Stopped); }
+        let task = self.tasks.get_mut(&id).ok_or(TaskError::MissingTask)?;
+        if task.cancel_requested { return Err(TaskError::Cancelled); }
+        if task.stage != TaskStage::Running || ordinal >= 64
+            || u32::from(ordinal) != task.cleanup_mask.count_ones() {
+            return Err(TaskError::InvalidCleanup);
+        }
+        task.cleanup_mask |= 1u64 << ordinal;
+        Ok(())
+    }
+    /// Claim one LIFO cleanup handler after the guest turn has physically
+    /// returned. STOP does not suppress cleanup; quarantine does.
+    pub fn claim_cleanup(
+        &mut self, owner: ActorIncarnation, id: TaskId
+    ) -> Result<TaskCleanupReceipt, TaskError> {
+        self.check_owner(owner)?;
+        let task = self.tasks.get(&id).ok_or(TaskError::MissingTask)?;
+        if task.stage != TaskStage::CleanupReady || task.cleanup_mask == 0
+            || task.cleanup_receipt.is_some() {
+            return Err(TaskError::InvalidCleanup);
+        }
+        if self.tasks.values().any(|t| t.stage == TaskStage::Quarantined) {
+            return Err(TaskError::Quarantined);
+        }
+        if self.tasks.values().any(|t|
+            matches!(t.stage, TaskStage::Running | TaskStage::Suspending | TaskStage::Cleaning)) {
+            return Err(TaskError::ActorBusy);
+        }
+        let ordinal = (63 - task.cleanup_mask.leading_zeros()) as u8;
+        let receipt = TaskCleanupReceipt { owner, task: id, ordinal };
+        let task = self.tasks.get_mut(&id).expect("validated task");
+        task.cleanup_receipt = Some(receipt);
+        task.stage = TaskStage::Cleaning;
+        Ok(receipt)
+    }
+    /// Only an authenticated scheduler receipt of physical return AND
+    /// capture destruction may discharge the corresponding obligation.
+    pub fn confirm_cleanup_turn_returned(
+        &mut self, owner: ActorIncarnation, id: TaskId, receipt: TaskCleanupReceipt
+    ) -> Result<(), TaskError> {
+        self.check_owner(owner)?;
+        let task = self.tasks.get_mut(&id).ok_or(TaskError::MissingTask)?;
+        if task.stage != TaskStage::Cleaning || task.cleanup_receipt != Some(receipt) {
+            return Err(TaskError::InvalidCleanup);
+        }
+        task.cleanup_mask &= !(1u64 << receipt.ordinal);
+        task.cleanup_receipt = None;
+        task.stage = if task.cleanup_mask == 0 { TaskStage::Done } else { TaskStage::CleanupReady };
+        Ok(())
+    }
+    /// Incomplete cleanup retains its debt and stops the actor ledger. No
+    /// further guest dispatch or cleanup claim can reclaim quarantined state.
+    pub fn quarantine_cleanup_turn(
+        &mut self, owner: ActorIncarnation, id: TaskId, receipt: TaskCleanupReceipt
+    ) -> Result<(), TaskError> {
+        self.check_owner(owner)?;
+        let task = self.tasks.get(&id).ok_or(TaskError::MissingTask)?;
+        if task.stage != TaskStage::Cleaning || task.cleanup_receipt != Some(receipt) {
+            return Err(TaskError::InvalidCleanup);
+        }
+        self.stop(owner)?;
+        let task = self.tasks.get_mut(&id).expect("validated task");
+        task.cleanup_receipt = None;
+        task.stage = TaskStage::Quarantined;
         Ok(())
     }
     /// Must follow proof that this exact task's physical callback/cleanup has
@@ -226,7 +319,9 @@ impl ActorTaskLedger {
     pub fn retire(&mut self, owner: ActorIncarnation, id: TaskId) -> Result<(), TaskError> {
         self.check_owner(owner)?;
         let task = self.tasks.get(&id).ok_or(TaskError::MissingTask)?;
-        if task.stage != TaskStage::Done { return Err(TaskError::NotQuiescent); }
+        if task.stage != TaskStage::Done || task.cleanup_mask != 0 || task.cleanup_receipt.is_some() {
+            return Err(TaskError::NotQuiescent);
+        }
         if self.tasks.values().any(|entry| entry.parent == Some(id)) {
             return Err(TaskError::HasLiveChildren);
         }
@@ -464,5 +559,80 @@ mod tests {
         l.retire(OWNER, parent).unwrap();
         let next = l.admit_in_authenticated_turn(OWNER, None).unwrap();
         assert_eq!(next, TaskId(parent.0 + 1));
+    }
+
+    #[test]
+    fn full_width_cleanup_lifo_blocks_retirement_and_replay() {
+        let mut l = ledger(2);
+        let task = l.admit_in_authenticated_turn(OWNER, None).unwrap();
+        let other = l.admit_in_authenticated_turn(OWNER, None).unwrap();
+        l.start_or_resume(OWNER, task).unwrap();
+        assert_eq!(l.commit_cleanup(OWNER, task, 1), Err(TaskError::InvalidCleanup));
+        for n in 0..64 { l.commit_cleanup(OWNER, task, n).unwrap(); }
+        assert_eq!(l.commit_cleanup(OWNER, task, 64), Err(TaskError::InvalidCleanup));
+        l.complete_turn(OWNER, task).unwrap();
+        assert_eq!(l.stage(task), Some(TaskStage::CleanupReady));
+        assert_eq!(l.retire(OWNER, task), Err(TaskError::NotQuiescent));
+        let mut previous = None;
+        for ordinal in (0..64).rev() {
+            let receipt = l.claim_cleanup(OWNER, task).unwrap();
+            assert_eq!(receipt.ordinal(), ordinal);
+            assert_eq!(l.start_or_resume(OWNER, other), Err(TaskError::ActorBusy));
+            assert_eq!(l.retire(OWNER, task), Err(TaskError::NotQuiescent));
+            if let Some(old) = previous {
+                assert_eq!(l.confirm_cleanup_turn_returned(OWNER, task, old), Err(TaskError::InvalidCleanup));
+            }
+            assert_eq!(l.confirm_cleanup_turn_returned(OWNER, other, receipt), Err(TaskError::InvalidCleanup));
+            l.confirm_cleanup_turn_returned(OWNER, task, receipt).unwrap();
+            assert_eq!(l.confirm_cleanup_turn_returned(OWNER, task, receipt), Err(TaskError::InvalidCleanup));
+            previous = Some(receipt);
+        }
+        assert_eq!(l.stage(task), Some(TaskStage::Done));
+        l.retire(OWNER, task).unwrap();
+        l.start_or_resume(OWNER, other).unwrap();
+        l.complete_turn(OWNER, other).unwrap();
+        l.retire(OWNER, other).unwrap();
+        assert!(l.is_physically_quiescent());
+    }
+
+    #[test]
+    fn cancelled_suspension_needs_physical_return_and_cleanup_receipt() {
+        let mut l = ledger(1);
+        let task = l.admit_in_authenticated_turn(OWNER, None).unwrap();
+        l.start_or_resume(OWNER, task).unwrap();
+        l.commit_cleanup(OWNER, task, 0).unwrap();
+        let wake = l.suspend(OWNER, task).unwrap();
+        l.stop(OWNER).unwrap();
+        assert_eq!(l.cleanup_cancelled(OWNER, task), Err(TaskError::NotQuiescent));
+        l.confirm_suspended_turn_returned(OWNER, task, wake).unwrap();
+        l.cleanup_cancelled(OWNER, task).unwrap();
+        assert_eq!(l.resume_from_authenticated_wake(OWNER, task, wake), Err(TaskError::Stopped));
+        assert_eq!(l.retire(OWNER, task), Err(TaskError::NotQuiescent));
+        let receipt = l.claim_cleanup(OWNER, task).unwrap();
+        l.confirm_cleanup_turn_returned(OWNER, task, receipt).unwrap();
+        l.retire(OWNER, task).unwrap();
+        assert!(l.is_physically_quiescent());
+    }
+
+    #[test]
+    fn quarantined_cleanup_retains_debt_and_blocks_sibling_claim() {
+        let mut l = ledger(2);
+        let a = l.admit_in_authenticated_turn(OWNER, None).unwrap();
+        let b = l.admit_in_authenticated_turn(OWNER, None).unwrap();
+        for task in [a,b] {
+            l.start_or_resume(OWNER, task).unwrap();
+            l.commit_cleanup(OWNER, task, 0).unwrap();
+            l.complete_turn(OWNER, task).unwrap();
+        }
+        let receipt = l.claim_cleanup(OWNER, a).unwrap();
+        assert_eq!(l.claim_cleanup(OWNER, b), Err(TaskError::ActorBusy));
+        l.quarantine_cleanup_turn(OWNER, a, receipt).unwrap();
+        assert_eq!(l.stage(a), Some(TaskStage::Quarantined));
+        assert_eq!(l.confirm_cleanup_turn_returned(OWNER, a, receipt), Err(TaskError::InvalidCleanup));
+        assert_eq!(l.retire(OWNER, a), Err(TaskError::NotQuiescent));
+        assert_eq!(l.claim_cleanup(OWNER, b), Err(TaskError::Quarantined));
+        assert_eq!(l.admit_in_authenticated_turn(OWNER, None), Err(TaskError::Stopped));
+        assert_eq!(l.outstanding(), 2);
+        assert!(!l.is_physically_quiescent());
     }
 }

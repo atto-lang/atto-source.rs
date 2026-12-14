@@ -1,0 +1,31 @@
+name: Actual completion lifecycle product
+on:
+  pull_request:
+    paths: ['tests/actor_task_lifecycle_product.rs','src/actor_task_lifecycle.rs','.github/workflows/completion-lifecycle-product.yml']
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact actual lifecycle differential and regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/actor_task_lifecycle.rs)" = 043db5097e1f85d4bf7f176c517a487b1017789c
+          test "$(git hash-object tests/actor_task_lifecycle_product.rs)" = f902de03c3c80d16363f7c68cf0bf882369450a0
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --edition=2021 --test -O tests/actor_task_lifecycle_product.rs -o "$RUNNER_TEMP/product"
+          "$RUNNER_TEMP/product" --nocapture | tee "$RUNNER_TEMP/product.log"
+          grep -Fx 'RUST_CLEANUP_IDENTITY_PASS histories=161051 operations=805255 denials=589656 wrong_identity=94 quarantines=18384 retirements=2' "$RUNNER_TEMP/product.log"
+          cargo test --locked --test task_abi_v1
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
