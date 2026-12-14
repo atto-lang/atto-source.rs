@@ -490,3 +490,7 @@ path = "tests/owner_arena.rs"
 [[test]]
 name = "trace_sites"
 path = "tests/trace_sites.rs"
+
+[[test]]
+name = "namespace_completion_v2"
+path = "tests/namespace_completion_v2.rs"
