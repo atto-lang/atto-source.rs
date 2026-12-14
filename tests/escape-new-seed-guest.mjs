@@ -54,6 +54,7 @@ try{
   assert.equal(partial.sites[0].kind,'CLASS');
   assert.equal(partial.sites[0].boundary_mask,32);
   assert.deepEqual(partial.retains,[]);
+  rmSync(guest);
   execFileSync(bin,[input,'-o',guest],{timeout:30000});
   assert.equal(partial.guest_sha256,hash(readFileSync(guest)));
   const retained='define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); pub let int extra = 0; end pub fnc main(): int { let a = new Parcel(); a.child = new Leaf(); a.extra = 1; return a.child.n; }';
