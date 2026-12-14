@@ -1608,6 +1608,7 @@ pub mod execution_credit_broker;
 
 /// Owner-lane stdio continuation adapter; not a guest transport.
 pub mod stdio_scheduler;
+pub mod hosted_stdin_match_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
 pub mod stdin_byte_framer;
 /// Owner-lane stdin descriptor lease; not guest lowering.
