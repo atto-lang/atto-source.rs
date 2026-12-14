@@ -43,3 +43,35 @@ fn default_compile_still_emits_wasm_to_stdout() {
     assert!(output.status.success(), "{:?}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stdout.starts_with(b"\0asm\x01\0\0\0"));
 }
+
+#[test]
+fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
+    use std::fs;
+    use std::path::PathBuf;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let root = std::env::temp_dir().join(format!("attoc-set-literal-{}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let _cleanup = Cleanup(root.clone());
+    for (name, source, success) in [
+        ("copy", "pub fnc main(): int { let mut int v = 21; const int y = v; set v <- 20; return v+y+1; }", true),
+        ("fixed", "pub fnc main(): int { const int v = 21; set v <- 20; return v; }", false),
+        ("wrong_type", "pub fnc main(): int { let bool v = true; set v <- 20; return 42; }", false),
+        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", false),
+    ] {
+        let path = root.join(format!("{name}.atto"));
+        let artifact = root.join(format!("{name}.wasm"));
+        fs::write(&path, source).unwrap();
+        let out = attoc(&[path.to_str().unwrap(), "-o", artifact.to_str().unwrap()]);
+        assert_eq!(out.status.success(), success, "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(artifact.exists(), success, "{name}: artifact admission");
+        if success {
+            assert!(fs::read(&artifact).unwrap().starts_with(b"\0asm"));
+        } else {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}
