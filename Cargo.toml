@@ -477,3 +477,7 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+[[test]]
+name = "select_default_admission"
+path = "tests/select_default_admission.rs"
