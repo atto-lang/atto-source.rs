@@ -232,6 +232,8 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
 pub(crate) const APPLY_TUPLE_LITERAL_NAME: &str = "$atto_apply_tuple_literal";
 // Alternating static string labels and expression operands; consumed only by checked callable lowering.
 pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
+// Internal binding name cannot be lexed from source.
+pub(crate) const SCALAR_SET_TEMP_PREFIX: &str = "$atto_set_value_";
 
 pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
@@ -2575,10 +2577,10 @@ impl Parser {
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
             Some("set") if self.explicit_scalar_set_at(0) => {
-                let (name, op, rhs, _, at) = self.parse_scalar_set()?;
-                let value = Self::scalar_set_value(&name, op, rhs, at);
+                let mut staged = Vec::new();
+                let _ = self.stage_scalar_set(&mut staged)?;
                 self.terminator()?;
-                Ok(Stmt::Assign { name, value, pos: at })
+                Ok(Stmt::Block(staged))
             }
             Some("handle_state") if self.state_method && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(),
@@ -3209,7 +3211,7 @@ impl Parser {
     fn stage_scalar_set(&mut self, out: &mut Vec<Stmt>) -> R<Expr> {
         let marker = self.i;
         let (name, op, rhs, postfix, pos) = self.parse_scalar_set()?;
-        let temporary = format!("$atto_set_value_{marker}");
+        let temporary = format!("{SCALAR_SET_TEMP_PREFIX}{marker}");
         let (init, value) = if postfix {
             (Self::set_int(Self::scalar_set_var(&name, pos)),
              Self::scalar_set_value(&temporary, op, rhs, pos))
@@ -3643,9 +3645,9 @@ impl Parser {
         let update = if *self.peek() == update_end || (!paren && self.is_word("do")) {
             None
         } else if self.explicit_scalar_set_at(0) {
-            let (name, op, rhs, _, pos) = self.parse_scalar_set()?;
-            Some(Box::new(Stmt::Assign { value: Self::scalar_set_value(&name, op, rhs, pos),
-                name, pos }))
+            let mut staged = Vec::new();
+            let _ = self.stage_scalar_set(&mut staged)?;
+            Some(Box::new(Stmt::Block(staged)))
         } else {
             let upos = self.pos();
             let (name, _) = self.ident("a loop variable")?;

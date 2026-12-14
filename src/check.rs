@@ -3123,6 +3123,30 @@ impl<'a> FnCx<'a> {
         checked
     }
 
+    // A parser-generated scalar mutation is one source operation, even
+    // though it has a capture and store in the legacy statement IR. Check
+    // the destination before evaluating the capture and again at commit.
+    fn require_scalar_set_target(&self, name: &str, pos: Pos) -> R<()> {
+        let local = self.lookup(name).ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND",
+            format!("unknown name '{name}'")))?;
+        if !local.mutable || local.mail.is_some() {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                "explicit set requires a rebindable local"));
+        }
+        if local.ty != Type::Int {
+            return Err(type_err(pos, "explicit scalar set requires an int destination"));
+        }
+        if self.moved.contains(&local.slot) {
+            return Err(Diagnostic::new(pos, "E_MOVED", "explicit set target has been moved"));
+        }
+        if self.borrowed_slots.contains(&local.slot) ||
+            self.loans.values().any(|loan| loan.owner == local.slot) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "explicit set requires a writable unloaned local"));
+        }
+        Ok(())
+    }
+
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         if let Some(r)=self.loan_census.as_mut(){if self.scopes.len()!=2||self.cleanup_depth!=0{r.valid=false;}}
         let mut checked = Vec::with_capacity(body.len());
@@ -3130,18 +3154,43 @@ impl<'a> FnCx<'a> {
         // Slots (not names) distinguish shadowed or newly introduced loans.
         let mut next_use = BTreeMap::new();
         for (i, stmt) in body.iter().enumerate() {
+            let staged_capture = matches!(stmt, Stmt::Bind { name, .. }
+                if name.starts_with(crate::parser::SCALAR_SET_TEMP_PREFIX));
+            let staged_commit = i.checked_sub(1).and_then(|j| body.get(j))
+                .is_some_and(|previous| matches!(previous, Stmt::Bind { name, .. }
+                    if name.starts_with(crate::parser::SCALAR_SET_TEMP_PREFIX)));
+            if staged_capture || staged_commit {
+                let write = if staged_capture { body.get(i + 1) } else { Some(stmt) };
+                let Some(Stmt::Assign { name, pos, .. }) = write else {
+                    return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED",
+                        "malformed compiler-generated explicit set stage"));
+                };
+                self.require_scalar_set_target(name, *pos)?;
+                if let Some(tr) = self.trace.as_mut() {
+                    tr.unavailable("staged scalar mutation has no canonical reinitialization op");
+                }
+                if let Some(ix) = self.ix.as_mut() {
+                    ix.gap("staged scalar mutation contains compiler-generated locals");
+                }
+                if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
+            }
             checked.push(self.stmt(stmt)?);
             // Never retire an outer-scope loan inside a child scope.
             // Count all syntactic possible uses, not only the straight line.
             // On budget exhaustion, the visitor treats the loan as live.
             let loans = &self.loans;
             let fuel = &mut self.nll_fuel;
-            let ended: Vec<u32> = self.scopes.last().unwrap().iter()
-                .filter(|local| loans.contains_key(&local.slot) &&
-                    !loan_liveness::has_future_use(body, i, local.slot, &local.name,
-                        fuel, &mut next_use))
-                .map(|local| local.slot)
-                .collect();
+            let ended: Vec<u32> = if staged_capture {
+                // No loan retirement between the capture and its store.
+                Vec::new()
+            } else {
+                self.scopes.last().unwrap().iter()
+                    .filter(|local| loans.contains_key(&local.slot) &&
+                        !loan_liveness::has_future_use(body, i, local.slot, &local.name,
+                            fuel, &mut next_use))
+                    .map(|local| local.slot)
+                    .collect()
+            };
             if let Some(r)=self.loan_census.as_mut(){r.after(i,&ended);}
             if let Some(tr) = self.trace.as_mut() { tr.loans_expired(&ended, Pos::default()); }
             for alias in ended {
