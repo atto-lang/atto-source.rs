@@ -121,6 +121,13 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                 }
                 next(e, *to);
             }
+            TTaskStep::ReadyInt { value, dest } => {
+                e.expr(value);
+                if let Some(slot) = dest { e.set(*slot); } else { e.op(0x1A); }
+                e.i32c(pc as i32 + 1); e.set(r.pc);
+                save(e);
+                e.i32c(6); e.op(0x0F); // COOPERATE, no host payload
+            }
             TTaskStep::Suspend(op) => {
                 let status = match op {
                     TSuspend::Call { function, args } | TSuspend::Spawn { function, args, .. } => {
@@ -143,6 +150,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     }
                     TSuspend::Await(v) => { e.get(r.fp); e.expr(v); e.store_i64(24); 2 }
                     TSuspend::Sleep(v) => { e.get(r.fp); e.expr(v); e.store_i64(24); 5 }
+                    TSuspend::ReadyInt(_) => unreachable!("ready integer planned as its own step"),
                 };
                 e.i32c(pc as i32 + 1); e.set(r.pc);
                 save(e);

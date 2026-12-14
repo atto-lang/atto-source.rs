@@ -1,3 +1,5 @@
+import { recordLoss } from './telemetry-loss.mjs';
+
 // Trusted, synchronous host for the optional atto.browser.guest.v2 span imports.
 // Create one recorder per guest instance and bind its exported memory before invoking it.
 const maxDepth = 64;
@@ -11,16 +13,17 @@ export function createScopedTelemetry() {
   let memory;
   let enabled = false;
   let nextToken = 1n;
-  let dropped = 0;
+  let loss = { count: 0, lowerBound: false };
 
   function drop() {
-    if (dropped < Number.MAX_SAFE_INTEGER) dropped++;
+    recordLoss(loss);
     return 0n;
   }
 
   function trace_span_begin(offset, length) {
     if (!enabled) return 0n;
     if (!memory || active.length === maxDepth || nextToken > maxToken ||
+        !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
         offset < 0 || length < 1 || length > 256 || offset + length > memory.buffer.byteLength) {
       return drop();
     }
@@ -74,9 +77,17 @@ export function createScopedTelemetry() {
       }
     },
     drain() {
-      const result = { completed, active: active.length, dropped };
+      const result = { completed, active: active.length, dropped: loss.count };
       completed = [];
-      dropped = 0;
+      loss = { count: 0, lowerBound: false };
+      return result;
+    },
+    // Prefer the explicit loss report; the legacy drain shape is unchanged.
+    drainWithLoss() {
+      const result = { completed, active: active.length,
+        loss: { kind: loss.lowerBound ? "AtLeast" : "Exact", count: loss.count } };
+      completed = [];
+      loss = { count: 0, lowerBound: false };
       return result;
     },
   };

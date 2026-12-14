@@ -108,7 +108,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Str => Some(I64),
         Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
-        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) => unreachable!("types are resolved or rejected by the checker"),
+        Type::Error | Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) => unreachable!("types are resolved or rejected by the checker"),
     }
 }
 
@@ -148,6 +148,7 @@ const STRING_HELPERS: u32 = 8;
 struct Layout {
     imports: Vec<Import>,
     helpers: u32,
+    named_remainder: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
     /// helper index of `S_BYTES_EQ`
@@ -906,11 +907,15 @@ impl Emit<'_> {
             TExpr::Builtin(b, x, y) => {
                 self.expr(x);
                 self.expr(y);
-                self.op(match b {
-                    Builtin::And => 0x71,
-                    Builtin::Or => 0x72,
-                    Builtin::Xor => 0x73,
-                });
+                match b {
+                    Builtin::And => self.op(0x71),
+                    Builtin::Or => self.op(0x72),
+                    Builtin::Xor => self.op(0x73),
+                    Builtin::IntRem | Builtin::IntMod => {
+                        let h = self.l.named_remainder.expect("named remainder helper planned");
+                        self.call(self.l.helper(h + u32::from(*b == Builtin::IntMod)));
+                    }
+                }
             }
             TExpr::Print { value, newline } => {
                 self.expr(value);
@@ -1561,7 +1566,7 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None)
+    emit_inner(p, false, false, None, false)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1570,12 +1575,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2))
+    emit_inner(p, true, false, Some(2), false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None)
+    emit_inner(p, true, false, None, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1591,7 +1596,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None);
+    let bytes = emit_inner(p, false, true, None, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1619,6 +1624,22 @@ fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64, I64], vec![I64]), vec![0], c)
 }
 
+// Wasm rem_s is defined for MIN/-1; only zero is a fault.
+// Euclidean correction uses r+b or r-b, never abs(MIN).
+fn named_remainder_body(modulo: bool) -> (Sig, Vec<u8>, Vec<u8>) {
+    let mut c = vec![0x20, 1, 0x50, 0x04, 0x40]; // if divisor == 0
+    panic(&mut c, PANIC_DIV_ZERO);
+    c.extend_from_slice(&[0x0b, 0x20, 0, 0x20, 1, 0x81]); // i64.rem_s
+    if modulo {
+        c.extend_from_slice(&[0x21, 2, 0x20, 2, 0x42, 0, 0x53, 0x04, I64]); // r < 0
+        c.extend_from_slice(&[0x20, 1, 0x42, 0, 0x53, 0x04, I64]); // b < 0
+        c.extend_from_slice(&[0x20, 2, 0x20, 1, 0x7d, 0x05, 0x20, 2, 0x20, 1, 0x7c, 0x0b]);
+        c.extend_from_slice(&[0x05, 0x20, 2, 0x0b]);
+    }
+    c.push(0x0b);
+    (Sig(vec![I64, I64], vec![I64]), if modulo { vec![1, 1, I64] } else { vec![0] }, c)
+}
+
 fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // local 0: value; 1: minimum; 2: maximum. Signed comparisons.
     let mut c = vec![0x20,0,0x20,1,0x53,0x20,0,0x20,2,0x55,0x72,0x04,0x40];
@@ -1626,7 +1647,11 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>) -> Vec<u8> {
+pub(crate) fn emit_host_backed_task(p: &TProgram) -> Vec<u8> {
+    emit_inner(p, false, false, None, true)
+}
+
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1634,9 +1659,30 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let heap_global = 1;
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
+    // Preserve the exact old helper/function indices when neither operation is used.
+    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
+    let in_expr = |e: &TE| crate::check::any_in(e, &named);
+    let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
+    let uses_named = p.funcs.iter().any(|f| in_stmts(&f.body))
+        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
+        || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
+            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
+            TGenStep::Delegate { .. } | TGenStep::CountTo { .. } | TGenStep::Jump { .. } | TGenStep::Done => false,
+        }))
+        || p.tasks.iter().any(|t| t.steps.iter().any(|s| match s {
+            crate::check::TTaskStep::Run(body) => in_stmts(body),
+            crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
+            crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
+            crate::check::TTaskStep::ReadyInt { value, .. } => in_expr(value),
+            crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
+            crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
+            crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
+        }));
+    let after_quantity = base_helpers + 2 * u32::from(quantity_division);
     let layout = Layout {
         imports: p.imports.clone(),
-        helpers: base_helpers + 2 * u32::from(quantity_division),
+        helpers: after_quantity + 2 * u32::from(uses_named),
+        named_remainder: uses_named.then_some(after_quantity),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
         str_base,
@@ -1662,7 +1708,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let mut types = Types(Vec::new());
 
     let mut import_sec = Vec::new();
-    uleb(&mut import_sec, p.imports.len() as u64);
+    uleb(&mut import_sec, p.imports.len() as u64 + u64::from(host_task));
     for imp in &p.imports {
         let sig = match imp {
             Import::PrintI64 => Sig(vec![I64], vec![]),
@@ -1684,6 +1730,13 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         uleb(&mut import_sec, types.idx(sig) as u64);
     }
 
+    if host_task {
+        name(&mut import_sec, "atto");
+        name(&mut import_sec, "task_backing_memory");
+        import_sec.extend([0x02, 0x01]);
+        uleb(&mut import_sec, HEAP_PAGES as u64);
+        uleb(&mut import_sec, HEAP_PAGES as u64);
+    }
     let mut func_types = Vec::new();
     let mut bodies = Vec::new();
     let mut helpers = helper_bodies();
@@ -1695,6 +1748,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         helpers.extend(string_helpers(layout.str_helper(S_BYTES_EQ), alloc));
     }
     if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
+    if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
     for (sig, locals, code) in helpers {
         func_types.push(types.idx(sig));
         let mut b = locals;
@@ -1929,7 +1983,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         type_sec.extend(rs);
     }
     section(&mut out, 1, type_sec);
-    if !p.imports.is_empty() {
+    if !p.imports.is_empty() || host_task {
         section(&mut out, 2, import_sec);
     }
 
@@ -1941,7 +1995,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 3, fsec);
 
     let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
-    if has_memory {
+    if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
         let pages = if p.heap { HEAP_PAGES } else { 1 };
@@ -2006,7 +2060,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
     if p.task_main {
         for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
             task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
@@ -2027,7 +2081,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     name(&mut exp, "panic_code");
     exp.push(0x03);
     uleb(&mut exp, 0);
-    if has_memory {
+    if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
         uleb(&mut exp, 0);
@@ -2080,6 +2134,8 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             "atto.str_cmp",
         ]);
     }
+    if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
+    if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
     let mut all: Vec<String> = p
         .imports
         .iter()
@@ -2149,6 +2205,12 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         // custom "atto.task.v1": one version byte; opts into the task ABI.
         let mut t = Vec::new();
         name(&mut t, "atto.task.v1");
+        t.push(1);
+        section(&mut out, 0, t);
+    }
+    if host_task {
+        let mut t = Vec::new();
+        name(&mut t, "atto.task.host_backing.v1");
         t.push(1);
         section(&mut out, 0, t);
     }
