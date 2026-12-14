@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use crate::ast::{
-    BinOp, BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldMode,
-    Func, Param, Program, Stmt, Type, UnOp,
+    BinOp, BindKind, ClassDecl, Constructor, Expr, ExprKind, Field, FieldBinding,
+    FieldMode, FieldVisibility, Func, Param, Program, Stmt, Type, UnOp,
 };
 use crate::diag::{Diagnostic, Pos};
 
@@ -159,14 +159,26 @@ impl Lower {
         }
         let name = format!("{PREFIX}record_{}", self.shapes.len());
         let fields = shape.0.iter().enumerate().map(|(index,(_,ty))| Field {
-            name: format!("f{index}"), pos, ty: *ty, public: true,
-            mode: FieldMode::Constructor, init: initializer(*ty,pos),
+            name: format!("f{index}"), pos, ty: *ty,
+            visibility: FieldVisibility::Public,
+            mode: FieldMode::Constructor,
+            binding: FieldBinding::Let,
+            referent_mutable: false,
+            init: Some(initializer(*ty,pos)),
         }).collect::<Vec<_>>();
         let mut params = Vec::new();
         let mut body = Vec::new();
         for (index,(_,ty)) in shape.0.iter().enumerate() {
             let parameter = format!("{PREFIX}arg_{index}");
-            params.push(Param {name:parameter.clone(),ty:*ty,mutable:false,pos});
+            params.push(Param {
+                omittable: false,
+                none_default: None,
+                omission_default: None,
+                name: parameter.clone(),
+                ty: *ty,
+                mutable: false,
+                pos,
+            });
             body.push(Stmt::FieldAssign {
                 target: expression(ExprKind::SelfRef,pos), field:format!("f{index}"),
                 value: expression(ExprKind::Var(parameter),pos),pos,

@@ -8,6 +8,11 @@ fn parse_binding(text: &str) -> Result<Program, Diagnostic> {
     Parser::new(lexer::lex(&source)?).parse_program()
 }
 
+fn compile_binding(text: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = format!("fnc main(): int {{\n{text}\nreturn 0;\n}}");
+    compile(&source)
+}
+
 fn init_kind(program: &Program) -> &ExprKind {
     match &program.funcs[0].body[0] {
         Stmt::Bind { init, .. } => &init.kind,
@@ -115,14 +120,18 @@ fn reject_bad_fields_keys_and_missing_separators() {
 
 #[test]
 fn reject_bad_generic_arities() {
-    for source in [
-        "let Array<int,string> a = [];",
-        "let array<int,string> a = [];",
-        "let Map<string> m = {};",
-        "let Record<int> r = {};",
-        "let List<> l = [];",
+    // `Array` now belongs to the executable nominal-array binder when its
+    // element is not a structural collection; that binder owns its own
+    // arity/order diagnostics. The lowercase syntax-only alias keeps the
+    // collection-front-end code.
+    for (source, expected) in [
+        ("let Array<int,string> a = [];", "E_GENERIC_ARITY"),
+        ("let array<int,string> a = [];", "E_TYPE_ARITY"),
+        ("let Map<string> m = {};", "E_TYPE_ARITY"),
+        ("let Record<int> r = {};", "E_TYPE_ARITY"),
+        ("let List<> l = [];", "E_TYPE_ARITY"),
     ] {
-        assert_eq!(parse_binding(source).expect_err(source).code, "E_TYPE_ARITY", "{source}");
+        assert_eq!(parse_binding(source).expect_err(source).code, expected, "{source}");
     }
 }
 
@@ -147,7 +156,10 @@ fn lowercase_aliases_have_identical_canonical_type_identity() {
 
 #[test]
 fn generic_nesting_is_bounded_before_stack_exhaustion() {
-    let name = format!("{}int{}", "Array<".repeat(140), ">".repeat(140));
+    // Nest through the syntax-only collection binder, which recursively
+    // descends parse_type; the executable Array binder is flat and rejects
+    // nested elements without recursion.
+    let name = format!("{}int{}", "List<".repeat(140), ">".repeat(140));
     let source = format!("let {name} xs = [];");
     assert_eq!(parse_binding(&source).expect_err("excessive type depth").code,
                "E_NESTING");
@@ -315,13 +327,16 @@ fn both_whole_entry_ascriptions_have_identical_nominal_ast() {
 
 #[test]
 fn entry_type_ascriptions_reject_non_entry_casts_and_malformed_syntax() {
-    for src in [
-        r#"let e = ("foo" => 5) as Map<string,int>;"#,
-        r#"let e = "foo" => 5 (as Map<string,int>);"#,
-        r#"let e = 5 as Entry<string,int>;"#,
+    // General `as T` ascription is parsed by the ordinary expression
+    // grammar; rejecting a non-Entry target is the checker's job. A
+    // syntax-only Map target is rejected earlier as an unsupported type.
+    for (src, expected) in [
+        (r#"let e = ("foo" => 5) as Map<string,int>;"#, "E_UNSUPPORTED"),
+        (r#"let e = "foo" => 5 (as Map<string,int>);"#, "E_TYPE"),
+        (r#"let e = 5 as Entry<string,int>;"#, "E_TYPE"),
     ] {
-        let e = parse_binding(src).expect_err(src);
-        assert_eq!(e.code, "E_TYPE", "{src}: {e}");
+        let e = compile_binding(src).expect_err(src);
+        assert_eq!(e.code, expected, "{src}: {e}");
     }
     for src in [
         r#"let e = ("foo" => 5) as Entry<string>;"#,

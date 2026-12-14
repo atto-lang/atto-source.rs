@@ -118,7 +118,7 @@ impl<'a> Scope<'a> {
                     }
                 }
                 let result = Ty::Record(fields.into_iter().collect());
-                let _checked_static_layout = crate::layout_plan::record(&result,e.pos)?;
+                let _checked_static_layout = crate::record_layout_plan::record(&result,e.pos)?;
                 Some(result)
             },
             ExprKind::Member(_, _) => {
@@ -163,11 +163,30 @@ impl<'a> Scope<'a> {
                     }
                 }
             }
-            ExprKind::Record(_) | ExprKind::Map(_) | ExprKind::Array(_) |
+            ExprKind::Array(items) => {
+                // A bare nominal type name is not array data. The ordinary
+                // checker owns this precise diagnostic (E_TYPE_NOT_VALUE) by
+                // lexical lookup; the literal preflight must not replace it
+                // with a generic unsupported-collection error.
+                for item in items {
+                    if let ExprKind::Var(name) = &item.kind {
+                        if self.local(name).is_none()
+                            && (self.program.classes.iter().any(|c| &c.name == name)
+                                || self.program.enums.iter().any(|e| &e.name == name)
+                                || self.program.actors.iter().any(|a| &a.name == name)) {
+                            return Err(err(item.pos, "E_TYPE_NOT_VALUE",
+                                format!("the type name '{name}' is not a value")));
+                        }
+                    }
+                }
+                let ty=inferred(e,expected,depth)?.ty;
+                Some(ty)
+            }
+            ExprKind::Record(_) | ExprKind::Map(_) |
             ExprKind::EmptyBraces | ExprKind::Tuple(_) => {
                 let ty=inferred(e,expected,depth)?.ty;
                 if matches!(ty,Ty::Record(_)) {
-                    let _plan=crate::layout_plan::record(&ty,e.pos)?;
+                    let _plan=crate::record_layout_plan::record(&ty,e.pos)?;
                 }
                 Some(ty)
             }
@@ -282,7 +301,16 @@ impl<'a> Scope<'a> {
             // full executable checker; this pass must not invent their types.
             _ => None,
         };
-        if let Some(ref actual) = ty {matches_expected(actual,expected,e.pos)?;}
+        // Only structural/collection expectations and scoped field
+        // projections belong to this preflight. Plain scalar mismatches defer
+        // to the ordinary checker, which owns their diagnostic and file
+        // attribution.
+        if let Some(ref actual) = ty {
+            if is_collection(actual) || expected.is_some_and(is_collection)
+                || matches!(e.kind, ExprKind::Member(..) | ExprKind::Index(..)) {
+                matches_expected(actual,expected,e.pos)?;
+            }
+        }
         Ok(ty)
     }
     fn walk(&mut self, body: &[Stmt]) -> R<()> {
@@ -318,6 +346,7 @@ impl<'a> Scope<'a> {
                         "indexed assignment needs resolved Map/Record/Struct receiver, ownership and checked guest storage"));
                 }
                 Stmt::Block(inner) | Stmt::StateWrite {body:inner,..} => self.nested(inner)?,
+                Stmt::UsingTelemetry {body,..} => self.nested(body)?,
                 Stmt::If {arms,otherwise,..} => {
                     let starting=self.clone();
                     let mut alternatives=Vec::new();

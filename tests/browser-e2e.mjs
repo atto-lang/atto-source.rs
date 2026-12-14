@@ -176,13 +176,13 @@ try{
   assert.match(await run(values,'main() -> 1'),/^3\.5\n1\.0E7\nzero\/many\ntrue\nmain\(\) -> 1$/);
   console.log('PASS browser: float (Java Double.toString), string values and match');
 
-  // The full source bytes are mirrored from atto-lang.github.io PR #127,
+  // The full source bytes are mirrored from atto-lang.github.io PR #153 (comment-only header refresh of PR #127),
   // not a hand-written approximation. Test a real Chromium dedicated Worker,
   // with the actual Rust-compiled wasm32 compiler and its emitted guest Wasm.
   const stateSource = await readFile(new URL('./browser/fixtures/play-state-containers.atto',import.meta.url),'utf8');
   const blobHash = createHash('sha1')
     .update('blob '+Buffer.byteLength(stateSource)).update(Buffer.from([0])).update(stateSource).digest('hex');
-  assert.equal(blobHash, 'eac6084e6a02989f8973eb7fc2af7d59baf9db7e',
+  assert.equal(blobHash, '76f853511691aed4233209cb551571ab040983e2',
     'exact /play preview Git blob must match website PR, not a divergent test sample');
   assert.equal(await run(stateSource, 'main() -> 0'), '2\n0\nmain() -> 0');
   console.log('PASS browser: byte-verified /play state preview compiles AND executes in Chromium Worker');
@@ -192,7 +192,7 @@ try{
   const unwindSource = await readFile(new URL('./playground_previews/defer-recover.atto', import.meta.url), 'utf8');
   const unwindBlob = createHash('sha1')
     .update('blob ' + Buffer.byteLength(unwindSource)).update(Buffer.from([0])).update(unwindSource).digest('hex');
-  assert.equal(unwindBlob, 'ba323a22c2a776e5c67caa719cf2b937898e5df1',
+  assert.equal(unwindBlob, '5395c8159b1f7d111ea80d22ea6590960f340c1e',
     'exact /play defer-recover preview Git blob must match the website');
   assert.equal(await run(unwindSource, 'main() -> 63'),
     'raise finally\nraise cleanup A\nraise cleanup B\nrecovering raise\nthrow cleanup\n' +
@@ -219,6 +219,43 @@ try{
   assert.equal(await run(stateSource,'main() -> 0'),'2\n0\nmain() -> 0',
     'invalid code must not poison the next Worker or leave stale guest bytes');
   console.log('PASS browser: state capability bypass and malformed keyword fail closed; recovery executes');
+
+  // Exact Atto sources compiled by the real Rust Wasm compiler in a Chromium
+  // dedicated Worker, then executed as guest Wasm (no JS source evaluator).
+  // The counters come from the guest's own linear memory.
+  for (const [fixture,expected,opens] of [
+    ['205-play-scoped-span.atto','span retained over suspension\nmain() -> 0',1],
+    ['206-play-nested-scoped-spans.atto','both spans alive\nmain() -> 0',2],
+  ]) {
+    const source=await readFile(new URL('./fixtures/pass/'+fixture,import.meta.url),'utf8');
+    assert.equal(await run(source,'main() -> 0'),expected,fixture+' guest stdout and exit');
+    assert.deepEqual(await evaluate('window.__attoLastSpanCounts'),{opens,closes:opens},
+      fixture+': each span was closed exactly once after await in guest Wasm');
+  }
+  const timedOut='import span from pkg "core.telemetry"; import sleep from pkg "std.time"; '+
+    'pub suspends fnc main(): int { using span("timeout") as s { with timeout(1) { '+
+    'await sleep(2); s.set_attribute("not", "reached"); } } return 0; }';
+  assert.match(await run(timedOut,'E_PANIC'),/E_PANIC/,
+    'expired deadline must stop suspended work');
+  assert.deepEqual(await evaluate('window.__attoLastSpanCounts'),{opens:1,closes:1},
+    'deadline must close a live span exactly once before guest failure');
+  console.log('PASS browser: scoped span remains live across suspension, then closes on normal and timeout paths');
+
+  // Overflow must not let checked arithmetic bypass a suspended span's
+  // cancellation cleanup. The 1ms advance makes MAX + virtual_now overflow.
+  for (const scenario of ['sleep', 'deadline']) {
+    const body=scenario==='sleep'
+      ? 'with timeout(2000) { await sleep(1); await sleep(9223372036854775807); }'
+      : 'with timeout(2000) { await sleep(1); with timeout(9223372036854775807) { await sleep(1); } }';
+    const source='import span from pkg "core.telemetry"; import sleep from pkg "std.time"; '+
+      'pub suspends fnc main(): int { using span("overflow") as s { '+body+' } return 0; }';
+    assert.match(await run(source,'E_PANIC'),/E_PANIC/,
+      scenario+': virtual-clock overflow must fail closed');
+    assert.deepEqual(await evaluate('window.__attoLastSpanCounts'),{opens:1,closes:1},
+      scenario+': cleanup before overflow failure in real guest Wasm');
+  }
+  console.log('PASS browser: virtual-clock overflow closes spans before guest failure');
+
 
   assert.ok(requests.some(x=>x.path==='/state-runtime.mjs'),
     'the browser Worker must load the protected-state host admission module');

@@ -1,91 +1,230 @@
-//! Deterministic *planning* metadata for scalar closed Records and named Structs.
-//! This is NOT a guest ABI emitter or verification of real heap offsets.
-//! 64-bit int/float and 8-bit bool are the only ScalarAbiV1-sized fields;
-//! strings, nested objects and open records need target-specific layouts.
-use std::collections::BTreeSet;
-use crate::collection_types::LiteralType as Ty;
-use crate::diag::{Diagnostic,Pos};
-type R<T> = Result<T,Diagnostic>;
-const MAX_FIELDS: usize = 1024;
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Identity { ClosedRecord, NominalStruct(String) }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldSlot {
-    pub name: String,
-    pub ty: Ty,
-    /// Logical field position, never an executable guest pointer offset.
-    pub index: usize,
-    /// ScalarAbiV1 *candidate* offset; None for unsized/opaque layouts.
-    pub scalar_offset: Option<u32>,
+//! Checked physical layout planning for future inverted-class and ECS lowering.
+//!
+//! A plan is compiler metadata, not a heap, reference or ownership proof. It
+//! describes one authoritative AoS, SoA or AoSoA store and never copies data
+//! into a hidden second representation. No guest class/object syntax is
+//! admitted by this module; the scalar frontend remains fail-closed.
+
+use crate::ref_layout::{LayoutKind, RefError};
+
+const MAX_FIELDS: usize = 64;
+const MAX_LANES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FieldSpec {
+    /// Physical byte width of a field's stored representation.
+    pub bytes: usize,
+    /// Required physical alignment (power of two).
+    pub align: usize,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    pub identity: Identity,
-    pub fields: Vec<FieldSlot>,
-    /// None until all fields are scalar in the explicitly stated candidate ABI.
-    pub scalar_bytes: Option<u32>,
-    pub scalar_alignment: Option<u32>,
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FieldPlacement {
+    base: usize,
+    element_stride: usize,
 }
-fn error(pos:Pos,code:&'static str,msg:impl Into<String>)->Diagnostic {
-    Diagnostic::new(pos,code,msg)
+
+/// An immutable, checked address-arithmetic plan. All offsets are relative
+/// to a caller-provided allocation; they must not be treated as pointers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutPlan {
+    kind: LayoutKind,
+    rows: usize,
+    total_bytes: usize,
+    row_stride: usize,
+    block_stride: usize,
+    fields: Vec<FieldPlacement>,
+    widths: Vec<usize>,
 }
-fn sized(ty:&Ty)->Option<(u32,u32)> {
-    match ty {
-        Ty::Int | Ty::Float => Some((8,8)),
-        Ty::Bool => Some((1,1)),
-        _ => None,
-    }
+
+fn align_up(value: usize, align: usize) -> Result<usize, RefError> {
+    value
+        .checked_add(align - 1)
+        .map(|n| n & !(align - 1))
+        .ok_or(RefError::Overflow)
 }
-fn align(value:u32,alignment:u32,at:Pos)->R<u32> {
-    value.checked_add(alignment-1).map(|v|v & !(alignment-1))
-        .ok_or_else(||error(at,"E_LAYOUT_OVERFLOW","layout offset overflow"))
-}
-fn build(identity:Identity,mut fields:Vec<(String,Ty)>,pos:Pos,structural:bool)->R<Plan> {
-    if fields.len()>MAX_FIELDS {return Err(error(pos,"E_SOURCE_LIMIT","too many shape fields"));}
-    if structural {
-        // Field-set identity is independent of *source initializer order*.
-        fields.sort_unstable_by(|a,b|a.0.cmp(&b.0));
-    }
-    let mut names=BTreeSet::new();
-    for (name,_) in &fields {
-        if !names.insert(name) {
-            return Err(error(pos,"E_DUPLICATE",format!("duplicate shape field '{name}'")));
+
+impl LayoutPlan {
+    /// Plan a single owned store, without allocating any guest storage.
+    ///
+    /// Reject impossible sizes and non-power-of-two alignments rather than
+    /// relying on wrapping pointer arithmetic. AoSoA reserves full trailing
+    /// blocks to preserve stable block strides.
+    pub fn new(kind: LayoutKind, fields: &[FieldSpec], rows: usize) -> Result<Self, RefError> {
+        if fields.is_empty() || fields.len() > MAX_FIELDS {
+            return Err(RefError::InvalidLayout);
         }
+        let mut max_align = 1;
+        for field in fields {
+            if field.bytes == 0 || field.align == 0 || !field.align.is_power_of_two() {
+                return Err(RefError::InvalidLayout);
+            }
+            max_align = max_align.max(field.align);
+        }
+        if let LayoutKind::Aosoa { lanes } = kind {
+            if lanes == 0 || lanes > MAX_LANES || !lanes.is_power_of_two() {
+                return Err(RefError::InvalidLayout);
+            }
+        }
+
+        let widths = fields.iter().map(|field| field.bytes).collect();
+        let mut plan = Self {
+            kind,
+            rows,
+            total_bytes: 0,
+            row_stride: 0,
+            block_stride: 0,
+            fields: Vec::with_capacity(fields.len()),
+            widths,
+        };
+        // Zero-row stores have zero footprint, irrespective of column padding.
+        if rows == 0 {
+            plan.fields.resize(
+                fields.len(),
+                FieldPlacement {
+                    base: 0,
+                    element_stride: 0,
+                },
+            );
+            return Ok(plan);
+        }
+
+        match kind {
+            LayoutKind::Aos => {
+                let mut cursor = 0usize;
+                for field in fields {
+                    let base = align_up(cursor, field.align)?;
+                    cursor = base.checked_add(field.bytes).ok_or(RefError::Overflow)?;
+                    plan.fields.push(FieldPlacement {
+                        base,
+                        element_stride: 0,
+                    });
+                }
+                plan.row_stride = align_up(cursor, max_align)?;
+                plan.total_bytes = plan
+                    .row_stride
+                    .checked_mul(rows)
+                    .ok_or(RefError::Overflow)?;
+            }
+            LayoutKind::Soa => {
+                let mut cursor = 0usize;
+                for field in fields {
+                    let stride = align_up(field.bytes, field.align)?;
+                    let base = align_up(cursor, field.align)?;
+                    cursor = stride
+                        .checked_mul(rows)
+                        .and_then(|bytes| base.checked_add(bytes))
+                        .ok_or(RefError::Overflow)?;
+                    plan.fields.push(FieldPlacement {
+                        base,
+                        element_stride: stride,
+                    });
+                }
+                plan.total_bytes = align_up(cursor, max_align)?;
+            }
+            LayoutKind::Aosoa { lanes } => {
+                let mut cursor = 0usize;
+                for field in fields {
+                    let stride = align_up(field.bytes, field.align)?;
+                    let base = align_up(cursor, field.align)?;
+                    cursor = stride
+                        .checked_mul(lanes)
+                        .and_then(|bytes| base.checked_add(bytes))
+                        .ok_or(RefError::Overflow)?;
+                    plan.fields.push(FieldPlacement {
+                        base,
+                        element_stride: stride,
+                    });
+                }
+                plan.block_stride = align_up(cursor, max_align)?;
+                let blocks = rows / lanes + usize::from(rows % lanes != 0);
+                plan.total_bytes = plan
+                    .block_stride
+                    .checked_mul(blocks)
+                    .ok_or(RefError::Overflow)?;
+            }
+        }
+        Ok(plan)
     }
-    let entirely_sized=fields.iter().all(|(_,t)|sized(t).is_some());
-    let mut offset=0u32;
-    let mut max_align=1u32;
-    let mut slots=Vec::new();
-    for (index,(name,ty)) in fields.into_iter().enumerate() {
-        let scalar_offset=if entirely_sized {
-            let (size,alignment)=sized(&ty).expect("prechecked scalar");
-            max_align=max_align.max(alignment);
-            offset=align(offset,alignment,pos)?;
-            let start=offset;
-            offset=offset.checked_add(size).ok_or_else(||
-                error(pos,"E_LAYOUT_OVERFLOW","layout size overflow"))?;
-            Some(start)
-        } else {None};
-        slots.push(FieldSlot {name,ty,index,scalar_offset});
+
+    pub const fn kind(&self) -> LayoutKind {
+        self.kind
     }
-    Ok(Plan {
-        identity,
-        fields:slots,
-        scalar_bytes:if entirely_sized {Some(align(offset,max_align,pos)?)} else {None},
-        scalar_alignment:if entirely_sized {Some(max_align)} else {None},
-    })
-}
-/// Canonically sorted structural name/type slots. Open Record is not static.
-pub fn record(ty:&Ty,pos:Pos)->R<Plan> {
-    match ty {
-        Ty::Record(fields)=>build(Identity::ClosedRecord,fields.clone(),pos,true),
-        Ty::OpenRecord=>Err(error(pos,"E_LAYOUT_OPEN",
-            "an open Record cannot be assigned a fixed layout")),
-        _=>Err(error(pos,"E_TYPE","Record layout requires a closed Record type")),
+
+    pub const fn row_count(&self) -> usize {
+        self.rows
     }
-}
-/// Declared-order logical slots; nominal identity is the full type name.
-pub fn nominal_struct(name:&str,fields:&[(String,Ty)],pos:Pos)->R<Plan> {
-    if name.is_empty() {return Err(error(pos,"E_TYPE","nominal Struct requires a type name"));}
-    build(Identity::NominalStruct(name.to_string()),fields.to_vec(),pos,false)
+
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
+
+    pub const fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    /// Find one field's offset in the *single* physical store.
+    /// Caller is responsible for domain, generation, borrow and lifetime checks.
+    pub fn field_offset(&self, row: usize, field_index: usize) -> Result<usize, RefError> {
+        if row >= self.rows {
+            return Err(RefError::OutOfRange);
+        }
+        let placement = self.fields.get(field_index).ok_or(RefError::OutOfRange)?;
+        let offset = match self.kind {
+            LayoutKind::Aos => row
+                .checked_mul(self.row_stride)
+                .and_then(|n| n.checked_add(placement.base)),
+            LayoutKind::Soa => row
+                .checked_mul(placement.element_stride)
+                .and_then(|n| n.checked_add(placement.base)),
+            LayoutKind::Aosoa { lanes } => {
+                let block = row / lanes;
+                let lane = row % lanes;
+                block
+                    .checked_mul(self.block_stride)
+                    .and_then(|n| n.checked_add(placement.base))
+                    .and_then(|n| {
+                        lane.checked_mul(placement.element_stride)
+                            .and_then(|v| n.checked_add(v))
+                    })
+            }
+        }
+        .ok_or(RefError::Overflow)?;
+        let end = offset
+            .checked_add(self.widths[field_index])
+            .ok_or(RefError::Overflow)?;
+        if end > self.total_bytes {
+            return Err(RefError::OutOfRange);
+        }
+        Ok(offset)
+    }
+
+    /// Return a checked field byte span within a caller-verified backing
+    /// allocation. Offsets are arithmetic metadata, never native pointers.
+    /// The backing allocation must cover the entire owned store, including
+    /// reserved AoSoA tail blocks; an early field fitting by itself is not
+    /// sufficient to admit a truncated allocation.
+    ///
+    /// A valid plan does not prove that the caller owns the backing region:
+    /// its actual allocation length, provenance, generation, and borrow
+    /// permissions must be authenticated separately.
+    pub fn checked_field_span(
+        &self,
+        row: usize,
+        field_index: usize,
+        backing_byte_len: usize,
+    ) -> Result<std::ops::Range<usize>, RefError> {
+        let start = self.field_offset(row, field_index)?;
+        // A LayoutPlan describes one complete authoritative store. Do not
+        // authorize any field through an allocation smaller than the plan.
+        if backing_byte_len < self.total_bytes {
+            return Err(RefError::OutOfRange);
+        }
+        let width = *self.widths.get(field_index).ok_or(RefError::OutOfRange)?;
+        let end = start.checked_add(width).ok_or(RefError::Overflow)?;
+        if end > backing_byte_len {
+            return Err(RefError::OutOfRange);
+        }
+        Ok(start..end)
+    }
 }

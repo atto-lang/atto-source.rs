@@ -97,8 +97,12 @@ fn map_rhs_and_nonbrace_rhs_are_syntax_errors() {
         .expect_err("must use braces").code,"E_SYNTAX");
 }
 #[test]
-fn with_is_reserved_as_a_local_name() {
-    assert!(parse("let with = 1;").is_err());
+fn with_remains_a_contextual_local_name() {
+    // `with` is contextual: only an expression followed by `with { .. }`
+    // is a copy-update. Main's grouped-spawn admission keeps plain `with` as
+    // an ordinary identifier.
+    assert!(parse("let with = 1;").is_ok());
+    assert!(parse("let with = {a: 1}; let y = with with {a: 2};").is_ok());
 }
 #[test]
 fn rejects_with_on_scalar_and_map() {
