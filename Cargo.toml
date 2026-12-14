@@ -477,3 +477,11 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+[[test]]
+name = "borrow_pending_suspension"
+path = "tests/borrow_pending_suspension.rs"
+
+[[test]]
+name = "borrow_export_l3"
+path = "tests/borrow_export_l3.rs"

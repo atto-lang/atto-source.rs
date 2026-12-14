@@ -5616,7 +5616,10 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
         }
-        match &e.kind {
+        // The pre- and post-operand loan sets must both be clear at any
+        // pending boundary. ReadyInt is a separate local cooperative turn.
+        let live_at_entry = !self.loans.is_empty();
+        let checked: R<(TSuspend, Type)> = match &e.kind {
             ExprKind::Await(op) => match &op.kind {
                 ExprKind::Call(name, args) if name == "sleeper"
                     && !self.g.sigs.contains_key(&(name.clone(), args.len())) => {
@@ -5671,7 +5674,21 @@ impl<'a> FnCx<'a> {
                 Ok((TSuspend::Spawn { function: idx, args: targs, detached: *detached }, ty))
             }
             _ => unreachable!("caller checked the suspension form"),
+        };
+        let checked = checked?;
+        // Do not advertise a complete lexical ownership export when a
+        // pending continuation requires additional resume/cancel proof.
+        if let Some(tr) = self.trace.as_mut() {
+            tr.unavailable("pending suspension requires continuation ownership proof");
         }
+        if let Some(census) = self.loan_census.as_mut() {
+            census.valid = false;
+        }
+        if live_at_entry || !self.loans.is_empty() {
+            return Err(Diagnostic::new(e.pos, "E_LOAN_SUSPEND",
+                "live lexical loan crosses a pending suspension without pinned-frame and cleanup proof"));
+        }
+        Ok(checked)
     }
 
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
