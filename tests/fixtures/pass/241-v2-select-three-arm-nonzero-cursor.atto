@@ -1,0 +1,37 @@
+// expect-exit: 42
+// Real guest: repeated three-arm FAIR selection, misses at a nonzero cursor,
+// signed/zero payloads and alternating immediate and Future-chosen_a reads.
+pub susp fnc main() -> int {
+  val a = Channel<int>.bounded(1);
+  val b = Channel<int>.bounded(1);
+  val c = Channel<int>.bounded(1);
+  val plan = SelectPlan.from_list([SelectCase.read(a), SelectCase.read(b), SelectCase.read(c)]);
+  writech a, 42;
+  val SelectResult start = await select fair from plan;
+  if start.index != 0 then return 1; fi
+  if start.value != 42 then return 2; fi
+  let round = 0;
+  while round < 256 do
+    val Option<SelectResult> miss = try select fair from plan;
+    if miss.is_some() then return 3; fi
+    writech a, round;
+    writech b, -7;
+    writech c, 0;
+    val Option<SelectResult> next = try select fair from plan;
+    if next.is_none() then return 4; fi
+    val SelectResult second = next.unwrap();
+    if second.index != 1 then return 5; fi
+    if second.value != -7 then return 6; fi
+    val SelectResult third = await select fair from plan;
+    if third.index != 2 then return 7; fi
+    if third.value != 0 then return 8; fi
+    val Future<SelectResult> pending = select fair from plan;
+    val SelectResult chosen_a = await pending;
+    if chosen_a.index != 0 then return 9; fi
+    if chosen_a.value != round then return 10; fi
+    round = round + 1;
+  done
+  val Option<SelectResult> final_miss = try select fair from plan;
+  if final_miss.is_some() then return 11; fi
+  return 42;
+}
