@@ -747,3 +747,18 @@ fn input_first_cleanup_is_terminal_and_keeps_checker_gates() {
         assert!(compile(s).is_err(), "invalid registration emitted guest Wasm: {s}");
     }
 }
+
+#[test]
+fn prefix_pipeline_cleanup_keeps_registration_authority() {
+    for source in [
+        "pub fnc main(): int { defer 42 |> (|int captured| -> || -> { stdio.println(captured); }); return 42; }",
+        "pub fnc main(): int { recover (42) |> (|int captured| -> |err, cursor| -> { return captured; }); raise Error(\"bad\"); }",
+        "pub fnc main(): int { defer (20, 22) |> (|int a, int b| -> _ -> { stdio.println(a + b); }); return 42; }",
+    ] { assert!(compile(source).is_ok(), "{source}: {:?}", compile(source).err()); }
+    for source in [
+        "pub fnc main(): int { 42 |> defer |int x| -> || -> { stdio.println(x); }; return 42; }",
+        "pub fnc main(): int { 42 |> recover |int x| -> |err, cursor| -> { return x; }; return 42; }",
+        "pub fnc main(): int { defer 42 |> (|int x, int y| -> || -> { stdio.println(x + y); }); return 42; }",
+        "pub fnc main(): int { defer 42 |> (|int x| -> || -> { stdio.println(x); }) |> f; return 42; }",
+    ] { assert!(compile(source).is_err(), "{source}"); }
+}
