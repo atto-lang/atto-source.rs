@@ -435,3 +435,8 @@ path = "tests/physical_receipt_race_product_v1.rs"
 [[test]]
 name = "pool_physical_receipt_product_v1"
 path = "tests/pool_physical_receipt_product_v1.rs"
+
+# Re-enable the existing incremental compiler regression suite.
+[[test]]
+name = "incremental_build"
+path = "tests/incremental_build.rs"
