@@ -930,9 +930,12 @@ impl Emit<'_> {
                 }
             }
             TExpr::PrintStr { offset, len, newline } => {
-                self.i32c(*offset as i32);
-                self.i32c(*len as i32);
-                self.call(self.l.import(Import::PrintStr));
+                // Static empty records do not call the sink; preserve any LF.
+                if *len != 0 {
+                    self.i32c(*offset as i32);
+                    self.i32c(*len as i32);
+                    self.call(self.l.import(Import::PrintStr));
+                }
                 if *newline {
                     self.call(self.l.import(Import::PrintNewline));
                 }
@@ -1566,7 +1569,7 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false)
+    emit_inner(p, false, false, None, false, false)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1575,12 +1578,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), false)
+    emit_inner(p, true, false, Some(2), false, false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, false)
+    emit_inner(p, true, false, None, false, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1596,7 +1599,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, false);
+    let bytes = emit_inner(p, false, true, None, false, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1648,10 +1651,14 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
 pub(crate) fn emit_host_backed_task(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, true)
+    emit_inner(p, false, false, None, true, false)
 }
 
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool) -> Vec<u8> {
+pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
+    emit_inner(p, false, false, None, false, true)
+}
+
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool, checked_wakes: bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1770,6 +1777,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             if state_hooks { locals.push(Type::Int); }
             let base = locals.len() as u32;
             locals.extend([Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+            locals.extend(std::iter::repeat(Type::Int).take(task_runtime::max_child_args(task)));
             let mut e = Emit {
                 l: &layout,
                 code: locals_decl(&locals),
@@ -1786,7 +1794,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
                 landings: Vec::new(),
             };
             task_runtime::resume_body(&mut e, p, task, &slots,
-                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3 });
+                task_runtime::ResumeLocals { fp: base, pc: base + 1, fuel: base + 2, child: base + 3, args: base + 4 });
             e.op(0x0B);
             e.finish_shift_local(&mut locals);
             fn_meta.push(FnMeta {
@@ -1950,7 +1958,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     // Task runtime ops come last, so every pre-existing index is unchanged.
     if has_tasks {
-        for (sig, code) in task_runtime::bodies(p, &layout) {
+        for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes) {
             func_types.push(types.idx(sig));
             bodies.push(code);
         }
@@ -2060,11 +2068,10 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { 6 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
     if p.task_main {
-        for which in [task_runtime::RT_MAIN, task_runtime::RT_RESUME, task_runtime::RT_REQUEST,
-            task_runtime::RT_RESULT, task_runtime::RT_CLOSE] {
-            name(&mut exp, task_runtime::RUNTIME_NAMES[which as usize]);
+        for &which in task_runtime::exports(checked_wakes) {
+            name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
             exp.push(0x00);
             uleb(&mut exp, layout.func(layout.task_first_func + which) as u64);
         }
@@ -2154,7 +2161,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         all.push("atto.actor_receive".into());
     }
     if has_tasks {
-        all.extend(task_runtime::RUNTIME_NAMES.iter().map(|n| n.to_string()));
+        all.extend(task_runtime::runtime_names(checked_wakes).iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     let mut sub = Vec::new();
@@ -2205,6 +2212,12 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         // custom "atto.task.v1": one version byte; opts into the task ABI.
         let mut t = Vec::new();
         name(&mut t, "atto.task.v1");
+        t.push(1);
+        section(&mut out, 0, t);
+    }
+    if checked_wakes {
+        let mut t = Vec::new();
+        name(&mut t, "atto.task.checked_wake.v1");
         t.push(1);
         section(&mut out, 0, t);
     }

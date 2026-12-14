@@ -589,6 +589,8 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
+    /// Only a checked literal Boolean may prove a ternary arm unreachable.
+    dead_division_arm: bool,
     cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
@@ -2840,6 +2842,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
+            dead_division_arm: false,
             cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
@@ -4080,7 +4083,7 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    if bind.is_some() != needed.is_some() {
+                    if bind.is_some() && needed.is_none() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
                             format!("pattern '{name}' has incorrect payload arity")));
                     }
@@ -5147,6 +5150,13 @@ impl<'a> FnCx<'a> {
                             Some(_) => true,
                         };
                         if !safe {
+                            // Both operands have already been checked for
+                            // types, names and ownership. An unreachable arm
+                            // cannot execute this division. Do not emit a
+                            // target trap or relax the live proof boundary.
+                            if self.dead_division_arm {
+                                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                            }
                             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                                 "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
                         }
@@ -5231,11 +5241,20 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
+    fn ternary_arm(&mut self, e: &Expr, untaken: bool) -> R<TE> {
+        let previous = self.dead_division_arm;
+        self.dead_division_arm = previous || untaken;
+        let result = self.value(e);
+        self.dead_division_arm = previous;
+        result
+    }
+
+    #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
-            let a = self.value(a)?;
-            let b = self.value(b)?;
+            let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
+            let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -6317,7 +6336,7 @@ impl<'a> FnCx<'a> {
                 return Ok(accumulated);
             }
         }
-        if matches!(name, "stdio.print" | "stdio.println" | "stdio.stdout.write" | "process.stdout.write") {
+        if matches!(name, "stdio.print" | "stdio.println" | "stdio.log" | "stdio.stdout.write" | "process.stdout.write") {
             // The parser desugars `stdio.out << value` and the explicit
             // `writech stdio.out, value` through this checked builtin.
             // Never let a lexical binding named `stdio` be silently bypassed
@@ -6328,6 +6347,42 @@ impl<'a> FnCx<'a> {
             if self.lookup(capability).is_some() || self.cleanup_io_shadow[usize::from(capability == "process")] || (name.ends_with(".write") && (self.g.names.contains_key(capability) || self.g.class(capability).is_some() || self.g.actor(capability).is_some() || self.g.enum_(capability).is_some())) {
                 return Err(Diagnostic::new(pos, "E_IO_SHADOW",
                     "the builtin stdio capability is shadowed by a local binding; use an unshadowed handle"));
+            }
+            // New literal-record profile; preserve the existing single-value
+            // print/println path (including dynamic values and legacy ABI).
+            if name == "stdio.log" || (!name.ends_with(".write") && args.len() != 1) {
+                use crate::static_stdio_display::{format_record, Literal, Mode, MAX_ARGUMENTS};
+                let mode = match name {
+                    "stdio.print" => Mode::Print,
+                    "stdio.println" => Mode::Println,
+                    _ => Mode::Log,
+                };
+                if args.len() > MAX_ARGUMENTS {
+                    return Err(Diagnostic::new(pos, "E_ARITY", "stdio accepts at most 32 positional values"));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let value = match &arg.kind {
+                        ExprKind::Str(s) => Literal::Text(s),
+                        ExprKind::Bool(b) => Literal::Bool(*b),
+                        ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(*n as i64),
+                        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+                            ExprKind::Int(None) => Literal::Int(i64::MIN),
+                            ExprKind::Int(Some(n)) if *n <= i64::MAX as u64 => Literal::Int(-(*n as i64)),
+                            _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL", "literal signed i64 required")),
+                        },
+                        _ => return Err(Diagnostic::new(arg.pos, "E_STDOUT_LITERAL",
+                            "new static stdio record profile requires string, bool or signed i64 literals")),
+                    };
+                    values.push(value);
+                }
+                let text = format_record(mode, &values, MAX_STRING_DATA)
+                    .map_err(|_| Diagnostic::new(pos, "E_SOURCE_LIMIT", "static stdio record exceeds byte budget"))?;
+                let (offset, len) = self.string(&text, pos)?;
+                self.imports.push(Import::PrintStr);
+                // Complete LF/separators in one immutable data segment. The
+                // empty print profile retains capability inventory but emits no sink call.
+                return Ok(TE { e: TExpr::PrintStr { offset, len, newline: false }, ty: Type::Void });
             }
             let newline = name == "stdio.println";
             if args.len() != 1 {

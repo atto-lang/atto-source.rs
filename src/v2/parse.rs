@@ -1109,6 +1109,10 @@ impl Parser {
                 self.advance();
                 Ex::Int(v)
             }
+            Tok::Duration(ms) => {
+                self.advance();
+                Ex::Duration(ms)
+            }
             Tok::Str(s) => {
                 self.advance();
                 Ex::Str(s)
