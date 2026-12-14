@@ -475,14 +475,12 @@ mod bounded_refinement {
                 2 => {
                     let result = q.take_sink();
                     let next = m.entries.iter().position(|e| e.state == State::Queued);
-                    if m.active.is_some() || m.failed || next.is_none() { assert!(result.is_none()); }
-                    else {
-                        let i = next.unwrap();
+                    if let Some(i) = next.filter(|_| m.active.is_none() && !m.failed) {
                         let (ticket, text) = result.unwrap();
                         assert_eq!(text, m.entries[i].text);
                         m.entries[i].state = State::Active;
                         m.active = Some((i, ticket));
-                    }
+                    } else { assert!(result.is_none()); }
                 }
                 3 | 4 => if let Some((i, ticket)) = m.active.take() {
                     let success = op == 3;

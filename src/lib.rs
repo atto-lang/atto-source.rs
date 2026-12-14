@@ -1580,3 +1580,6 @@ pub mod protocol_physical_bridge_v1;
 
 /// Trusted host-only CPU execution credit prototype.
 pub mod execution_credit_broker;
+
+/// Owner-lane stdio continuation adapter; not a guest transport.
+pub mod stdio_scheduler;
