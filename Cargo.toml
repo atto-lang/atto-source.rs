@@ -436,7 +436,20 @@ path = "tests/physical_receipt_race_product_v1.rs"
 name = "pool_physical_receipt_product_v1"
 path = "tests/pool_physical_receipt_product_v1.rs"
 
-# Re-enable the existing incremental compiler regression suite.
+# Existing checked division regressions omitted by explicit test inventory.
+[[test]]
+name = "dead_guard_division"
+path = "tests/dead_guard_division.rs"
+
+[[test]]
+name = "safe_signed_division"
+path = "tests/safe_signed_division.rs"
+
+[[test]]
+name = "physical_retirement_observer_race_v1"
+path = "tests/physical_retirement_observer_race_v1.rs"
+
+# Existing incremental build regression, explicit inventory.
 [[test]]
 name = "incremental_build"
 path = "tests/incremental_build.rs"

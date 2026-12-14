@@ -44,7 +44,7 @@ fn terminal_drain_rank_and_receipt_conservation() {
             let old=rank(&q,active.is_some());
             if let Some((id,value))=active.take(){
                 assert_eq!(value,payload);
-                assert_eq!(q.finish_sink(id,true),Ok(()));
+                assert_eq!(q.finish_sink(id,true),if abort {Err(Error::SinkFailed)} else {Ok(())});
                 assert_eq!(q.finish_sink(id,true),Err(Error::Stale));
             }else{
                 let (id,value)=q.take_sink().expect("sealed queue must drain");
