@@ -477,3 +477,8 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+# Explicit inventory: actual negative suspension color parser and effect tests.
+[[test]]
+name = "nos_color_pilot"
+path = "tests/nos_color_pilot.rs"

@@ -31,3 +31,23 @@ fn end_style_rejects_missing_end_and_ambiguous_delimiters() {
     assert_eq!(compile("pub fnc main() -> int :: let int x = 3, x + 2, end")
         .unwrap_err().code, "E_SYNTAX");
 }
+
+#[test]
+fn suspension_marker_and_nested_conditional_forwardport() {
+    let reference = compile("pub suspends fnc main(): int { return 42; }").unwrap();
+    for marker in ["susp", "suspends", "⧖", "∂"] {
+        let source = format!("pub {marker} fnc main(): int {{ return 42; }}");
+        assert_eq!(compile(&source).unwrap(), reference);
+        for second in ["susp", "suspends", "⧖", "∂"] {
+            let duplicate = format!("pub {marker} {second} fnc main(): int {{ return 42; }}");
+            assert_eq!(compile(&duplicate).unwrap_err().code, "E_DUPLICATE_EFFECT");
+        }
+    }
+    for word in ["elif", "elseif", "else if"] {
+        let outer = format!("pub fnc main(): int {{ if false then if true {{ return 0; }} {word} true then return 42; else return 1; fi return 2; }}");
+        assert!(compile(&outer).is_ok(), "{outer}: {:?}", compile(&outer).err());
+        let inner = format!("pub fnc main(): int {{ if true then if false {{ return 0; }} {word} true {{ return 42; }} fi return 1; }}");
+        assert!(compile(&inner).is_ok(), "{inner}: {:?}", compile(&inner).err());
+    }
+    assert!(compile("pub fnc main(): int { if true then return 42; }").is_err());
+}
