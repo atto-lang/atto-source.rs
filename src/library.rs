@@ -233,6 +233,12 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             selector = Some(format!("{}.{}", ident(source.first()).unwrap(), ident(source.get(2)).unwrap()));
         }
         if selector.is_some() {
+            // Legacy wildcard aliases belong to the file-only import lane.
+            // Do not reinterpret them as compiler-owned namespace authority.
+            if body.get(1).is_some_and(|t| t.tok == Tok::Star) {
+                return Err(err(pos, "E_STDLIB_UNLINKED",
+                    "compiler-owned Atto library requires verified profile resolver"));
+            }
             // The bounded const linker owns quoted file selectors. Do not
             // reinterpret a typed constant import as a builtin namespace
             // binding or erase the import before its path validation.
@@ -384,6 +390,20 @@ pub(crate) fn builtin_bindings(tokens: &[Token], start: usize) -> R<Option<(Vec<
         || body.iter().any(|t| ident(Some(t)) == Some("pkg"))
         || body.get(1).is_some_and(|t| t.tok == Tok::Star) {
         return Ok(None);
+    }
+    // An untyped named selection from an unavailable quoted builtin is
+    // syntax-only metadata, not an executable builtin namespace selection.
+    // Keep explicit namespace and module spellings on the strict lane.
+    if body.get(1).and_then(|t| ident(Some(t))).is_some_and(|name|
+        !matches!(name, "namespace" | "module" | "core" | "alloc" | "std")) {
+        if let Some(at) = body.iter().position(|t| ident(Some(t)) == Some("from")) {
+            if let Some(Token { tok: Tok::Str(selector), .. }) = body.get(at + 1) {
+                if at + 2 == body.len() && normalize(selector).is_some_and(|(layer, unit)|
+                    find(layer, unit, target_os()).is_none()) {
+                    return Ok(None);
+                }
+            }
+        }
     }
     let Some(imp) = parse_builtin_clause(body)? else { return Ok(None); };
     if tokens.get(end).is_none_or(|t| t.tok != Tok::Semi) {
