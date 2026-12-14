@@ -38,6 +38,9 @@ const positives = [
   ['lazy-taken', 'let mut x = 10; let y = false ? 42 : (set x++); return y * 100 + x;', 1011n],
   ['mutating-condition', 'let mut x = 10; let y = ((set x++) eq 10) ? (set ++x) : 0; return y * 100 + x;', 1212n],
   ['nested-assign', 'let mut x = 10; let y = (set x += 2) + (set x <- 5); return y * 100 + x;', 1705n],
+  ['nested-return', 'let mut x = 10; return (set x++) * 100 + (set x++);', 1011n],
+  ['nested-return-lazy', 'let mut x = 10; return true ? 42 : (set x++);', 42n],
+  ['nested-return-read-after', 'let mut x = 10; return (set x++) * 100 + x;', 1011n],
 ];
 const negatives = [
   ['fixed', 'const x = 10; let y = set x++; return y;', 'E_IMMUTABLE'],
@@ -61,6 +64,8 @@ const negatives = [
   ['nested-owned-rhs', 'let mut x = 10; let y = (set x <- take! x) + 1; return y;', null],
   ['nested-update-rhs', 'let mut x = 10; let y = (set x += (set x++)) + 1; return y;', null],
   ['nested-bool-arithmetic', 'let mut x = 10; let y = true + (set x++); return y;', 'E_TYPE'],
+  ['nested-return-fixed', 'const x = 10; return (set x++) + 1;', 'E_IMMUTABLE'],
+  ['nested-call-rhs', 'let mut x = 10; let y = (set x <- missing()) + 1; return y;', null],
   ['unlexable-temp', 'let $atto_set_value_1 = 5; return 0;', null],
 ];
 const failures = [

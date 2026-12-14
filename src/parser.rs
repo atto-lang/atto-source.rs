@@ -3370,10 +3370,16 @@ impl Parser {
 
     fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
         if self.nested_set_enabled {
-            // An outer expression owns every temporary syntax marker. A
-            // nested callable must not stage it into its own body.
-            out.push(self.parse_stmt()?);
-            return Ok(());
+            // Nested callable statement lists have their own marker scope.
+            // Restore the outer count on every return, including errors.
+            // Ordinary direct-set bindings inside these lists keep their
+            // original parse path instead of inheriting an outer restriction.
+            let outer_count = self.nested_set_seen;
+            self.nested_set_enabled = false;
+            let result = self.parse_stmt_into(out);
+            self.nested_set_enabled = true;
+            self.nested_set_seen = outer_count;
+            return result;
         }
         if matches!(self.word_at(0), Some("val" | "const" | "let")) {
             let (kind, name, ty, pos, explicit_mut) = self.parse_binding_head()?;
@@ -3386,10 +3392,18 @@ impl Parser {
             out.push(self.finish_binding(kind, name, ty, init, pos, explicit_mut));
             return Ok(());
         }
-        if self.is_word("return") && self.explicit_scalar_set_at(1) {
+        // Preserve match returns, bare returns and generator diagnostics.
+        if self.is_word("return") && !self.in_generator && self.word_at(1) != Some("match")
+            && !matches!(self.peek_at(1), Tok::Semi | Tok::RBrace | Tok::Comma | Tok::Eof)
+            && !matches!(self.word_at(1), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"))
+        {
             let pos = self.pos();
             self.advance();
-            let value = self.stage_scalar_set(out)?;
+            let value = if self.explicit_scalar_set_at(0) {
+                self.stage_scalar_set(out)?
+            } else {
+                self.parse_scalar_value_expr(out)?
+            };
             self.terminator()?;
             out.push(Stmt::Return(Some(value), pos));
             return Ok(());
