@@ -696,3 +696,34 @@ assert.equal(x.panic_code.value,7);
     let output=child.wait_with_output().unwrap();
     assert!(output.status.success(),"generation boundary guest: {}",String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn trapping_child_argument_never_admits_an_unpublished_frame() {
+    let source = "fnc bad(int z): int { return Integer.rem(1,z); } susp fnc child(int n): int { await sleeper(1ms); return n; } pub susp fnc main(): int { return await child(bad(0)); }";
+    let wasm=compile(source).expect("compile actual child argument");
+    let driver=r#"
+const a=require('node:assert/strict');
+const x=new WebAssembly.Instance(new WebAssembly.Module(require('node:fs').readFileSync(0)),{}).exports;
+const h=x.atto_task_main();
+a.throws(()=>x.atto_task_resume(h,0n),WebAssembly.RuntimeError);
+const next=x.atto_task_main();
+// Only root h occupied a slot: argument failure must not allocate a child.
+a.equal(Number(next & 0xffffffffn)-Number(h & 0xffffffffn),552);
+"#;
+    let mut c=Command::new("node").args(["-e",driver]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let o=c.wait_with_output().unwrap();
+    assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn child_argument_values_preserve_scalar_bits_and_order() {
+    let source = r#"fnc mark(int n): int { stdio.println(n); return n; }
+      susp fnc child(int a, bool yes, float f, int b): int {
+        await sleeper(1ms);
+        if yes && f eq 1.5 then return a+b; fi return 0;
+      }
+      pub susp fnc main(): int { return await child(mark(40),true,1.5,mark(2)); }"#;
+    let got=run(source);
+    assert_eq!(got,r#"{"value":"42","stdout":"40\n2\n","now":1}"#);
+}
