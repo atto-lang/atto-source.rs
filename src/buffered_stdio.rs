@@ -1028,3 +1028,73 @@ mod independent_descriptor_tests {
         assert_eq!(out.shutdown_drain_status(),Some(Err(Error::SinkFailed)));
     }
 }
+
+/// Trusted owner-side routing. Logical endpoints are distinct even if the
+/// underlying physical queue is shared. No guest authority or OS discovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputEndpoint { Out, Err, Meta }
+pub struct StdioOutputs {
+    out: BufferedStdio,
+    err: BufferedStdio,
+    meta: Option<BufferedStdio>,
+}
+impl StdioOutputs {
+    pub fn new(dedicated: bool, records: usize, bytes: usize, waiters: usize, pending: usize) -> Result<Self, Error> {
+        let make = || BufferedStdio::new(records, bytes, waiters, pending);
+        Ok(Self { out: make()?, err: make()?, meta: if dedicated { Some(make()?) } else { None } })
+    }
+    pub fn dedicated(&self) -> bool { self.meta.is_some() }
+    pub fn queue(&mut self, endpoint: OutputEndpoint) -> &mut BufferedStdio {
+        match endpoint {
+            OutputEndpoint::Out => &mut self.out,
+            OutputEndpoint::Err => &mut self.err,
+            OutputEndpoint::Meta => self.meta.as_mut().unwrap_or(&mut self.err),
+        }
+    }
+    pub fn each_physical(&mut self, mut f: impl FnMut(&mut BufferedStdio)) {
+        f(&mut self.out); f(&mut self.err); if let Some(meta) = &mut self.meta { f(meta); }
+    }
+    pub fn seal(&mut self) { self.each_physical(BufferedStdio::seal); }
+    pub fn abort(&mut self) { self.each_physical(BufferedStdio::abort); }
+}
+#[cfg(test)]
+mod metadata_router_tests {
+    use super::*;
+    use OutputEndpoint::{Out, Err as Diagnostic, Meta};
+    #[test]
+    fn shared_and_dedicated_routing_preserve_physical_ownership() {
+        let a=Owner{execution:1,generation:1};let b=Owner{execution:2,generation:1};
+        for dedicated in [false,true] {
+            let mut h=StdioOutputs::new(dedicated,1,4,2,8).unwrap();
+            assert_eq!(h.queue(Meta).try_admit_immediate(a,"😀"),Ok(true));
+            let (active,_)=h.queue(Meta).take_sink().unwrap();
+            assert_eq!(h.queue(Out).try_admit_immediate(a,"out"),Ok(true));
+            let tail=h.queue(Diagnostic).admit(b,"é").unwrap();
+            if !dedicated {
+                let Admission::Pending(ticket)=tail else {panic!("expected pressure")};
+                assert_eq!(h.queue(Meta).try_admit_immediate(a,"x"),Ok(false));
+                assert_eq!(h.queue(Diagnostic).accounting().accepted_bytes,4);
+                assert_eq!(h.queue(Diagnostic).accounting().pending_bytes,2);
+                assert_eq!(h.queue(Out).take_ready(b,ticket),Err(Error::Stale));
+                assert!(!h.queue(Out).cancel(b,ticket));
+                assert_eq!(h.queue(Meta).finish_sink(active,true),Ok(()));
+                assert_eq!(h.queue(Diagnostic).take_ready(b,ticket),Ok(Some(Ok(()))));
+            } else {
+                assert_eq!(tail,Admission::Accepted);
+                h.queue(Meta).abort();
+                assert_eq!(h.queue(Meta).accounting().accepted_bytes,4);
+                assert_eq!(h.queue(Diagnostic).finish_sink(active,true),Err(Error::Stale));
+                assert_eq!(h.queue(Meta).finish_sink(active,true),Err(Error::SinkFailed));
+            }
+            for (ep,expected) in [(Diagnostic,"é"),(Out,"out")] {
+                let (ticket,text)=h.queue(ep).take_sink().unwrap();
+                assert_eq!(text,expected);
+                assert_eq!(h.queue(ep).finish_sink(ticket,true),Ok(()));
+            }
+            let mut count=0;h.each_physical(|_|count+=1);assert_eq!(count,if dedicated{3}else{2});
+            h.seal();
+            assert_eq!(h.queue(Diagnostic).shutdown_drain_status(),Some(Ok(())));
+            assert_eq!(h.queue(Meta).shutdown_drain_status(),Some(if dedicated{Err(Error::SinkFailed)}else{Ok(())}));
+        }
+    }
+}
