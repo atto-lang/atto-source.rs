@@ -113,6 +113,9 @@ pub mod routine_lower;
 /// Bounded reference scheduler gate; not yet wired to guest Wasm execution.
 pub mod state_admission;
 pub mod target_syntax;
+pub mod mutex_fast_guest;
+pub mod mutex_using_preview_gate;
+pub(crate) mod mutex_lease_hir_v1;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 pub mod tuple_binding_admission;
@@ -662,6 +665,20 @@ fn compile_prelexed_mode(mut tokens: Vec<lexer::Token>, logical_path: Option<&st
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
+    // Whole-source, ready-only mutex grammar and affine lease HIR. No
+    // scheduler, external alias, or general lock lowering is implied.
+    if let Some(program) = mutex_fast_guest::try_lower(&original_tokens)? {
+        if javascript || coverage || capture.is_some() || return_origin.is_some() {
+            return Err(projection_unsupported());
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
+    mutex_using_preview_gate::reject_unimplemented(&original_tokens)?;
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
