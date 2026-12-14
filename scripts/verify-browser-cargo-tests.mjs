@@ -41,15 +41,11 @@ assert.ok(!existsSync(join(root, 'browser/Cargo.toml')),
 assert.doesNotMatch(manifest, /^\s*(?:cranelift|logos)\s*=/m,
   'Cranelift and Logos are native-only package dependencies');
 
-// These tests import oreslang_source_rs or invoke the native-only oresc CLI.
-// They MUST NOT be built against atto_compiler. Their continued presence is
-// tracked explicitly rather than silently discarded. The separate native
-// package currently runs its own native/tests suite; porting these 38 legacy
-// root suites into that package remains a separate coverage obligation.
-const nativeRootTests = new Set([
-  "actor_arena_contract",
-  "aosoa_checked_addressing",
-  "atto_immutable_parity",
+// Keep the remaining native-only root source explicit. The earlier 31
+// relocated tests have actual native/tests counterparts; audit their presence
+// instead of requiring their old root paths. Presence is not execution.
+const nativeRootTests = new Set(["atto_immutable_parity"]);
+const relocatedNativeTests = [
   "atto_match_tilde_failclosed_v1",
   "atto_scalar_java_llvm_v1",
   "checked_i64_cli",
@@ -67,13 +63,10 @@ const nativeRootTests = new Set([
   "flow_contract",
   "http_actor_admission",
   "immutable_binding_parity",
-  "layout_plan",
-  "layout_trace",
   "name_first_formals",
   "native_object_execution",
   "oresllm_native_corpus",
   "output_publication",
-  "owner_arena",
   "platform_core_v1",
   "profile_cli",
   "profile_cli_hardening",
@@ -83,9 +76,12 @@ const nativeRootTests = new Set([
   "source_i64_parity",
   "strict_aot_negative_cli",
   "tiering_policy",
-  "trace_sites",
   "unary_plus_parity"
-]);
+];
+for (const name of relocatedNativeTests) {
+  assert.ok(existsSync(join(root, 'native', 'tests', name + '.rs')),
+    'relocated native test missing: ' + name);
+}
 
 assert.match(manifest, /^autobins\s*=\s*false\s*$/m);
 assert.match(manifest, /^autotests\s*=\s*false\s*$/m);
@@ -116,9 +112,17 @@ const actual = parsed.map(m => {
   return m[1];
 });
 assert.equal(new Set(actual).size, actual.length, 'duplicate explicit browser test target');
+const actualSet = new Set(actual);
+const missing = expected.filter(name => !actualSet.has(name));
+const unexpected = actual.filter(name => !expected.includes(name));
+console.log('BROWSER_INVENTORY registered=' + actual.length +
+  ' expected=' + expected.length + ' missing=' + missing.length +
+  ' unexpected=' + unexpected.length);
+if (missing.length) console.error('UNREGISTERED_BROWSER_TESTS: ' + missing.join(','));
+if (unexpected.length) console.error('UNEXPECTED_BROWSER_TESTS: ' + unexpected.join(','));
 assert.deepEqual(actual.sort(), expected,
   'Cargo browser test targets must cover every non-native root Rust test');
-assert.equal(nativeRootTests.size, 38, 'unexpected native legacy test inventory');
+assert.equal(nativeRootTests.size, 1, 'unexpected native legacy root inventory');
 console.log('BROWSER_CARGO_TARGETS_AUDITED: ' + actual.length +
   ' browser tests; ' + nativeRootTests.size +
   ' legacy native-only root tests explicitly excluded (not executed by this gate)');

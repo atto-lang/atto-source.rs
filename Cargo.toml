@@ -477,3 +477,52 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+# Restore actual source-owned host and compiler safety regression targets.
+[[test]]
+name = "actor_arena_contract"
+path = "tests/actor_arena_contract.rs"
+
+[[test]]
+name = "aosoa_checked_addressing"
+path = "tests/aosoa_checked_addressing.rs"
+
+[[test]]
+name = "layout_plan"
+path = "tests/layout_plan.rs"
+
+[[test]]
+name = "layout_trace"
+path = "tests/layout_trace.rs"
+
+[[test]]
+name = "owner_arena"
+path = "tests/owner_arena.rs"
+
+[[test]]
+name = "trace_sites"
+path = "tests/trace_sites.rs"
+
+[[test]]
+name = "borrow_pending_suspension"
+path = "tests/borrow_pending_suspension.rs"
+
+[[test]]
+name = "ownership_bang_admission"
+path = "tests/ownership_bang_admission.rs"
+
+[[test]]
+name = "core_option_result_scalar"
+path = "tests/core_option_result_scalar.rs"
+
+[[test]]
+name = "conditional_cleanup_guest_trace"
+path = "tests/conditional_cleanup_guest_trace.rs"
+
+[[test]]
+name = "conditional_effect_guest_trace"
+path = "tests/conditional_effect_guest_trace.rs"
+
+[[test]]
+name = "direct_result_disposition"
+path = "tests/direct_result_disposition.rs"
