@@ -287,8 +287,16 @@ name = "routing_guest_baseline"
 path = "tests/routing_guest_baseline.rs"
 
 [[test]]
+name = "scoped_telemetry_guest"
+path = "tests/scoped_telemetry_guest.rs"
+
+[[test]]
 name = "scoped_using_timeout_gate"
 path = "tests/scoped_using_timeout_gate.rs"
+
+[[test]]
+name = "v2_scoped_resources"
+path = "tests/v2_scoped_resources.rs"
 
 [[test]]
 name = "sequence_v2_ellipsis_lexer"
