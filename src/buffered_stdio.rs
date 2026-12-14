@@ -991,3 +991,40 @@ mod sealed_drain_rank_refinement {
         println!("STDIO_SEALED_DRAIN_RANK_PASS histories={histories} productive={productive}");
     }
 }
+
+#[cfg(test)]
+mod independent_descriptor_tests {
+    use super::*;
+    #[test]
+    fn blocked_stdout_does_not_prevent_diagnostics_or_healthy_shutdown() {
+        let a=Owner{execution:1,generation:1};
+        let b=Owner{execution:1,generation:2};
+        let mut out=BufferedStdio::new(1,8,2,8).unwrap();
+        let mut err=BufferedStdio::new(1,8,2,8).unwrap();
+        assert_eq!(out.try_admit_immediate(a,"full"),Ok(true));
+        let (blocked,payload)=out.take_sink().unwrap();
+        assert_eq!(payload,"full");
+        let Ok(Admission::Pending(keep))=out.admit(b,"tail") else {panic!("expected pressure")};
+        assert_eq!(err.try_admit_immediate(a,"diag\n"),Ok(true));
+        let (diagnostic,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"diag\n");
+        assert_eq!(err.finish_sink(blocked,true),Err(Error::Stale));
+        assert_eq!(err.finish_sink(diagnostic,true),Ok(()));
+        assert!(err.drained() && !out.drained());
+        assert_eq!(out.take_ready(b,keep),Ok(None));
+        out.abort();
+        assert_eq!(out.take_ready(b,keep),Ok(Some(Err(Error::SinkFailed))));
+        assert_eq!(out.accounting().accepted_bytes,4);
+        assert!(!out.drained());
+        assert_eq!(err.try_admit_immediate(a,"after\n"),Ok(true));
+        err.seal();
+        let (after,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"after\n");
+        assert_eq!(err.finish_sink(after,true),Ok(()));
+        assert_eq!(err.shutdown_drain_status(),Some(Ok(())));
+        assert_eq!(out.finish_sink(blocked,true),Err(Error::SinkFailed));
+        assert!(out.drained());
+        assert_eq!(out.accounting().accepted_bytes,0);
+        assert_eq!(out.shutdown_drain_status(),Some(Err(Error::SinkFailed)));
+    }
+}
