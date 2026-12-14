@@ -4536,7 +4536,7 @@ impl Parser {
                 self.advance();
                 ExprKind::Int(v)
             }
-            Tok::Str(s) => {
+            Tok::Str(s) | Tok::PipeStr(s) => {
                 self.advance();
                 ExprKind::Str(s)
             }
@@ -4679,7 +4679,7 @@ fn describe(t: &Tok) -> String {
     match t {
         Tok::Ident(s) => format!("'{s}'"),
         Tok::Int(_) => "an integer".into(),
-        Tok::Str(_) => "a string".into(),
+        Tok::Str(_) | Tok::PipeStr(_) => "a string".into(),
         Tok::Eof => "end of input".into(),
         other => {
             let s = match other {
