@@ -2,9 +2,9 @@ name: Task request state abstract safety
 on:
   push:
     branches: [main]
-    paths: ['formal/TaskRequestState.smt2','.github/workflows/task-request-state-proof.yml']
+    paths: ['formal/TaskRequestState.smt2','verification/formal/downward-task-checked-wake.smt2','src/wasm.rs','src/wasm/task_runtime.rs','.github/workflows/task-request-state-proof.yml']
   pull_request:
-    paths: ['formal/TaskRequestState.smt2','.github/workflows/task-request-state-proof.yml']
+    paths: ['formal/TaskRequestState.smt2','verification/formal/downward-task-checked-wake.smt2','src/wasm.rs','src/wasm/task_runtime.rs','.github/workflows/task-request-state-proof.yml']
 permissions:
   contents: read
 jobs:
@@ -32,3 +32,9 @@ jobs:
           printf '%s\n' "$actual"
           git diff --exit-code HEAD
           echo 'TASK_REQUEST_STATE_ABSTRACT_PASS unsat=7 sat=4 guest_executed=0'
+          model=verification/formal/downward-task-checked-wake.smt2
+          test "$(git hash-object "$model")" = 6965329bf552682d9077933596899891def7fc10
+          actual="$(z3 -T:30 "$model")"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          echo 'TASK_ARENA_WAKE_MODEL_ONLY_PASS unsat=8 sat=4 guest_executed=0'
