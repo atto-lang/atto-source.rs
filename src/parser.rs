@@ -480,6 +480,16 @@ impl Parser {
         reject_intrinsic_type_name(&name, pos)?;
         let ty = match name.as_str() {
             "int" => Type::Int,
+            "Future" => {
+                self.expect(Tok::Lt, "'<' after Future")?;
+                let inner = self.parse_type()?;
+                self.expect(Tok::Gt, "'>' after Future result type")?;
+                if inner != Type::Int {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                        "the browser task ABI currently recognizes only Future<int>"));
+                }
+                Type::FutureInt
+            }
             "Channel" if *self.peek() == Tok::Lt => {
                 let (_width, next) = crate::channel_width::parse(&self.toks, self.i - 1)?;
                 self.i = next;
@@ -4239,6 +4249,10 @@ impl Parser {
             Tok::Float(bits) => {
                 self.advance();
                 ExprKind::Float(bits)
+            }
+            Tok::Duration(ms) => {
+                self.advance();
+                ExprKind::Duration(ms)
             }
             Tok::LParen => {
                 self.advance();
