@@ -475,14 +475,12 @@ mod bounded_refinement {
                 2 => {
                     let result = q.take_sink();
                     let next = m.entries.iter().position(|e| e.state == State::Queued);
-                    if m.active.is_some() || m.failed || next.is_none() { assert!(result.is_none()); }
-                    else {
-                        let i = next.unwrap();
+                    if let Some(i) = next.filter(|_| m.active.is_none() && !m.failed) {
                         let (ticket, text) = result.unwrap();
                         assert_eq!(text, m.entries[i].text);
                         m.entries[i].state = State::Active;
                         m.active = Some((i, ticket));
-                    }
+                    } else { assert!(result.is_none()); }
                 }
                 3 | 4 => if let Some((i, ticket)) = m.active.take() {
                     let success = op == 3;
@@ -571,7 +569,8 @@ mod fast_path_refinement {
     const B: Owner=Owner{execution:1,generation:2};
     // Semantic snapshot intentionally excludes descriptor identity, but includes
     // every mutable per-descriptor field relevant to the admission operation.
-    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+    type Snapshot = (Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>);
+    fn snap(q:&BufferedStdio)->Snapshot {
         (q.accounting(),q.next,q.sealed,q.failure,
          q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
          q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
@@ -643,5 +642,42 @@ mod fast_path_refinement {
         assert_eq!(q.admit(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
         assert_eq!(q.admit(Owner{execution:0,generation:1},"x"),Err(Error::InvalidOwner));assert_eq!(snap(&q),before);
         assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
+    }
+}
+
+#[cfg(test)]
+mod independent_descriptor_tests {
+    use super::*;
+    #[test]
+    fn blocked_stdout_does_not_prevent_diagnostics_or_healthy_shutdown() {
+        let a=Owner{execution:1,generation:1};
+        let b=Owner{execution:1,generation:2};
+        let mut out=BufferedStdio::new(1,8,2,8).unwrap();
+        let mut err=BufferedStdio::new(1,8,2,8).unwrap();
+        assert_eq!(out.try_admit_immediate(a,"full"),Ok(true));
+        let (blocked,payload)=out.take_sink().unwrap();
+        assert_eq!(payload,"full");
+        let Ok(Admission::Pending(keep))=out.admit(b,"tail") else {panic!("expected pressure")};
+        assert_eq!(err.try_admit_immediate(a,"diag\n"),Ok(true));
+        let (diagnostic,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"diag\n");
+        assert_eq!(err.finish_sink(blocked,true),Err(Error::Stale));
+        assert_eq!(err.finish_sink(diagnostic,true),Ok(()));
+        assert!(err.drained() && !out.drained());
+        assert_eq!(out.take_ready(b,keep),Ok(None));
+        out.abort();
+        assert_eq!(out.take_ready(b,keep),Ok(Some(Err(Error::SinkFailed))));
+        assert_eq!(out.accounting().accepted_bytes,4);
+        assert!(!out.drained());
+        assert_eq!(err.try_admit_immediate(a,"after\n"),Ok(true));
+        err.seal();
+        let (after,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"after\n");
+        assert_eq!(err.finish_sink(after,true),Ok(()));
+        assert_eq!(err.shutdown_drain_status(),Some(Ok(())));
+        assert_eq!(out.finish_sink(blocked,true),Err(Error::SinkFailed));
+        assert!(out.drained());
+        assert_eq!(out.accounting().accepted_bytes,0);
+        assert_eq!(out.shutdown_drain_status(),Some(Err(Error::SinkFailed)));
     }
 }

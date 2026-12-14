@@ -150,6 +150,8 @@ pub mod actor_protocol_typestate;
 pub mod protocol_unary_plan_v1;
 pub mod protocol_unary_cfg_v1;
 pub mod buffered_stdio;
+/// Owner-lane stdio continuation adapter; not a guest transport.
+pub mod stdio_scheduler;
 mod static_stdio_display;
 pub mod runtime_parking_effects;
 pub mod actor_scalar_signature;
