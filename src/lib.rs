@@ -6,6 +6,8 @@
 //! This is a subset compiler: every construct outside the admitted subset is
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod left_right_metadata;
 pub mod ast;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
