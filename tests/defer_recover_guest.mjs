@@ -15,7 +15,6 @@ const cases = [
   ...[
     ['keyword-parenthesized', 'defer seed() |> (|int x| -> || -> { stdio.println(x); });', 'recover 42 |> (|int x| -> |err, context| -> { stdio.println(err.message); return x; });'],
     ['keyword-bare', 'defer seed() |> |int x| -> || -> { stdio.println(x); };', 'recover 42 |> |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
-    ['input-first', 'seed() |> defer |int x| -> || -> { stdio.println(x); };', '42 |> recover |int x| -> |err, context| -> { stdio.println(err.message); return x; };'],
   ].map(([name, defer, recover]) => ({
     name: 'orientation equivalence: ' + name,
     src: `fnc seed(): int { stdio.println("seed"); return 5; }
@@ -29,25 +28,25 @@ const cases = [
     stdout: 'seed\nbody\nlast\n5\noriginal\n', value: 42n,
   })),
   {
-    name: 'input-first capture fails before registration',
+    name: 'prefix capture fails before registration',
     src: `fnc seed(): int { raise Error("capture"); }
       pub fnc main(): int {
-        42 |> recover |int x| -> |err, context| -> {
+        recover 42 |> |int x| -> |err, context| -> {
           stdio.println(err.message); return x;
         };
         defer { stdio.println("prior"); };
-        seed() |> defer |int x| -> || -> { stdio.println("UNEXPECTED"); };
+        defer seed() |> |int x| -> || -> { stdio.println("UNEXPECTED"); };
         return 99;
       }`,
     stdout: 'prior\ncapture\n', value: 42n,
   },
   {
-    name: 'input-first recover is not invoked on normal exit',
+    name: 'prefix recover is not invoked on normal exit',
     src: `pub fnc main(): int {
-      42 |> recover |int x| -> |err, context| -> {
+      recover 42 |> |int x| -> |err, context| -> {
         stdio.println("UNEXPECTED"); return x;
       };
-      5 |> defer |int x| -> || -> { stdio.println(x); };
+      defer 5 |> |int x| -> || -> { stdio.println(x); };
       return 7;
     }`,
     stdout: '5\n', value: 7n,
@@ -492,6 +491,24 @@ function runGuest(bytes) {
 
 const work = await mkdtemp(join(tmpdir(), 'atto-unwind-'));
 try {
+
+    // Owner-confirmed spec #391 retracts input-first syntax. Preserve explicit
+    // no-artifact checks in the real compiler lane; the migrated positive
+    // cases above still exercise capture failure, LIFO, and recovery.
+    for (const [i, source] of [
+      'pub fnc main(): int { 5 |> defer |int x| -> || -> { stdio.println(x); }; return 42; }',
+      'pub fnc main(): int { 42 |> recover |int x| -> |err, context| -> { return x; }; raise Error("original"); }',
+      'pub fnc main(): int { return 42 |> recover |int x| -> |err, context| -> { return x; }; }',
+    ].entries()) {
+      const src = join(work, `denied${i}.atto`), out = join(work, `denied${i}.wasm`);
+      await writeFile(src, source);
+      const built = spawnSync(attoc, [src, '-o', out], {encoding:'utf8',timeout:30_000});
+      assert.ifError(built.error); assert.equal(built.signal,null);
+      assert.equal(built.status,1,built.stderr);
+      assert.match(built.stderr,/E_SYNTAX/);
+      await assert.rejects(readFile(out), {code:'ENOENT'});
+      console.log('PASS unwind denial:', i);
+    }
   for (const [i, c] of cases.entries()) {
     const src = join(work, `case${i}.atto`);
     const out = join(work, `case${i}.wasm`);
