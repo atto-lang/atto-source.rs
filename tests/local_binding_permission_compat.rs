@@ -23,3 +23,43 @@ fn permissions_do_not_replace_owner_and_field_checks() {
     assert_eq!(check("let c = new Cell(); val r = borrow! c; c.value = 42; return r.value;").unwrap_err().code, "E_BORROW");
     assert_eq!(check("let c = new Cell(); val d = take! c; c.value = 42; return d.value;").unwrap_err().code, "E_MOVED");
 }
+
+#[test]
+fn const_sigil_is_exact_existing_const_admission() {
+    for (short, full) in [
+        ("int @x = 42; return x;", "const int x = 42; return x;"),
+        ("@x = 42; return x;", "const x = 42; return x;"),
+        ("bool @x = true; if x then return 42; fi return 0;", "const bool x = true; if x then return 42; fi return 0;"),
+        ("@x = n; return x;", "const x = n; return x;"),
+    ] {
+        let source = |body| format!("pub fnc main(int n): int {{ {body} }}");
+        let actual = compile(&source(short)).unwrap_or_else(|e| panic!("{short}: {e:?}"));
+        let expected = compile(&source(full)).unwrap_or_else(|e| panic!("{full}: {e:?}"));
+        assert_eq!(actual, expected, "{short}");
+    }
+}
+#[test]
+fn const_sigil_does_not_grant_mutation_or_reference_syntax() {
+    for body in [
+        "@x = 1; set x <- 42; return x;",
+        "@x = 42; return @x;",
+        "const @x = 42; return x;",
+        "let @x = 42; return x;",
+        "int @x; return 42;",
+        "@x = 1; const x = 42; return x;",
+    ] {
+        let src = format!("pub fnc main(): int {{ {body} }}");
+        assert!(compile(&src).is_err(), "{src}");
+    }
+}
+#[test]
+fn explicit_unary_pattern_capture_matches_legacy_checked_wasm() {
+    let source = |p| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> n, on None -> 0 end; }} pub fnc main(): int {{ return pick(Option.some(42)); }}");
+    let expected = compile(&source("Some(n)")).unwrap();
+    for p in ["Some.(-> n)", "Some as n"] {
+        assert_eq!(compile(&source(p)).unwrap(), expected, "{p}");
+    }
+    for p in ["Some.(n)", "Some.(42 -> n)", "Some.(-> mut n)", "Some.(-> @n)", "Some.(-> const n)", "Some.(Ok.(-> n))"] {
+        assert!(compile(&source(p)).is_err(), "{p}");
+    }
+}
