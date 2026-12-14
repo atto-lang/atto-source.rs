@@ -191,3 +191,13 @@ fn bare_guard_mutation_is_not_admitted() {
     let s = source(MAIN).replace("set lease.value += 1;", "lease.value += 1;");
     assert!(compile(&s).is_err(), "mutation requires explicit set");
 }
+
+#[test]
+fn closed_ready_mutex_cli_path_does_not_invoke_project_loader() {
+    let s = source(MAIN);
+    let path = std::path::Path::new("main.atto");
+    let guest = atto_compiler::compile_with_imports(&s, path, |_| {
+        panic!("closed profile must not invoke loader")
+    }).expect("same complete file profile as ordinary compile");
+    assert_eq!(guest, compile(&s).unwrap());
+}
