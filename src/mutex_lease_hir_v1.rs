@@ -85,6 +85,13 @@ impl CheckedReadyLease {
     /// This is a verified scalar-only HIR pattern: owner and occupancy
     /// globals remain module-private (Wasm exports only main/panic_code).
     pub(crate) fn lower_one_guard(&self) -> Vec<TStmt> {
+        let mut body = self.lower_guard_to_local();
+        body.push(TStmt::Return(Some(TE { ty: Type::Int, e: TExpr::Local(0) })));
+        body
+    }
+
+    /// Snapshot the copied scalar, then clear occupancy before fallthrough.
+    pub(crate) fn lower_guard_to_local(&self) -> Vec<TStmt> {
         // Compile-time type-state consumes a single affine lease before
         // constructing the sole return path. The generated Wasm instructions
         // still perform the actual occupancy check, acquire and release.
@@ -99,8 +106,7 @@ impl CheckedReadyLease {
             TStmt::GlobalSet(1, Self::int(1)), // acquire unique lease
             TStmt::GlobalSet(0, updated),     // checked protected mutation
             TStmt::Set(0, Self::global(0)),   // snapshot copied scalar
-            TStmt::GlobalSet(1, Self::int(0)),// release before all returns
-            TStmt::Return(Some(TE { ty: Type::Int, e: TExpr::Local(0) })),
+            TStmt::GlobalSet(1, Self::int(0)),// release before fallthrough/return
         ]
     }
 }
