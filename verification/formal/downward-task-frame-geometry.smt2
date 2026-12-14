@@ -1,0 +1,56 @@
+; Abstract integer geometry for current downward task arena.
+; Same constants as src/check/task_plan.rs and src/wasm.rs.
+; No claim about guest code refinement, temporal ownership or host mutation.
+(set-logic QF_LIA)
+(define-fun end () Int 1048576)
+(define-fun stride () Int 552)
+(define-fun start ((i Int)) Int (- end (* stride i)))
+(declare-const n Int)
+(declare-const i Int)
+(declare-const j Int)
+(declare-const slot Int)
+(declare-const p Int)
+(assert (and (<= 0 n) (<= (* stride n) end)))
+(define-fun admitted ((p Int)) Bool
+  (and (<= (start n) p) (<= p (- end stride))
+       (= (mod (- end p) stride) 0)))
+; All allocated frame starts satisfy the membership predicate.
+(push)
+(assert (and (<= 1 i) (<= i n)))
+(assert (not (admitted (start i))))
+(check-sat)
+(pop)
+; Membership implies an allocated index in [1,n].
+(push)
+(assert (admitted p))
+(assert (not (and (<= 1 (div (- end p) stride))
+                  (<= (div (- end p) stride) n)
+                  (= p (start (div (- end p) stride))))))
+(check-sat)
+(pop)
+; Distinct frames never overlap.
+(push)
+(assert (and (<= 1 i) (< i j) (<= j n)))
+(assert (> (+ (start j) stride) (start i)))
+(check-sat)
+(pop)
+; Every eight-byte slot fits inside its frame after the 40-byte header.
+(push)
+(assert (and (<= 0 slot) (< slot 64)))
+(assert (not (and (<= 40 (+ 40 (* 8 slot)))
+                  (<= (+ 48 (* 8 slot)) stride)
+                  (= (mod (+ 40 (* 8 slot)) 8) 0))))
+(check-sat)
+(pop)
+; Mutation control: omitting stride equality loses exact membership.
+(push)
+(assert (and (<= (start n) p) (<= p (- end stride))))
+(assert (not (admitted p)))
+(check-sat)
+(pop)
+; Mutation control: accepting slot 64 exceeds frame extent.
+(push)
+(assert (= slot 64))
+(assert (> (+ 48 (* 8 slot)) stride))
+(check-sat)
+(pop)

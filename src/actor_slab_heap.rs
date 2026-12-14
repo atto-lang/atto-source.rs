@@ -188,6 +188,15 @@ fn class_for(bytes: usize, align: usize) -> Option<u8> {
         .map(|c| c as u8)
 }
 
+// Clamp the mathematical rounded extent before narrowing. If the product
+// overflows usize, it necessarily exceeds the representable reserve.
+fn rounded_commit_target(end: usize, granule: usize, reserve: usize) -> usize {
+    end.div_ceil(granule)
+        .checked_mul(granule)
+        .unwrap_or(reserve)
+        .min(reserve)
+}
+
 pub struct ActorSlabHeap {
     issuer: std::sync::Arc<()>,
     mem: Vec<u8>,
@@ -265,8 +274,7 @@ impl ActorSlabHeap {
         let first = self.high_water;
         let end = needed * PAGE_BYTES;
         let target = if end <= self.mem.len() { self.mem.len() } else {
-            (((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-                .min(self.reserve as u64) as usize).min(self.budget)
+            rounded_commit_target(end, self.granule, self.reserve).min(self.budget)
         };
         let mut remaining = cap.checked_sub(self.aggregate_backing_capacity_bytes().ok_or(SlabError::BudgetExceeded)?)
             .ok_or(SlabError::BudgetExceeded)?;
@@ -423,8 +431,7 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-            .min(self.reserve as u64) as usize;
+        let mut target = rounded_commit_target(end, self.granule, self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -492,10 +499,19 @@ impl ActorSlabHeap {
             next.extend_from_slice(&self.handle_owned);
             replacement = Some(next);
         }
-        if needed > self.pages.len() {
-            self.pages.try_reserve(needed - self.pages.len()).map_err(|_| SlabError::OutOfMemory)?;
+        // Stage page metadata too: committing payload can fail after metadata
+        // reservation, and backing capacity is part of observable accounting.
+        // Keep the existing allocation untouched until all fallible work passes.
+        let mut pages_replacement = None;
+        if needed > self.pages.capacity() {
+            let slots = needed.max(self.pages.capacity().saturating_mul(2)).min(self.max_pages as usize);
+            let mut next = Vec::new();
+            next.try_reserve_exact(slots).map_err(|_| SlabError::OutOfMemory)?;
+            next.extend_from_slice(&self.pages);
+            pages_replacement = Some(next);
         }
         self.commit_through(needed * PAGE_BYTES)?;
+        if let Some(next) = pages_replacement { self.pages = next; }
         if let Some(next) = replacement { self.handle_owned = next; }
         self.high_water += count;
         if self.pages.len() < needed {
@@ -1151,6 +1167,15 @@ mod tests {
     }
 
     #[test]
+    fn commit_rounding_clamps_before_target_width_overflow() {
+        let reserve = usize::MAX / PAGE_BYTES * PAGE_BYTES;
+        let granule = reserve - PAGE_BYTES;
+        assert_eq!(rounded_commit_target(reserve, granule, reserve), reserve);
+        assert_eq!(rounded_commit_target(PAGE_BYTES + 1, PAGE_BYTES, reserve), 2 * PAGE_BYTES);
+        assert_eq!(rounded_commit_target(PAGE_BYTES, PAGE_BYTES, reserve), PAGE_BYTES);
+    }
+
+    #[test]
     fn oversized_handle_geometry_rejected_before_table_allocation() {
         // 2^29 entries require 2^32 + HEADER_BYTES, which would wrap a
         // target-width table calculation on wasm32. Use a tiny reserve so
@@ -1305,6 +1330,38 @@ mod tests {
         assert_eq!(h.bytes(retry, 4).unwrap(), &[0; 4]);
         h.retire();
         assert_eq!(h.payload_capacity_bytes(), 0);
+    }
+
+    #[test]
+    fn rejected_payload_growth_preserves_all_backing_capacity() {
+        for handle_capacity in [0, 8] {
+            let mut c = Config::new(32 * PAGE_BYTES, 32 * PAGE_BYTES);
+            c.commit_granule = PAGE_BYTES;
+            c.handle_capacity = handle_capacity;
+            let mut h = ActorSlabHeap::new_with_payload_peak_budget(c, 4 * PAGE_BYTES).unwrap();
+            let root = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
+            h.bytes_mut(root, 4).unwrap().copy_from_slice(&[1, 2, 3, 4]);
+            let before = h.stats();
+            let backing = h.aggregate_backing_capacity_bytes();
+            let page_capacity = h.pages.capacity();
+            let ownership_capacity = h.handle_owned.capacity();
+            let payload_capacity = h.payload_capacity_bytes();
+            // Force growth of the metadata vector and denial by the peak cap.
+            assert!(h.high_water as usize + 8 > page_capacity);
+            for _ in 0..16 {
+                assert_eq!(h.allocate(8 * PAGE_BYTES - HEADER_BYTES, 8), Err(SlabError::BudgetExceeded));
+                assert_eq!(h.stats(), before);
+                assert_eq!(h.aggregate_backing_capacity_bytes(), backing);
+                assert_eq!(h.pages.capacity(), page_capacity);
+                assert_eq!(h.handle_owned.capacity(), ownership_capacity);
+                assert_eq!(h.payload_capacity_bytes(), payload_capacity);
+                assert_eq!(h.bytes(root, 4).unwrap(), &[1, 2, 3, 4]);
+            }
+            h.free(root).unwrap();
+            let retry = h.allocate(PAGE_BYTES - HEADER_BYTES, 8).unwrap();
+            assert_eq!(retry, root);
+            assert_eq!(h.bytes(retry, 4).unwrap(), &[0; 4]);
+        }
     }
 
     #[test]

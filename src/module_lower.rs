@@ -304,9 +304,34 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
         }); // Normal class/actor syntax remains untouched.
     }
 
+    // Unqualified sibling function calls inside their own module (`a()` in
+    // `define module M as fnc a() ... pub fnc b() { return a(); } end`).
+    // Conservative: a name is rewritten only when EVERY unqualified use of it
+    // inside that module is a direct call, so a local binding, parameter or
+    // closure that shadows the name is never captured by the module member.
+    let mut shadowed = std::collections::BTreeSet::<(String, String)>::new();
+    for (k, (token, scope)) in expanded.iter().enumerate() {
+        let (Tok::Ident(name), Some(scope)) = (&token.tok, scope) else { continue };
+        let after_dot = k > 0 && expanded[k - 1].0.tok == Tok::Dot;
+        let call = expanded.get(k + 1).map(|x| &x.0.tok) == Some(&Tok::LParen);
+        if !after_dot && !call {
+            shadowed.insert((scope.clone(), name.clone()));
+        }
+    }
     let mut out = Vec::with_capacity(expanded.len());
     let mut i = 0;
     while i < expanded.len() {
+        if let (Tok::Ident(name), Some(scope)) = (&expanded[i].0.tok, expanded[i].1.as_ref()) {
+            let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;
+            let call = expanded.get(i + 1).map(|x| &x.0.tok) == Some(&Tok::LParen);
+            if !after_dot && call && !shadowed.contains(&(scope.clone(), name.clone())) {
+                if let Some(member) = modules.get(scope).and_then(|m| m.members.get(name)).filter(|m| !m.class) {
+                    out.push(Token { tok: Tok::Ident(member.generated.clone()), pos: expanded[i].0.pos });
+                    i += 1;
+                    continue;
+                }
+            }
+        }
         // Unqualified reference to a sibling class inside its own module.
         if let (Tok::Ident(name), Some(scope)) = (&expanded[i].0.tok, expanded[i].1.as_ref()) {
             let after_dot = i > 0 && expanded[i - 1].0.tok == Tok::Dot;

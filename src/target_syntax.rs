@@ -30,18 +30,6 @@ pub struct ReceiverHeader {
 pub struct ReceiverSite {
     pub declaration_start: usize,
     pub method_start: usize,
-    /// Start of the checked body, before any brace or expression delimiter.
-    pub body_start: usize,
-    pub end: usize,
-}
-
-/// Parser-owned source offsets for a top-level routine. Native backends
-/// consume this ledger instead of guessing a declaration boundary by
-/// scanning backwards for an identifier that happens to spell "fnc".
-#[derive(Clone, Debug)]
-pub struct FunctionSite {
-    pub declaration_start: usize,
-    pub body_start: usize,
     pub end: usize,
 }
 
@@ -59,26 +47,27 @@ pub struct ConstructorSite {
     pub end: usize,
 }
 
+/// Token spans in the normalized target declaration stream, not byte offsets.
+#[derive(Clone, Debug)]
+pub struct FunctionSite {
+    pub name: String,
+    pub public: bool,
+    pub declaration_start: usize,
+    pub body_start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TargetHeaders {
+    pub function_sites: Vec<FunctionSite>,
     pub namespace: Option<String>,
     /// Local names of static imports. Export paths are not resolved or linked here.
     pub imports: Vec<String>,
-    /// Typed mixed-kind selections, syntax-only until authenticated linking.
-    pub mixed_imports: Vec<crate::import_v2::MixedImport>,
-    /// Local aliases from typed `import const` selections; names only, not linked.
-    pub const_imports: Vec<String>,
-    /// File-scoped static `define const` declaration names (parse-only).
-    pub constants: Vec<String>,
-    /// Recognized direct std.env/os startup-read initializer shapes. This is
-    /// *syntax-only* provenance; linker must validate trusted symbol identity.
-    pub env_const_reads: Vec<String>,
     pub actors: Vec<String>,
     /// Non-instantiating class forward declarations.
     pub class_forwards: Vec<String>,
     /// Token ranges for class forward declarations, omitted after linkage.
     pub class_forward_sites: Vec<(usize, usize)>,
-    /// V2-only declared visibility; package exports never become public.
     pub class_forward_exports: Vec<(String, crate::visibility_lower::Visibility, Pos)>,
     /// Parsed but unsupported protected per-instance class state attachments.
     pub state_owners: Vec<String>,
@@ -94,8 +83,6 @@ pub struct TargetHeaders {
     pub class_ends: Vec<usize>,
     /// Receiver declaration and body token offsets, in receivers order.
     pub receiver_sites: Vec<ReceiverSite>,
-    /// Checked top-level callable token ranges in source declaration order.
-    pub function_sites: Vec<FunctionSite>,
     /// Real concrete actor syntax trees parsed by the production parser.
     /// Bodies are parsed but NOT typechecked for the new out-of-line profile.
     pub definitions: Vec<ActorDecl>,
@@ -134,11 +121,6 @@ impl Cursor<'_> {
             _ => Err(self.err("E_SYNTAX", "expected an identifier")),
         }
     }
-    // `types` remains reserved for ordinary declarations, but the canonical
-    // core/types file identity is legal in namespace components.
-    fn namespace_ident(&mut self) -> R<String> {
-        if self.take_word("types") { Ok("types".to_owned()) } else { self.ident() }
-    }
     /// Parse a comma-separated list of static public export paths.
     /// This stage only records the *local* bindings: it does not resolve
     /// packages, export paths, visibility, or run any imported code.
@@ -171,7 +153,32 @@ impl Cursor<'_> {
     /// Bounded type-only lookahead for '<-' before a named callable.
     /// No expression operators are accepted in this declaration position.
     fn return_first_header(&self) -> bool {
-        Parser::return_first_header_tokens(&self.toks[self.i..])
+        if !matches!(self.tok(), Tok::Ident(_)) { return false; }
+        if self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::LeftArrow) {
+            return true;
+        }
+        if !self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::Lt) {
+            return false;
+        }
+        let mut depth = 0usize;
+        // Even malicious generic nesting cannot scan an unbounded source.
+        for off in 1..=128 {
+            let Some(token) = self.toks.get(self.i + off) else { return false };
+            match &token.tok {
+                Tok::Lt => depth += 1,
+                Tok::Gt => {
+                    if depth == 0 { return false; }
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.toks.get(self.i + off + 1)
+                            .is_some_and(|t| t.tok == Tok::LeftArrow);
+                    }
+                }
+                Tok::Ident(_) | Tok::Comma | Tok::Dot => {}
+                _ => return false,
+            }
+        }
+        false
     }
     fn type_name(&mut self) -> R<String> {
         self.type_name_depth(0)
@@ -360,25 +367,17 @@ impl Cursor<'_> {
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
         let method_start = self.i;
-        let angle_type = self.take(&Tok::Lt);
-        let return_first = !angle_type && self.return_first_header();
-        let prefix_type = if angle_type {
-            let ty = self.type_name()?;
-            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
-            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
-            Some(ty)
-        } else if return_first {
+        let return_first = self.return_first_header();
+        let prefix_type = if return_first {
             let t = self.type_name()?;
-            if !self.take(&Tok::SignatureBullet) {
-                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
-            }
+            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
             Some(t)
         } else { None };
         let name = self.ident()?;
         let params = self.params()?;
         let arity = params.len();
-        let arrow_type = prefix_type.is_none() && *self.tok() == Tok::Arrow;
-        let colon_type = prefix_type.is_none() && *self.tok() == Tok::Colon;
+        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
+        let colon_type = !return_first && *self.tok() == Tok::Colon;
         let return_type = if let Some(t) = prefix_type {
             if matches!(self.tok(), Tok::Colon | Tok::Arrow) {
                 return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
@@ -392,7 +391,7 @@ impl Cursor<'_> {
             self.type_name()?
         };
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first || angle_type)?;
+        self.body(arrow_type, colon_type, return_first)?;
         let end = self.i;
         Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, public, pos }, start, end, method_start))
     }
@@ -451,23 +450,16 @@ impl Cursor<'_> {
         Ok(decl)
     }
     fn function(&mut self) -> R<(String, usize, usize)> {
-        let angle_type = self.take(&Tok::Lt);
-        let return_first = !angle_type && self.return_first_header();
-        if angle_type {
+        let return_first = self.return_first_header();
+        if return_first {
             self.type_name()?;
-            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
-            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
-        } else if return_first {
-            self.type_name()?;
-            if !self.take(&Tok::SignatureBullet) {
-                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
-            }
+            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
         }
         let name = self.ident()?;
         self.params()?;
-        let arrow_type = !angle_type && !return_first && *self.tok() == Tok::Arrow;
-        let colon_type = !angle_type && !return_first && *self.tok() == Tok::Colon;
-        if !angle_type && !return_first {
+        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
+        let colon_type = !return_first && *self.tok() == Tok::Colon;
+        if !return_first {
             if !(self.take(&Tok::Colon) || self.take(&Tok::Arrow)) {
                 return Err(self.err("E_RETURN_ANNOTATION",
                     "named function requires -> T, -> void, -> infer or T <- name"));
@@ -477,7 +469,7 @@ impl Cursor<'_> {
             return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
         }
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first || angle_type)?;
+        self.body(arrow_type, colon_type, return_first)?;
         Ok((name, start, self.i))
     }
 }
@@ -503,6 +495,7 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
     let mut c = Cursor { toks, i: 0 };
     let mut out = TargetHeaders::default();
     let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    let mut function_spans: Vec<(usize, usize)> = Vec::new();
     let mut function_names: Vec<String> = Vec::new();
     let mut import_sites: Vec<(String, Pos)> = Vec::new();
     let mut saw_declaration = false;
@@ -522,12 +515,12 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                     "namespace declaration must precede all imports and declarations"));
             }
             c.expect_word("namespace")?;
-            let mut components = vec![c.namespace_ident()?];
+            let mut components = vec![c.ident()?];
             while c.take(&Tok::Dot) {
                 if components.len() >= 32 {
                     return Err(c.err("E_NAMESPACE_DEPTH", "namespace has more than 32 components"));
                 }
-                components.push(c.namespace_ident()?);
+                components.push(c.ident()?);
             }
             out.namespace = Some(components.join("."));
             c.expect(&Tok::Semi, "expected ';' after namespace")?;
@@ -541,59 +534,10 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                !out.constructors.is_empty() || !out.receivers.is_empty() {
                 return Err(c.err("E_SYNTAX", "module imports must precede actor declarations"));
             }
-            if crate::import_v2::is_mixed(toks, c.i) {
-                let (mixed, end) = crate::import_v2::parse_mixed(toks, c.i)?;
-                // Cap the aggregate file import set, not merely each list.
-                if out.imports.len().saturating_add(mixed.selectors.len()) > crate::import_v2::MAX_ITEMS {
-                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
-                }
-                for item in &mixed.selectors {
-                    if out.mixed_imports.iter().flat_map(|m| m.selectors.iter())
-                        .any(|prior| crate::import_v2::obstructs(prior, item)) {
-                        return Err(c.err("E_DUPLICATE", "non-namespace import obstructs qualified binding"));
-                    }
-                    let alias = &item.binding;
-                    if out.imports.contains(alias) {
-                        return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
-                    }
-                    import_sites.push((alias.clone(), pos));
-                    if item.kind == crate::import_v2::Kind::Const { out.const_imports.push(alias.clone()); }
-                    out.imports.push(alias.clone());
-                }
-                out.mixed_imports.push(mixed);
-                c.i = end;
-                decls += 1;
-                continue;
-            }
-            if let Some((bindings, end)) = crate::library::builtin_bindings(toks, c.i - 1)? {
-                if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
-                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
-                }
-                for alias in bindings {
-                    if out.imports.iter().any(|prior| prior == &alias
-                        || crate::import_v2::strict_prefix(prior, &alias)
-                        || crate::import_v2::strict_prefix(&alias, prior)) {
-                        return Err(c.err("E_DUPLICATE", format!("overlapping builtin import binding '{alias}'")));
-                    }
-                    import_sites.push((alias.clone(), pos));
-                    out.imports.push(alias);
-                }
-                c.i = end;
-                decls += 1;
-                continue;
-            }
             let mut bindings = Vec::new();
-            let const_only = c.take_word("const");
-            let legacy_pkg = if const_only {
-                // Typed constant selections may not be namespace-wide or legacy
-                // module imports. Kind checking is deferred to the linker.
-                if !matches!(c.tok(), Tok::Ident(_)) {
-                    return Err(c.err("E_SYNTAX", "import const requires named exports"));
-                }
-                c.import_names(&mut bindings)?;
-                false
-            } else if c.take_word("module") {
-                // Legacy import module name from "./file.atto" syntax.
+            let legacy_pkg = if c.take_word("module") {
+                // Explicit module namespace import: canonical `import module name from pkg "x"`;
+                // no class instance or runtime object is created by this header.
                 bindings.push(c.ident()?);
                 false
             } else if c.take_word("pkg") {
@@ -617,99 +561,24 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                     if package && (path.starts_with("./") || path.starts_with("../")) {
                         return Err(c.err("E_SYNTAX", "package imports cannot use relative file paths"));
                     }
-                    // A dotted namespace identity such as "std.http" is an
-                    // unambiguous package selector without the optional `pkg`.
-                    // A bare "math.atto" remains an invalid file import.
-                    let dotted_namespace = !path.ends_with(".atto")
-                        && path.split('.').count() >= 2
-                        && path.split('.').all(|part| {
-                            let mut chars = part.chars();
-                            matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
-                                && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
-                        });
-                    if !package && !path.starts_with("./") && !path.starts_with("../")
-                        && !dotted_namespace {
-                        return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                    if !package && !path.starts_with("./") && !path.starts_with("../") {
+                        return Err(c.err("E_SYNTAX", "file imports require a quoted relative path"));
                     }
                     c.next();
                 }
                 _ => return Err(c.err("E_SYNTAX", "expected a nonempty quoted import path")),
             }
             c.expect(&Tok::Semi, "expected ';' after import")?;
-            if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
-                return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
-            }
             for alias in bindings {
                 if out.imports.contains(&alias) {
                     return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
                 }
                 import_sites.push((alias.clone(), pos));
-                if const_only { out.const_imports.push(alias.clone()); }
                 out.imports.push(alias);
             }
         } else if c.take_word("define") {
             saw_declaration = true;
-            let public = c.take_word("pub");
-            if c.take_word("const") {
-                let _ty = c.type_name()?;
-                let name = c.ident()?;
-                if !c.take(&Tok::Assign) && !c.take_word("as") {
-                    return Err(c.err("E_SYNTAX", "define const requires = or as initializer"));
-                }
-                let start = c.i;
-                let mut depth = 0usize;
-                while *c.tok() != Tok::Semi || depth != 0 {
-                    match c.tok() {
-                        Tok::LParen => {
-                            depth += 1;
-                            if depth > 32 { return Err(c.err("E_SOURCE_LIMIT", "const initializer nesting exceeds 32")); }
-                        }
-                        Tok::RParen if depth > 0 => depth -= 1,
-                        Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::LBracket | Tok::RBracket => {
-                            return Err(c.err("E_SYNTAX", "malformed top-level const initializer"));
-                        }
-                        Tok::Eof => return Err(c.err("E_EOF", "unterminated const initializer")),
-                        _ => {}
-                    }
-                    if c.i - start >= 256 {
-                        return Err(c.err("E_SOURCE_LIMIT", "const initializer exceeds 256 tokens"));
-                    }
-                    c.next();
-                }
-                if c.i == start { return Err(c.err("E_SYNTAX", "empty const initializer")); }
-                c.expect(&Tok::Semi, "expected ';' after const declaration")?;
-                let init = &toks[start..c.i - 1];
-                // Observe exact direct environment-read spelling without granting
-                // arbitrary user-defined read_env calls a privileged effect.
-                // Semantic lookup must still authenticate the std.env symbol.
-                let word_at = |i: usize, expected: &str| {
-                    matches!(init.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if s == expected)
-                };
-                let dot_at = |i: usize| {
-                    init.get(i).is_some_and(|t| t.tok == Tok::Dot)
-                };
-                let canonical = word_at(0, "std") && dot_at(1) && word_at(2, "env")
-                    && dot_at(3) && word_at(4, "read_env");
-                let legacy = word_at(0, "os") && dot_at(1) && word_at(2, "read_env");
-                if canonical || legacy {
-                    let (open, key, close) = if canonical { (5, 6, 7) } else { (3, 4, 5) };
-                    if init.len() != close + 1
-                        || !init.get(open).is_some_and(|t| t.tok == Tok::LParen)
-                        || !init.get(key).is_some_and(|t| matches!(&t.tok, Tok::Str(_) | Tok::Ident(_)))
-                        || !init.get(close).is_some_and(|t| t.tok == Tok::RParen) {
-                        return Err(Diagnostic::new(pos, "E_CONST",
-                            "static read_env requires exactly one literal or constexpr-name key"));
-                    }
-                    out.env_const_reads.push(name.clone());
-                }
-                if out.constants.contains(&name) {
-                    return Err(Diagnostic::new(pos, "E_DUPLICATE",
-                        format!("duplicate file constant '{name}'")));
-                }
-                out.constants.push(name);
-            } else if public {
-                return Err(c.err("E_SYNTAX", "define pub requires a supported declaration kind"));
-            } else if c.take_word("state") {
+            if c.take_word("state") {
                 let owner = c.state_attachment()?;
                 if out.state_owners.contains(&owner) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE",
@@ -787,8 +656,7 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
             saw_declaration = true;
             let declaration_start = c.i;
             let public = c.take_word("pub");
-            let receiverless_mtd = Parser::receiverless_mtd_header_tokens(&c.toks[c.i..]);
-            if !receiverless_mtd && c.take_word("mtd") {
+            if c.take_word("mtd") {
                 let (method, start, end, method_start) = c.receiver(pos, public)?;
                 if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
                     && m.name == method.name && m.arity == method.arity) {
@@ -797,7 +665,7 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 }
                 spans.push((out.receivers.len(), start, end));
                 out.receiver_sites.push(ReceiverSite {
-                    declaration_start, method_start, body_start: start, end,
+                    declaration_start, method_start, end,
                 });
                 out.receivers.push(method);
             } else if c.take_word("constructor") {
@@ -807,21 +675,22 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                         "at most one authored constructor per nominal owner in v1"));
                 }
                 out.constructors.push(site);
-            } else if c.take_word("fnc") || c.take_word("routine")
-                || (receiverless_mtd && c.take_word("mtd")) {
+            } else if c.take_word("fnc") || c.take_word("routine") {
                 let (name, start, end) = c.function()?;
-                function_names.push(name);
                 out.function_sites.push(FunctionSite {
-                    declaration_start, body_start: start, end,
+                    name: name.clone(), public, declaration_start, body_start: start, end,
                 });
+                function_names.push(name);
+                function_spans.push((start, end));
             } else if c.return_first_header() {
                 // A keyword-free T <- name(...) callable is unambiguous in
                 // declaration scope, and has the same owner/name/arity identity.
                 let (name, start, end) = c.function()?;
-                function_names.push(name);
                 out.function_sites.push(FunctionSite {
-                    declaration_start, body_start: start, end,
+                    name: name.clone(), public, declaration_start, body_start: start, end,
                 });
+                function_names.push(name);
+                function_spans.push((start, end));
             } else {
                 return Err(c.err("E_SYNTAX",
                     "expected namespace header, module import, declared/concrete actor, receiver method, or fnc"));
@@ -829,36 +698,16 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
         }
         decls += 1;
     }
-    // Constant headers occupy the same file namespace as callables and nominals.
-    // Import aliases are checked separately below against all declaration kinds.
-    for name in &out.constants {
-        if function_names.contains(name) || out.actors.contains(name)
-            || out.classes.contains(name) || out.class_forwards.contains(name)
-            || out.struct_forwards.contains(name)
-            || out.definitions.iter().any(|decl| &decl.name == name) {
-            return Err(Diagnostic::new(Pos::default(), "E_DUPLICATE",
-                format!("file constant '{name}' conflicts with another declaration")));
-        }
-    }
     // Imports are local static bindings, never permissive aliases that can
     // shadow a declared nominal owner or a file-level callable. Detect
     // collisions independent of declaration order, before any lowering.
     for (import_name, import_pos) in &import_sites {
-        // A declared file-local value/callable/nominal cannot also serve
-        // as the root of an explicitly qualified mixed namespace alias.
-        let blocked_prefix = import_name.contains('.')
-            && function_names.iter().chain(out.constants.iter())
-                .chain(out.actors.iter()).chain(out.classes.iter())
-                .chain(out.class_forwards.iter()).chain(out.struct_forwards.iter())
-                .chain(out.definitions.iter().map(|d| &d.name))
-                .any(|n| crate::import_v2::strict_prefix(n, import_name));
         let nominal_collision = out.actors.contains(import_name)
             || out.classes.contains(import_name)
             || out.class_forwards.contains(import_name)
             || out.struct_forwards.contains(import_name)
             || out.definitions.iter().any(|decl| &decl.name == import_name);
-        if blocked_prefix || nominal_collision || function_names.contains(import_name)
-            || out.constants.contains(import_name) {
+        if nominal_collision || function_names.contains(import_name) {
             return Err(Diagnostic::new(*import_pos, "E_DUPLICATE",
                 format!("import binding '{import_name}' conflicts with a local declaration")));
         }
@@ -909,17 +758,10 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
         }
     }
     for (i, start, end) in spans {
-        // Declared classes are not actors. V2 completion invokes the existing
-        // immutable-class receiver checks after synthesizing a checked layout.
-        if !v2 || !out.class_forwards.contains(&out.receivers[i].owner) {
-            validate_receiver_body(toks, &out, i, start, end)?;
-        }
+        validate_receiver_body(toks, &out, i, start, end)?;
     }
-    // The same parser-owned ledger drives both semantic validation and all
-    // native backend consumers. Never maintain a second unsynchronized span
-    // list, even for the source-only target syntax checker.
-    for site in &out.function_sites {
-        validate_spawned_actor_calls(toks, &out, site.body_start, site.end)?;
+    for (start, end) in function_spans {
+        validate_spawned_actor_calls(toks, &out, start, end)?;
     }
     Ok(out)
 }
@@ -970,10 +812,8 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
     }
     for site in &headers.constructors {
         if site.declaration_start >= site.params_start ||
-           site.params_start >= site.params_end ||
-           site.params_end > site.body_start ||
-           site.body_start >= site.end || site.end > toks.len() ||
-           !(site.body_start == site.params_end || site.body_start == site.params_end + 2) {
+           site.params_start >= site.params_end || site.params_end > site.body_start ||
+           site.body_start >= site.end || site.end > toks.len() {
             return Err(Diagnostic::new(site.pos, "E_SYNTAX",
                 "invalid constructor source span"));
         }
@@ -1347,8 +1187,7 @@ pub(crate) fn complete_file_classes_v2(toks: &[Token]) -> R<Option<Vec<Token>>> 
     let mut headers = parse_target_declarations_normalized(toks, true)?;
     let pos = toks.first().map_or(Pos::default(), |t| t.pos);
     if headers.class_forwards.is_empty() || headers.namespace.is_some() ||
-        !headers.imports.is_empty() || !headers.mixed_imports.is_empty() ||
-        !headers.const_imports.is_empty() || !headers.constants.is_empty() ||
+        !headers.imports.is_empty() ||
         !headers.actors.is_empty() || !headers.definitions.is_empty() ||
         !headers.struct_forwards.is_empty() || !headers.state_owners.is_empty() ||
         !headers.classes.is_empty() {
