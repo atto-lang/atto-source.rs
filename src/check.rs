@@ -357,6 +357,8 @@ pub enum TSuspend {
     Call { function: u32, args: Vec<TE> },
     /// `await future`: park until the Future<int> token settles.
     Await(TE),
+    /// Await a ready integer at an actual cooperative turn boundary.
+    ReadyInt(TE),
     /// `task { }` / `do task { }`: start a synthetic suspending callable.
     Spawn { function: u32, args: Vec<TE>, detached: bool },
     /// `await sleeper(ms)`: park on a host reactor timer.
@@ -374,6 +376,8 @@ pub enum TTaskStep {
     Jump { to: u32, back: bool },
     /// Persist locals, publish the request, return the step status.
     Suspend(TSuspend),
+    /// Evaluate once, preserve the result, and cooperate without a host payload.
+    ReadyInt { value: TE, dest: Option<u32> },
     /// First step after a suspension: store the host-delivered wake value.
     Receive { dest: u32, ty: Type },
     Return(Option<TE>),
@@ -2758,10 +2762,7 @@ enum CheckedSuspension {
 impl CheckedSuspension {
     fn statement(self, dest: Option<u32>) -> TStmt {
         match self {
-            Self::Ready(v) => match dest {
-                Some(slot) => TStmt::Set(slot, v),
-                None => TStmt::Expr(v),
-            },
+            Self::Ready(v) => TStmt::Suspend { op: TSuspend::ReadyInt(v), dest },
             Self::Host(op) => TStmt::Suspend { op, dest },
         }
     }
@@ -2771,7 +2772,7 @@ impl CheckedSuspension {
 pub(crate) fn suspend_operands(op: &TSuspend) -> Vec<&TE> {
     match op {
         TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. } => args.iter().collect(),
-        TSuspend::Await(v) | TSuspend::Sleep(v) => vec![v],
+        TSuspend::Await(v) | TSuspend::ReadyInt(v) | TSuspend::Sleep(v) => vec![v],
     }
 }
 

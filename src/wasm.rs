@@ -1689,6 +1689,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
             crate::check::TTaskStep::Run(body) => in_stmts(body),
             crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
             crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
+            crate::check::TTaskStep::ReadyInt { value, .. } => in_expr(value),
             crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
             crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
             crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
