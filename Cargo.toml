@@ -486,3 +486,7 @@ path = "tests/nos_color_pilot.rs"
 [[test]]
 name = "select_default_admission"
 path = "tests/select_default_admission.rs"
+
+[[test]]
+name = "electrical_dimensions_guest"
+path = "tests/electrical_dimensions_guest.rs"
