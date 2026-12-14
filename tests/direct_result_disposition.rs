@@ -71,3 +71,9 @@ fn whole_underscore_binding_and_assignment_reject_but_pattern_remains() {
     }
     run_guest("pub fnc main(): int { val _ordinary = 42; match 0 over on 1 -> { return 7; } on _ -> { return _ordinary; } end }");
 }
+
+#[test]
+fn integer_error_payload_and_ok_payload_remain_distinct() {
+    run_guest("fnc f(): Result<int,int> { return Err(42); } pub fnc main(): int { val r = f(); match r over on Ok(v) -> { return 0; } on Err(e) -> { return e; } end }");
+    run_guest("fnc f(): Result<int,int> { return Ok(42); } pub fnc main(): int { val r = f(); match r over on Ok(v) -> { return v; } on Err(e) -> { return 0; } end }");
+}
