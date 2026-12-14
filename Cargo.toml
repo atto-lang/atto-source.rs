@@ -449,6 +449,11 @@ path = "tests/safe_signed_division.rs"
 name = "physical_retirement_observer_race_v1"
 path = "tests/physical_retirement_observer_race_v1.rs"
 
+# Existing terminal drain and receipt conservation regression.
+[[test]]
+name = "buffered_stdio_terminal_drain"
+path = "tests/buffered_stdio_terminal_drain.rs"
+
 # Existing incremental build regression, explicit inventory.
 [[test]]
 name = "incremental_build"
