@@ -1832,6 +1832,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
+    for f in &funcs { audit_cleanup_slots(f)?; }
     audit_cleanup_call_effects(&funcs, &p.funcs)?;
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
     // Even uncalled match-only functions emit tag and payload loads.
@@ -2013,6 +2014,123 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
 /// safely within cleanup; an escaping raise can never be suppressed by
 /// an ordinary catch/trap. Unreachable-code precision remains deliberately
 /// conservative until the CFG effect solver is complete.
+fn audit_cleanup_slots(f: &TFunc) -> R<()> {
+    let registration = |s: &TStmt| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. });
+    if !stmt_exists(&f.body, &registration) { return Ok(()); }
+    let fail = |pos: Pos, why: &str| Diagnostic::new(pos, "E_CLEANUP_STORAGE",
+        format!("cleanup storage in '{}': {why}", f.name));
+    let Some(TStmt::UnwindFrame { ret, saved, msg, kind, pending }) = f.body.first() else {
+        return Err(fail(Pos::default(), "missing owning unwind frame"));
+    };
+    let mut reserved = BTreeSet::new();
+    let mut reserve = |slot: u32, ty: Type, pos: Pos| -> R<()> {
+        let local = (slot as usize).checked_sub(f.params.len())
+            .and_then(|index| f.locals.get(index));
+        if local != Some(&ty) {
+            return Err(fail(pos, "slot is not a declared local of the expected type"));
+        }
+        if !reserved.insert(slot) {
+            return Err(fail(pos, "aliased cleanup or unwind slot"));
+        }
+        Ok(())
+    };
+    let frame_pos = Pos::default();
+    match (*ret, f.ret) {
+        (None, Type::Void) => {},
+        (Some(slot), ty) if ty != Type::Void => reserve(slot, ty, frame_pos)?,
+        _ => return Err(fail(frame_pos, "invalid snapshotted return slot")),
+    }
+    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Int),
+                       (*kind, Type::Bool), (*pending, Type::Bool)] {
+        reserve(slot, ty, frame_pos)?;
+    }
+    let persistent_scalar = task_plan::scalar_cleanup_profile(f);
+    let forbidden = |s: &TStmt| registration(s) ||
+        matches!(s, TStmt::UnwindFrame { .. } | TStmt::Suspend { .. });
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { flag, args, body, pos } |
+            TStmt::Recover { flag, args, body, pos } => {
+                reserve(*flag, Type::Bool, *pos)?;
+                for (slot, value) in args {
+                    if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::Float) {
+                        return Err(fail(*pos, "capture type outside synchronous local profile"));
+                    }
+                    reserve(*slot, value.ty, *pos)?;
+                }
+                if stmt_exists(body, &forbidden) {
+                    return Err(fail(*pos, "nested cleanup frame or suspension in handler"));
+                }
+            }
+            _ if stmt_exists(std::slice::from_ref(stmt), &|s| registration(s) ||
+                matches!(s, TStmt::UnwindFrame { .. }) ||
+                (!persistent_scalar && matches!(s, TStmt::Suspend { .. }))) => {
+                return Err(fail(frame_pos, "nested registration, frame or suspension outside synchronous profile"));
+            }
+            _ => {},
+        }
+    }
+    // Registration slots are private to their handler. Factory arguments
+    // execute in the enclosing scope, never in a published handler's scope.
+    // Preserve the separate unwind metadata (e.g. ErrorView message/kind and
+    // catch prologues); this check concerns only capture and activation slots.
+    let mut capture_slots = BTreeSet::new();
+    let mut activation_slots = BTreeSet::new();
+    for stmt in &f.body[1..] {
+        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
+            activation_slots.insert(*flag);
+            capture_slots.extend(args.iter().map(|(slot, _)| *slot));
+        }
+    }
+    let private_slot = |e: &TE| matches!(&e.e, TExpr::Local(slot)
+        if capture_slots.contains(slot) || activation_slots.contains(slot));
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { args, body, pos, .. } |
+            TStmt::Recover { args, body, pos, .. } => {
+                if args.iter().any(|(_, e)| any_in(e, &private_slot)) {
+                    return Err(fail(*pos, "factory reads private cleanup storage"));
+                }
+                let owned: BTreeSet<u32> = args.iter().map(|(slot, _)| *slot).collect();
+                if any_in_stmts(body, &|e| matches!(&e.e, TExpr::Local(slot)
+                    if activation_slots.contains(slot)
+                        || (capture_slots.contains(slot) && !owned.contains(slot)))) {
+                    return Err(fail(*pos, "handler reads foreign cleanup storage"));
+                }
+            }
+            _ if any_in_stmts(std::slice::from_ref(stmt), &private_slot) => {
+                return Err(fail(frame_pos, "ordinary statement reads private cleanup storage"));
+            }
+            _ => {}
+        }
+    }
+    // Source assignments and unrelated loop/try metadata may not alias the
+    // compiler-owned registration/activation/unwind destinations.
+    if stmt_exists(&f.body[1..], &|s| match s {
+        TStmt::Set(slot, _) => reserved.contains(slot),
+        TStmt::Suspend { dest:Some(slot), .. } => reserved.contains(slot),
+        TStmt::Try { saved, .. } => reserved.contains(saved),
+        TStmt::ForIn { handle_slot, value_slot, .. } =>
+            reserved.contains(handle_slot) || reserved.contains(value_slot),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "ordinary statement writes a reserved cleanup slot"));
+    }
+    // Expression emitters also write scratch locals, including inside factory
+    // arguments and cleanup bodies. Check every such destination recursively.
+    if any_in_stmts(&f.body[1..], &|e| match &e.e {
+        TExpr::PrintStrVal { tmp, .. } | TExpr::PrintObj { tmp, .. } |
+        TExpr::AdtNew { tmp, .. } | TExpr::AdtExpect { tmp, .. } |
+        TExpr::AdtPropagate { tmp, .. } => reserved.contains(tmp),
+        TExpr::Trap { value_tmp, some_tmp, none_tmp, .. } =>
+            [value_tmp, some_tmp, none_tmp].iter().any(|slot| reserved.contains(*slot)),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "expression scratch aliases a reserved cleanup slot"));
+    }
+    Ok(())
+}
+
 fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
     let mut effects = vec![EscapeEffects::default(); funcs.len()];
     loop {
