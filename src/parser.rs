@@ -2558,6 +2558,19 @@ impl Parser {
 
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
+        // Declaration-only const sigil. Keep annotation and expression
+        // contexts unchanged; the existing checked Const AST owns semantics.
+        if *self.peek() == Tok::At && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Assign
+        {
+            return self.parse_local_const_sigil(false);
+        }
+        if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+            && *self.peek_at(1) == Tok::At && matches!(self.peek_at(2), Tok::Ident(_))
+            && *self.peek_at(3) == Tok::Assign
+        {
+            return self.parse_local_const_sigil(true);
+        }
         if *self.peek() == Tok::At {
             return Err(unsupported(pos, "annotations"));
         }
@@ -3081,6 +3094,23 @@ impl Parser {
         Ok(ExprKind::StateRead(field))
     }
 
+    // First slice: the existing primitive type-first local profile and
+    // inferred local const. No module, field, parameter or annotation widening.
+    fn parse_local_const_sigil(&mut self, typed: bool) -> R<Stmt> {
+        let pos = self.pos();
+        let ty = if typed { Some(self.parse_type()?) } else { None };
+        self.expect(Tok::At, "'@' for a const declaration")?;
+        let (name, _) = self.ident("a variable name")?;
+        if self.state_method && name == "s" {
+            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                "a local named s would shadow the critical lease binder"));
+        }
+        self.expect(Tok::Assign, "'=' after const declaration")?;
+        let init = self.parse_expr()?;
+        self.terminator()?;
+        Ok(Stmt::Bind { kind: BindKind::Const, name, ty, init, pos })
+    }
+
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
         let pos = self.pos();
@@ -3447,9 +3477,24 @@ impl Parser {
                 }
                 "Some" | "Ok" | "Err" => {
                     self.advance();
-                    self.expect(Tok::LParen, "'(' after payload variant")?;
-                    let (name, _) = self.ident("a payload binding name")?;
-                    self.expect(Tok::RParen, "')' after payload binding")?;
+                    // Explicit new syntax: immutable unary payload capture
+                    // only. Legacy constructor-like patterns remain compatible
+                    // until the new profile is implemented end-to-end.
+                    let name = if self.eat(&Tok::Dot) {
+                        self.expect(Tok::LParen, "'(' after structural pattern dot")?;
+                        self.expect(Tok::Arrow, "'->' for explicit payload capture")?;
+                        let (name, _) = self.ident("a payload binding name")?;
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        name
+                    } else if self.eat_word("as") {
+                        let (name, _) = self.ident("a payload binding name")?;
+                        name
+                    } else {
+                        self.expect(Tok::LParen, "'(' after payload variant")?;
+                        let (name, _) = self.ident("a payload binding name")?;
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        name
+                    };
                     Ok(Pattern::Adt(w, Some(name)))
                 },
                 "_" => {
