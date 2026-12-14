@@ -16,6 +16,7 @@ const POSITIVES: &[(&str, &str)] = &[
     ("shared-fair-await", include_str!("fixtures/pass/238-v2-select-shared-fair-await.atto")),
     ("shared-probe-miss", include_str!("fixtures/pass/239-v2-select-shared-probe-miss.atto")),
     ("presence", include_str!("fixtures/pass/240-v2-select-option-presence.atto")),
+    ("three-arm-nonzero-cursor", include_str!("fixtures/pass/241-v2-select-three-arm-nonzero-cursor.atto")),
 ];
 
 #[test]
