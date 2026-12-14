@@ -8,6 +8,13 @@
 
 pub mod ast;
 pub mod collection_types;
+/// Host-only canonical Record and nominal Struct static-slot layout plans.
+/// No guest ABI, allocation or Struct parsing is enabled by this module.
+pub mod record_struct_layout;
+/// Executable narrow closed-scalar Record profile through checked fixed-slot guest class ABI.
+pub mod closed_record_guest;
+/// Executable bounded scalar Tuple.of/Array.of with checked constant indexes.
+pub mod fixed_sequence_guest;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
@@ -490,6 +497,17 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "source exceeds strict input cap"));
     }
     let tokens = lexer::lex(source)?;
+    // Never allow users to refer to compiler-owned synthetic record types,
+    // parameters or temporaries, even when those names occur in dead code.
+    for token in &tokens {
+        if let lexer::Tok::Ident(name) = &token.tok {
+            if name.starts_with(closed_record_guest::PRIVATE_PREFIX) ||
+                name.starts_with(fixed_sequence_guest::PRIVATE_PREFIX) {
+                return Err(Diagnostic::new(token.pos, "E_RESERVED",
+                    "compiler-owned aggregate allocation symbols are reserved"));
+            }
+        }
+    }
     reject_unlowered_ensemble_publication(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
@@ -679,6 +697,17 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
         ));
     }
     let tokens = lexer::lex(source)?;
+    // Never allow users to refer to compiler-owned synthetic record types,
+    // parameters or temporaries, even when those names occur in dead code.
+    for token in &tokens {
+        if let lexer::Tok::Ident(name) = &token.tok {
+            if name.starts_with(closed_record_guest::PRIVATE_PREFIX) ||
+                name.starts_with(fixed_sequence_guest::PRIVATE_PREFIX) {
+                return Err(Diagnostic::new(token.pos, "E_RESERVED",
+                    "compiler-owned aggregate allocation symbols are reserved"));
+            }
+        }
+    }
     reject_unlowered_ensemble_publication(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
@@ -1211,7 +1240,9 @@ fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Optio
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     // Contextual literal typing is checked before executable scalar lowering.
     // It never grants a guest allocation; unsupported values remain rejected.
-    let _collection_ir = collection_types::analyze(&program)?;
+    let collection_ir = collection_types::analyze(&program)?;
+    closed_record_guest::lower(&mut program, &collection_ir)?;
+    fixed_sequence_guest::lower(&mut program, &collection_ir)?;
     if visibility.exports.is_empty() {
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);

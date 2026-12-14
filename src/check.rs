@@ -781,9 +781,9 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
                 Type::Class(c as u32)
             } else if let Some(e) = enums.iter().position(|e| e.name == *n) {
                 Type::Enum(e as u32)
-            } else if n.starts_with("@builtin/") {
+            } else if let Some(builtin) = n.strip_prefix("@builtin/") {
                 return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
-                    format!("built-in collection type {} is syntax-only in the browser compiler", &n["@builtin/".len()..])));
+                    format!("built-in collection type {builtin} is syntax-only in the browser compiler")));
             } else if actors.iter().any(|a| a == n) {
                 return Err(type_err(*pos, format!("'{n}' is an actor; its references have type ActorRef<{n}>")));
             } else {
@@ -5079,6 +5079,15 @@ impl<'a> FnCx<'a> {
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
                 }
                 let class = &self.g.classes[c as usize];
+                // Compiler-owned closed Record / fixed-sequence storage is
+                // initialized only by its checked constructor. A direct
+                // source-level field write would bypass that ABI, so keep the
+                // first profile immutable after construction.
+                if class.name.starts_with(crate::closed_record_guest::PRIVATE_PREFIX)
+                    || class.name.starts_with(crate::fixed_sequence_guest::PRIVATE_PREFIX) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+                        "compiler-owned Record/Array/Tuple fields are immutable after construction"));
+                }
                 if class.name.starts_with("__atto_tuple_private_") {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "tuple root fields require separate provenance"));
@@ -5314,6 +5323,15 @@ impl<'a> FnCx<'a> {
             Some(l) => (l.slot, l.ty),
             None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
         };
+        // Closed Record guest fields use checked constructor initialization
+        // but are immutable after construction in this first profile.
+        // Do not expose class-based mutable write-through via borrow! mut.
+        if mutable && matches!(owner_ty, Type::Class(c)
+            if self.g.classes[c as usize].name.starts_with(crate::closed_record_guest::PRIVATE_PREFIX)
+                || self.g.classes[c as usize].name.starts_with(crate::fixed_sequence_guest::PRIVATE_PREFIX)) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "compiler-owned Record/Array/Tuple storage cannot be mutably borrowed without a verified mutation/ownership ABI"));
+        }
         // The whole-owner straight-line exporter cannot represent projected
         // places. Never emit a whole-root graph as proof of field authority.
         let predicted_loan_slot = self.nparams + self.locals.len() as u32;
@@ -6192,6 +6210,10 @@ impl<'a> FnCx<'a> {
             },
             ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
             | ExprKind::Propagate(..) | ExprKind::Ascribe(..) => unreachable!("handled by expr"),
+            ExprKind::Call(name, _)
+                if matches!(name.as_str(), "@builtin/Array.of" | "@builtin/List.of") =>
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "Array.of/List.of guest allocation is not implemented for this compiler profile")),
             ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
@@ -6281,7 +6303,7 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "record, map and tuple literals are parsed but require checked collection types and guest allocation")),
             ExprKind::Index(_, _) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "bracket selection is parsed but requires checked field/key presence, ownership and guest lowering")),
+                "bracket selection requires a proven static closed Record receiver and literal field name")),
             ExprKind::Lambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "lambdas are parsed but closure typing, captures, and browser Wasm lowering are not implemented")),
         })
@@ -6697,6 +6719,13 @@ impl<'a> FnCx<'a> {
                 } else {
                     format!("class '{}' has no field '{name}'", class.name)
                 };
+                // A canonical closed Record uses the checked class slot
+                // ABI, but its external diagnostics remain structural:
+                // no user-visible synthetic class identity or fake field.
+                if class.name.starts_with(crate::closed_record_guest::PRIVATE_PREFIX) {
+                    return Err(Diagnostic::new(pos, "E_NO_FIELD",
+                        format!("closed Record has no field '{name}'")));
+                }
                 return Err(Diagnostic::new(pos, "E_UNBOUND", what));
             }
         };
