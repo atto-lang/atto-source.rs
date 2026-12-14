@@ -3419,7 +3419,7 @@ impl Parser {
             return Ok(Stmt::YieldFrom(source, pos));
         }
         // In statement position a lone caret is a checked return marker.
-        let word = if *self.peek() == Tok::Caret {
+        let word = if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
             Some("return".to_owned())
         } else {
             self.word_at(0).map(str::to_owned)
