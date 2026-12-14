@@ -1,11 +1,19 @@
-//! Static pipe-template boundary witness. No typed String or provider lowering.
+//! Static pipe-template value decoder. Dynamic holes and providers remain gated.
 const MAX_TAG: usize = 64;
 
 pub(crate) fn has_opener(source: &[char], start: usize) -> bool {
     source.get(start..).is_some_and(|tail| tail.starts_with(&['@', '|']) || tail.starts_with(&['@', '@']))
 }
 
-pub(crate) fn static_end(source: &[char], start: usize) -> Result<usize, &'static str> {
+pub(crate) fn static_value(source: &[char], start: usize, max_bytes: usize) -> Result<(usize, String), &'static str> {
+    fn append(value: &mut String, ch: char, max: usize) -> Result<(), &'static str> {
+        if matches!(ch, '\0' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{001b}' | '\u{007f}') {
+            return Err("E_PIPE_TEMPLATE_SOURCE_CONTROL");
+        }
+        if ch.len_utf8() > max.saturating_sub(value.len()) { return Err("E_SOURCE_LIMIT"); }
+        value.push(ch);
+        Ok(())
+    }
     if !has_opener(source, start) {
         return Err("E_PIPE_TEMPLATE_OPENER");
     }
@@ -28,27 +36,37 @@ pub(crate) fn static_end(source: &[char], start: usize) -> Result<usize, &'stati
         tag = &source[from..at];
         at += 1;
     }
+    let mut value = String::new();
     while let Some(&ch) = source.get(at) {
-        // Compare only the bounded tag; no allocation and no unchecked cursor.
+        // Compare only the bounded tag; no unchecked cursor.
         let tail = &source[at..];
         if tail.starts_with(tag) {
             let after = tag.len();
-            if tail.get(after) == Some(&'|') { return Ok(at + after + 1); }
+            if tail.get(after) == Some(&'|') { return Ok((at + after + 1, value)); }
             if !tag.is_empty() && tail.get(after..).is_some_and(|s| s.starts_with(&['\\', '|'])) {
+                for &c in tag { append(&mut value, c, max_bytes)?; }
+                append(&mut value, '|', max_bytes)?;
                 at += after + 2;
                 continue;
             }
         }
         if ch == '\\' && tail.get(1).is_some_and(|c| matches!(*c, '\\' | '|' | '$')) {
+            append(&mut value, tail[1], max_bytes)?;
             at += 2;
             continue;
         }
         if tail.starts_with(&['$', '{']) {
             return Err("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
         }
+        append(&mut value, ch, max_bytes)?;
         at += 1;
     }
     Err("E_PIPE_TEMPLATE_UNTERMINATED")
+}
+
+#[cfg(test)]
+fn static_end(source: &[char], start: usize) -> Result<usize, &'static str> {
+    static_value(source, start, usize::MAX).map(|(end, _)| end)
 }
 
 #[cfg(test)]
@@ -105,7 +123,8 @@ mod tests {
             for tag in ["", "a", "aa", "333", "<<EOF", "###", "${", "{", "@", "\"", "$", "a$a"] {
                 let prefix = if tag.is_empty() { "@|".to_owned() } else { format!("@@{tag}|") };
                 let literal = format!("{prefix}{encoded}{tag}|");
-                check(&format!("{literal};tail"), Ok(literal.chars().count()));
+                let input: Vec<char> = format!("{literal};tail").chars().collect();
+                assert_eq!(static_value(&input, 0, 4096), Ok((literal.chars().count(), value.clone())));
                 *checked += 1;
             }
             if depth == 0 { return; }
