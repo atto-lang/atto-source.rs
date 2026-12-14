@@ -18,7 +18,7 @@ pub suspends fnc main(): int {
   val producer = spawn Producer();
   val consumer = spawn Consumer();
   val channel = Channel<int>.bounded(1);
-  val first = producer pipe channel pipe consumer;
+  val initial_value = producer pipe channel pipe consumer;
   val second = consumer rpipe channel rpipe producer;
   return 0;
 }

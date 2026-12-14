@@ -175,6 +175,7 @@ try{
     ['235-v2-blocking-select-generation.atto', ''],
     ['236-v2-select-closed-loser.atto', '1\n'],
     ['237-v2-select-closed-buffered.atto', '0\n'],
+    ['241-v2-select-three-arm-nonzero-cursor.atto', ''],
   ]) {
     const src = await readFile(new URL('./fixtures/pass/' + filename, import.meta.url), 'utf8');
     const output = await run(src, 'main() -> 42');
@@ -196,6 +197,10 @@ try{
     ['240-v2-select-timeout-retirement.atto',7],
     ['241-v2-select-closed-poll-retirement.atto',9],
     ['242-v2-select-admission-retirement.atto',10],
+    ['243-v2-select-sleep-clock-overflow.atto',7],
+    ['244-v2-select-deadline-clock-overflow.atto',7],
+    ['245-v2-select-negative-sleep-retirement.atto',7],
+    ['246-v2-select-zero-deadline-retirement.atto',7],
   ]) {
     const src = await readFile(new URL('./fixtures/panic/' + filename, import.meta.url), 'utf8');
     assert.match(await run(src, 'E_PANIC'), /^E_PANIC:/,

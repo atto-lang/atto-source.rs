@@ -19,9 +19,9 @@ pub suspends fnc main(): int {
   val other = spawn Consumer();
   val first_channel = Channel<int>.bounded(1);
   val other_channel = Channel<int>.bounded(1);
-  val Result<PipeHandle, PipeSetupError> first =
+  val Result<PipeHandle, PipeSetupError> initial_setup =
       producer pipe first_channel pipe consumer;
-  val int is_first_ok = match first over
+  val int is_first_ok = match initial_setup over
     on Ok(_) -> 1,
     on Err(_) -> 0,
   end;

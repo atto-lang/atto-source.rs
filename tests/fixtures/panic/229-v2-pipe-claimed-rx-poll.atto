@@ -23,6 +23,6 @@ pub suspends fnc main(): int {
   end;
   if accepted != 1 then return 99; fi
   val observable = rx.from_channel(channel);
-  val first = await observable.first_task();
+  val initial_value = await observable.first_task();
   return 0;
 }
