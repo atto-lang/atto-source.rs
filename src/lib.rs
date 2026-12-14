@@ -260,7 +260,7 @@ pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let p=typed.ok_or_else(deny)?;
     let bounds=task_turn_bound::from_checked(&p)?;
-    if p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth
+    if !p.task_main||p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth||!p.imports.is_empty()||!p.actors.is_empty()||!p.generators.is_empty()
         ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
         ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
         return Err(deny());

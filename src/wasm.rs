@@ -1731,7 +1731,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
 
     if host_task {
         name(&mut import_sec, "atto");
-        name(&mut import_sec, "memory");
+        name(&mut import_sec, "task_backing_memory");
         import_sec.extend([0x02, 0x01]);
         uleb(&mut import_sec, HEAP_PAGES as u64);
         uleb(&mut import_sec, HEAP_PAGES as u64);
@@ -2204,6 +2204,12 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         // custom "atto.task.v1": one version byte; opts into the task ABI.
         let mut t = Vec::new();
         name(&mut t, "atto.task.v1");
+        t.push(1);
+        section(&mut out, 0, t);
+    }
+    if host_task {
+        let mut t = Vec::new();
+        name(&mut t, "atto.task.host_backing.v1");
         t.push(1);
         section(&mut out, 0, t);
     }
