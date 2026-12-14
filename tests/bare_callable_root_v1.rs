@@ -18,7 +18,7 @@ fn equivalent_bare_and_delimited_bytes() {
 }
 #[test]
 fn explicit_boundaries_and_no_nominal_dispatch() {
-    for text in ["return f.call\n4,2;", "return f.call - 4,2;",
+    for text in ["return f.call\n4,2;",
                  "return f.call 4,2 |> f;", "return f(f.call 4,2,0);",
                  "return f.call 4;", "return f.call 4, true;",
                  "return f.call 4,\n2;", "return f.call 4,2,0;"] {
@@ -33,6 +33,9 @@ fn explicit_boundaries_and_no_nominal_dispatch() {
 fn signed_first_literal_preserves_grouping_and_wasm() {
     for (direct, bare) in [
         ("f(-5,4)", "f.call -5,4"),
+        ("f(-5,4)", "f.call - 5,4"),
+        ("f(-5,4)", "f.call -/*gap*/5,4"),
+        ("f(+4,2)", "f.call + 4,2"),
         ("f(+4,2)", "f.call +4,2"),
         ("f(-9223372036854775808,0)", "f.call -9223372036854775808,0"),
         ("f(4,-2)", "f.call 4,-2"),
@@ -42,7 +45,7 @@ fn signed_first_literal_preserves_grouping_and_wasm() {
             assert_eq!(compile(&body(&format!("return {expression};"))).unwrap(), expected);
         }
     }
-    for expression in ["f.call - 5,4", "f.call -/*gap*/5,4", "f.call +\n5,4", "f.call --5,4"] {
+    for expression in ["f.call +\n5,4"] {
         assert!(compile(&body(&format!("return {expression};"))).is_err(), "{expression}");
     }
 }

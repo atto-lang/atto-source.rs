@@ -54,3 +54,51 @@ fn signed_named_function_arguments_use_ordinary_unary_rules() {
         assert_eq!(compile(&body(&format!("return (combine.call {a},{b});"))).unwrap(), expected);
     }
 }
+
+#[test]
+fn receiver_resolves_signed_operand_before_arity() {
+    let prefix = "fnc negate(a: int): int { return -a; } pub fnc main():int { ";
+    let source = |t: &str| format!("{prefix}{t} }}");
+    let expected = compile(&source("return negate(-42);")).unwrap();
+    for expression in ["negate.call -42", "negate.call - 42",
+                       "negate.call -/*gap*/42"] {
+        assert_eq!(compile(&source(&format!("return {expression};"))).unwrap(), expected, "{expression}");
+    }
+    for expression in ["negate.call -42,1", "negate.call - 42,1",
+                       "negate.call -/*gap*/42,1"] {
+        assert!(compile(&source(&format!("return {expression};"))).is_err(), "{expression}");
+    }
+}
+
+#[test]
+fn signed_variable_and_grouped_argument_match_direct_call() {
+    for (direct, bare) in [
+        ("combine(-x,2)", "combine.call -x,2"),
+        ("combine(-x,2)", "combine.call - x,2"),
+        ("combine(+x,2)", "combine.call + /*gap*/ x,2"),
+        ("combine(-(x+1),2)", "combine.call - (x+1),2"),
+        ("combine(-5,2)", "combine.call -/*gap*/5,2"),
+    ] {
+        let expected = compile(&body(&format!("const x = 4; return {direct};"))).unwrap();
+        for expr in [bare.to_owned(), format!("({bare})")] {
+            assert_eq!(compile(&body(&format!("const x = 4; return {expr};"))).unwrap(), expected, "{expr}");
+        }
+    }
+}
+
+#[test]
+fn numeric_call_field_retains_arithmetic_and_lexical_shadowing() {
+    let prefix = "fnc foo(a: int): int { return a; } define class Box as pub let int call = 50; end pub fnc main():int { let foo = new Box(); ";
+    let source = |t: &str| format!("{prefix}{t} }}");
+    for (control, variants) in [
+        ("(foo.call) - 8", ["foo.call -8", "foo.call - 8", "foo.call -/*gap*/8"]),
+        ("(foo.call) - 5 * 2 + 2", ["foo.call -5 * 2 + 2", "foo.call - 5 * 2 + 2", "foo.call -/*gap*/5 * 2 + 2"]),
+        ("(foo.call) + 8", ["foo.call +8", "foo.call + 8", "foo.call +/*gap*/8"]),
+    ] {
+        let expected = compile(&source(&format!("return {control};"))).unwrap();
+        for expr in variants {
+            assert_eq!(compile(&source(&format!("return {expr};"))).unwrap(), expected, "{expr}");
+        }
+    }
+    assert!(compile(&source("return foo.call 8;")).is_err());
+}
