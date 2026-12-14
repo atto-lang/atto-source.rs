@@ -452,3 +452,7 @@ path = "tests/task_cleanup_three_frames.rs"
 [[test]]
 name = "allocation_census"
 path = "tests/allocation_census.rs"
+
+[[test]]
+name = "move_take_equivalence"
+path = "tests/move_take_equivalence.rs"
