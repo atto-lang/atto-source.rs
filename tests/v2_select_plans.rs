@@ -163,9 +163,9 @@ pub fnc main(): int {
 #[test]
 fn option_select_presence_is_strictly_zero_argument_and_boolean() {
     let prefix = "pub suspends fnc main(): int { val ch = Channel<int>.bounded(1); val plan = SelectPlan.from_list([SelectCase.read(ch)]); val got = try select fair from plan; ";
-    for body in ["val bool bad = got.is_some(1);", "val bool bad = got.is_none(1);", "val int bad = got.is_some();", "val int bad = got.is_none();"] {
+    for (body, code) in [("val bool bad = got.is_some(1);", "E_ARITY"), ("val bool bad = got.is_none(1);", "E_ARITY"), ("val int bad = got.is_some();", "E_TYPE"), ("val int bad = got.is_none();", "E_TYPE")] {
         let source = format!("{prefix}{body} return 42; }}");
         let diagnostic = atto_compiler::compile(&source).expect_err("bad presence method must not emit guest");
-        assert_eq!(diagnostic.code, "E_TYPE", "{body}: {diagnostic}");
+        assert_eq!(diagnostic.code, code, "{body}: {diagnostic}");
     }
 }
