@@ -403,7 +403,12 @@ fnc __main(int clo): int {
 
 suspends fnc __sleep(int ms): void {
   if ms < 0 then
-    __span_cancel_all();
+    __sched_terminal_cleanup();
+    __panic(7);
+  fi
+  // Guard checked i64 addition before it can trap past cleanup.
+  if ms > 9223372036854775807 - __rt(5) then
+    __sched_terminal_cleanup();
     __panic(7);
   fi
   __store(__rt(1), 56, __rt(5) + ms);
@@ -416,7 +421,11 @@ fnc __deadline_push(int ms): int {
   // 0 is the unset deadline sentinel. Reject a zero or negative scope
   // before changing task state, closing any previously acquired guards.
   if ms <= 0 then
-    __span_cancel_all();
+    __sched_terminal_cleanup();
+    __panic(7);
+  fi
+  if ms > 9223372036854775807 - __rt(5) then
+    __sched_terminal_cleanup();
     __panic(7);
   fi
   val t = __rt(1);
