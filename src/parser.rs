@@ -4633,16 +4633,32 @@ impl Parser {
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
         self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         let mut params = Vec::new();
+        let mut parameter_types = Vec::new();
         if !self.eat(&Tok::Pipe) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
-                let (name, pos) = self.ident("a lambda parameter")?;
+                // Name-first `name: T`, type-first `T name`, or inferred name.
+                // Use the existing bounded type parser, preserving source types
+                // for the callable checker rather than inferring over them.
+                let (name, pos, ty) = if *self.peek_at(1) == Tok::Colon {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' before lambda parameter type")?;
+                    (name, pos, Some(self.parse_lambda_type()?))
+                } else if matches!(self.peek_at(1), Tok::Ident(_)) {
+                    let ty = self.parse_lambda_type()?;
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, Some(ty))
+                } else {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    (name, pos, None)
+                };
                 if params.contains(&name) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
                 }
                 params.push(name);
+                parameter_types.push(ty);
                 if self.eat(&Tok::Pipe) { break; }
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
@@ -4706,7 +4722,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type, body })
+        Ok(ExprKind::Lambda { parameter_types, params, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
