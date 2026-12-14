@@ -87,3 +87,38 @@ assert.equal(batch.completed[0].disposition,'closed');
 assert.deepEqual(batch.loss,{kind:'Exact',count:0});
 assert.equal(batch.active,0);
 console.log('PASS depth, receipt budget, FIFO retention and invocation cleanup');
+
+// Reentrant host calls may not consume a caller's active span. Each invocation
+// has an independent root and unwind floor, but shares the recorder budget.
+const reentrant = createScopedTelemetry();
+reentrant.bindMemory(m);
+reentrant.setEnabled(true);
+const begin = () => reentrant.imports.trace_span_begin(0,3);
+const end = id => reentrant.imports.trace_span_end(id);
+let outer, inner, abandoned, child;
+assert.equal(reentrant.invoke(() => {
+  outer = begin();
+  assert.equal(reentrant.invoke(() => {
+    end(outer); // must not consume the caller frame, even before inner begin
+    inner = begin();
+    end(inner);
+    return 7;
+  }),7);
+  end(inner); // stale inner token must not pop outer
+  assert.throws(() => reentrant.invoke(() => {
+    abandoned = begin();
+    throw interruption;
+  }), error => error === interruption);
+  child = begin();
+  end(child);
+  end(outer);
+  return 42;
+}),42);
+batch = reentrant.drainWithLoss();
+assert.deepEqual(batch.completed.map(s => [s.id,s.parentId,s.disposition]), [
+  [inner,0n,'closed'], [abandoned,0n,'abandoned'],
+  [child,outer,'closed'], [outer,0n,'closed'],
+]);
+assert.equal(batch.active,0);
+assert.deepEqual(batch.loss,{kind:'Exact',count:2});
+console.log('PASS nested invocation root, close isolation and exception restoration');
