@@ -6762,6 +6762,25 @@ impl FnCx<'_> {
         }
         let r = self.expr_checked(e);
         if let Ok(te) = &r {
+            // Record only successful class constructor resolution, not an
+            // allocation guessed from a name or from a lowered byte size.
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&e.kind, te.ty, &te.e)
+            {
+                if let Some(info) = self.g.classes.get(ci as usize) {
+                    if info.new_idx == *target {
+                        if let Some(ix) = self.ix.as_mut() {
+                            if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
+                                ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
+                                    class: class.clone(), pos: e.pos, direct_return: false,
+                                });
+                            } else {
+                                ix.checked_new_overflow = true;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(callee) = self.ix_callee(e, te) {
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
@@ -6819,7 +6838,29 @@ impl FnCx<'_> {
                 ix.push_guard("match", *pos, 0, reads, Vec::new())
             })
         } else { None };
+        // Limit the evidence join to sites observed while checking THIS
+        // statement. A source position alone is not an allocation identity.
+        let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
         let r = self.stmt_checked(s);
+        if let (Stmt::Return(Some(src), _), Ok(TStmt::Return(Some(v)))) = (s, &r) {
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&src.kind, v.ty, &v.e)
+            {
+                if self.g.classes.get(ci as usize).is_some_and(|c| c.new_idx == *target) {
+                    if let Some(ix) = self.ix.as_mut() {
+                        if let Some(sites) = ix.checked_new_sites.get_mut(new_start..) {
+                            // Only a unique observed constructor in this statement
+                            // can be joined to the checked direct return.
+                            let mut matching = sites.iter_mut().filter(|site|
+                                site.class == *class && site.pos == src.pos);
+                            if let Some(site) = matching.next() {
+                                if matching.next().is_none() { site.direct_return = true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if match_guard.is_some() {
             if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); }
         }
