@@ -156,3 +156,27 @@ if(mode === 'normal') {
         assert!(result.status.success(), "{mode}: {}", String::from_utf8_lossy(&result.stderr));
     }
 }
+
+
+// This checks Duration typing/lowering only. The scoped v2 guest still has
+// a virtual clock; successful compilation is not evidence of wall-clock sleep.
+#[test]
+fn scoped_timers_accept_duration_literals_and_typed_local_values() {
+    let literal = EXACT.replace("timeout(2000)", "timeout(2s)")
+        .replace("sleep(1)", "sleep(1000ms)");
+    let typed = literal.replace("with timeout(2s)", "val budget: Duration = 2s; val delay: Duration = 1000ms; with timeout(budget)")
+        .replace("sleep(1000ms)", "sleep(delay)");
+    for source in [&literal, &typed] {
+        let bytes = atto_compiler::compile(source).expect("Duration timer operand");
+        assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+    }
+    for source in [
+        literal.replace("timeout(2s)", "timeout(true)"),
+        literal.replace("sleep(1000ms)", "sleep(false)"),
+        literal.replace("sleep(1000ms)", "sleep(9223372036854775807s)"),
+        typed.replace("val delay: Duration = 1000ms", "val delay: Duration = 1000"),
+        typed.replace("val delay: Duration = 1000ms", "val delay: int = 1000ms"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "invalid timer or unit erasure emitted Wasm: {source}");
+    }
+}
