@@ -1583,7 +1583,7 @@ mod abi {
             };
             match result {
                 Ok(bytes) => {
-                    if javascript && (bytes.is_empty() || bytes.len() > wasm::MAX_OUTPUT) {
+                    if mode == 2 && (bytes.is_empty() || bytes.len() > wasm::MAX_OUTPUT) {
                         return fail(&mut st, Diagnostic::new(Pos {line:1,col:1}, "E_OUTPUT_LIMIT", "generated ESM exceeds output budget or is empty"));
                     }
                     st.bytes = bytes;

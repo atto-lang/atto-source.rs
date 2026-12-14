@@ -3125,42 +3125,6 @@ impl Parser {
         }
     }
 
-    /// A single default has no readiness operands, registration or suspension.
-    /// Reuse the typed lexical block so return/break/continue retain their
-    /// enclosing targets. Every real arbitration or value form stays gated.
-    fn parse_default_select(&mut self, pos: Pos) -> R<Stmt> {
-        self.expect_word("do")?;
-        self.expect_word("select")?;
-        if matches!(self.word_at(0), Some("first" | "fair" | "random")) {
-            self.advance();
-        }
-        let braces = if self.eat(&Tok::LBrace) {
-            true
-        } else if self.eat_word("over") {
-            false
-        } else {
-            return Err(unsupported(pos, "procedural select requires a single default arm in braces or over/end"));
-        };
-        if !self.eat_word("default") {
-            return Err(unsupported(pos, "procedural select currently supports only a single default arm; channel/Future arbitration is not lowered"));
-        }
-        self.expect(Tok::Colon, "':' after select default")?;
-        self.eat(&Tok::Arrow);
-        if *self.peek() != Tok::LBrace {
-            return Err(self.expected("a braced select default body with at most one slim arrow"));
-        }
-        let body = self.parse_block()?;
-        if (braces && *self.peek() != Tok::RBrace) || (!braces && !self.is_word("end")) {
-            return Err(unsupported(pos, "procedural select currently supports only a single default arm"));
-        }
-        if braces {
-            self.expect(Tok::RBrace, "'}' after select")?;
-        } else {
-            self.expect_word("end")?;
-        }
-        self.eat(&Tok::Semi);
-        Ok(Stmt::Block(body))
-    }
 
     /// A statement list is the lexical scope of an immutable result binder.
     /// Lower only an explicit primitive name-first val initializer; keep
@@ -3651,7 +3615,17 @@ impl Parser {
                 self.advance();
                 self.parse_match(true)
             }
-            Some("do") if self.word_at(1) == Some("select") => self.parse_default_select(pos),
+            Some("do") if self.word_at(1) == Some("select") => {
+                Err(unsupported(pos, "supervised detached 'do select' (legacy lexical block retired)"))
+            }
+            Some("do") if self.word_at(1) == Some("nb") && (self.word_at(2) == Some("select")
+                || (*self.peek_at(2) == Tok::Minus && self.word_at(3) == Some("select"))) => {
+                Err(Diagnostic::new(pos, "E_SELECT_RETIRED", "'do nb select' is retired; use 'do select'"))
+            }
+            Some("nb") if self.word_at(1) == Some("select")
+                || (*self.peek_at(1) == Tok::Minus && self.word_at(2) == Some("select")) => {
+                Err(Diagnostic::new(pos, "E_SELECT_RETIRED", "'nb select' is retired; use 'select' or 'await select'"))
+            }
             Some("do") if matches!(self.word_at(1), Some("nb")) => {
                 Err(unsupported(pos, &format!("'do {}'", self.word_at(1).unwrap())))
             }
@@ -7355,6 +7329,11 @@ impl Parser {
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));
+                }
+                "nb" if self.word_at(1) == Some("select")
+                    || (*self.peek_at(1) == Tok::Minus && self.word_at(2) == Some("select")) => {
+                    return Err(Diagnostic::new(pos, "E_SELECT_RETIRED",
+                        "'nb select' is retired; use 'select' or 'await select'"))
                 }
                 "await" | "sync" | "nb" | "super" | "match" | "maybe" | "select" | "readch" | "writech" | "obj" | "arr" | "typeof" => {
                     return Err(unsupported(pos, &format!("'{s}' expressions")))
