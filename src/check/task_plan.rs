@@ -30,6 +30,8 @@ pub(crate) const fn task_slot_offset(index: usize) -> Option<u32> {
     } else { None }
 }
 
+mod cleanup_slots;
+
 struct LoopCx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
@@ -48,14 +50,14 @@ pub(super) fn plan(f: &TFunc, function: u32, pos: Pos) -> R<TTask> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", format!(
             "susp callable '{}' needs more than {MAX_TASK_SLOTS} frame slots", f.name)));
     }
-    // Fail closed on the operations themselves, not just on the frontend's
-    // unwind-frame marker. A transformed typed body must not reach resume
-    // emission with a registration whose retirement the task ABI cannot run.
-    if stmt_exists(&f.body, &|s| matches!(s,
-        TStmt::UnwindFrame { .. } | TStmt::Defer { .. } |
-        TStmt::Recover { .. } | TStmt::RecoverNext | TStmt::Try { .. })) {
-        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-            "try/defer/recover in a susp callable needs continuation-aware unwind lowering"));
+    if requires_continuation_unwind(&f.body) && !scalar_cleanup_profile(f) {
+        // Only the explicitly validated restricted persistent profile is admitted.
+        let detail = match cleanup_slots::layout(f) {
+            Ok(layout) => layout.summary(),
+            Err(reason) => format!("candidate layout unavailable: {reason}"),
+        };
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+            "try/defer/recover in a susp callable needs continuation-aware unwind lowering; {detail}")));
     }
     let mut p = Planner { f, steps: Vec::new(), open_run: false, loops: Vec::new(), pos };
     p.block(&f.body)?;
@@ -196,6 +198,49 @@ fn escapes(s: &TStmt, depth: u32) -> bool {
                 .any(|t| escapes(t, depth)),
         _ => false,
     }
+}
+
+// First persistent cleanup slice: no guest failure edges or dynamically
+// repeated sites. Only explicitly captured identity-free scalars, literal
+// timer requests and static print observations. General failure/recovery,
+// actor receivers, owned values, child waits and arbitrary calls remain denied.
+pub(super) fn scalar_cleanup_profile(f: &TFunc) -> bool {
+    if !matches!(f.body.first(), Some(TStmt::UnwindFrame { .. })) ||
+        !matches!(f.body.last(), Some(TStmt::Return(_))) ||
+        cleanup_slots::layout(f).is_err() ||
+        !f.params.iter().chain(&f.locals).all(|t| matches!(t, Type::Int | Type::Bool | Type::Float))
+    { return false; }
+    fn scalar(e: &TE) -> bool {
+        matches!(e.ty, Type::Int | Type::Bool | Type::Float) &&
+            matches!(&e.e, TExpr::I64(_) | TExpr::Bool(_) | TExpr::F64(_) | TExpr::Local(_))
+    }
+    let mut sites = 0;
+    let mut sleeps = 0;
+    for (i, stmt) in f.body[1..].iter().enumerate() {
+        match stmt {
+            TStmt::Set(_, value) if scalar(value) => {},
+            TStmt::Defer { args, body, .. } if !args.is_empty() && !body.is_empty()
+                && args.iter().all(|(_, value)| scalar(value)) &&
+                body.iter().all(|s| matches!(s, TStmt::Expr(TE {
+                    e:TExpr::Print { value, .. }, ..
+                }) if scalar(value))) => { sites += 1; },
+            TStmt::Suspend { op:TSuspend::Sleep(TE { e:TExpr::I64(ms), ty:Type::Int }), dest:None }
+                if (0..=60_000).contains(ms) => { sleeps += 1; },
+            TStmt::Return(value) if i + 2 == f.body.len() &&
+                value.as_ref().is_none_or(scalar) => {},
+            _ => return false,
+        }
+    }
+    sites > 0 && sleeps > 0
+}
+
+// Keep the admission gate independent of the synthetic UnwindFrame marker.
+// Until the continuation ABI implements cancellation and failure unwinding,
+// no transformation may admit cleanup statements into an opaque Run segment.
+fn requires_continuation_unwind(body: &[TStmt]) -> bool {
+    stmt_exists(body, &|s| matches!(s,
+        TStmt::UnwindFrame { .. } | TStmt::Try { .. } |
+        TStmt::Defer { .. } | TStmt::Recover { .. } | TStmt::RecoverNext))
 }
 
 #[cfg(test)]
