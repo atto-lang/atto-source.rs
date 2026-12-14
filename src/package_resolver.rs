@@ -408,10 +408,15 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
 pub(crate) fn compile_local_snapshot(
     metadata: &PackageManifest,
     entry: &str,
-    load: impl FnMut(&str) -> R<String>,
+    mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Vec<u8>> {
     metadata.check_project_entry(entry)?;
-    let loaded = load_package_graph(metadata, entry, load)?;
+    let source = load(entry)?;
+    // Preserve the exact entry snapshot; never load it twice or reinterpret
+    // a failed class import as a different source-domain request.
+    let loaded = load_package_graph(metadata, entry, |path| {
+        if path == entry { Ok(source.clone()) } else { load(path) }
+    })?;
     compile_package_graph(metadata, entry, &loaded)
 }
 

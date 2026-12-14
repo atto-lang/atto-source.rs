@@ -60,7 +60,11 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                     if e.ty == Type::Float { format!("(({l}){op}({r}))") } else { format!("checked(({l}){op}({r}))") }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let op = match op { BinOp::Eq => "===", BinOp::Ne => "!==",
+                    // For typed BigInt/Number only, JS abstract equality compares
+                    // mathematical values exactly, unlike Number(BigInt).
+                    let mixed = matches!((a.ty,b.ty), (Type::Int,Type::Float)|(Type::Float,Type::Int));
+                    let op = match op { BinOp::Eq if mixed => "==", BinOp::Ne if mixed => "!=",
+                        BinOp::Eq => "===", BinOp::Ne => "!==",
                         BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", _ => ">=" };
                     format!("Number(({l}){op}({r}))")
                 }
@@ -174,7 +178,7 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    if p.task_main || !p.tasks.is_empty() || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());
