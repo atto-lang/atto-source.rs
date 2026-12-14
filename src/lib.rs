@@ -1129,3 +1129,5 @@ pub mod execution_credit_broker;
 
 #[cfg(test)]
 mod stdin_lease_trace_tests;
+/// Serialized descriptor-local stdin broker, not guest lowering.
+pub mod stdin_descriptor_broker;
