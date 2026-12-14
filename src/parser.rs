@@ -735,6 +735,12 @@ impl Parser {
         let mut prog = Program::default();
         let mut decls = 0usize;
         while *self.peek() != Tok::Eof {
+            // The visibility pass enforces its own export-directive budget.
+            // Consume its non-lexable marker only at this file-root boundary.
+            if *self.peek() == Tok::CheckedFileExport {
+                self.advance();
+                continue;
+            }
             if decls >= MAX_FUNCS {
                 return Err(Diagnostic::new(
                     self.pos(),
@@ -743,12 +749,6 @@ impl Parser {
                 ));
             }
             decls += 1;
-            // Only the visibility pass can manufacture this marker. Consume it
-            // at the root declaration boundary, never in a class or callable.
-            if *self.peek() == Tok::CheckedFileExport {
-                self.advance();
-                continue;
-            }
             let public = self.is_word("pub");
             let at = usize::from(public);
             let start = self.pos();
