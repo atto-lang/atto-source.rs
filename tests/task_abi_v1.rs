@@ -629,3 +629,70 @@ console.log('FINAL_TASK_GENERATION_PASS stale_denials=4 closed_denials=4 exhaust
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
         "FINAL_TASK_GENERATION_PASS stale_denials=4 closed_denials=4 exhaustion_denials=1");
 }
+
+#[test]
+fn checked_wake_epoch_rejects_replay_without_consuming_authority() {
+    let source = "pub susp fnc main(): int { await sleeper(1ms); await sleeper(2ms); return 42; }";
+    let wasm = atto_compiler::compile_checked_task_wakes(source).expect("compile checked wake profile");
+    assert_eq!(wasm, atto_compiler::compile_checked_task_wakes(source).unwrap());
+    assert!(atto_compiler::compile_checked_task_wakes("pub fnc main(): int { return 42; }").is_err());
+    let driver = r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+assert.deepEqual(new Uint8Array(WebAssembly.Module.customSections(mod,'atto.task.checked_wake.v1')[0]),new Uint8Array([1]));
+const x = new WebAssembly.Instance(mod, {}).exports, h = x.atto_task_main();
+assert.equal(x.atto_task_resume, undefined);
+assert.equal(x.atto_task_wake_epoch(h), 0);
+assert.equal(x.atto_task_resume_checked(h,0n,0),5);
+assert.equal(x.atto_task_request(h),1n);
+assert.equal(x.atto_task_wake_epoch(h),1);
+for(const ticket of [0,2,-1,2147483647]){
+  assert.throws(()=>x.atto_task_resume_checked(h,0n,ticket),WebAssembly.RuntimeError);
+  assert.equal(x.atto_task_wake_epoch(h),1);
+  assert.equal(x.atto_task_request(h),1n);
+}
+assert.equal(x.atto_task_resume_checked(h,0n,1),5);
+assert.equal(x.atto_task_wake_epoch(h),2);
+assert.equal(x.atto_task_request(h),2n);
+assert.equal(x.atto_task_resume_checked(h,0n,2),0);
+assert.equal(x.atto_task_result(h),42n);
+assert.throws(()=>x.atto_task_resume_checked(h,0n,3),WebAssembly.RuntimeError);
+x.atto_task_close(h);
+const next=x.atto_task_main();
+assert.equal(next & 0xffffffffn,h & 0xffffffffn);
+assert.notEqual(next,h);
+assert.equal(x.atto_task_wake_epoch(next),0);
+assert.throws(()=>x.atto_task_resume_checked(h,0n,0),WebAssembly.RuntimeError);
+assert.equal(x.atto_task_resume_checked(next,0n,0),5);
+x.atto_task_close(next);
+"#;
+    let mut child = Command::new("node").args(["-e",driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for checked wake guest");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(), "checked wake guest: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn exhausted_generation_cannot_silently_unlink_closed_frame() {
+    let wasm=compile("pub susp fnc main(): int { await sleeper(1ms); return 42; }").unwrap();
+    let driver=r#"
+const assert=require('node:assert/strict');
+const x=new WebAssembly.Instance(new WebAssembly.Module(require('node:fs').readFileSync(0)),{}).exports;
+const h=x.atto_task_main();
+x.atto_task_close(h);
+// Trusted-host fault injection to reach the generation boundary without billions of cycles.
+const ptr=Number(h & 0xffffffffn);
+new DataView(x.memory.buffer).setUint32(ptr+12,0xffffffff,true);
+for(let i=0;i<2;i++) assert.throws(()=>x.atto_task_main(),WebAssembly.RuntimeError);
+assert.equal(x.panic_code.value,7);
+"#;
+    let mut child=Command::new("node").args(["-e",driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for generation boundary guest");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"generation boundary guest: {}",String::from_utf8_lossy(&output.stderr));
+}
