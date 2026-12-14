@@ -47,8 +47,19 @@ pub struct ConstructorSite {
     pub end: usize,
 }
 
+/// Token spans in the normalized target declaration stream, not byte offsets.
+#[derive(Clone, Debug)]
+pub struct FunctionSite {
+    pub name: String,
+    pub public: bool,
+    pub declaration_start: usize,
+    pub body_start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TargetHeaders {
+    pub function_sites: Vec<FunctionSite>,
     pub namespace: Option<String>,
     /// Local names of static imports. Export paths are not resolved or linked here.
     pub imports: Vec<String>,
@@ -666,12 +677,18 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 out.constructors.push(site);
             } else if c.take_word("fnc") || c.take_word("routine") {
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else if c.return_first_header() {
                 // A keyword-free T <- name(...) callable is unambiguous in
                 // declaration scope, and has the same owner/name/arity identity.
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else {
