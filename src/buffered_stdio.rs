@@ -216,6 +216,12 @@ impl BufferedStdio {
         self.accepted_bytes = self.active.map_or(0, |(_, bytes)| bytes);
     }
     pub fn drained(&self) -> bool { self.active.is_none() && self.records.is_empty() }
+    /// Owner-lane observation only: queue delivery, not a host flush receipt.
+    /// Failure is observable even while a physical sink still owns bytes.
+    pub fn shutdown_drain_status(&self) -> Option<Result<(), Error>> {
+        if let Some(e) = self.failure { return Some(Err(e)); }
+        if self.sealed && self.drained() { Some(Ok(())) } else { None }
+    }
 }
 
 #[cfg(test)]
