@@ -720,7 +720,7 @@ fn prefix_cleanup_factory_forms_share_checked_registration_lowering() {
     for registration in [
         "recover 42 |> (|int x| -> |err, context| -> { return x; });",
         "recover 42 |> |int x| -> |err, context| -> { return x; };",
-        "recover 42 |> |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };
+        "recover 42 |> |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };",
     ] {
         pass(&format!("pub fnc main(): int {{ {registration} raise Error(\"original\"); }}"));
     }
