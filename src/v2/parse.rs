@@ -18,7 +18,7 @@ pub const MAX_ITEMS: usize = 1024;
 const KEYWORDS: &[&str] = &[
     "define", "fnc", "routine", "suspends", "return", "self", "pub", "const", "val", "let", "mut", "if", "then", "else",
     "elif", "elseif", "fi", "do", "done", "end", "while", "for", "loop", "block", "break", "continue", "match", "over",
-    "on", "default", "when", "spawn", "await", "nb", "try", "readch", "writech", "eq", "neq", "is", "new", "true",
+    "on", "default", "when", "select", "spawn", "await", "nb", "try", "readch", "writech", "eq", "neq", "is", "new", "true",
     "false", "task", "using", "with", "use", "yield", "pipe", "as", "in",
 ];
 
@@ -521,6 +521,25 @@ impl Parser {
                 let value = self.parse_expr()?;
                 self.terminator()?;
                 Ok(Stmt::WriteCh { ch, value, pos })
+            }
+            // A sole default has no event source or registration. Preserve
+            // the ordinary lexical block and its cleanup/return semantics.
+            Some("do") if self.word_at(1) == Some("select") => {
+                self.advance();
+                self.advance();
+                if matches!(self.word_at(0), Some("first" | "fair" | "random")) {
+                    self.advance();
+                }
+                let over = self.eat_word("over");
+                if !over { self.expect(Tok::LBrace, "'{'")?; }
+                self.expect_word("default")?;
+                self.expect(Tok::Colon, "':' after default")?;
+                self.eat(&Tok::Arrow);
+                let body = self.parse_block()?;
+                if over { self.expect_word("end")?; }
+                else { self.expect(Tok::RBrace, "'}' after sole default")?; }
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Block(body))
             }
             Some("do") if self.word_at(1) == Some("task") => {
                 self.advance();
