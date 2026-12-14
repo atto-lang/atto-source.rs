@@ -100,3 +100,14 @@ fn constrained_capture_denies_uncovered_wrong_typed_duplicate_and_escaping_patte
     let wrong_type = "fnc pick(Result<int,string> x): int { return match x over on Err.(42 -> @v) -> 42, on Err(e) -> 7, on Ok(n) -> n end; } pub fnc main(): int { return pick(Err(\"error\")); }";
     assert!(compile(wrong_type).is_err());
 }
+
+#[test]
+fn binding_free_adt_variant_matches_compile_without_payload_binding() {
+    let src = |p: &str| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> 42, on None -> 7 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+    let bare = compile(&src("Some")).unwrap();
+    assert_eq!(compile(&src("Some.(_)")).unwrap(), bare);
+    for arms in ["on Some -> 42", "on Some -> 1, on Some.(_) -> 2, on None -> 0", "on Some -> n, on None -> 0", "on Ok -> 1, on Err -> 0"] {
+        let source = format!("fnc pick(Option<int> x): int {{ return match x over {arms} end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+        assert!(compile(&source).is_err(), "{source}");
+    }
+}
