@@ -964,10 +964,11 @@ mod abi {
         error: [u8; ERROR_CAP],
         line: u32,
         col: u32,
+        project_file: u32,
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -1004,24 +1005,49 @@ mod abi {
         STATE.with(|s| s.borrow().col)
     }
 
+    /// One-based ATP1 file ordinal, or zero when no file is attributable.
+    #[no_mangle]
+    pub extern "C" fn project_error_file_v1() -> u32 {
+        STATE.with(|s| s.borrow().project_file)
+    }
+
+    #[derive(Clone, Copy)]
+    enum Mode { Scalar, Strict, Project, Transitive, Package }
+
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
-        compile_mode(length, false)
+        compile_mode(length, Mode::Scalar)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
-        compile_mode(length, true)
+        compile_mode(length, Mode::Strict)
     }
 
-    fn compile_mode(length: i32, strict: bool) -> i32 {
+    #[no_mangle]
+    pub extern "C" fn compile_project_v1(length: i32) -> i32 {
+        compile_mode(length, Mode::Project)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
+        compile_mode(length, Mode::Transitive)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_project_package_v1(length: i32) -> i32 {
+        compile_mode(length, Mode::Package)
+    }
+
+    fn compile_mode(length: i32, mode: Mode) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.bytes = Vec::new();
             st.error = [0; ERROR_CAP];
             st.line = 0;
             st.col = 0;
+            st.project_file = 0;
             let fail = |st: &mut State, d: Diagnostic| {
                 let msg = d.render();
                 let mut n = msg.len().min(ERROR_CAP - 1);
@@ -1047,6 +1073,24 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
+            // ATP1/ATM1 are binary frames; validate through the actual checked
+            // project compiler before attempting single-source UTF-8 decoding.
+            let project = match mode {
+                Mode::Project => Some(super::browser_project_v1::compile_request_located(input)),
+                Mode::Transitive => Some(super::browser_project_v1::compile_request_transitive_located(input)),
+                Mode::Package => Some(super::browser_project_v1::compile_package_request(input).map_err(
+                    super::browser_project_v1::ProjectDiagnostic::from)),
+                Mode::Scalar | Mode::Strict => None,
+            };
+            if let Some(result) = project {
+                return match result {
+                    Ok(bytes) => { st.bytes = bytes; 0 }
+                    Err(d) => {
+                        st.project_file = d.file_index.map_or(0, |i| u32::from(i) + 1);
+                        fail(&mut st, d.diagnostic)
+                    }
+                };
+            }
             let source = match std::str::from_utf8(input) {
                 Ok(s) => s,
                 Err(_) => {
@@ -1056,7 +1100,7 @@ mod abi {
                     )
                 }
             };
-            let result = if strict { super::compile_verified_strict(source) } else { super::compile(source) };
+            let result = if matches!(mode, Mode::Strict) { super::compile_verified_strict(source) } else { super::compile(source) };
             match result {
                 Ok(bytes) => {
                     st.bytes = bytes;
