@@ -751,9 +751,47 @@ fn ready_default_select_fails_closed_for_unlowered_modes() {
         "pub susp fnc main(): int { await select<int> { default: -> true }; return 42; }",
         "pub susp fnc main(): int { return await select<int> { default: -> 1 default: -> 42 }; }",
         "pub susp fnc main(): int { return await select<int> { when readch ch: int n -> n }; }",
-        "pub susp fnc main(): int { return await select<int> { default: -> 40 + 2 }; }",
-        "pub susp fnc main(): int { return await select<bool> { default: -> true }; }",
+        "pub susp fnc main(): int { val x = 42; return await select<int> { default: -> x }; }",
+        "pub susp fnc main(): int { await select<bool> { default: -> 42 }; return 0; }",
         "pub susp fnc main(): int { select<int> { default: -> 42 }; return 0; }",
         "pub susp fnc main(): int { return nb select<int> { default: -> 42 }; }",
     ] { assert!(compile(source).is_err(), "unsupported select emitted guest: {source}"); }
+}
+
+
+#[test]
+fn ready_default_select_closed_scalar_expressions_and_types() {
+    for source in [
+        "pub susp fnc main(): int { return await select<int> { default: -> 40 + 2 }; }",
+        "pub susp fnc main(): int { return await select<int> { default: -> -(-42) }; }",
+        "pub susp fnc main(): int { val b: bool = await select<bool> { default: -> 21 + 21 eq 42 }; if b then return 42; fi return 0; }",
+        "pub susp fnc main(): int { await select<bool> { default: -> true }; return 42; }",
+        "pub susp fnc main(): int { await select<int> { default: -> 6 * 7 }; return 42; }",
+    ] { assert_eq!(run(source), r#"{"value":"42","stdout":"","now":0}"#, "{source}"); }
+    for source in [
+        "pub susp fnc main(): int { await select<int> { default: -> true eq false }; return 42; }",
+        "pub susp fnc main(): int { await select<bool> { default: -> 40+2 }; return 42; }",
+        "pub susp fnc main(): int { await select<int> { default: -> 1 + true }; return 42; }",
+        "fnc mark(): int { return 42; } pub susp fnc main(): int { return await select<int> { default: -> mark() }; }",
+        "pub susp fnc main(): int { return await select<int> { default: -> await 42 }; }",
+    ] { assert!(compile(source).is_err(), "{source}"); }
+}
+
+#[test]
+fn ready_default_select_discard_preserves_checked_trap() {
+    let source="pub susp fnc main(): int { await select<int> { default: -> 1 / 0 }; return 42; }";
+    let reference="pub susp fnc main(): int { 1 / 0; return 42; }";
+    // A static rejection of the invalid scalar is also acceptable, but a
+    // successful compilation may never erase the observable trap.
+    match compile(reference) {
+        Err(_) => assert!(compile(source).is_err()),
+        Ok(_) => {
+            let wasm=compile(source).expect("same checked operation");
+            let mut child=Command::new("node").args(["-e",DRIVER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&wasm).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(!output.status.success(),"discard erased a trapping operation");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("RuntimeError"),"{}",String::from_utf8_lossy(&output.stderr));
+        }
+    }
 }

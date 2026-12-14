@@ -6480,30 +6480,46 @@ impl Parser {
                 self.advance();
                 return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
             }
-            // A sole-default literal has no registration, observable arm effect,
-            // owned payload, or pending completion. Explicit await is therefore
-            // equivalent to the checked scalar itself, with no Future allocation.
-            // Do not admit general event arms or erase arbitrary expressions.
+            // A sole-default closed scalar has no registration, capture,
+            // owned payload or pending completion. Inline only the checked
+            // scalar expression; never erase a potentially trapping operation.
             Tok::Ident(s) if s == "await" && self.in_suspending
                 && self.word_at(1) == Some("select") => {
                 self.advance();
                 self.advance();
                 self.expect(Tok::Lt, "'<' after select")?;
-                if self.parse_type()? != Type::Int {
-                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int"));
+                let ty = self.parse_type()?;
+                if !matches!(ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int or bool"));
                 }
                 self.expect(Tok::Gt, "'>' after select result type")?;
                 self.expect(Tok::LBrace, "'{' after select")?;
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default value")?;
-                let value = match self.peek().clone() {
-                    Tok::Int(Some(n)) => { self.advance(); n },
-                    _ => return Err(Diagnostic::new(self.pos(), "E_UNSUPPORTED",
-                        "ready select requires one nonnegative int literal; other arms are not lowered")),
-                };
+                let value = self.parse_expr()?;
+                // Limit this profile to closed scalar expressions with no calls,
+                // ownership operations, suspension, or captures. Bound the
+                // independent structural walk as well as the parser itself.
+                fn closed(e: &Expr, depth: usize) -> bool {
+                    if depth > 64 { return false; }
+                    match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Bool(_) => true,
+                        ExprKind::Unary(_, a) => closed(a, depth + 1),
+                        ExprKind::Binary(_, a, b) => closed(a, depth + 1) && closed(b, depth + 1),
+                        _ => false,
+                    }
+                }
+                if !closed(&value, 0) {
+                    return Err(Diagnostic::new(value.pos, "E_UNSUPPORTED", "ready select requires a closed scalar expression"));
+                }
                 self.expect(Tok::RBrace, "'}' after sole default value")?;
-                return Ok(Expr { kind: ExprKind::Int(Some(value)), pos });
+                // Static ascription is not a conversion. The ordinary checker
+                // enforces the arm result even when the caller discards it.
+                if matches!((&value.kind, ty), (ExprKind::Int(Some(_)), Type::Int) | (ExprKind::Bool(_), Type::Bool)) {
+                    return Ok(Expr { kind: value.kind, pos });
+                }
+                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos });
             }
             // A ready operand does not erase the static suspension effect.
             // Keep the Await AST until checked lowering; reject unmarked contexts.
