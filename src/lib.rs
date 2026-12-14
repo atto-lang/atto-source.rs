@@ -1605,5 +1605,7 @@ pub mod execution_credit_broker;
 
 /// Owner-lane stdio continuation adapter; not a guest transport.
 pub mod stdio_scheduler;
+/// Owner-lane stdin descriptor lease; not guest lowering.
+pub mod stdin_lease_host;
 /// Closed literal dual-stdio hosted Wasm guest (opt-in CLI profile).
 pub mod hosted_dual_stdio_v1;
