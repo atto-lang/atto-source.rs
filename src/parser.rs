@@ -259,6 +259,7 @@ pub struct Parser {
     /// Scope of an explicit generator function body.
     in_generator: bool,
     in_suspending: bool,
+    active_keyword_if: u32,
     /// Only the outer Erlang-style callable sequence accepts commas as
     /// statement terminators. Nested C blocks keep their own grammar.
     erlang_body: bool,
@@ -397,6 +398,7 @@ impl Parser {
             array_types: Vec::new(),
             in_generator: false,
             in_suspending: false,
+            active_keyword_if: 0,
             erlang_body: false,
             state_method: false,
             state_binder: None,
@@ -1966,6 +1968,13 @@ impl Parser {
         self.eat_word("pub");
         let is_pure = self.eat_word("pure");
         let is_suspending = self.eat_word("susp") || self.eat_word("suspends");
+        // Negative colors are contextual callable modifiers, not reserved
+        // identifiers, and retain the ordinary non-suspending ABI.
+        let is_non_suspending = !is_suspending && (self.eat_word("nos") || self.eat_word("nosusp"));
+        if (is_suspending || is_non_suspending)
+            && matches!(self.word_at(0), Some("susp" | "suspends" | "nos" | "nosusp")) {
+            return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT", "duplicate suspension effect marker"));
+        }
         if self.is_word("private") {
             return Err(unsupported(self.pos(), "'private' visibility"));
         }
@@ -2509,6 +2518,15 @@ impl Parser {
         })();
         self.erlang_body = previous;
         self.leave();
+        parsed
+    }
+
+    fn parse_if_stmts_until(&mut self, stops: &[&str]) -> R<Vec<Stmt>> {
+        let prior = self.active_keyword_if;
+        self.active_keyword_if = prior.checked_add(1).ok_or_else(|| Diagnostic::new(
+            self.pos(), "E_NESTING", "keyword-delimited conditional nesting overflow"))?;
+        let parsed = self.parse_stmts_until(stops);
+        self.active_keyword_if = prior;
         parsed
     }
 
@@ -3219,21 +3237,45 @@ impl Parser {
         let cond = self.parse_cond_head()?;
         let mut arms = Vec::new();
         let mut otherwise = None;
-        if *self.peek() == Tok::LBrace {
+        let braced = *self.peek() == Tok::LBrace;
+        if braced {
             arms.push((cond, self.parse_block()?));
             loop {
-                if self.eat_word("elif")
-                    || self.eat_word("elseif")
-                    || (self.is_word("else") && self.word_at(1) == Some("if") && {
-                        self.advance();
-                        self.advance();
-                        true
-                    })
+                // An outer keyword-delimited arm may follow a nested braced
+                // conditional. Parse the ambiguous head speculatively on an
+                // isolated parser snapshot, and commit only a braced arm.
+                let elif_head = matches!(self.word_at(0), Some("elif" | "elseif"))
+                    || (self.is_word("else") && self.word_at(1) == Some("if"));
+                if elif_head {
+                    if self.active_keyword_if != 0 {
+                        let mut trial = self.clone();
+                        if trial.eat_word("else") {
+                            trial.expect_word("if")?;
+                        } else {
+                            trial.advance();
+                        }
+                        trial.grow(1)?;
+                        let c = trial.parse_cond_head()?;
+                        if *trial.peek() != Tok::LBrace {
+                            // Leave the entire head for the outer keyword if.
+                            break;
+                        }
+                        *self = trial;
+                        arms.push((c, self.parse_block()?));
+                    } else {
+                        if self.eat_word("else") {
+                            self.expect_word("if")?;
+                        } else {
+                            self.advance();
+                        }
+                        self.grow(1)?;
+                        let c = self.parse_cond_head()?;
+                        arms.push((c, self.parse_block()?));
+                    }
+                } else if self.is_word("else")
+                    && (self.active_keyword_if == 0 || *self.peek_at(1) == Tok::LBrace)
+                    && self.eat_word("else")
                 {
-                    self.grow(1)?;
-                    let c = self.parse_cond_head()?;
-                    arms.push((c, self.parse_block()?));
-                } else if self.eat_word("else") {
                     otherwise = Some(self.parse_block()?);
                     break;
                 } else {
@@ -3246,7 +3288,7 @@ impl Parser {
                 return Err(self.expected("'then'"));
             }
             let stops = ["elif", "elseif", "else", "fi"];
-            arms.push((cond, self.parse_stmts_until(&stops)?));
+            arms.push((cond, self.parse_if_stmts_until(&stops)?));
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
@@ -3262,16 +3304,18 @@ impl Parser {
                     if !(self.eat_word("then") || self.eat_word("do")) {
                         return Err(self.expected("'then'"));
                     }
-                    arms.push((c, self.parse_stmts_until(&stops)?));
+                    arms.push((c, self.parse_if_stmts_until(&stops)?));
                 } else if self.eat_word("else") {
-                    otherwise = Some(self.parse_stmts_until(&["fi"])?);
+                    otherwise = Some(self.parse_if_stmts_until(&["fi"])?);
                     break;
                 } else {
                     break;
                 }
             }
         }
-        if !self.eat_word("fi") {
+        // Braced imperative forms close with their braces. Retain the
+        // historical optional fi for migration; keyword forms still require it.
+        if !braced && !self.eat_word("fi") {
             return Err(Diagnostic::new(
                 self.pos(),
                 if *self.peek() == Tok::Eof { "E_EOF" } else { "E_FI" },
@@ -3282,6 +3326,9 @@ impl Parser {
                     describe(self.peek())
                 ),
             ));
+        }
+        if braced && self.active_keyword_if == 0 {
+            self.eat_word("fi");
         }
         // each elif arm nests one level deeper in the lowered if/else chain
         self.height -= arms.len() as u32 - 1;
@@ -4351,7 +4398,7 @@ impl Parser {
                     let dot = self.pos();
                     if let ExprKind::Var(base) = &e.kind {
                         if base == "stdio" {
-                            if let Some(m @ ("print" | "println")) = self.word_at(1) {
+                            if let Some(m @ ("print" | "println" | "log")) = self.word_at(1) {
                                 let qualified = format!("stdio.{m}");
                                 self.advance();
                                 self.advance();
@@ -4367,7 +4414,7 @@ impl Parser {
                         }
                     }
                     if matches!(&e.kind, ExprKind::Var(b) if b == "stdio") {
-                        return Err(unsupported(dot, "stdio members other than print and println"));
+                        return Err(unsupported(dot, "stdio members other than print, println and log"));
                     }
                     self.advance();
                     let member = match self.peek().clone() {
