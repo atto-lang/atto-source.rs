@@ -54,7 +54,7 @@ fn const_sigil_does_not_grant_mutation_or_reference_syntax() {
 }
 #[test]
 fn explicit_unary_pattern_capture_matches_legacy_checked_wasm() {
-    let source = |p| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> n, on None -> 0 end; }} pub fnc main(): int {{ return pick(Option.some(42)); }}");
+    let source = |p| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> n, on None -> 0 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
     let expected = compile(&source("Some(n)")).unwrap();
     for p in ["Some.(-> n)", "Some as n"] {
         assert_eq!(compile(&source(p)).unwrap(), expected, "{p}");
@@ -62,4 +62,41 @@ fn explicit_unary_pattern_capture_matches_legacy_checked_wasm() {
     for p in ["Some.(n)", "Some.(42 -> n)", "Some.(-> mut n)", "Some.(-> @n)", "Some.(-> const n)", "Some.(Ok.(-> n))"] {
         assert!(compile(&source(p)).is_err(), "{p}");
     }
+}
+
+#[test]
+fn constrained_scalar_capture_matches_existing_typed_guard() {
+    let source = |pattern: &str| format!("fnc pick(Option<int> x): int {{ return match x over on {pattern} -> v, on Some(n) -> n, on None -> 7 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+    for literal in ["42", "-1", "0", "-9223372036854775808", "9223372036854775807"] {
+        let guard = source(&format!("Some(v) when v eq {literal}"));
+        let expected = compile(&guard).unwrap_or_else(|e| panic!("{guard}: {e}"));
+        for pattern in [
+            format!("Some.({literal} -> v)"),
+            format!("Some.({literal} -> @v)"),
+            format!("Some.({literal} -> const v)"),
+            format!("Some of {literal} as @v"),
+        ] {
+            let new = source(&pattern);
+            let actual = compile(&new).unwrap_or_else(|e| panic!("{new}: {e}"));
+            assert_eq!(actual, expected, "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn constrained_capture_denies_uncovered_wrong_typed_duplicate_and_escaping_patterns() {
+    for arms in [
+        "on Some.(42 -> v) -> v, on None -> 7",
+        "on Some(n) -> n, on Some.(42 -> v) -> v, on None -> 7",
+        "on Some.(42 -> v) -> v, on Some.(42 -> w) -> w, on Some(n) -> n, on None -> 7",
+        "on Some.(42 -> v) -> v, on Some(n) -> v, on None -> 7",
+        "on Some.(42 -> mut v) -> v, on Some(n) -> n, on None -> 7",
+        "on Some.(9223372036854775808 -> v) -> v, on Some(n) -> n, on None -> 7",
+        "on Some.(42 -> v) when true -> v, on Some(n) -> n, on None -> 7",
+    ] {
+        let source = format!("fnc pick(Option<int> x): int {{ return match x over {arms} end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+        assert!(compile(&source).is_err(), "{source}");
+    }
+    let wrong_type = "fnc pick(Result<int,string> x): int { return match x over on Err.(42 -> @v) -> 42, on Err(e) -> 7, on Ok(n) -> n end; } pub fnc main(): int { return pick(Err(\"error\")); }";
+    assert!(compile(wrong_type).is_err());
 }
