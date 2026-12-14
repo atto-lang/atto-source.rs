@@ -406,3 +406,91 @@ path = "tests/task_turn_bound.rs"
 [[test]]
 name = "portable_diagnostics_v1"
 path = "tests/portable_diagnostics_v1.rs"
+
+# Explicitly register the recovered regression suites.
+
+[[test]]
+name = "incremental_build"
+path = "tests/incremental_build.rs"
+
+[[test]]
+name = "list_pattern_guest"
+path = "tests/list_pattern_guest.rs"
+
+[[test]]
+name = "typed_seq_fragment_admission"
+path = "tests/typed_seq_fragment_admission.rs"
+
+[[test]]
+name = "scoped_telemetry_guest"
+path = "tests/scoped_telemetry_guest.rs"
+
+[[test]]
+name = "escape_new_site_seed"
+path = "tests/escape_new_site_seed.rs"
+
+[[test]]
+name = "borrow_export_l3"
+path = "tests/borrow_export_l3.rs"
+
+[[test]]
+name = "typed_scalar_frame_events"
+path = "tests/typed_scalar_frame_events.rs"
+
+[[test]]
+name = "task_cleanup_interleavings"
+path = "tests/task_cleanup_interleavings.rs"
+
+[[test]]
+name = "task_cleanup_live_successors"
+path = "tests/task_cleanup_live_successors.rs"
+
+[[test]]
+name = "task_cleanup_three_frames"
+path = "tests/task_cleanup_three_frames.rs"
+
+[[test]]
+name = "allocation_census"
+path = "tests/allocation_census.rs"
+
+[[test]]
+name = "move_take_equivalence"
+path = "tests/move_take_equivalence.rs"
+
+[[test]]
+name = "typed_actor_contract_mainline"
+path = "tests/typed_actor_contract_mainline.rs"
+
+[[test]]
+name = "callable_metadata_closed_guest_v1"
+path = "tests/callable_metadata_closed_guest_v1.rs"
+
+# Reclassified root suites: browser-owned or standalone host references.
+
+[[test]]
+name = "actor_arena_contract"
+path = "tests/actor_arena_contract.rs"
+
+[[test]]
+name = "aosoa_checked_addressing"
+path = "tests/aosoa_checked_addressing.rs"
+
+[[test]]
+name = "layout_plan"
+path = "tests/layout_plan.rs"
+
+[[test]]
+name = "layout_trace"
+path = "tests/layout_trace.rs"
+
+[[test]]
+name = "owner_arena"
+path = "tests/owner_arena.rs"
+
+[[test]]
+name = "trace_sites"
+path = "tests/trace_sites.rs"
+
+[[test]]
+name = "namespace_completion_v2"
+path = "tests/namespace_completion_v2.rs"
