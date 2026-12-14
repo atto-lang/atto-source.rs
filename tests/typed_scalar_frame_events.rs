@@ -39,10 +39,23 @@ fn refuses_missing_effect_or_redefinition_evidence(){
  }
 }
 #[test]
-fn scalar_await_is_rejected_by_current_checker(){
- let src="pub susp fnc main(): int {val x=3;return await x;}";
- assert!(compile(src).is_err(),"ordinary integer must not be promoted to a suspension operand");
- assert!(compile_with_scalar_frame_events(src).is_err(),"invalid program cannot produce a frame graph");
+fn ready_await_preserves_effect_and_frame_profile_boundary(){
+ // Merged spec #431: explicit ready-int await is valid in a marked callable.
+ // A susp callable still lies outside this straight-line frame certificate.
+ let ready="pub susp fnc main(): int {val x=3;return await x;}";
+ let bytes=compile(ready).expect("marked ready-int await");
+ assert_eq!(&bytes[..8],b"\0asm\x01\0\0\0");
+ assert_eq!(compile_with_scalar_frame_events(ready).unwrap_err().code,"E_FRAME_EVENTS");
+ let unmarked="pub fnc main(): int {val x=3;return await x;}";
+ assert_eq!(compile(unmarked).unwrap_err().code,"E_SUSPEND");
+ assert!(compile_with_scalar_frame_events(unmarked).is_err());
+ let wrong="pub susp fnc main(): int {return await true;}";
+ assert_eq!(compile(wrong).unwrap_err().code,"E_TYPE");
+ assert!(compile_with_scalar_frame_events(wrong).is_err());
+ // No scalar frame certificate for a real pending host operation either.
+ let pending="pub susp fnc main(): int {await sleeper(1ms);return 3;}";
+ assert!(compile(pending).is_ok());
+ assert_eq!(compile_with_scalar_frame_events(pending).unwrap_err().code,"E_FRAME_EVENTS");
 }
 fn input(g:&FrameGraph,cap:u64)->String{
  let mut s=format!("1\n{} {} {} 8\n",g.cells.len(),g.events.len(),cap);
