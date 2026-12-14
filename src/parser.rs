@@ -4149,9 +4149,12 @@ impl Parser {
     // In a keyword arm, an elif after a completed brace belongs to
     // the brace chain only if its own condition has a braced delimiter.
     // Do not consume the enclosing keyword branch marker by speculation.
-    fn braced_elif_head(&self) -> bool {
+    fn braced_elif_head(&self) -> bool { self.braced_elif_head_at(1) }
+
+    // Same lookahead for the two-token `else if` spelling.
+    fn braced_elif_head_at(&self, skip: usize) -> bool {
         let mut depth = 0usize;
-        for token in self.toks.iter().skip(self.i + 1) {
+        for token in self.toks.iter().skip(self.i + skip) {
             match &token.tok {
                 Tok::LParen | Tok::LBracket => depth += 1,
                 Tok::RParen | Tok::RBracket if depth != 0 => depth -= 1,
@@ -4177,7 +4180,8 @@ impl Parser {
                 let braced_elif = (self.is_word("elif") || self.is_word("elseif"))
                     && (!self.keyword_if_arm || self.braced_elif_head());
                 if (braced_elif && { self.advance(); true })
-                    || (!self.keyword_if_arm && self.is_word("else") && self.word_at(1) == Some("if") && {
+                    || (self.is_word("else") && self.word_at(1) == Some("if")
+                        && (!self.keyword_if_arm || self.braced_elif_head_at(2)) && {
                         self.advance();
                         self.advance();
                         true
@@ -4244,7 +4248,10 @@ impl Parser {
         // Braces are self-delimiting. The migration spelling `} fi` is
         // accepted only if the nearest enclosing keyword arm does not own fi.
         if braced {
-            if !self.keyword_if_arm { self.eat_word("fi"); }
+            // Two adjacent 'fi' tokens explicitly close inner and outer ifs.
+            if self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
+                self.advance();
+            }
         } else if !self.eat_word("fi") {
             return Err(Diagnostic::new(
                 self.pos(),
