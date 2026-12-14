@@ -50,11 +50,9 @@ assert.doesNotMatch(manifest, /^\s*(?:cranelift|logos)\s*=/m,
 // These tests import oreslang_source_rs or invoke the native-only oresc CLI.
 // They MUST NOT be built against atto_compiler. Their continued presence is
 // tracked explicitly rather than silently discarded. The separate native
-// package currently runs its own native/tests suite; porting these 38 legacy
+// package currently runs its own native/tests suite; porting these legacy
 // root suites into that package remains a separate coverage obligation.
 const nativeRootTests = new Set([
-  "actor_arena_contract",
-  "aosoa_checked_addressing",
   "atto_immutable_parity",
   "atto_match_tilde_failclosed_v1",
   "atto_scalar_java_llvm_v1",
@@ -73,13 +71,10 @@ const nativeRootTests = new Set([
   "flow_contract",
   "http_actor_admission",
   "immutable_binding_parity",
-  "layout_plan",
-  "layout_trace",
   "name_first_formals",
   "native_object_execution",
   "oresllm_native_corpus",
   "output_publication",
-  "owner_arena",
   "platform_core_v1",
   "profile_cli",
   "profile_cli_hardening",
@@ -89,7 +84,6 @@ const nativeRootTests = new Set([
   "source_i64_parity",
   "strict_aot_negative_cli",
   "tiering_policy",
-  "trace_sites",
   "unary_plus_parity"
 ]);
 
@@ -141,7 +135,7 @@ console.log(JSON.stringify({scope:'INVENTORY_ONLY', rootTests:disk.length,
   nativeRelocated:relocatedNative, missing, unexpected}));
 assert.deepEqual(actual.sort(), expected,
   'Cargo browser test targets must cover every non-native root Rust test');
-assert.equal(nativeRootTests.size, 38, 'unexpected native legacy test inventory');
+assert.equal(nativeRootTests.size, 32, 'unexpected native legacy test inventory');
 console.log('BROWSER_CARGO_TARGETS_AUDITED: ' + actual.length +
   ' browser tests; ' + remainingNativeRoot + ' legacy native-only root tests excluded; ' +
   relocatedNative + ' tracked legacy tests relocated to native/tests (not executed by this gate)');
