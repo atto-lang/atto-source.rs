@@ -17,6 +17,9 @@ const cases=[
   ['235-v2-blocking-select-generation.atto',42n,''],
   ['236-v2-select-closed-loser.atto',42n,'1\n'],
   ['237-v2-select-closed-buffered.atto',42n,'0\n'],
+  ['238-v2-select-shared-fair-await.atto',0n,''],
+  ['239-v2-select-shared-probe-miss.atto',0n,''],
+  ['240-v2-select-option-presence.atto',42n,''],
 ];
 try {
   for (const [name,exit,stdout] of cases) {

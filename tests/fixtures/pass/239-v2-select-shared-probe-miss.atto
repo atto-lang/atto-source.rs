@@ -1,0 +1,17 @@
+// Target-only: immediate miss does not consume or advance FAIR.
+pub susp fnc main() -> int {
+  val left = Channel<int>.bounded(1);
+  val right = Channel<int>.bounded(1);
+  val plan = SelectPlan.from_list([SelectCase.read(left), SelectCase.read(right)]);
+  val Option<SelectResult> miss = try select fair from plan;
+  if miss.is_some() then return 1; fi
+  writech left, 0;
+  writech right, -7;
+  val SelectResult a = await select fair from plan;
+  val SelectResult b = await select fair from plan;
+  if a.index != 0 then return 2; fi
+  if a.value != 0 then return 2; fi
+  if b.index != 1 then return 3; fi
+  if b.value != -7 then return 3; fi
+  return 0;
+}

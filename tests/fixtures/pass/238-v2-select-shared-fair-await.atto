@@ -1,0 +1,24 @@
+// Target-only: one reusable descriptor list, explicit Future and await.
+pub susp fnc main() -> int {
+  val left = Channel<int>.bounded(2);
+  val right = Channel<int>.bounded(2);
+  writech left, 10;
+  writech left, 11;
+  writech right, 20;
+  writech right, 21;
+  val plan = SelectPlan.from_list([SelectCase.read(left), SelectCase.read(right)]);
+  val Future<SelectResult> pending = select fair from plan;
+  val SelectResult a = await pending;
+  val SelectResult b = await select fair from plan;
+  val SelectResult c = await select fair from plan;
+  val SelectResult d = await select fair from plan;
+  if a.index != 0 then return 1; fi
+  if a.value != 10 then return 1; fi
+  if b.index != 1 then return 2; fi
+  if b.value != 20 then return 2; fi
+  if c.index != 0 then return 3; fi
+  if c.value != 11 then return 3; fi
+  if d.index != 1 then return 4; fi
+  if d.value != 21 then return 4; fi
+  return 0;
+}
