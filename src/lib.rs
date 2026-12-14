@@ -74,6 +74,8 @@ pub mod generator_frame;
 pub mod lexer;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
+pub mod callable_metadata_plan_v1;
+pub mod callable_metadata_syntax_v1;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
