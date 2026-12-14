@@ -76,6 +76,8 @@ pub mod ref_layout;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
+/// Bounded host-only select policy and advisory deadlines; no guest support.
+pub mod ready_policy_state_v1;
 pub mod layout_trace;
 pub mod layout_plan;
 /// Verified source-graph imports and canonical module identities.

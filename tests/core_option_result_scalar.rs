@@ -234,7 +234,18 @@ fn conditional_ternary_only_evaluates_selected_branch_once() {
 
 #[test]
 fn conditional_return_does_not_bypass_static_division_admission() {
+    // Merged #739/#2078 permit literal-dead division only, after checking
+    // types, names and ownership. Keep the old fixture as a real execution
+    // witness; live and nonliteral conditions still require proof.
     let source = "pub fnc main(): int { ^? false ? 1 / 0 : 42; return 7; }";
-    let error = compile(source).expect_err("both branches remain statically checked");
-    assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
+    execute_guest(&compile(source).unwrap(), 42);
+    for source in [
+        "pub fnc main(): int { ^? true ? 1 / 0 : 42; return 7; }",
+        "fnc f(bool flag): int { ^? flag ? 1 / 0 : 42; return 7; } pub fnc main(): int { return f(false); }",
+    ] {
+        let error = compile(source).expect_err("live or unproved division must reject");
+        assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
+    }
+    assert!(compile("pub fnc main(): int { ^? false ? missing / 0 : 42; return 7; }").is_err(),
+        "dead branch must still be name checked");
 }
