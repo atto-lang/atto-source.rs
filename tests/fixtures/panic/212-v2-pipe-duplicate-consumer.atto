@@ -9,9 +9,9 @@ end
 
 pub suspends fnc main(): int {
   val consumer = spawn Consumer();
-  val first = Channel<int>.bounded(1);
+  val initial_value = Channel<int>.bounded(1);
   val second = Channel<int>.bounded(1);
-  val a = first pipe consumer;
+  val a = initial_value pipe consumer;
   val b = second pipe consumer;
   return 0;
 }
