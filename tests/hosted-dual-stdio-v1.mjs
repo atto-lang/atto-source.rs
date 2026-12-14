@@ -40,7 +40,7 @@ try{
  for(const fd of [0,1]){assert.equal(run(zero,-1,fd).status,74);assert.equal(run(bytes,-1,fd).status,1);}
  const mixed=compile('pub fnc main(): int { stdio.out.write_line("A"); process.stderr.write_line("é"); stdio.out.write_line(""); return 1; }');
  assert.deepEqual(run(mixed,-1),{status:1,stdout:'410a0a',stderr:'c3a90a'});
- assert.throws(()=>new WebAssembly.Instance(new WebAssembly.Module(bytes),{}),WebAssembly.LinkError);
+ assert.throws(()=>new WebAssembly.Instance(new WebAssembly.Module(bytes),{'atto.hosted.stdio.v1':{}}),WebAssembly.LinkError);
  for(const body of ['stdio.in.write_line("a");','stdio.err.write_line(1);','stdio.err.write_line();','stdio.out.write_line("a","b");','await stdio.err.write_line("a");','stdio.err.write("a");','process.out.write_line("a");','let int stdio=0;stdio.err.write_line("a");'])compile('pub fnc main(): int { '+body+' return 1; }',false);
  console.log('RUST_HOSTED_DUAL_STDIO_GUEST_PASS cases=7 negatives=8');
 }finally{rmSync(root,{recursive:true,force:true});}
