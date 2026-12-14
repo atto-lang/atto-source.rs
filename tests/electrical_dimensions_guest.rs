@@ -32,7 +32,7 @@ assert.equal(guest.panic_code.value,0);
 if(process.argv[1]==='trap')assert.throws(()=>guest.main(),WebAssembly.RuntimeError);
 else assert.equal(guest.main(),BigInt(process.argv[1]));
 assert.equal(guest.panic_code.value,Number(process.argv[2]));
-"#,mode,panic_code]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("real Wasm engine");
+"#,"--",mode,panic_code]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("real Wasm engine");
         child.stdin.take().unwrap().write_all(&bytes).unwrap();
         let result=child.wait_with_output().unwrap();
         assert!(result.status.success(),"{id}: {result:?}");
