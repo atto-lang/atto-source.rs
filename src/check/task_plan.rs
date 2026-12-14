@@ -265,3 +265,31 @@ mod frame_geometry_recovery_tests {
         assert_eq!(task_slot_offset(usize::MAX), None);
     }
 }
+
+#[cfg(test)]
+mod ready_fuel_recovery_tests {
+    use super::*;
+    #[test]
+    fn ready_integer_has_no_host_receive_step() {
+        let f = TFunc { name: "ready".into(), params: vec![],
+            locals: vec![Type::Int], ret: Type::Int, body: vec![
+                TStmt::Suspend { op: TSuspend::ReadyInt(TE { e: TExpr::I64(42), ty: Type::Int }), dest: Some(0) },
+                TStmt::Return(Some(TE { e: TExpr::Local(0), ty: Type::Int })),
+            ] };
+        let task = plan(&f, 0, Pos::default()).unwrap();
+        assert!(matches!(&task.steps[0], TTaskStep::ReadyInt { dest: Some(0), .. }));
+        assert!(!task.steps.iter().any(|s| matches!(s, TTaskStep::Receive { .. })));
+        assert!(matches!(&task.steps[1], TTaskStep::Return(Some(_))));
+    }
+    #[test]
+    fn ordinary_scalar_loop_has_cooperative_back_edge() {
+        let f = TFunc { name: "loop_fuel".into(), params: vec![],
+            locals: vec![Type::Int], ret: Type::Void, body: vec![
+                TStmt::Loop { cond: Some(TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                    body: vec![TStmt::Set(0, TE { e: TExpr::I64(1), ty: Type::Int })], update: vec![] },
+                TStmt::Return(None),
+            ] };
+        let task = plan(&f, 0, Pos::default()).unwrap();
+        assert!(task.steps.iter().any(|s| matches!(s, TTaskStep::Jump { back: true, .. })));
+    }
+}

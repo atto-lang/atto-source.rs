@@ -1,0 +1,24 @@
+name: Native checked scalar direct call inventory
+on:
+  pull_request:
+    paths: ['native/src/**','native/Cargo.toml','native/Cargo.lock','src/static_facts.rs','.github/workflows/native-static-call-sites-v1.yml']
+  push:
+    branches: [main]
+    paths: ['native/src/**','native/Cargo.toml','native/Cargo.lock','src/static_facts.rs','.github/workflows/native-static-call-sites-v1.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          cmp src/static_facts.rs native/src/static_facts.rs
+          cargo test --manifest-path native/Cargo.toml --locked --lib static_facts::tests -- --nocapture
+          git diff --exit-code HEAD --

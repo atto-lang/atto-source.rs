@@ -109,8 +109,14 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             if *newline { format!("({call},host_print_newline())") } else { call }
         }
         TExpr::PrintStr { offset, len, newline } => {
-            let call = format!("host_print_str({offset},{len})");
-            if *newline { format!("({call},host_print_newline())") } else { call }
+            // Match the Wasm host-record contract: a static zero-length
+            // write has no sink event, but println still emits its LF.
+            if *len == 0 {
+                if *newline { "host_print_newline()".into() } else { "void 0".into() }
+            } else {
+                let call = format!("host_print_str({offset},{len})");
+                if *newline { format!("({call},host_print_newline())") } else { call }
+            }
         }
         _ => return Err(unsupported()),
     })

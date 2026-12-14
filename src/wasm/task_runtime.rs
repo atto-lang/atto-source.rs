@@ -6,7 +6,7 @@
 //! ```text
 //!   0 i32 task type      4 i32 resume PC      8 i32 state
 //!  12 i32 generation    16 i64 result        24 i64 request
-//!  32 i32 free link     36 i32 reserved
+//!  32 i32 free link     36 i32 wake epoch (checked profile), otherwise reserved
 //!  40 .. 40+8*64 frame slots (params, then locals)
 //! ```
 //!
@@ -29,10 +29,10 @@ const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
 const CLOSED: i32 = 5;
+const WAKE_EPOCH_OFFSET: u32 = 36;
 /// Back-edge budget per turn before a task cooperates (status 6).
 const FUEL_PER_TURN: i32 = 4096;
 /// Number of runtime functions appended by [`bodies`].
-pub(super) const TASK_RUNTIME_FUNCS: u32 = 8;
 pub(super) const RT_NEW: u32 = 0;
 pub(super) const RT_CHECK: u32 = 1;
 pub(super) const RT_HANDLE: u32 = 2;
@@ -41,10 +41,26 @@ pub(super) const RT_RESUME: u32 = 4;
 pub(super) const RT_REQUEST: u32 = 5;
 pub(super) const RT_RESULT: u32 = 6;
 pub(super) const RT_CLOSE: u32 = 7;
-pub(super) const RUNTIME_NAMES: [&str; 8] = [
+const RT_WAKE_EPOCH: u32 = 8;
+const LEGACY_NAMES: [&str; 8] = [
     "atto.task_new", "atto.task_check", "atto.task_handle", "atto_task_main",
     "atto_task_resume", "atto_task_request", "atto_task_result", "atto_task_close",
 ];
+const CHECKED_NAMES: [&str; 9] = [
+    "atto.task_new", "atto.task_check", "atto.task_handle", "atto_task_main",
+    "atto_task_resume_checked", "atto_task_request", "atto_task_result", "atto_task_close",
+    "atto_task_wake_epoch",
+];
+const LEGACY_EXPORTS: [u32; 5] = [RT_MAIN, RT_RESUME, RT_REQUEST, RT_RESULT, RT_CLOSE];
+const CHECKED_EXPORTS: [u32; 6] = [RT_MAIN, RT_RESUME, RT_REQUEST, RT_RESULT, RT_CLOSE, RT_WAKE_EPOCH];
+
+pub(super) fn exports(checked_wakes: bool) -> &'static [u32] {
+    if checked_wakes { &CHECKED_EXPORTS } else { &LEGACY_EXPORTS }
+}
+
+pub(super) fn runtime_names(checked_wakes: bool) -> &'static [&'static str] {
+    if checked_wakes { &CHECKED_NAMES } else { &LEGACY_NAMES }
+}
 
 fn task_panic(e: &mut Emit) {
     panic(&mut e.code, PANIC_TASK);
@@ -71,8 +87,30 @@ fn rt(l: &Layout, which: u32) -> u32 {
     l.func(l.task_first_func + which)
 }
 
+fn load_live_frame(e: &mut Emit<'_>, ptr: u32) {
+    e.get(0);
+    e.call(rt(e.l, RT_CHECK));
+    e.set(ptr);
+    e.get(ptr);
+    e.load_i32(8);
+    e.i32c(LIVE);
+    e.op(0x47); // i32.ne
+    e.open(0x04, 0x40, Frame::Other);
+    task_panic(e);
+    e.close();
+}
+
 /// Scratch locals of a resume body, after params, locals and ticket.
-pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32 }
+pub(super) struct ResumeLocals { pub fp: u32, pub pc: u32, pub fuel: u32, pub child: u32, pub args: u32 }
+
+pub(super) fn max_child_args(task: &TTask) -> usize {
+    task.steps.iter().filter_map(|s| match s {
+        TTaskStep::Suspend(TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. }) => Some(args.len()),
+        _ => None,
+    }).max().unwrap_or(0)
+}
+
+
 
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
@@ -133,11 +171,29 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     TSuspend::Call { function, args } | TSuspend::Spawn { function, args, .. } => {
                         let child_type = p.tasks.iter().position(|t| t.function == *function)
                             .expect("planned callee task");
+                        // Evaluate all arguments left-to-right before admitting a child.
+                        // A throwing/trapping argument must not strand an unpublished
+                        // child frame. Keep raw scalar bits in bounded Wasm locals.
+                        for (j, a) in args.iter().enumerate() {
+                            e.expr(a);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xAD), // i64.extend_i32_u
+                                I64 => {},
+                                _ => e.op(0xBD), // i64.reinterpret_f64
+                            }
+                            e.set(r.args + j as u32);
+                        }
                         e.i32c(child_type as i32);
                         e.call(rt(e.l, RT_NEW));
                         e.set(r.child);
                         for (j, a) in args.iter().enumerate() {
-                            e.get(r.child); e.expr(a); slot_store(e, a.ty, SLOTS + 8 * j as u32);
+                            e.get(r.child); e.get(r.args + j as u32);
+                            match vt(a.ty).expect("typed argument") {
+                                I32 => e.op(0xA7), // i32.wrap_i64
+                                I64 => {},
+                                _ => e.op(0xBF), // f64.reinterpret_i64
+                            }
+                            slot_store(e, a.ty, SLOTS + 8 * j as u32);
                         }
                         e.get(r.fp);
                         e.get(r.child); e.call(rt(e.l, RT_HANDLE));
@@ -181,9 +237,24 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
 }
 
 /// Runtime functions appended after every other function (see RT_*).
-pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
+fn run_turn(e: &mut Emit<'_>, p: &TProgram, ptr: u32, status: u32, frame: u32, wake: u32) {
+    e.get(ptr); e.i32c(RUNNING); e.store_i32(8);
+    e.get(ptr); e.global_set(frame);
+    e.get(1); e.global_set(wake);
+    for (ty, task) in p.tasks.iter().enumerate() {
+        e.get(ptr); e.load_i32(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.call(e.l.func(task.function)); e.set(status);
+        e.get(ptr); e.i32c(DONE); e.i32c(LIVE); e.get(status); e.op(0x45); e.op(0x1B); e.store_i32(8);
+        e.get(status); e.op(0x0F);
+        e.close();
+    }
+    task_panic(e); // unknown task type
+}
+
+pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig, Vec<u8>)> {
     let (frame, wake, free, frontier) = l.task_globals.expect("task globals");
-    let mut out = Vec::with_capacity(TASK_RUNTIME_FUNCS as usize);
+    let mut out = Vec::with_capacity(runtime_names(checked_wakes).len());
     let make = |locals: &[Type]| Emit {
         l,
         code: locals_decl(locals),
@@ -203,6 +274,7 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     let clear = |e: &mut Emit, ptr: u32| {
         e.get(ptr); e.i64c(0); e.store_i64(16);
         e.get(ptr); e.i64c(0); e.store_i64(24);
+        e.get(ptr); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET);
         for n in 0..MAX_TASK_SLOTS as u32 {
             e.get(ptr); e.i64c(0); e.store_i64(SLOTS + 8 * n);
         }
@@ -226,11 +298,12 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.global_get(free); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(CLOSED); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.load_i32(32); e.global_set(free);
     e.get(1); e.load_i32(12); e.set(2);
     e.get(2); e.i32c(-1); e.op(0x46);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close(); // no generation wrap
     e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
+    // Do not unlink until all generation admission checks succeed.
+    e.get(1); e.load_i32(32); e.global_set(free);
     e.close();
     e.get(1); e.get(0); e.store_i32(0);
     e.get(1); e.i32c(0); e.store_i32(4);
@@ -282,25 +355,26 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.op(0x0B);
     out.push((Sig(vec![], vec![I64]), e.code));
 
-    // RT_RESUME(handle: i64, wake: i64) -> i32 status. 2=ptr, 3=status.
+    // Both profiles check the generation and LIVE state before dispatch.
     let mut e = make(&[Type::Bool, Type::Bool]);
-    e.get(0); e.call(rt(l, RT_CHECK)); e.set(2);
-    e.get(2); e.load_i32(8); e.i32c(LIVE); e.op(0x47);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(2); e.i32c(RUNNING); e.store_i32(8);
-    e.get(2); e.global_set(frame);
-    e.get(1); e.global_set(wake);
-    for (ty, task) in p.tasks.iter().enumerate() {
-        e.get(2); e.load_i32(0); e.i32c(ty as i32); e.op(0x46);
-        e.open(0x04, 0x40, Frame::Other);
-        e.call(l.func(task.function)); e.set(3);
-        e.get(2); e.i32c(DONE); e.i32c(LIVE); e.get(3); e.op(0x45); e.op(0x1B); e.store_i32(8);
-        e.get(3); e.op(0x0F);
-        e.close();
-    }
-    task_panic(&mut e); // unknown task type
+    let (ptr, status, params) = if checked_wakes {
+        load_live_frame(&mut e, 3);
+        // Reject before mutating the frame. Spend the ticket before guest code runs.
+        e.get(2); e.i32c(0); e.op(0x48); // lt_s
+        e.get(2); e.i32c(i32::MAX); e.op(0x46);
+        e.op(0x72); // i32.or
+        e.get(3); e.load_i32(WAKE_EPOCH_OFFSET); e.get(2); e.op(0x47);
+        e.op(0x72);
+        e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+        e.get(3); e.get(2); e.i32c(1); e.op(0x6A); e.store_i32(WAKE_EPOCH_OFFSET);
+        (3, 4, vec![I64, I64, I32])
+    } else {
+        load_live_frame(&mut e, 2);
+        (2, 3, vec![I64, I64])
+    };
+    run_turn(&mut e, p, ptr, status, frame, wake);
     e.op(0x0B);
-    out.push((Sig(vec![I64, I64], vec![I32]), e.code));
+    out.push((Sig(params, vec![I32]), e.code));
 
     // RT_REQUEST(handle) -> i64: only LIVE frames can expose a request.
     // RT_CHECK validates the generation, but a closed slot retains its
@@ -336,5 +410,12 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(1); e.global_set(free);
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![]), e.code));
+    if checked_wakes {
+        let mut e = make(&[Type::Bool]);
+        load_live_frame(&mut e, 1);
+        e.get(1); e.load_i32(WAKE_EPOCH_OFFSET);
+        e.op(0x0B);
+        out.push((Sig(vec![I64], vec![I32]), e.code));
+    }
     out
 }

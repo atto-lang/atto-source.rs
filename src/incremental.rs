@@ -116,14 +116,61 @@ impl ImportGraph {
 /// Editor-only refresh planning. Retains both old and new graph edges across
 /// an edit, including removed and rebound dependencies. Not a semantic cache
 /// authorization: compile_linked still validates the entire supplied graph.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::left_right_metadata::{Store, Snapshot, Publish, Step};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+
+/// Read-only receipt of the last admitted editor inventory. Not a semantic
+/// cache authorization; failed parsing can still increase parsed_units().
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshMetadata {
+    pub generation: u64,
+    pub units: u64,
+    pub changed: u64,
+    pub affected: u64,
+    pub edges: u64,
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct RefreshObservation(Arc<Store<3>>);
+#[cfg(not(target_arch = "wasm32"))]
+impl RefreshObservation {
+    /// Slots 0/1 are reader slots; slot 2 is private to the planner.
+    pub fn read(&self, slot: usize) -> Option<RefreshMetadata> {
+        if slot >= 2 { return None; }
+        let token = self.0.read(slot)?;
+        Some(RefreshMetadata {
+            generation: token.revision(), units: token.lookup(1).unwrap_or(0),
+            changed: token.lookup(2).unwrap_or(0), affected: token.lookup(3).unwrap_or(0),
+            edges: token.lookup(4).unwrap_or(0),
+        })
+    }
+    fn prepare(&self) -> R<Snapshot> {
+        if !matches!(self.0.step(), Step::Idle | Step::Repaired) {
+            return Err(err("E_CACHE", "refresh observation repair pending"));
+        }
+        let token = self.0.read(2).ok_or_else(||err("E_CACHE","refresh observation ticket exhausted"))?;
+        if token.revision() == u64::MAX { return Err(err("E_CACHE","refresh observation revision exhausted")); }
+        Ok(token)
+    }
+}
 #[derive(Default)]
 pub struct RefreshPlanner {
     graph: ImportGraph,
     digests: BTreeMap<String, [u8; 32]>,
     parsed_units: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    observation: Option<RefreshObservation>,
 }
 
 impl RefreshPlanner {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn observed() -> (Self, RefreshObservation) {
+        let reader = RefreshObservation(Arc::new(Store::new(0, [(0,0);4]).expect("valid initial table")));
+        (Self { observation: Some(reader.clone()), ..Self::default() }, reader)
+    }
     /// A failed graph admission does not commit the next snapshot. Missing
     /// dependencies are retained as edges for negative-lookup refresh.
     pub fn update(&mut self, units: &[LinkUnit<'_>]) -> R<BTreeSet<String>> {
@@ -132,6 +179,8 @@ impl RefreshPlanner {
         if units.len() > MAX_UNITS {
             return Err(err("E_SOURCE_LIMIT", "invalid incremental source-unit count"));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let token = self.observation.as_ref().map(RefreshObservation::prepare).transpose()?;
         let mut next = ImportGraph::default();
         let mut digests = BTreeMap::new();
         for unit in units {
@@ -176,8 +225,16 @@ impl RefreshPlanner {
             edges.dedup();
         }
         let affected = union.affected_by(&changed);
+        #[cfg(not(target_arch = "wasm32"))]
+        let table = [(1,next.edges.len() as u64),(2,changed.len() as u64),
+            (3,affected.len() as u64),(4,next.edges.values().map(Vec::len).sum::<usize>() as u64)];
         self.graph = next;
         self.digests = digests;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(reader),Some(token)) = (&self.observation,token) {
+            // One exclusive planner writer; prepare completed prior repair.
+            assert_eq!(reader.0.publish(&token,table),Publish::Published);
+        }
         Ok(affected)
     }
 
@@ -399,6 +456,31 @@ impl IncrementalCompiler {
 mod tests {
     use super::*;
     use crate::library::{with_target_os, TargetOs};
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn observed_refresh_union_rollback_and_detached_lifetime() {
+        let (mut planner,reader)=RefreshPlanner::observed();
+        let initial=RefreshMetadata{generation:0,units:0,changed:0,affected:0,edges:0};
+        assert_eq!(reader.read(0),Some(initial));
+        assert!(reader.read(2).is_none());
+        let a=LinkUnit{path:"main.atto",package:"p@1",source:"use namespace app; import module Math from \"+math.atto\"; pub fnc main(): int { return Math.double(21); }"};
+        let b=LinkUnit{path:"math.atto",package:"p@1",source:"use namespace maths; export pub module Math; define module Math as pub fnc double(int x): int { return x*2; } end"};
+        assert_eq!(planner.update(&[a.clone(),b.clone()]).unwrap().len(),2);
+        let first=RefreshMetadata{generation:1,units:2,changed:2,affected:2,edges:1};
+        assert_eq!(reader.read(0),Some(first));
+        let other=reader.clone();
+        std::thread::spawn(move||assert_eq!(other.read(1),Some(first))).join().unwrap();
+        assert!(planner.update(&[a.clone(),a.clone()]).is_err());
+        assert_eq!(reader.read(0),Some(first));
+        assert!(planner.update(&[a.clone(),b.clone()]).unwrap().is_empty());
+        assert_eq!(reader.read(0),Some(RefreshMetadata{generation:2,units:2,changed:0,affected:0,edges:1}));
+        let removed=planner.update(&[a]).unwrap();
+        assert_eq!(removed,BTreeSet::from(["math.atto".into(),"main.atto".into()]));
+        let last=RefreshMetadata{generation:3,units:1,changed:1,affected:2,edges:1};
+        drop(planner);
+        assert_eq!(reader.read(1),Some(last));
+        println!("RUST_REFRESH_OBSERVATION_PASS");
+    }
     #[test]
     fn platform_is_part_of_key_and_scope_restores() {
         let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: "pub fnc main(): int { return 42; }" }];
