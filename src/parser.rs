@@ -4153,8 +4153,16 @@ impl Parser {
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
-                if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
-                    return Err(unsupported(self.pos(), "named arguments"));
+                // Both explicit call-label spellings belong to the same
+                // unsupported lowering slice. Do not mistake == for a label,
+                // or let equals labels fall through as positional expressions.
+                if matches!(self.peek(), Tok::Ident(w) if !RESERVED.contains(&w.as_str())) {
+                    if *self.peek_at(1) == Tok::Colon && *self.peek_at(2) == Tok::Assign {
+                        return Err(unsupported(self.pos(), "Pair expressions in call arguments"));
+                    }
+                    if matches!(self.peek_at(1), Tok::Colon | Tok::Assign) {
+                        return Err(unsupported(self.pos(), "named arguments"));
+                    }
                 }
                 if *self.peek() == Tok::Dot {
                     return Err(unsupported(self.pos(), "spread arguments"));
