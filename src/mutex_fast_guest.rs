@@ -1,8 +1,8 @@
 //! Executable, closed-world, single-task Mutex<int> *uncontended fast path*.
 //!
 //! This admission profile is deliberately narrower than the normative Mutex
-//! contract. A source file must have exactly one suspending scalar increment()
-//! function and one main(); the mutex is created locally, never escapes, is
+//! contract. A source file must have either one private scalar helper and main,
+//! or a main with exactly two consecutive scopes. The mutex never escapes, is
 //! awaited at most twice sequentially, and no other task, actor, FFI or handle can run or
 //! alias it. The proof permits lock elision on the ready path. The generated
 //! Wasm still performs i64 mutation, snapshots the result and clears its
@@ -69,6 +69,7 @@ impl<'a> Cursor<'a> {
                 if negative && n == i64::MAX as u64 + 1 { Ok(i64::MIN) }
                 else if negative { Ok(-(n as i64)) } else { Ok(n as i64) }
             },
+            Tok::Int(None) if negative => { self.advance(); Ok(i64::MIN) },
             _ => Err(error(pos, "E_INTEGER_RANGE", "mutex scalar must be a signed int literal")),
         }
     }
@@ -223,6 +224,77 @@ fn parse_main(p: &mut Cursor<'_>, increment: &str) -> R<Main> {
     p.expect(Tok::RBrace, "expected closing main body")?;
     p.expect(Tok::Eof, "extra top-level declarations prevent lock elision")?;
     Ok(Main { initial, kind })
+}
+
+// Two lexical scopes in the same frame, without calls, imports or host
+// callbacks inside either guard. This remains a closed ready-only profile.
+fn parse_inline_guard(p: &mut Cursor<'_>, owner: &str, final_scope: bool) -> R<i64> {
+    p.require("using")?;
+    let _ = p.word("await");
+    p.require(owner)?;
+    p.expect(Tok::Dot, "expected lock_async member")?;
+    p.require("lock_async")?;
+    p.expect(Tok::LParen, "expected lock_async()")?;
+    p.expect(Tok::RParen, "expected lock_async()")?;
+    p.require("as")?;
+    let lease = p.name()?;
+    if lease == owner { return Err(error(p.pos(), "E_LOCK_UNSUPPORTED", "lease cannot shadow owner")); }
+    p.expect(Tok::LBrace, "expected guard body")?;
+    p.require("set")?;
+    p.require(&lease)?;
+    p.expect(Tok::Dot, "expected lease.value")?;
+    p.require("value")?;
+    p.expect(Tok::PlusAssign, "expected checked +=")?;
+    let delta = p.int()?;
+    p.expect(Tok::Semi, "expected mutation terminator")?;
+    if final_scope {
+        p.require("return")?;
+        p.require(&lease)?;
+        p.expect(Tok::Dot, "return must copy current lease.value")?;
+        p.require("value")?;
+        p.expect(Tok::Semi, "expected return terminator")?;
+    }
+    p.expect(Tok::RBrace, "expected end of lexical guard")?;
+    Ok(delta)
+}
+
+fn lower_inline_main(p: &mut Cursor<'_>) -> R<TProgram> {
+    p.require("pub")?;
+    if !p.effect() { return Err(error(p.pos(), "E_AWAIT_EFFECT", "ready acquisition requires suspending main")); }
+    p.require("fnc")?;
+    p.require("main")?;
+    p.expect(Tok::LParen, "expected main()")?;
+    p.expect(Tok::RParen, "expected main()")?;
+    p.expect(Tok::Colon, "expected int return")?;
+    p.require("int")?;
+    p.expect(Tok::LBrace, "expected main body")?;
+    p.require("val")?;
+    let owner = p.name()?;
+    p.expect(Tok::Assign, "expected mutex constructor")?;
+    p.require("new")?;
+    p.mutex_int()?;
+    p.expect(Tok::LParen, "expected scalar initial value")?;
+    let initial = p.int()?;
+    p.expect(Tok::RParen, "expected mutex constructor end")?;
+    p.expect(Tok::Semi, "expected constructor terminator")?;
+    let d1 = parse_inline_guard(p, &owner, false)?;
+    let d2 = parse_inline_guard(p, &owner, true)?;
+    p.expect(Tok::RBrace, "expected end of main")?;
+    p.expect(Tok::Eof, "additional declarations are not admitted")?;
+    // Prove both increments, independently, BEFORE any guest allocation.
+    let first = CheckedReadyLease::prove(initial, d1, 1)?;
+    let intermediate = initial.checked_add(d1).ok_or_else(|| error(p.pos(), "E_OVERFLOW", "first guarded addition overflows"))?;
+    let second = CheckedReadyLease::prove(intermediate, d2, 1)?;
+    let mut body = vec![TStmt::GlobalSet(0, lit(initial)), TStmt::GlobalSet(1, lit(0))];
+    body.extend(first.lower_guard_to_local());
+    body.extend(second.lower_one_guard());
+    Ok(TProgram {
+        funcs: vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,
+            locals:vec![Type::Int],body}],
+        generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],heap:false,
+        globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
+        guest_eh:false,raise_tag:false,catch_depth:false,
+    })
 }
 
 fn lit(v: i64) -> TE { TE { ty: Type::Int, e: TExpr::I64(v) } }
@@ -403,6 +475,9 @@ pub fn try_lower(tokens: &[Token]) -> R<Option<TProgram>> {
     // This restricted parser owns *all* candidate source; never fall back to
     // the generic language parser and silently erase guard/await effects.
     let mut p = Cursor::new(tokens);
+    if matches!(p.at(), Tok::Ident(word) if word == "pub") {
+        return lower_inline_main(&mut p).map(Some);
+    }
     let increment = parse_increment(&mut p)?;
     let main = parse_main(&mut p,&increment.name)?;
     lower(increment,main).map(Some)
