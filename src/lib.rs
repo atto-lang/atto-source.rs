@@ -124,6 +124,8 @@ pub mod target_typed;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
+/// Restricted checked-i64 scalar status/output-slot recovery profile.
+pub mod typed_overflow_wasm_v1;
 
 // Re-register existing source modules retained in the recovery tree.
 // Registration alone is not executable guest admission.
