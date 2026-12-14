@@ -13,6 +13,7 @@ export function createScopedTelemetry() {
   let memory;
   let enabled = false;
   let nextToken = 1n;
+  let invocationFloor = 0;
   let loss = { count: 0, lowerBound: false };
 
   function drop() {
@@ -35,7 +36,7 @@ export function createScopedTelemetry() {
       return drop();
     }
     if (/[\u0000-\u001f\u007f-\u009f]/u.test(operation)) return drop();
-    const span = { id: nextToken++, parentId: active.at(-1)?.id ?? 0n, site: offset, operation };
+    const span = { id: nextToken++, parentId: active.length > invocationFloor ? active.at(-1).id : 0n, site: offset, operation };
     active.push(span);
     return span.id;
   }
@@ -51,7 +52,7 @@ export function createScopedTelemetry() {
 
   function trace_span_end(token) {
     if (token === 0n) return;
-    if (active.at(-1)?.id === token) finish("closed");
+    if (active.length > invocationFloor && active.at(-1)?.id === token) finish("closed");
     else drop();
   }
 
@@ -67,13 +68,18 @@ export function createScopedTelemetry() {
       enabled = recording === true;
     },
     invoke(entry, ...args) {
-      const depth = active.length;
+      const previousFloor = invocationFloor;
+      invocationFloor = active.length;
       try {
         return entry(...args);
       } finally {
         // A fatal engine trap bypasses Wasm finally. Retire the host frames
         // from this invocation and preserve the original guest outcome.
-        while (active.length > depth) finish("abandoned");
+        try {
+          while (active.length > invocationFloor) finish("abandoned");
+        } finally {
+          invocationFloor = previousFloor;
+        }
       }
     },
     drain() {

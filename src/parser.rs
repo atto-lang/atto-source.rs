@@ -269,6 +269,7 @@ pub struct Parser {
     state_binder: Option<String>,
     struct_value_bindings: Option<Vec<Pos>>,
     // Enabled only while reading an ordinary direct binding/return expression.
+    implicit_local_loan_profile: bool,
     nested_set_enabled: bool,
     nested_set_seen: usize,
 }
@@ -406,9 +407,16 @@ impl Parser {
             state_method: false,
             state_binder: None,
             struct_value_bindings: None,
+            implicit_local_loan_profile: false,
             nested_set_enabled: false,
             nested_set_seen: 0,
         }
+    }
+
+    pub(crate) fn for_implicit_local_loan_profile(toks: Vec<Token>) -> Self {
+        let mut parser = Self::new(toks);
+        parser.implicit_local_loan_profile = true;
+        parser
     }
 
     fn peek(&self) -> &Tok {
@@ -2582,7 +2590,7 @@ impl Parser {
             Some("using") if self.word_at(1) == Some("telemetry")
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
-            Some("set") if self.explicit_scalar_set_at(0) => {
+            Some("set") if !self.implicit_local_loan_profile && !self.state_method && self.explicit_scalar_set_at(0) => {
                 let mut staged = Vec::new();
                 let _ = self.stage_scalar_set(&mut staged)?;
                 self.terminator()?;
@@ -2590,6 +2598,34 @@ impl Parser {
             }
             Some("handle_state") if self.state_method && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(),
+            // Narrow contextual literal scalar update. Do not consume calls
+            // named set or introduce implicit object ownership transfer.
+            Some("set") if self.implicit_local_loan_profile
+                && matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Assign => {
+                self.advance();
+                let (name, _) = self.ident("a scalar local name")?;
+                self.expect(Tok::Assign, "'='")?;
+                let value = self.parse_expr()?;
+                self.terminator()?;
+                // The closed profile must validate scalar-only assignments
+                // before ordinary type checking and emission.
+                Ok(Stmt::Assign { name, value, pos })
+            }
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::LeftArrow => {
+                self.advance();
+                let (name, _) = self.ident("a local variable name")?;
+                self.expect(Tok::LeftArrow, "'<-'")?;
+                let value = self.parse_expr()?;
+                if !matches!(&value.kind, ExprKind::Int(Some(_))) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "explicit set arrow currently requires an intrinsic int literal"));
+                }
+                self.terminator()?;
+                // Existing checker owns mutability, exact type and scope.
+                Ok(Stmt::Assign { name, value, pos })
+            }
             Some("val" | "const" | "let") => {
                 let s = self.parse_binding()?;
                 self.terminator()?;
@@ -3369,6 +3405,11 @@ impl Parser {
     }
 
     fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        // Preserve the separate, closed implicit-loan profile's parser contract.
+        if self.implicit_local_loan_profile {
+            out.push(self.parse_stmt()?);
+            return Ok(());
+        }
         if self.nested_set_enabled {
             // Nested callable statement lists have their own marker scope.
             // Restore the outer count on every return, including errors.
@@ -3807,7 +3848,7 @@ impl Parser {
         let update_end = if paren { Tok::RParen } else { Tok::LBrace };
         let update = if *self.peek() == update_end || (!paren && self.is_word("do")) {
             None
-        } else if self.explicit_scalar_set_at(0) {
+        } else if !self.implicit_local_loan_profile && self.explicit_scalar_set_at(0) {
             let mut staged = Vec::new();
             let _ = self.stage_scalar_set(&mut staged)?;
             Some(Box::new(Stmt::Block(staged)))
