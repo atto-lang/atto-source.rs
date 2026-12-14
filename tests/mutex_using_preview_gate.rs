@@ -93,11 +93,17 @@ fn user_method_name_alone_is_not_a_lock_capability() {
 fn shared_mutex_has_exactly_same_unsupported_scoped_emission_gate() {
     let source = r#"
 pub susp fnc main(): int {
-  val counter = Sharednew Mutex<int>(0);
+  val counter = new SharedMutex<int>(0);
   using await counter.lock_async() as lease { lease.value += 1; }
   return 0;
 }
 "#;
     let error = compile(source).expect_err("no verified TenantVM shared-memory admission");
     assert_eq!(error.code, "E_LOCK_UNSUPPORTED");
+}
+
+#[test]
+fn bare_shared_mutex_constructor_is_rejected_separately() {
+    let source = "pub fnc main(): int { val counter = SharedMutex<int>(0); return 0; }";
+    assert_eq!(compile(source).expect_err("resource class requires new").code, "E_NEW_REQUIRED");
 }
