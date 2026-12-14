@@ -20,6 +20,8 @@ pub enum Tok {
     Float(u64),
     Duration(u64),
     Str(String),
+    /// A value-only pipe template. Never a quoted import path or metadata literal.
+    PipeStr(String),
     LParen,
     RParen,
     LBrace,
@@ -199,14 +201,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if out.len() >= MAX_TOKENS {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many tokens"));
         }
-        // Do not tokenize an explicit custom delimiter as annotations/pipes.
-        // This frontend has no typed checked-provider/template lowering yet.
+        // A pipe template is an ordinary typed value only, never authority-bearing
+        // quoted source metadata. The parser recognizes a distinct token.
         if pipe_template_v1::has_opener(&chars, i) {
-            let end = pipe_template_v1::static_end(&chars, i)
+            let (end, value) = pipe_template_v1::static_value(&chars, i, MAX_STRING_BYTES)
                 .map_err(|code| Diagnostic::new(pos, code, "pipe template lexical boundary"))?;
-            debug_assert!(end > i && end <= chars.len());
-            return Err(Diagnostic::new(pos, "E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED",
-                "typed String and checked-provider lowering required"));
+            while i < end { bump!(); }
+            out.push(Token { tok: Tok::PipeStr(value), pos });
+            continue;
         }
         // Exact standalone suspension-effect aliases, outside literals/comments.
         if matches!(c, '⧖' | '∂') {
@@ -624,10 +626,13 @@ mod pipe_template_admission_tests {
     use super::*;
 
     #[test]
-    fn explicit_pipe_templates_fail_closed_in_actual_lexer() {
-        for source in ["@|x|", "@@333|A | B333|", "sql<>@@SQL|SELECT 1SQL|"] {
-            assert_eq!(lex(source).unwrap_err().code, "E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED");
+    fn static_pipe_templates_publish_only_value_tokens() {
+        for (source, value) in [("@|x|", "x"), ("@@333|A | B333|", "A | B"), ("@@EOF|α😀 EOF|", "α😀 ")] {
+            assert!(matches!(&lex(source).unwrap()[0].tok, Tok::PipeStr(s) if s == value));
         }
+        assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
+        assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
+        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
         assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
         assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
         assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
