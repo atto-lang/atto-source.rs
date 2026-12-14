@@ -1,0 +1,11 @@
+# Explicit scalar set: bounded parser-stage lowering
+
+Target design: atto-spec#748 and atto-platform-conformance#2018. This candidate is limited to signed int locals in ordinary statement lists. It does not claim a general MutationExpr or production backend parity.
+
+Standalone updates, direct binding initializers and direct returns lower to existing checked assignments and integer operations. Prefix, postfix, compound arithmetic and arrow/equal assignment are supported by the candidate. A lexer-inexpressible synthetic val captures the old value for postfix or the computed value for the other forms. Mutation commits through the existing assignment checker before the result binding or return. No duplicate evaluation of a compound RHS and no reread of the source destination for the consumed result. Existing ordinary arithmetic failure behavior applies; dynamic division is still rejected by the existing proof gate rather than lowering an untyped trap.
+
+Limitations: parenthesized and nested value-producing expressions, arbitrary places, protected state, generator/suspending callables, set!, other numeric types, strict removal of legacy bare assignments, and complete source-to-IR refinement are not implemented. Existing legacy bare assignment behavior is preserved pending profile reconciliation. The parser-stage lowering is not an effectful IR representation and must not be extended to arbitrary places or suspension.
+
+Overlap: Rust #679 has a conflicted broader parameter-rebind and explicit-update candidate; #102 covers referent permissions. This current-main slice deliberately does not change parameter or object ownership policies. Those branches and the legacy migration map need semantic reconciliation before promotion. No private source export. Source-owned exact-head native+wasm32 compiler guest test is wired into the existing CI script; no test run or guest receipt is claimed at authoring time.
+
+Expected verification: 17 positive result cases, 16 source denials, 3 overflow panic cases, and a post-failure compiler recovery. Both compiler outputs must match byte-for-byte. Overflow follows existing panic code 1; this is not a proof of typed ordinary-error lowering or externally observable rollback.

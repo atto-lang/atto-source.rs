@@ -2380,7 +2380,7 @@ impl Parser {
                         "explicit/end callable bodies cannot contain comma-separated items"));
                 }
                 let start = self.i;
-                body.push(self.parse_stmt()?);
+                self.parse_stmt_into(&mut body)?;
                 if self.i == start {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "explicit/end body statement did not consume source"));
@@ -2464,7 +2464,7 @@ impl Parser {
                 if *self.peek() == Tok::Eof {
                     return Err(self.expected("'}'"));
                 }
-                out.push(self.parse_stmt()?);
+                self.parse_stmt_into(&mut out)?;
             }
             self.advance();
             Ok(out)
@@ -2493,7 +2493,7 @@ impl Parser {
                 if *self.peek() == Tok::RBrace {
                     return Err(self.expected(&format!("'{}'", stops.last().unwrap())));
                 }
-                out.push(self.parse_stmt()?);
+                self.parse_stmt_into(&mut out)?;
             }
             Ok(out)
         })();
@@ -2569,6 +2569,12 @@ impl Parser {
             Some("return".to_owned())
         } else { self.word_at(0).map(str::to_owned) };
         match word.as_deref() {
+            Some("set") if self.explicit_scalar_set_at(0) => {
+                let (name, op, rhs, _, at) = self.parse_scalar_set()?;
+                let value = Self::scalar_set_value(&name, op, rhs, at);
+                self.terminator()?;
+                Ok(Stmt::Assign { name, value, pos: at })
+            }
             Some("handle_state") if self.state_method && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(),
             Some("val" | "const" | "let") => {
@@ -3015,6 +3021,12 @@ impl Parser {
 
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
+        let (kind, name, ty, pos, explicit_mut) = self.parse_binding_head()?;
+        let init = self.parse_expr()?;
+        Ok(self.finish_binding(kind, name, ty, init, pos, explicit_mut))
+    }
+
+    fn parse_binding_head(&mut self) -> R<(BindKind, String, Option<Type>, Pos, bool)> {
         let pos = self.pos();
         let kind = if self.eat_word("val") {
             BindKind::Val
@@ -3072,11 +3084,135 @@ impl Parser {
             ));
         }
         self.advance();
-        let init = self.parse_expr()?;
+        Ok((kind, name, ty, pos, explicit_mut))
+    }
+
+    fn finish_binding(&mut self, kind: BindKind, name: String, ty: Option<Type>,
+                      init: Expr, pos: Pos, explicit_mut: bool) -> Stmt {
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() { bindings.push(pos); }
         }
-        Ok(Stmt::Bind { kind, name, ty, init, pos })
+        Stmt::Bind { kind, name, ty, init, pos }
+    }
+
+    // Narrow staged lowering for explicit integer-local mutation. Keep existing
+    // statement checking and all ownership/borrow checks on the actual write.
+    // General nested mutation expressions need their own typed effectful IR.
+    fn explicit_scalar_set_at(&self, n: usize) -> bool {
+        self.word_at(n) == Some("set") &&
+            matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
+    }
+
+    fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
+        let pos = self.pos();
+        if self.in_suspending || self.in_generator || self.state_method {
+            return Err(unsupported(pos, "explicit scalar set in suspension, generator or protected state"));
+        }
+        self.expect_word("set")?;
+        let prefix = if self.eat(&Tok::PlusPlus) {
+            Some(BinOp::Add)
+        } else if self.eat(&Tok::MinusMinus) {
+            Some(BinOp::Sub)
+        } else { None };
+        let (name, _) = self.ident("a writable scalar local")?;
+        let one = || Expr { kind: ExprKind::Int(Some(1)), pos };
+        if let Some(op) = prefix {
+            return Ok((name, Some(op), one(), false, pos));
+        }
+        if self.eat(&Tok::PlusPlus) {
+            return Ok((name, Some(BinOp::Add), one(), true, pos));
+        }
+        if self.eat(&Tok::MinusMinus) {
+            return Ok((name, Some(BinOp::Sub), one(), true, pos));
+        }
+        let op = if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
+            None
+        } else if self.eat(&Tok::PlusAssign) {
+            Some(BinOp::Add)
+        } else {
+            let op = match self.peek() {
+                Tok::Minus => BinOp::Sub,
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
+                    "explicit scalar set requires a local and ++, --, <-, =, +=, -=, *= or /=")),
+            };
+            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
+                return Err(self.expected("a contiguous compound assignment operator"));
+            }
+            self.advance();
+            self.advance();
+            Some(op)
+        };
+        // Account for the compiler-generated ascriptions and binary parent.
+        self.grow(3)?;
+        let result = self.parse_expr();
+        self.height -= 3;
+        Ok((name, op, result?, false, pos))
+    }
+
+    fn set_int(expr: Expr) -> Expr {
+        let pos = expr.pos;
+        Expr { kind: ExprKind::Ascribe(Box::new(expr), Type::Int, false), pos }
+    }
+
+    fn scalar_set_var(name: &str, pos: Pos) -> Expr {
+        Expr { kind: ExprKind::Var(name.to_owned()), pos }
+    }
+
+    fn scalar_set_value(name: &str, op: Option<BinOp>, rhs: Expr, pos: Pos) -> Expr {
+        let rhs = Self::set_int(rhs);
+        match op {
+            Some(op) => Expr { kind: ExprKind::Binary(op,
+                Box::new(Self::set_int(Self::scalar_set_var(name, pos))), Box::new(rhs)), pos },
+            None => rhs,
+        }
+    }
+
+    // Only direct binding initializers and direct returns in ordinary
+    // statement lists are staged here. A source-inexpressible name (the
+    // lexer cannot emit '$') captures the old/new int without a second
+    // load from the source destination. Lexical installation follows the
+    // checked store; a same-name let initializer uses the preceding binding.
+    fn stage_scalar_set(&mut self, out: &mut Vec<Stmt>) -> R<Expr> {
+        let marker = self.i;
+        let (name, op, rhs, postfix, pos) = self.parse_scalar_set()?;
+        let temporary = format!("$atto_set_value_{marker}");
+        let (init, value) = if postfix {
+            (Self::set_int(Self::scalar_set_var(&name, pos)),
+             Self::scalar_set_value(&temporary, op, rhs, pos))
+        } else {
+            (Self::scalar_set_value(&name, op, rhs, pos),
+             Self::scalar_set_var(&temporary, pos))
+        };
+        out.push(Stmt::Bind { kind: BindKind::Val, name: temporary.clone(),
+            ty: Some(Type::Int), init, pos });
+        out.push(Stmt::Assign { name, value, pos });
+        Ok(Self::scalar_set_var(&temporary, pos))
+    }
+
+    fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        if matches!(self.word_at(0), Some("val" | "const" | "let")) {
+            let (kind, name, ty, pos, explicit_mut) = self.parse_binding_head()?;
+            let init = if self.explicit_scalar_set_at(0) {
+                self.stage_scalar_set(out)?
+            } else {
+                self.parse_expr()?
+            };
+            self.terminator()?;
+            out.push(self.finish_binding(kind, name, ty, init, pos, explicit_mut));
+            return Ok(());
+        }
+        if self.is_word("return") && self.explicit_scalar_set_at(1) {
+            let pos = self.pos();
+            self.advance();
+            let value = self.stage_scalar_set(out)?;
+            self.terminator()?;
+            out.push(Stmt::Return(Some(value), pos));
+            return Ok(());
+        }
+        out.push(self.parse_stmt()?);
+        Ok(())
     }
 
     /// A guard is an else-free early-exit check. Its failure branch runs only
@@ -3474,6 +3610,10 @@ impl Parser {
         let update_end = if paren { Tok::RParen } else { Tok::LBrace };
         let update = if *self.peek() == update_end || (!paren && self.is_word("do")) {
             None
+        } else if self.explicit_scalar_set_at(0) {
+            let (name, op, rhs, _, pos) = self.parse_scalar_set()?;
+            Some(Box::new(Stmt::Assign { value: Self::scalar_set_value(&name, op, rhs, pos),
+                name, pos }))
         } else {
             let upos = self.pos();
             let (name, _) = self.ident("a loop variable")?;
