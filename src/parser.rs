@@ -725,9 +725,12 @@ impl Parser {
         let mut prog = Program::default();
         let mut decls = 0usize;
         while *self.peek() != Tok::Eof {
-            // Only this file-root production can consume a checked directive.
-            // Class/actor members, callable bodies and signatures cannot.
-            if self.eat(&Tok::CheckedFileExport) { continue; }
+            // The visibility pass enforces its own export-directive budget.
+            // Consume its non-lexable marker only at this file-root boundary.
+            if *self.peek() == Tok::CheckedFileExport {
+                self.advance();
+                continue;
+            }
             if decls >= MAX_FUNCS {
                 return Err(Diagnostic::new(
                     self.pos(),
