@@ -90,12 +90,20 @@ try {
   compile('negative-old-constructor-nested','E_NEW_REQUIRED');
   compile('negative-new-no-lock','E_LOCK_UNSUPPORTED');
   compile('negative-new-nested-no-lock','E_LOCK_UNSUPPORTED');
+  const direct=compile('same-frame-reuse');
+  assert.deepEqual([direct.exit,direct.stdout],[42,'']);
+  const signed=compile('same-frame-signed');
+  assert.deepEqual([signed.exit,signed.stdout],[37,'']);
+  assert.notEqual(direct.wasm_sha256,signed.wasm_sha256);
+  compile('negative-first-overflow','E_OVERFLOW');
+  compile('negative-second-overflow','E_OVERFLOW');
+  compile('negative-stale-lease','E_LOCK_UNSUPPORTED');
 } finally {
   rmSync(temp,{recursive:true,force:true});
 }
 const receipt={schema:'atto.mutex-fast-guest.v1',profile:'single_task_uncontended_only',
   compiler_source_head:sha,compiler_binary_sha256:binarySha,
-  cases:results,pass:results.length===15&&results.every(x=>x.status==='PASS'),
+  cases:results,pass:results.length===20&&results.every(x=>x.status==='PASS'),
   excluded:['contended_async','tenant_isolation','general_task_runtime','exceptional_guard_cleanup']};
 if(process.env.ATTO_RECEIPT_PATH){
   const {writeFileSync}=await import('node:fs');
