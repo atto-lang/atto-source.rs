@@ -340,7 +340,7 @@ fn check_mutex_constructors(tokens: &[Token]) -> R<bool> {
     const MAX_GENERIC_SCAN: usize = 128;
     let mut constructed = false;
     for (i, token) in tokens.iter().enumerate() {
-        if !matches!(&token.tok, Tok::Ident(name) if name == "Mutex")
+        if !matches!(&token.tok, Tok::Ident(name) if matches!(name.as_str(), "Mutex" | "SharedMutex"))
             || !tokens.get(i + 1).is_some_and(|t| t.tok == Tok::Lt) {
             continue;
         }
@@ -369,7 +369,7 @@ fn check_mutex_constructors(tokens: &[Token]) -> R<bool> {
         if i == 0 || !matches!(&tokens[i - 1].tok,
             Tok::Ident(name) if name == "new") {
             return Err(error(token.pos, "E_NEW_REQUIRED",
-                "Mutex<T> is an opaque resource class: use new Mutex<T>(value)"));
+                "Mutex<T> and SharedMutex<T> are opaque resource classes: use new"));
         }
         constructed = true;
     }
@@ -393,7 +393,7 @@ pub fn try_lower(tokens: &[Token]) -> R<Option<TProgram>> {
     ));
     if constructs_mutex && !lock_async {
         return Err(error(tokens[0].pos, "E_LOCK_UNSUPPORTED",
-            "new Mutex<T>(...) is not a guest allocation without verified scoped lock_async lowering"));
+            "new Mutex<T>/SharedMutex<T> is not a guest allocation without verified scoped lock_async lowering"));
     }
     if !has_mutex || !lock_async { return Ok(None); }
     if let Some(diagnostic) = guarded_diagnostic(tokens) {
