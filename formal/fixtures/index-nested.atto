@@ -1,0 +1,18 @@
+fnc clamp(int lo, int hi, int v): int {
+  if v < lo {
+    return lo;
+  } elif v > hi {
+    if hi < 0 {
+      return 0;
+    }
+    return hi;
+  } else {
+    val inside = v;
+    return inside;
+  }
+}
+
+fnc main(): int {
+  val a = clamp(0, 10, 42);
+  return a;
+}

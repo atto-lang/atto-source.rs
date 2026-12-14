@@ -5,6 +5,7 @@ on:
       - 'src/actor_placement.rs'
       - 'tests/actor_placement.rs'
       - 'verification/formal/actor-placement-transitions.smt2'
+      - 'verification/formal/actor-placement-key-fencing.smt2'
       - '.github/workflows/actor-placement-transitions.yml'
   workflow_dispatch:
 permissions:
@@ -31,6 +32,11 @@ jobs:
           sudo apt-get install -y z3
           z3 --version
           test "$(z3 -T:30 verification/formal/actor-placement-transitions.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+      - name: Execute independent key-fencing obligations
+        run: |
+          set -euo pipefail
+          test "$(z3 -T:30 verification/formal/actor-placement-key-fencing.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat')"
+          echo PLACEMENT_KEY_FENCING_6_UNSAT_4_SAT_PASS
       - name: Execute implementation lifecycle and scoped construction doctests
         run: |
           rustup toolchain install 1.85.1 --profile minimal

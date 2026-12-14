@@ -120,20 +120,43 @@ impl ImportGraph {
 pub struct RefreshPlanner {
     graph: ImportGraph,
     digests: BTreeMap<String, [u8; 32]>,
+    parsed_units: u64,
 }
 
 impl RefreshPlanner {
     /// A failed graph admission does not commit the next snapshot. Missing
     /// dependencies are retained as edges for negative-lookup refresh.
     pub fn update(&mut self, units: &[LinkUnit<'_>]) -> R<BTreeSet<String>> {
-        let next = ImportGraph::build(units)?;
-        let digests: BTreeMap<String, [u8; 32]> = units.iter().map(|unit| {
+        // An empty editor inventory is a valid deletion, not a compile request.
+        // Stage every edge and digest before publishing the next snapshot.
+        if units.len() > MAX_UNITS {
+            return Err(err("E_SOURCE_LIMIT", "invalid incremental source-unit count"));
+        }
+        let mut next = ImportGraph::default();
+        let mut digests = BTreeMap::new();
+        for unit in units {
+            if unit.source.len() > crate::SOURCE_CAP {
+                return Err(err("E_SOURCE_LIMIT", "source unit exceeds browser source limit"));
+            }
             let mut identity = Vec::new();
             push_field(&mut identity, unit.package.as_bytes());
-            // Avoid retaining a second full source copy in the key framing.
             push_field(&mut identity, &sha256::sha256(unit.source.as_bytes()));
-            (unit.path.to_string(), sha256::sha256(&identity))
-        }).collect();
+            let digest = sha256::sha256(&identity);
+            let path = unit.path.to_string();
+            // Duplicate admission remains mandatory even for a warm inventory.
+            // Parse first, as the existing graph builder does, to preserve errors.
+            let imports = match (self.digests.get(&path), self.graph.edges.get(&path)) {
+                (Some(old), Some(edges)) if old == &digest => edges.clone(),
+                _ => {
+                    self.parsed_units = self.parsed_units.saturating_add(1);
+                    linker::import_paths(unit.source, unit.path)?
+                }
+            };
+            if next.edges.insert(path.clone(), imports).is_some() {
+                return Err(err("E_DUPLICATE", "duplicate canonical source file path"));
+            }
+            digests.insert(path, digest);
+        }
         let mut changed = BTreeSet::new();
         for (path, digest) in &digests {
             if self.digests.get(path) != Some(digest) {
@@ -157,6 +180,9 @@ impl RefreshPlanner {
         self.digests = digests;
         Ok(affected)
     }
+
+    /// Actual import parser calls, including failed staged refresh attempts.
+    pub fn parsed_units(&self) -> u64 { self.parsed_units }
 }
 
 fn push_field(buf: &mut Vec<u8>, bytes: &[u8]) {

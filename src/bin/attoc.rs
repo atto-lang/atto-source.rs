@@ -1,5 +1,7 @@
 //! Native CLI for browser-guest Wasm compilation.
 //! Single source: attoc input.atto [-o out.wasm]
+//! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
+//! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -8,11 +10,14 @@
 //!   writes atto-borrow-backend-report-v1 lines for atto-borrow-conform cross-check.
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
-//!   writes atto-index-facts-v1 lines (also when the program is rejected).
+//!   writes atto-index-facts-v1 lines (diagnostic header only on rejection).
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
-//!   [--static-manifest-sha256 HEX] binds the map to an AttoIndex workspace manifest.
+//!   Experimental --coverage-site-getters instead exports read-only () -> i64
+//!   __atto_cov_site_<n> functions and atto.coverage.sites.v1 metadata.
+//! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
+//!   --index-unit. This is an operator-declared tree, not Git membership proof.
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
@@ -26,37 +31,162 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
+// The orchestrator must independently verify this tree and source membership.
+// A bare full Git OID and a sha256: single-file digest are different domains.
+fn valid_pr_tree(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
+}
+fn valid_pr_unit(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 1024 && s.ends_with(".atto")
+        && !s.contains('\\') && !s.contains(':') && !s.chars().any(char::is_control)
+        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
+        if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
+        // Do not open directories, symlinks, or named pipes as source input.
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
+        let compiled=if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
+        return match compiled{
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[3]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+    if raw.first().is_some_and(|s|s=="--allocation-census-v1"){
+        if raw.len()!=2{return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::compile_with_allocation_census(&source){
+            Ok((guest,c))=>{
+                let sites=c.allocations.iter().map(|a|format!(r#"{{"function":{},"site":{},"bytes":{}}}"#,a.function,a.site,a.bytes)).collect::<Vec<_>>().join(",");
+                println!(r#"{{"schema":"atto-typed-allocation-census-v1","source_sha256":"{}","guest_sha256":"{}","scope":"straight-line-normal-completion","heap_enabled":{},"allocated_bytes":{},"occurrences":[{}]}}"#,atto_compiler::sha256::hex_digest(source.as_bytes()),atto_compiler::sha256::hex_digest(&guest),c.heap_enabled,c.bytes,sites);
+                ExitCode::SUCCESS
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+
+    if raw.first().is_some_and(|s|s=="--escape-new-seed-v1"){
+        if raw.len()!=3||raw[1].starts_with('-'){return usage();}
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::escape_new_site_seed::compile_checked_new_receipt(&source,&raw[2]){
+            Ok(report)=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            }
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+
+    // Report-only scalar pilot; does not replace --verify=strict.
+    if raw.first().is_some_and(|s| s == "--verify-audit-scalar-v1") {
+        if raw.len() != 4 { return usage(); }
+        let mut bytes = Vec::new();
+        let source = match std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_end(&mut bytes)) {
+            Ok(_) => match String::from_utf8(bytes) { Ok(s)=>s, Err(_)=>return usage() },
+            Err(e)=>{ eprintln!("{e}"); return ExitCode::from(2); }
+        };
+        return match atto_compiler::compile_with_gradual_scalar_audit(&source, &raw[2], &raw[3]) {
+            Ok((_, report))=> {
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            },
+            Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
+        };
+    }
+
+    if raw.first().is_some_and(|s| s == "--index-cfg-v1") {
+        if raw.len() != 3 { return usage(); }
+        let mut bytes = Vec::new();
+        let source = match std::fs::File::open(&raw[1]).and_then(|f| f.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_end(&mut bytes)) {
+            Ok(_) => match String::from_utf8(bytes) { Ok(s)=>s, Err(_)=>return usage() },
+            Err(e)=>{ eprintln!("{e}"); return ExitCode::from(2); }
+        };
+        return match atto_compiler::compile_with_scalar_cfg(&source, &raw[2]) {
+            Ok((_, receipt))=> {
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{receipt}").and_then(|_|out.flush()).is_ok(){ExitCode::SUCCESS}else{ExitCode::from(2)}
+            },
+            Err(e)=>{eprintln!("{}: {}",e.code,e.message);ExitCode::from(1)}
+        };
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut full_coverage = false;
+    let mut coverage_site_getters = false;
     let mut coverage_map: Option<String> = None;
+    let mut coverage_git_tree: Option<String> = None;
     let mut static_manifest: Option<String> = None;
+
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
         if a == "--coverage=full" || a == "--coverage" {
-            if coverage { return usage(); }
-            coverage = true;
+            if coverage || full_coverage { return usage(); }
+            full_coverage = true;
             continue;
         }
-        if a == "--static-manifest-sha256" {
-            match it.next() {
-                Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => static_manifest = Some(v),
-                _ => { eprintln!("--static-manifest-sha256 needs 64 lowercase hex digits (atto index coverage manifest)"); return ExitCode::from(2); }
-            }
+        if a == "--coverage-site-getters" {
+            if coverage_site_getters { return usage(); }
+            coverage_site_getters = true;
             continue;
         }
         if a == "--coverage-map" {
+            if coverage_map.is_some() { return usage(); }
             match it.next() { Some(v) => coverage_map = Some(v), None => return usage() }
+            continue;
+        }
+        if a == "--static-manifest-sha256" {
+            // AttoIndex workspace manifest (atto_index_coverage_manifest) for
+            // multi-unit workspaces; the single-unit default only matches an
+            // index that contains exactly this unit.
+            if static_manifest.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+                    static_manifest = Some(v),
+                _ => { eprintln!("--static-manifest-sha256 needs 64 lowercase hex digits"); return ExitCode::from(2); }
+            }
+            continue;
+        }
+        if a == "--coverage-git-tree" {
+            if coverage_git_tree.is_some() { return usage(); }
+            match it.next() {
+                Some(v) if valid_pr_tree(&v) => coverage_git_tree = Some(v),
+                _ => return usage(),
+            }
+            continue;
+        }
+        if let Some(mode) = a.strip_prefix("--coverage=") {
+            if mode != "functions" || coverage || full_coverage {
+                eprintln!("E_COVERAGE_UNSUPPORTED: expected exactly one coverage mode");
+                return ExitCode::from(2);
+            }
+            coverage = true;
             continue;
         }
         if a == "--owned-unwind-v1" {
@@ -95,10 +225,24 @@ fn main() -> ExitCode {
             "--index-unit" => &mut index_unit,
             _ => { args.push(a); continue; }
         };
+        if matches!(a.as_str(), "--index" | "--index-unit") && slot.is_some() { return usage(); }
         match it.next() {
             Some(v) => *slot = Some(v),
             None => return usage(),
         }
+    }
+    if coverage_site_getters && !full_coverage {
+        eprintln!("--coverage-site-getters requires --coverage=full");
+        return ExitCode::from(2);
+    }
+    if coverage_git_tree.is_some() && (!full_coverage || coverage_map.is_none() || index_path.is_none()
+        || !index_unit.as_deref().is_some_and(valid_pr_unit)) {
+        eprintln!("--coverage-git-tree requires coverage, map, index and canonical logical --index-unit");
+        return ExitCode::from(2);
+    }
+    if (coverage || full_coverage) && (owned_unwind || javascript || strict || report_path.is_some()) {
+        eprintln!("coverage cannot be combined with alternate emitters or borrow reports");
+        return ExitCode::from(2);
     }
     if owned_unwind && (javascript || strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) { return usage(); }
     if javascript && (strict || report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
@@ -110,12 +254,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if index_path.is_some() {
-        if report_path.is_some() || owned_unwind || javascript {
-            eprintln!("--index cannot be combined with borrow reports, --emit=js or --owned-unwind-v1");
+        if report_path.is_some() || owned_unwind || javascript || strict {
+            eprintln!("--index cannot be combined with borrow reports, --emit=js, --verify=strict or --owned-unwind-v1");
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
-    } else if index_unit.is_some() && !coverage {
+    } else if index_unit.is_some() && !full_coverage {
         return usage();
     }
     if report_path.is_some() {
@@ -130,7 +274,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -153,27 +297,54 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
     if strict && !matches!(&input, Input::Single(_) | Input::Check(_)) {
         eprintln!("strict verification currently supports only single-source inputs");
         return ExitCode::from(2);
     }
-    if static_manifest.is_some() && !coverage {
-        eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
-        return ExitCode::from(2);
+    if index_path.is_some() && !matches!(&input, Input::Single(_) | Input::Check(_)) { return usage(); }
+    if index_path.is_some() {
+        let source_path = match &input {
+            Input::Single(p) | Input::Check(p) => p.as_str(),
+            _ => return usage(),
+        };
+        if !atto_compiler::valid_index_unit(index_unit.as_deref().unwrap_or(source_path)) {
+            eprintln!("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path; no facts published");
+            return ExitCode::from(2);
+        }
     }
     let cov_source_path = match &input { Input::Single(p) => Some(p.clone()), _ => None };
-    if coverage || coverage_map.is_some() {
-        if !coverage || coverage_map.is_none() || cov_source_path.is_none() || javascript || strict
+    if full_coverage || coverage_map.is_some() {
+        if !full_coverage || coverage_map.is_none() || cov_source_path.is_none() || javascript || strict
             || owned_unwind || report_path.is_some() {
-            eprintln!("--coverage=full requires --coverage-map MAP.json and a single-source Wasm compile \
+            eprintln!("E_COVERAGE_UNSUPPORTED: --coverage=full requires --coverage-map MAP.json and a single-source Wasm compile \
                        (not --check, --package, --emit=js, --verify=strict, --owned-unwind-v1 or borrow reports)");
             return ExitCode::from(2);
         }
         let unit = index_unit.clone().or_else(|| cov_source_path.clone()).unwrap_or_default();
-        atto_compiler::coverage_export::begin(&unit);
+        // A combined index/map must use an admissible logical identity before
+        // any sidecar is written. Absolute source filenames are not unit keys.
+        if index_path.is_some() && !valid_pr_unit(&unit) {
+            eprintln!("combined coverage and index require a canonical relative --index-unit");
+            return ExitCode::from(2);
+        }
+        // Reject identical output paths before writing any sidecar. This is
+        // lexical path checking, not a claim of filesystem alias resolution.
+        let mut paths = std::collections::BTreeSet::new();
+        for p in [cov_source_path.as_deref(), output.as_deref(), coverage_map.as_deref(), index_path.as_deref()].into_iter().flatten() {
+            if !paths.insert(Path::new(p)) {
+                eprintln!("coverage input/output paths must be distinct"); return ExitCode::from(2);
+            }
+        }
+        atto_compiler::coverage_export::begin_with_site_getters(&unit, coverage_site_getters);
     }
+    if static_manifest.is_some() && !full_coverage {
+        eprintln!("--static-manifest-sha256 only applies to --coverage=full builds");
+        return ExitCode::from(2);
+    }
+    let mut external_index_dependency = false;
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -184,8 +355,14 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            if report_path.is_some() || index_path.is_some() || coverage { report_source = Some(source.as_bytes().to_vec()); }
-            if owned_unwind {
+            if report_path.is_some() || index_path.is_some() || full_coverage { report_source = Some(source.as_bytes().to_vec()); }
+            if full_coverage {
+                let logical = index_unit.as_deref().unwrap_or(&path);
+                let result = atto_compiler::compile_full_coverage(&source, Path::new(logical));
+                (path, result)
+            } else if coverage {
+                (path, atto_compiler::compile_function_coverage(&source))
+            } else if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
             } else if javascript {
                 (path, atto_compiler::compile_js(&source).map(String::into_bytes))
@@ -202,6 +379,12 @@ fn main() -> ExitCode {
             let result = match relative {
                 Some(name) => match std::env::current_dir().and_then(|p| p.canonicalize()) {
                     Ok(root) => atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
+                        // Do not publish root-only freshness for a linked input.
+                        if index_path.is_some() {
+                            external_index_dependency = true;
+                            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+                                "index v1 requires a closed source unit; linked dependency facts unsupported"));
+                        }
                         // Restrict file imports to canonical paths inside this project root.
                         let resolved = root.join(path).canonicalize()?;
                         if !resolved.starts_with(&root) {
@@ -242,8 +425,12 @@ fn main() -> ExitCode {
                 Path::new(&root), &entry, &digest))
         }
     };
-    let mut index_facts: Option<String> = None;
+    let mut index_records = None;
     if let Some(out) = &index_path {
+        if external_index_dependency {
+            eprintln!("E_INDEX_DEPENDENCY_UNVERIFIED: linked unit requires dependency manifest; no facts published");
+            return ExitCode::from(2);
+        }
         let Some(source) = &report_source else {
             eprintln!("--index supports single-source compiles only");
             return ExitCode::from(2);
@@ -261,12 +448,15 @@ fn main() -> ExitCode {
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
         };
-        let facts = atto_compiler::index_export::facts_lines(&records, &ctx);
-        if std::fs::write(out, &facts).is_err() {
+        // A rejected compilation has no publishable checked unit. Preserve
+        // the diagnostic header, but keep provisional function prefixes out
+        // of the cross-backend CLI evidence stream.
+        let published = if compiled.is_ok() { records.as_slice() } else { &[] };
+        if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
-        index_facts = Some(facts);
+        index_records = Some(records);
     }
     if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
         let (unit, sites) = atto_compiler::coverage_export::finish();
@@ -275,15 +465,36 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let hex = |b: &[u8]| atto_compiler::sha256::hex_digest(b);
-        let compiler_bytes = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
-        let config = "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest";
-        let source_tree = format!("sha256:{}", hex(source));
+        let compiler_bytes = match std::env::current_exe().and_then(std::fs::read) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => { eprintln!("cannot bind coverage to compiler executable"); return ExitCode::from(2); }
+        };
+        // Distinct evidence configuration: never reuse a legacy map for getters.
+        let config = if coverage_site_getters {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1;counter-abi=site-getters-v1"
+        } else {
+            "atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1"
+        };
+        // In standalone mode retain the explicitly namespaced source-file digest.
+        // In PR mode retain the caller-declared Git tree; the single-unit static
+        // manifest still binds the exact compiled source bytes. No attestation.
+        let source_tree = coverage_git_tree.clone().unwrap_or_else(|| format!("sha256:{}", hex(source)));
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        // Prefer the workspace manifest of the AttoIndex this build belongs to
-        // (atto-index `atto_index_coverage_manifest`); else the single-unit facts digest.
-        let manifest = static_manifest.clone().or_else(|| index_facts.as_ref().map(|f| hex(f.as_bytes())));
+        let manifest = if let Some(records) = &index_records {
+            if let Err(reason) = atto_compiler::coverage_export::verify_index_sites(&unit, &sites, records) {
+                eprintln!("coverage/index identity mismatch: {reason}");
+                return ExitCode::from(2);
+            }
+            if let Some(m) = static_manifest.clone() { Some(m) } else {
+            match atto_compiler::coverage_export::single_unit_manifest_sha256(
+                &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {
+                Some(digest) => Some(digest),
+                None => { eprintln!("invalid single-unit index manifest identity"); return ExitCode::from(2); }
+            }
+            }
+        } else { static_manifest.clone() };
         let ctx = atto_compiler::coverage_export::MapContext {
             source_tree: &source_tree, artifact_sha256: &artifact, compiler_sha256: &compiler_digest,
             config_sha256: &config_digest, static_manifest_sha256: manifest.as_deref(),
@@ -342,6 +553,28 @@ fn main() -> ExitCode {
         Err(d) => {
             eprintln!("{label}: {d}");
             ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod pr_coverage_identity_tests {
+    use super::*;
+    #[test]
+    fn git_oid_and_single_source_digest_are_distinct() {
+        assert!(valid_pr_tree(&"a".repeat(40)));
+        assert!(valid_pr_tree(&"b".repeat(64)));
+        assert!(!valid_pr_tree(&format!("sha256:{}", "b".repeat(64))));
+        assert!(!valid_pr_tree(&"A".repeat(40)));
+        assert!(!valid_pr_tree(&"0".repeat(40)));
+        assert!(!valid_pr_tree("HEAD"));
+    }
+    #[test]
+    fn canonical_unit_paths_only() {
+        assert!(valid_pr_unit("src/é.atto"));
+        for path in ["", "/src/a.atto", "src//a.atto", "./a.atto", "src/../a.atto",
+                     "C:/a.atto", "src\\a.atto", "a.txt", "a\n.atto"] {
+            assert!(!valid_pr_unit(path), "{path:?}");
         }
     }
 }
