@@ -1,0 +1,38 @@
+name: Closed ready-only mutex guest
+on:
+  pull_request:
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/mutex_*','tests/mutex_fast_guest_fixtures/**','.github/workflows/ready-mutex-guest.yml']
+  push:
+    branches: [main]
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/mutex_*','tests/mutex_fast_guest_fixtures/**','.github/workflows/ready-mutex-guest.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual compiler and Wasm guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --test mutex_fast_guest_profile --test mutex_using_preview_gate
+          cargo test --locked --lib mutex_lease_hir_v1
+          cargo test --locked --test scoped_telemetry_guest --test scoped_using_timeout_gate --test v2_scoped_resources
+          cargo build --locked --release --bin attoc
+          ATTOC_BIN="$PWD/target/release/attoc" ATTO_SOURCE_SHA="$EXPECTED_HEAD" ATTO_RECEIPT_PATH="$RUNNER_TEMP/mutex.json" node tests/mutex_fast_guest_execution.mjs
+          node --input-type=module - "$RUNNER_TEMP/mutex.json" <<'JS'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          assert.equal(r.pass,true);assert.equal(r.cases.length,15);
+          assert.equal(r.cases.filter(x=>x.kind==='real_compiled_wasm_guest').length,7);
+          assert.equal(r.cases.filter(x=>x.kind==='negative').length,8);
+          console.log('READY_MUTEX_CURRENT_MAIN_GUEST_15_CASE_PASS');
+          JS

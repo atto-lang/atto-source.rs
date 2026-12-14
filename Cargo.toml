@@ -477,3 +477,11 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+[[test]]
+name = "mutex_fast_guest_profile"
+path = "tests/mutex_fast_guest_profile.rs"
+
+[[test]]
+name = "mutex_using_preview_gate"
+path = "tests/mutex_using_preview_gate.rs"
