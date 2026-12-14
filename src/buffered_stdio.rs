@@ -190,6 +190,8 @@ impl BufferedStdio {
         self.active = None;
         self.accepted_bytes -= bytes;
         if !success { self.abort(); return Err(Error::SinkFailed); }
+        // Physical retirement after abort releases credits but cannot report success.
+        if let Some(e) = self.failure { return Err(e); }
         self.promote();
         Ok(())
     }
@@ -275,7 +277,7 @@ mod tests {
         assert_eq!(q.accounting().accepted_bytes, 4);
         assert!(!q.drained());
         assert_eq!(q.admit(A, "y"), Err(Error::SinkFailed));
-        q.finish_sink(id, true).unwrap();
+        assert_eq!(q.finish_sink(id, true), Err(Error::SinkFailed));
         assert!(q.drained());
         assert_eq!(q.accounting().accepted_bytes, 0);
         assert_eq!(q.finish_sink(id, true), Err(Error::Stale));
@@ -478,7 +480,7 @@ mod bounded_refinement {
                 }
                 3 | 4 => if let Some((i, ticket)) = m.active.take() {
                     let success = op == 3;
-                    assert_eq!(q.finish_sink(ticket, success), if success { Ok(()) } else { Err(Error::SinkFailed) });
+                    assert_eq!(q.finish_sink(ticket, success), if success && !m.failed { Ok(()) } else { Err(Error::SinkFailed) });
                     m.entries[i].state = if success { State::Done } else { State::Failed };
                     if success { m.promote(); } else { m.close(true); }
                     assert_eq!(q.finish_sink(ticket, success), Err(Error::Stale));
