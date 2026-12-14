@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync, existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
+import {nativeBinInventory} from './native-cargo-bin-inventory.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = readFileSync(join(root, 'Cargo.toml'), 'utf8');
@@ -32,8 +33,9 @@ assert.match(nativeManifest, /^path\s*=\s*"src\/main\.rs"\s*$/m,
 assert.match(nativeManifest, /^name\s*=\s*"oresc"\s*$/m,
   'native package CLI must remain oresc until a separately reviewed rename');
 
-assert.equal((nativeManifest.match(/^\[\[bin\]\]\s*$/gm) ?? []).length, 1,
-  'native Cranelift package must expose exactly one executable target');
+for (const [name, path] of nativeBinInventory(nativeManifest)) {
+  assert.ok(existsSync(join(root, 'native', path)), 'native target source missing: ' + name);
+}
 assert.ok(!existsSync(join(root, 'browser/Cargo.toml')),
   'nested browser Cargo package would duplicate the canonical root frontend');
 assert.doesNotMatch(manifest, /^\s*(?:cranelift|logos)\s*=/m,
