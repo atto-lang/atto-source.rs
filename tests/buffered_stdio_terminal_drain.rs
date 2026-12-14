@@ -69,3 +69,27 @@ fn terminal_drain_rank_and_receipt_conservation() {
     assert_eq!(transitions,1728);
     println!("RUST_STDIO_DRAIN_RANK_PASS histories={histories} productive_transitions={transitions}");
 }
+
+#[test]
+fn shutdown_status_distinguishes_empty_failure_and_physical_retirement() {
+    let owner=Owner{execution:1,generation:1};
+    for payload in ["", "é", "abc"] {
+        for abort in [false,true] {
+            let mut q=BufferedStdio::new(1,4,1,4).unwrap();
+            assert!(q.drained());
+            assert_eq!(q.shutdown_drain_status(),None);
+            assert_eq!(q.admit(owner,payload),Ok(Admission::Accepted));
+            let (ticket,_)=q.take_sink().unwrap();
+            q.seal();
+            assert_eq!(q.shutdown_drain_status(),None);
+            if abort {q.abort();assert_eq!(q.shutdown_drain_status(),Some(Err(Error::SinkFailed)));}
+            assert!(!q.drained());
+            assert_eq!(q.finish_sink(ticket,true),if abort {Err(Error::SinkFailed)} else {Ok(())});
+            assert!(q.drained());
+            assert_eq!(q.shutdown_drain_status(),Some(if abort {Err(Error::SinkFailed)} else {Ok(())}));
+            assert_eq!(q.finish_sink(ticket,true),Err(Error::Stale));
+        }
+    }
+    let mut q=BufferedStdio::new(1,4,1,4).unwrap();q.seal();
+    assert_eq!(q.shutdown_drain_status(),Some(Ok(())));
+}
