@@ -20,6 +20,7 @@ const cases=[
   ['238-v2-select-shared-fair-await.atto',0n,''],
   ['239-v2-select-shared-probe-miss.atto',0n,''],
   ['240-v2-select-option-presence.atto',42n,''],
+  ['241-v2-select-three-arm-nonzero-cursor.atto',42n,''],
 ];
 try {
   for (const [name,exit,stdout] of cases) {
