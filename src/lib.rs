@@ -12,6 +12,8 @@ pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
+pub mod callable_metadata_plan_v1;
+pub mod callable_metadata_syntax_v1;
 mod js_scalar;
 pub mod sequence_index_plan;
 mod sequence_index_guest;

@@ -456,3 +456,11 @@ path = "tests/allocation_census.rs"
 [[test]]
 name = "move_take_equivalence"
 path = "tests/move_take_equivalence.rs"
+
+[[test]]
+name = "typed_actor_contract_mainline"
+path = "tests/typed_actor_contract_mainline.rs"
+
+[[test]]
+name = "callable_metadata_closed_guest_v1"
+path = "tests/callable_metadata_closed_guest_v1.rs"
