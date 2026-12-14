@@ -464,3 +464,29 @@ path = "tests/typed_actor_contract_mainline.rs"
 [[test]]
 name = "callable_metadata_closed_guest_v1"
 path = "tests/callable_metadata_closed_guest_v1.rs"
+
+# Reclassified root suites: browser-owned or standalone host references.
+
+[[test]]
+name = "actor_arena_contract"
+path = "tests/actor_arena_contract.rs"
+
+[[test]]
+name = "aosoa_checked_addressing"
+path = "tests/aosoa_checked_addressing.rs"
+
+[[test]]
+name = "layout_plan"
+path = "tests/layout_plan.rs"
+
+[[test]]
+name = "layout_trace"
+path = "tests/layout_trace.rs"
+
+[[test]]
+name = "owner_arena"
+path = "tests/owner_arena.rs"
+
+[[test]]
+name = "trace_sites"
+path = "tests/trace_sites.rs"
