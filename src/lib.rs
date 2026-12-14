@@ -81,6 +81,7 @@ pub mod layout_plan;
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
+pub mod dependency_lock;
 mod verified_quantities;
 mod allocation_guarantees;
 pub mod verified_bounds;
