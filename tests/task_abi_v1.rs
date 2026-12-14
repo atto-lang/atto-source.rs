@@ -727,3 +727,33 @@ fn child_argument_values_preserve_scalar_bits_and_order() {
     let got=run(source);
     assert_eq!(got,r#"{"value":"42","stdout":"40\n2\n","now":1}"#);
 }
+
+
+#[test]
+fn ready_default_select_value_and_discard_execute_as_scalar() {
+    for source in [
+        "pub susp fnc main(): int { val v: int = await select<int> { default: -> 7 }; return v + 35; }",
+        "pub susp fnc main(): int { await select<int> { default: -> 7 }; return 42; }",
+        "pub susp fnc main(): int { return (await select<int> { default: -> 7 }) + 35; }",
+    ] {
+        assert_eq!(run(source), r#"{"value":"42","stdout":"","now":0}"#, "{source}");
+    }
+    let a=compile("pub susp fnc main(): int { return await select<int> { default: -> 42 }; }").unwrap();
+    let b=compile("pub susp fnc main(): int { return 42; }").unwrap();
+    assert_eq!(a,b,"closed immediate scalar await must not introduce a Future or result slot");
+}
+
+#[test]
+fn ready_default_select_fails_closed_for_unlowered_modes() {
+    for source in [
+        "pub fnc main(): int { return await select<int> { default: -> 42 }; }",
+        "pub susp fnc main(): int { return await select<int> { default: -> true }; }",
+        "pub susp fnc main(): int { await select<int> { default: -> true }; return 42; }",
+        "pub susp fnc main(): int { return await select<int> { default: -> 1 default: -> 42 }; }",
+        "pub susp fnc main(): int { return await select<int> { when readch ch: int n -> n }; }",
+        "pub susp fnc main(): int { return await select<int> { default: -> 40 + 2 }; }",
+        "pub susp fnc main(): int { return await select<bool> { default: -> true }; }",
+        "pub susp fnc main(): int { select<int> { default: -> 42 }; return 0; }",
+        "pub susp fnc main(): int { return nb select<int> { default: -> 42 }; }",
+    ] { assert!(compile(source).is_err(), "unsupported select emitted guest: {source}"); }
+}

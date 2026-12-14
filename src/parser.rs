@@ -6506,6 +6506,31 @@ impl Parser {
                 self.advance();
                 return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
             }
+            // A sole-default literal has no registration, observable arm effect,
+            // owned payload, or pending completion. Explicit await is therefore
+            // equivalent to the checked scalar itself, with no Future allocation.
+            // Do not admit general event arms or erase arbitrary expressions.
+            Tok::Ident(s) if s == "await" && self.in_suspending
+                && self.word_at(1) == Some("select") => {
+                self.advance();
+                self.advance();
+                self.expect(Tok::Lt, "'<' after select")?;
+                if self.parse_type()? != Type::Int {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int"));
+                }
+                self.expect(Tok::Gt, "'>' after select result type")?;
+                self.expect(Tok::LBrace, "'{' after select")?;
+                self.expect_word("default")?;
+                self.expect(Tok::Colon, "':' after default")?;
+                self.expect(Tok::Arrow, "'->' before default value")?;
+                let value = match self.peek().clone() {
+                    Tok::Int(Some(n)) => { self.advance(); n },
+                    _ => return Err(Diagnostic::new(self.pos(), "E_UNSUPPORTED",
+                        "ready select requires one nonnegative int literal; other arms are not lowered")),
+                };
+                self.expect(Tok::RBrace, "'}' after sole default value")?;
+                return Ok(Expr { kind: ExprKind::Int(Some(value)), pos });
+            }
             // A ready operand does not erase the static suspension effect.
             // Keep the Await AST until checked lowering; reject unmarked contexts.
             Tok::Ident(s) if s == "await" => {
