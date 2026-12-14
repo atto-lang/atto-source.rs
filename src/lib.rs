@@ -141,6 +141,8 @@ pub mod host_cooperation_gate;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod supervisor_handoff_v1;
 pub mod actor_placement;
+/// Bounded host-only select policy and advisory deadlines; no guest support.
+pub mod ready_policy_state_v1;
 pub mod layout_trace;
 pub mod layout_plan;
 /// Verified source-graph imports and canonical module identities.
