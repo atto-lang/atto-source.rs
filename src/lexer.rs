@@ -252,7 +252,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             // Transfer aliases have exactly the same source separator rule.
             // Preserve comparison spellings and ordinary longer identifiers.
-            if matches!(s.as_str(), "take" | "move") && chars.get(i) == Some(&'!')
+            if matches!(s.as_str(), "take" | "move" | "mut") && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
                     && chars.get(i + 3).is_none_or(|c| !(c.is_alphanumeric() || *c == '_' || *c == '〇')))
@@ -260,6 +260,18 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             {
                 return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
                     "whitespace required after the complete transfer keyword bang"));
+            }
+            // mut! is an exact spelling alias of the existing reserved mut
+            // qualifier. The separator guard above validates the single bang
+            // first. Emit the same token so every existing mutable binding,
+            // formal, receiver and borrow path uses its original checker/IR.
+            // Do not eat !=, !eq or a separated logical-not operator.
+            if s == "mut" && chars.get(i) == Some(&'!')
+                && chars.get(i + 1) != Some(&'=')
+                && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
+                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+            {
+                bump!();
             }
             // Canonical trap! requires immediate whitespace (spec #244).
             // Keep comparison tokens and the blocked trap!? candidate separate;

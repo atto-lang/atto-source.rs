@@ -18,7 +18,7 @@ fn unresolved_ownership_operands_fail_closed() {
 #[test]
 fn scalar_copy_and_ordinary_comments_compile() {
     for source in [
-        "pub fnc main(): int { return copy!42; }",
+        "pub fnc main(): int { return copy! 42; }",
         "pub fnc main(): int { /* borrow! mut item */ return 42; }",
         "pub fnc main(): int { // borrow! mut item\n return 42; }",
         "pub fnc main(): int { /* outer /* borrow! mut item */ tail */ return 42; }",
