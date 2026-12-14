@@ -13,7 +13,7 @@ end
 pub suspends fnc main(): int {
   val producer = spawn Producer();
   val consumer = spawn Consumer();
-  val first = producer pipe consumer;
+  val initial_pipe = producer pipe consumer;
   // A second same-direction attachment was previously added at the tail,
   // turning Consumer.next into Consumer and causing unbounded traversal.
   val duplicate = producer pipe consumer;
