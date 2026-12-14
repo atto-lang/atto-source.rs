@@ -1207,6 +1207,33 @@ mod tests {
     }
 
     #[test]
+    fn ref32_region_geometry_boundary_oracle() {
+        assert!(Ref32::from_word(0).is_none());
+        let words = [1, 2, 9, (1u32 << 29), (1u32 << 29) + 1, u32::MAX - 1, u32::MAX];
+        let sizes = [0, 1, 7, 8, 9, 64, u32::MAX as u64, MAX_SPAN, u64::MAX];
+        let regions = [0, 1, 8, 9, 64, 4096, 1u64 << 32, MAX_SPAN - 1, MAX_SPAN, MAX_SPAN + 1, u64::MAX];
+        let mut cases = 0;
+        for word in words {
+            let r = Ref32::from_word(word).unwrap();
+            let at = (u128::from(word) - 1) * 8;
+            for region in regions {
+                for size in sizes {
+                    let expected = if region <= MAX_SPAN && size != 0
+                        && at + u128::from(size) <= u128::from(region) {
+                        Some(at as u64)
+                    } else {
+                        None
+                    };
+                    assert_eq!(r.checked_region_offset(region, size), expected,
+                        "word={word} region={region} size={size}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 693);
+    }
+
+    #[test]
     fn words_are_four_bytes_on_every_host() {
         assert_eq!(core::mem::size_of::<Ref32>(), 4);
         assert_eq!(core::mem::size_of::<Option<Ref32>>(), 4);
