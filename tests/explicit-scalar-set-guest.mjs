@@ -30,6 +30,14 @@ const positives = [
   ['direct-return', 'let mut x = 42; return set x++;', 42n],
   ['compound-self', 'let mut x = 21; let y = set x += x; return y * 100 + x;', 4242n],
   ['legacy-assignment', 'let x = 41; x += 1; return x;', 42n],
+  ['nested-multiply', 'let mut x = 10; let y = (set x++) * 2; return y * 100 + x;', 2011n],
+  ['nested-postfix-pair', 'let mut x = 10; let y = (set x++) * 100 + (set x++); return y * 100 + x;', 101112n],
+  ['nested-prefix-postfix', 'let mut x = 10; let y = (set ++x) * 100 + (set x--); return y * 100 + x;', 111110n],
+  ['capture-left-read', 'let mut x = 10; let y = x * 100 + (set ++x); return y * 100 + x;', 101111n],
+  ['lazy-untaken', 'let mut x = 10; let y = true ? 42 : (set x++); return y * 100 + x;', 4210n],
+  ['lazy-taken', 'let mut x = 10; let y = false ? 42 : (set x++); return y * 100 + x;', 1011n],
+  ['mutating-condition', 'let mut x = 10; let y = ((set x++) eq 10) ? (set ++x) : 0; return y * 100 + x;', 1212n],
+  ['nested-assign', 'let mut x = 10; let y = (set x += 2) + (set x <- 5); return y * 100 + x;', 1705n],
 ];
 const negatives = [
   ['fixed', 'const x = 10; let y = set x++; return y;', 'E_IMMUTABLE'],
@@ -49,13 +57,18 @@ const negatives = [
   ['spaced-operator', 'let mut x = 10; set x - = 1; return x;', null],
   ['unsupported-field', 'let mut x = 10; set x.field++; return x;', null],
   ['unsupported-index', 'let mut x = 10; set x[0]++; return x;', null],
-  ['unsupported-nested', 'let mut x = 10; let y = (set x++) * 2; return y;', null],
+  ['nested-fixed', 'const x = 10; let y = true ? 42 : (set x++); return y;', 'E_IMMUTABLE'],
+  ['nested-owned-rhs', 'let mut x = 10; let y = (set x <- take! x) + 1; return y;', null],
+  ['nested-update-rhs', 'let mut x = 10; let y = (set x += (set x++)) + 1; return y;', null],
+  ['nested-bool-arithmetic', 'let mut x = 10; let y = true + (set x++); return y;', 'E_TYPE'],
   ['unlexable-temp', 'let $atto_set_value_1 = 5; return 0;', null],
 ];
 const failures = [
   ['overflow-post', 'let mut x = 9223372036854775807; let y = set x++; return y;'],
   ['overflow-pre', 'let mut x = -9223372036854775808; let y = set --x; return y;'],
   ['overflow-compound', 'let mut x = 9223372036854775807; let y = set x += 1; return y;'],
+  ['nested-overflow-first', 'let mut x = 9223372036854775807; let y = (set x++) + (set x--); return y;'],
+  ['nested-overflow-after-write', 'let mut x = 9223372036854775806; let y = (set ++x) + (set x++); return y;'],
 ];
 function browserCompile(s) {
   const bytes = Buffer.from(s);
