@@ -168,8 +168,8 @@ struct Layout {
     catch_depth: Option<u32>,
     /// Module-private escalated-failure tag (index 1) exists.
     raise_tag: bool,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
-    task_globals: Option<(u32, u32, u32)>,
+    /// (current frame i32, wake value i64, frame free list i32, downward arena frontier i32) globals.
+    task_globals: Option<(u32, u32, u32, u32)>,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -1325,15 +1325,19 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
 /// Check size against the *remaining* capacity before computing `p + size`.
 /// A wrapped i32 sum could otherwise pass the old upper-bound comparison and
 /// rewind the bump pointer. Unsigned checks also reject negative i32 sizes.
-fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
+fn alloc_body(heap_global: u32, task_frontier: Option<u32>) -> (Sig, Vec<u8>, Vec<u8>) {
+    let push_limit = |c: &mut Vec<u8>| {
+        if let Some(g) = task_frontier { c.push(0x23); uleb(c, g as u64); }
+        else { c.push(0x41); sleb(c, (HEAP_PAGES * 65536) as i64); }
+    };
     let mut c = vec![0x23];
     uleb(&mut c, heap_global as u64);
-    c.extend_from_slice(&[0x21, 1, 0x20, 1, 0x41]); // p = heap; p
-    sleb(&mut c, limit);
+    c.extend_from_slice(&[0x21, 1, 0x20, 1]); // p = heap; p
+    push_limit(&mut c);
     c.extend_from_slice(&[0x4B, 0x04, 0x40]); // if p >u limit: fail closed
     panic(&mut c, PANIC_HEAP);
-    c.extend_from_slice(&[0x0B, 0x20, 0x00, 0x41]); // size
-    sleb(&mut c, limit);
+    c.extend_from_slice(&[0x0B, 0x20, 0x00]); // size
+    push_limit(&mut c);
     c.extend_from_slice(&[0x20, 0x01, 0x6B, 0x4B, 0x04, 0x40]); // if size >u (limit - p)
     panic(&mut c, PANIC_HEAP);
     c.extend_from_slice(&[0x0B, 0x20, 1, 0x20, 0, 0x6A, 0x24]); // heap = p + size (now safe)
@@ -1720,7 +1724,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
                 + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
-            (base, base + 1, base + 2)
+            (base, base + 1, base + 2, base + 3)
         }),
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
@@ -1763,7 +1767,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let mut bodies = Vec::new();
     let mut helpers = helper_bodies();
     if p.heap {
-        helpers.push(alloc_body(heap_global, if has_tasks { task_runtime::TASK_HEAP_LIMIT as i64 } else { (HEAP_PAGES * 65536) as i64 }));
+        helpers.push(alloc_body(heap_global, layout.task_globals.map(|(_, _, _, frontier)| frontier)));
     }
     if p.strings {
         let alloc = p.heap.then(|| layout.helper(H_ALLOC));
@@ -1885,7 +1889,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + if has_tasks { 4 } else { 0 } + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -2055,7 +2059,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
+        + if has_tasks { 4 } else { 0 }
         + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
@@ -2079,6 +2083,9 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        gsec.extend_from_slice(&[I32, 0x01, 0x41]); // downward task arena frontier
+        sleb(&mut gsec, (HEAP_PAGES * 65536) as i64);
+        gsec.push(0x0B);
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
@@ -2264,7 +2271,7 @@ mod allocator_safety_tests {
 
     #[test]
     fn allocation_uses_unsigned_remaining_capacity_before_pointer_addition() {
-        let (_, _, body) = alloc_body(1, (HEAP_PAGES * 65536) as i64);
+        let (_, _, body) = alloc_body(1, None);
         // The first comparison validates p <= heap limit. The second is
         // size >u (heap limit - p); only after both may addition occur.
         let comparisons = body.iter().filter(|&&b| b == 0x4B).count();
