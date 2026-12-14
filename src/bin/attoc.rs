@@ -115,7 +115,7 @@ fn main() -> ExitCode {
         return write_diagnostic_report(result);
     }
     if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
@@ -124,6 +124,7 @@ fn main() -> ExitCode {
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
         let compiled = match raw[0].as_str() {
             "--hosted-dual-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile(&source),
+            "--hosted-triple-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile_triple(&source),
             "--typed-overflow-recovery-v1" => atto_compiler::typed_overflow_wasm_v1::compile(&source),
             "--checked-task-wakes-v1" => atto_compiler::compile_checked_task_wakes(&source),
             "--host-backed-task-v1" => atto_compiler::compile_host_backed_task_v1(&source),
