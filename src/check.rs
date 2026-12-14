@@ -649,6 +649,7 @@ impl Globals<'_> {
 /// Resolve parser type names against the declaration tables.
 fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> R<Type> {
     Ok(match t {
+        Type::Error => return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED_TYPE", "first-class Error storage is not implemented by this guest profile")),
         Type::Named(i) => {
             let (n, pos) = &type_names[i as usize];
             if let Some(c) = classes.iter().position(|c| c == n) {

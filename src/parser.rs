@@ -2105,7 +2105,8 @@ impl Parser {
             let params = self.parse_cleanup_factory_params()?;
             self.expect(Tok::Arrow, "'->' after the defer factory parameters")?;
             if !self.eat_word("_") {
-                return Err(self.expected("'_' for the zero-argument deferred cleanup"));
+                self.expect(Tok::Pipe, "'_' or '||' for the zero-argument deferred cleanup")?;
+                self.expect(Tok::Pipe, "empty '||' for the deferred cleanup")?;
             }
             self.expect(Tok::Arrow, "'->' before the deferred cleanup body")?;
             let body = self.parse_block()?;
