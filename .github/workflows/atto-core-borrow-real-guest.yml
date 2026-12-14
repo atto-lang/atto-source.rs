@@ -7,6 +7,8 @@ on:
       - 'Cargo.lock'
       - 'tests/fixtures/core-borrow-v1/**'
       - 'tests/core-borrow-real-guest.mjs'
+      - 'tests/borrow-admission-*.mjs'
+      - 'formal/BorrowReceiptScope.smt2'
       - '.github/workflows/atto-core-borrow-real-guest.yml'
   workflow_dispatch:
 permissions:
