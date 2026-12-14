@@ -7,6 +7,16 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+pub mod nominal_enum_local_dispatch_v1;
+pub mod escape_new_site_seed;
+mod index_scalar_cfg;
+mod gradual_scalar_audit;
+pub mod allocation_census;
+mod js_scalar;
+pub mod sequence_index_plan;
+mod sequence_index_guest;
+pub mod collection_storage_placement;
+pub mod task_turn_bound;
 pub mod call_presence_v2;
 pub mod index_export;
 pub mod loan_binding_census;
@@ -116,6 +126,130 @@ pub use diag::{Diagnostic, Pos};
 pub const SOURCE_CAP: usize = 64 * 1024;
 pub const ABI_VERSION: u32 = 2;
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    lexer::reject_unsafe_guest_tokens(&lexer::lex(source)?)?;
+    wasm::owned_unwind_v1::compile(source)
+}
+
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
+    }
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
+}
+
+pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
+pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32_with_backing(&lexer::lex(source)?,true)
+}
+
+pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let receipt = index_scalar_cfg::emit(&program, source, unit)?;
+    Ok((bytes, receipt))
+}
+
+pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
+        return Err(index_scalar_cfg::denied("invalid source or logical unit"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(index_scalar_cfg::denied("library-expanded units require dependency manifests")); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
+    let report = index_scalar_cfg::emit_audit(&program, source, unit, selected, &bytes)?;
+    Ok((bytes, report))
+}
+
+pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_census::Census),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","specialized emission unavailable"))?;
+    let census=allocation_census::from_checked(&p)?;
+    Ok((bytes,census))
+}
+
+pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
+}
+
+pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    compile_inner_mode(&source, None, false, true, None)
+}
+
+pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
+
+fn coverage_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_COVERAGE_UNSUPPORTED", "function coverage requires checked synchronous scalar IR")
+}
+fn projection_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "specialized path has no checked projection in this profile")
+}
+pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
+    let source = library::expand(source)?;
+    String::from_utf8(compile_inner_mode(&source, None, true, false, None)?)
+        .map_err(|_| js_scalar::unsupported())
+}
+pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(projection_unsupported()); }
+    let prepared = namespace::prepare_file_v2(source)?;
+    let tokens = lexer::lex(&prepared)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
+        return compile_prelexed(completed, None);
+    }
+    compile(&prepared)
+}
+pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(projection_unsupported()); }
+    let prepared = namespace::prepare_file_v2(source)?;
+    let tokens = lexer::lex(&prepared)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
+        return String::from_utf8(compile_prelexed_mode(completed, None, true, false, None, None)?)
+            .map_err(|_| js_scalar::unsupported());
+    }
+    compile_js(&prepared)
+}
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
@@ -256,8 +390,12 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         word(i + 4, "where")
 }
 
-fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
-    -> Result<Vec<u8>, Diagnostic> {
+fn compile_inner(source: &str, logical_path: Option<&std::path::Path>) -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode(source, logical_path, false, false, None)
+}
+
+fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>,
+    javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>) -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -267,12 +405,14 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     }
     let tokens = lexer::lex(source)?;
     if allocation_guarantees::present(&tokens) {
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
     // Admit bounded typed quantity/refinement sources and explicitly
     // contracted private scalar headers. The typed lowerer checks the entire
     // file; errors never fall back to the ordinary parser or host evaluation.
     if verified_quantities::scalar_contract_header(&tokens) || typed_quantity_header(&tokens) {
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         let pos = tokens[0].pos;
         match verified_quantities::lower(source, &tokens)? {
             Some(verified_quantities::Lowered::Typed(program)) => {
@@ -285,7 +425,7 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed(tokens, logical_path)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
 // The historical scoped-resource emitter is not wired to this mainline.
@@ -303,12 +443,10 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>,
     javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>,
     return_origin: Option<ReturnOrigin<'_>>) -> Result<Vec<u8>, Diagnostic> {
-    if javascript || coverage || capture.is_some() {
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_UNSUPPORTED",
-            "requested compiler projection is not wired to this profile"));
-    }
+    if javascript && coverage { return Err(projection_unsupported()); }
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     if allocation_guarantees::present(&tokens) {
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
@@ -333,6 +471,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
@@ -543,7 +682,11 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         None => check::check(&program)?,
     };
     actor_stack_bound::verify(&typed)?;
-    let mut bytes = wasm::emit(&typed);
+    if javascript { return js_scalar::emit(&typed).map(String::into_bytes); }
+    let mut bytes = if coverage {
+        wasm::emit_function_coverage(&typed).map_err(|_| coverage_unsupported())?
+    } else { wasm::emit(&typed) };
+    if let Some(out) = capture { *out = Some(typed); }
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
         return Err(Diagnostic::new(
