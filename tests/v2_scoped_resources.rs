@@ -74,3 +74,85 @@ fn aliases_cannot_expand_closed_profile_or_grant_extra_exports() {
     let bytes=atto_compiler::compile(&aliased).unwrap();
     assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
 }
+
+#[test]
+fn scoped_coroutine_guest_observes_release_before_next_instruction_and_timeout() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let headers = "import span from pkg \"core.telemetry\"; import sleep from pkg \"std.time\";";
+    let source = format!(r#"{headers}
+pub suspends fnc main(): int {{
+  using span("outer") as outer {{
+    using span("inner") as inner {{
+      with timeout(2000) {{
+        await sleep(1);
+        inner.set_attribute("stage", "resumed");
+        stdio.println("inside");
+      }}
+    }}
+    stdio.println("inner_closed");
+  }}
+  stdio.println("outer_closed");
+  using span("again") as again {{
+    with timeout(2000) {{ await sleep(1); stdio.println("reacquired"); }}
+  }}
+  stdio.println("closed_again");
+  return 0;
+}}"#);
+    let timed_out = format!(r#"{headers}
+pub suspends fnc main(): int {{
+  using span("timeout") as scope {{
+    with timeout(1) {{ await sleep(2); stdio.println("unreachable"); }}
+  }}
+  return 0;
+}}"#);
+    for (text, mode) in [(&source, "normal"), (&timed_out, "timeout")] {
+        let bytes = atto_compiler::compile(text).expect("actual coroutine guest");
+        let script = r#"
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const mode = process.argv[1];
+const module = new WebAssembly.Module(readFileSync(0));
+let instance, output = '', seen = 0;
+const counts = () => {
+  const view = new DataView(instance.exports.memory.buffer);
+  return [Number(view.getBigInt64(56,true)), Number(view.getBigInt64(64,true))];
+};
+const expected = [
+  ['inside',2,0], ['inner_closed',2,1], ['outer_closed',2,2],
+  ['reacquired',3,2], ['closed_again',3,3],
+];
+instance = new WebAssembly.Instance(module, {atto: {
+  print_str(p,n) { output += new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(instance.exports.memory.buffer,p,n)); },
+  print_i64(v) { output += String(v); },
+  print_bool(v) { output += v ? 'true' : 'false'; },
+  print_f64(v) { output += String(v); },
+  print_newline() {
+    assert.equal(mode,'normal','timeout must not reach its body continuation');
+    assert.ok(seen < expected.length);
+    const [marker,opens,closes] = expected[seen++];
+    assert.equal(output,marker);
+    assert.deepEqual(counts(),[opens,closes],'in-execution lifecycle observation');
+    output = '';
+  },
+}});
+if(mode === 'normal') {
+  assert.equal(instance.exports.main(),0n);
+  assert.equal(seen,expected.length);
+  assert.deepEqual(counts(),[3,3]);
+} else {
+  assert.throws(() => instance.exports.main(),WebAssembly.RuntimeError);
+  assert.equal(instance.exports.panic_code.value,7);
+  assert.deepEqual(counts(),[1,1]);
+  assert.equal(seen,0);
+}
+"#;
+        let mut child = Command::new("node")
+            .args(["--input-type=module","-e",script,mode])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("Node required for real guest execution");
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{mode}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
