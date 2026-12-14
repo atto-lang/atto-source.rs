@@ -7017,17 +7017,17 @@ impl Parser {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
                 }
                 self.reject_unlowered_callable_pattern()?;
-                // Explicit typed formals in the leading-result profile.
-                // Preserve the original spelling; do not map widths to int.
-                let (name, pos, parameter_type) = if leading_result.is_some()
-                    && matches!(self.peek_at(1), Tok::Ident(_)) {
+                // Name-first `name: T`, type-first `T name`, or inferred name.
+                // Use the existing bounded type parser, preserving source types
+                // for the callable checker rather than inferring over them.
+                let (name, pos, parameter_type) = if *self.peek_at(1) == Tok::Colon {
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    self.expect(Tok::Colon, "':' before lambda parameter type")?;
+                    (name, pos, Some(self.parse_lambda_type()?))
+                } else if matches!(self.peek_at(1), Tok::Ident(_)) {
                     let ty = self.parse_lambda_type()?;
                     let (name, pos) = self.ident("a lambda parameter")?;
                     (name, pos, Some(ty))
-                } else if leading_result.is_some() && *self.peek_at(1) == Tok::Colon {
-                    let (name, pos) = self.ident("a lambda parameter")?;
-                    self.expect(Tok::Colon, "':' after lambda parameter name")?;
-                    (name, pos, Some(self.parse_lambda_type()?))
                 } else {
                     let (name, pos) = self.ident("a lambda parameter")?;
                     (name, pos, None)
