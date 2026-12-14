@@ -32,8 +32,16 @@ assert.match(nativeManifest, /^path\s*=\s*"src\/main\.rs"\s*$/m,
 assert.match(nativeManifest, /^name\s*=\s*"oresc"\s*$/m,
   'native package CLI must remain oresc until a separately reviewed rename');
 
-assert.equal((nativeManifest.match(/^\[\[bin\]\]\s*$/gm) ?? []).length, 1,
-  'native Cranelift package must expose exactly one executable target');
+// The separate native package now has an explicitly declared telemetry
+// identity CLI. Check both exact names and paths; no arbitrary third binary.
+const nativeBins = [...nativeManifest.matchAll(/\[\[bin\]\]\s*name\s*=\s*"([^"]+)"\s*path\s*=\s*"([^"]+)"/g)]
+  .map(m => [m[1], m[2]]).sort((a,b) => a[0].localeCompare(b[0]));
+assert.equal((nativeManifest.match(/^\[\[bin\]\]\s*$/gm) ?? []).length, nativeBins.length,
+  'native binary target missing explicit name and path');
+assert.deepEqual(nativeBins, [
+  ['atto_telemetry_ids', 'src/bin/atto_telemetry_ids.rs'],
+  ['oresc', 'src/main.rs']
+], 'native package binary inventory mismatch');
 assert.ok(!existsSync(join(root, 'browser/Cargo.toml')),
   'nested browser Cargo package would duplicate the canonical root frontend');
 assert.doesNotMatch(manifest, /^\s*(?:cranelift|logos)\s*=/m,
