@@ -24,6 +24,8 @@ pub mod typed_cfg_census;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+mod inline_factory;
+pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
@@ -960,6 +962,17 @@ pub fn check(p: &Program) -> R<TProgram> {
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     *origin = None;
+    // Keep the bounded scalar factory path separate from project return-origin
+    // evidence. Only accept the transformed program after its checked-IR audit.
+    if bodies.is_empty() {
+        if let Some(inline) = inline_factory::inline_scalar_returns(p) {
+            if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
+                if inline_factory_certificate::derive(&candidate).is_some() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     check_lowered(&lowered, bodies, origin)
