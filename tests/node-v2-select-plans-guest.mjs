@@ -63,6 +63,10 @@ try {
     ['240-v2-select-timeout-retirement.atto',7],
     ['241-v2-select-closed-poll-retirement.atto',9],
     ['242-v2-select-admission-retirement.atto',10],
+    ['243-v2-select-sleep-clock-overflow.atto',7],
+    ['244-v2-select-deadline-clock-overflow.atto',7],
+    ['245-v2-select-negative-sleep-retirement.atto',7],
+    ['246-v2-select-zero-deadline-retirement.atto',7],
   ]) {
     const guest=join(tmp,'denied.wasm');
     const compiled=spawnSync(compiler,[resolve('tests/fixtures/panic',name),'-o',guest],
