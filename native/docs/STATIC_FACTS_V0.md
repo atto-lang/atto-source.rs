@@ -20,3 +20,15 @@ Run `cargo test --locked --all-targets` and
 Only executed Actions steps constitute test evidence; unsigned JSON is never
 hard-real-time, strict-AOT or security admission. See shared contract PR #106
 and restricted Rust analyzer PR #16.
+
+## Experimental checked direct-call inventory
+
+`static_call_sites_v1(source)` parses and lowers exact source through checked
+native scalar MIR and emits `atto-static-call-sites/v1`. Identity is the unit
+SHA-256 plus caller identity plus zero-based preorder ordinal. Separate
+site and distinct-edge counts preserve multiplicity. Local initializers are
+visited in declaration order before the return expression. This is IR order,
+not execution order or a source span. `communication_complete` is always
+false. No actor DATA, dynamic dispatch, deployment, signed provenance or
+cross-edit site identity is claimed. V0 is unchanged and rejects repeated
+caller/callee sites.
