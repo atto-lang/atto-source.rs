@@ -365,6 +365,24 @@ pub enum TSuspend {
     Sleep(TE),
 }
 
+// A typed immediately-ready scalar await is an ordinary value evaluation,
+// not a host request. Keep this internal to checking; no new task ABI status.
+enum CheckedSuspension {
+    Ready(TE),
+    Pending(TSuspend),
+}
+impl CheckedSuspension {
+    fn into_stmt(self, dest: Option<u32>) -> TStmt {
+        match self {
+            Self::Ready(value) => match dest {
+                Some(slot) => TStmt::Set(slot, value),
+                None => TStmt::Expr(value),
+            },
+            Self::Pending(op) => TStmt::Suspend { op, dest },
+        }
+    }
+}
+
 /// One step of a planned task state machine; addressed by its resume PC.
 #[derive(Clone, Debug)]
 pub enum TTaskStep {
@@ -616,6 +634,8 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
+    /// Only a checked literal Boolean may prove a ternary arm unreachable.
+    dead_division_arm: bool,
     cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
@@ -1830,6 +1850,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
         || tactors.iter().any(|a| a.inits.iter().any(|(_, e)| any_in(e, &uses_str)));
+    for f in &funcs { audit_cleanup_slots(f)?; }
     audit_cleanup_call_effects(&funcs, &p.funcs)?;
     let concat = funcs.iter().any(|f| any_in_stmts(&f.body, &uses_concat));
     // Even uncalled match-only functions emit tag and payload loads.
@@ -2011,6 +2032,123 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
 /// safely within cleanup; an escaping raise can never be suppressed by
 /// an ordinary catch/trap. Unreachable-code precision remains deliberately
 /// conservative until the CFG effect solver is complete.
+fn audit_cleanup_slots(f: &TFunc) -> R<()> {
+    let registration = |s: &TStmt| matches!(s, TStmt::Defer { .. } | TStmt::Recover { .. });
+    if !stmt_exists(&f.body, &registration) { return Ok(()); }
+    let fail = |pos: Pos, why: &str| Diagnostic::new(pos, "E_CLEANUP_STORAGE",
+        format!("cleanup storage in '{}': {why}", f.name));
+    let Some(TStmt::UnwindFrame { ret, saved, msg, kind, pending }) = f.body.first() else {
+        return Err(fail(Pos::default(), "missing owning unwind frame"));
+    };
+    let mut reserved = BTreeSet::new();
+    let mut reserve = |slot: u32, ty: Type, pos: Pos| -> R<()> {
+        let local = (slot as usize).checked_sub(f.params.len())
+            .and_then(|index| f.locals.get(index));
+        if local != Some(&ty) {
+            return Err(fail(pos, "slot is not a declared local of the expected type"));
+        }
+        if !reserved.insert(slot) {
+            return Err(fail(pos, "aliased cleanup or unwind slot"));
+        }
+        Ok(())
+    };
+    let frame_pos = Pos::default();
+    match (*ret, f.ret) {
+        (None, Type::Void) => {},
+        (Some(slot), ty) if ty != Type::Void => reserve(slot, ty, frame_pos)?,
+        _ => return Err(fail(frame_pos, "invalid snapshotted return slot")),
+    }
+    for (slot, ty) in [(*saved, Type::Bool), (*msg, Type::Int),
+                       (*kind, Type::Bool), (*pending, Type::Bool)] {
+        reserve(slot, ty, frame_pos)?;
+    }
+    let persistent_scalar = task_plan::scalar_cleanup_profile(f);
+    let forbidden = |s: &TStmt| registration(s) ||
+        matches!(s, TStmt::UnwindFrame { .. } | TStmt::Suspend { .. });
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { flag, args, body, pos } |
+            TStmt::Recover { flag, args, body, pos } => {
+                reserve(*flag, Type::Bool, *pos)?;
+                for (slot, value) in args {
+                    if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::Float) {
+                        return Err(fail(*pos, "capture type outside synchronous local profile"));
+                    }
+                    reserve(*slot, value.ty, *pos)?;
+                }
+                if stmt_exists(body, &forbidden) {
+                    return Err(fail(*pos, "nested cleanup frame or suspension in handler"));
+                }
+            }
+            _ if stmt_exists(std::slice::from_ref(stmt), &|s| registration(s) ||
+                matches!(s, TStmt::UnwindFrame { .. }) ||
+                (!persistent_scalar && matches!(s, TStmt::Suspend { .. }))) => {
+                return Err(fail(frame_pos, "nested registration, frame or suspension outside synchronous profile"));
+            }
+            _ => {},
+        }
+    }
+    // Registration slots are private to their handler. Factory arguments
+    // execute in the enclosing scope, never in a published handler's scope.
+    // Preserve the separate unwind metadata (e.g. ErrorView message/kind and
+    // catch prologues); this check concerns only capture and activation slots.
+    let mut capture_slots = BTreeSet::new();
+    let mut activation_slots = BTreeSet::new();
+    for stmt in &f.body[1..] {
+        if let TStmt::Defer { flag, args, .. } | TStmt::Recover { flag, args, .. } = stmt {
+            activation_slots.insert(*flag);
+            capture_slots.extend(args.iter().map(|(slot, _)| *slot));
+        }
+    }
+    let private_slot = |e: &TE| matches!(&e.e, TExpr::Local(slot)
+        if capture_slots.contains(slot) || activation_slots.contains(slot));
+    for stmt in &f.body[1..] {
+        match stmt {
+            TStmt::Defer { args, body, pos, .. } |
+            TStmt::Recover { args, body, pos, .. } => {
+                if args.iter().any(|(_, e)| any_in(e, &private_slot)) {
+                    return Err(fail(*pos, "factory reads private cleanup storage"));
+                }
+                let owned: BTreeSet<u32> = args.iter().map(|(slot, _)| *slot).collect();
+                if any_in_stmts(body, &|e| matches!(&e.e, TExpr::Local(slot)
+                    if activation_slots.contains(slot)
+                        || (capture_slots.contains(slot) && !owned.contains(slot)))) {
+                    return Err(fail(*pos, "handler reads foreign cleanup storage"));
+                }
+            }
+            _ if any_in_stmts(std::slice::from_ref(stmt), &private_slot) => {
+                return Err(fail(frame_pos, "ordinary statement reads private cleanup storage"));
+            }
+            _ => {}
+        }
+    }
+    // Source assignments and unrelated loop/try metadata may not alias the
+    // compiler-owned registration/activation/unwind destinations.
+    if stmt_exists(&f.body[1..], &|s| match s {
+        TStmt::Set(slot, _) => reserved.contains(slot),
+        TStmt::Suspend { dest:Some(slot), .. } => reserved.contains(slot),
+        TStmt::Try { saved, .. } => reserved.contains(saved),
+        TStmt::ForIn { handle_slot, value_slot, .. } =>
+            reserved.contains(handle_slot) || reserved.contains(value_slot),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "ordinary statement writes a reserved cleanup slot"));
+    }
+    // Expression emitters also write scratch locals, including inside factory
+    // arguments and cleanup bodies. Check every such destination recursively.
+    if any_in_stmts(&f.body[1..], &|e| match &e.e {
+        TExpr::PrintStrVal { tmp, .. } | TExpr::PrintObj { tmp, .. } |
+        TExpr::AdtNew { tmp, .. } | TExpr::AdtExpect { tmp, .. } |
+        TExpr::AdtPropagate { tmp, .. } => reserved.contains(tmp),
+        TExpr::Trap { value_tmp, some_tmp, none_tmp, .. } =>
+            [value_tmp, some_tmp, none_tmp].iter().any(|slot| reserved.contains(*slot)),
+        _ => false,
+    }) {
+        return Err(fail(frame_pos, "expression scratch aliases a reserved cleanup slot"));
+    }
+    Ok(())
+}
+
 fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
     let mut effects = vec![EscapeEffects::default(); funcs.len()];
     loop {
@@ -2879,6 +3017,7 @@ impl<'a> FnCx<'a> {
             data,
             unwind: None,
             cleanup_depth: 0,
+            dead_division_arm: false,
             cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
@@ -5245,6 +5384,13 @@ impl<'a> FnCx<'a> {
                             Some(_) => true,
                         };
                         if !safe {
+                            // Both operands have already been checked for
+                            // types, names and ownership. An unreachable arm
+                            // cannot execute this division. Do not emit a
+                            // target trap or relax the live proof boundary.
+                            if self.dead_division_arm {
+                                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                            }
                             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                                 "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
                         }
@@ -5329,11 +5475,20 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
+    fn ternary_arm(&mut self, e: &Expr, untaken: bool) -> R<TE> {
+        let previous = self.dead_division_arm;
+        self.dead_division_arm = previous || untaken;
+        let result = self.value(e);
+        self.dead_division_arm = previous;
+        result
+    }
+
+    #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
-            let a = self.value(a)?;
-            let b = self.value(b)?;
+            let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
+            let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             if a.ty != b.ty {
                 return Err(type_err(
                     pos,
@@ -5380,8 +5535,19 @@ impl<'a> FnCx<'a> {
             }
         }
         Ok(match &e.kind {
-            ExprKind::Await(_) => return Err(Diagnostic::new(pos, "E_SUSPEND",
-                "await is only valid inside a susp/suspends callable, as a statement-level operand")),
+            ExprKind::Await(operand) => {
+                // Nested ready values require no continuation; pending operations
+                // still require the dedicated statement-level planner.
+                if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
+                    return Err(Diagnostic::new(pos, "E_SUSPEND",
+                        "await requires a susp callable outside cleanup and critical scopes"));
+                }
+                let ready = self.value(operand)?;
+                if ready.ty != Type::Int {
+                    return Err(type_err(pos, "nested await requires an immediately-ready int"));
+                }
+                ready
+            },
             ExprKind::SuspLambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "a suspending lambda must be bound with val and only called directly under await")),
             ExprKind::Task { .. } | ExprKind::SpawnTask { .. } => return Err(Diagnostic::new(pos, "E_SUSPEND",
@@ -5648,7 +5814,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {
                 let (op, got) = self.suspend_op(value)?;
@@ -5662,11 +5828,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(value.pos, format!(
                         "cannot assign {} to '{name}' of type {}", self.tn(got), self.tn(ty))));
                 }
-                Ok(Some(TStmt::Suspend { op, dest: Some(slot) }))
+                Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Expr(e) if is_suspension(e) => {
                 let (op, _) = self.suspend_op(e)?;
-                Ok(Some(TStmt::Suspend { op, dest: None }))
+                Ok(Some(op.into_stmt(None)))
             }
             Stmt::Return(Some(e), pos) if is_suspension(e) => {
                 let (op, got) = self.suspend_op(e)?;
@@ -5675,11 +5841,11 @@ impl<'a> FnCx<'a> {
                         "return of {} from a callable returning {}", self.tn(got), self.tn(self.ret))));
                 }
                 if got == Type::Void {
-                    return Ok(Some(TStmt::Block(vec![TStmt::Suspend { op, dest: None }, TStmt::Return(None)])));
+                    return Ok(Some(TStmt::Block(vec![op.into_stmt(None), TStmt::Return(None)])));
                 }
                 let tmp = self.temp(got, *pos)?;
                 Ok(Some(TStmt::Block(vec![
-                    TStmt::Suspend { op, dest: Some(tmp) },
+                    op.into_stmt(Some(tmp)),
                     TStmt::Return(Some(TE { e: TExpr::Local(tmp), ty: got })),
                 ])))
             }
@@ -5687,7 +5853,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn suspend_op(&mut self, e: &Expr) -> R<(TSuspend, Type)> {
+    fn suspend_op(&mut self, e: &Expr) -> R<(CheckedSuspension, Type)> {
         if !self.suspending || self.cleanup_depth > 0 || self.state_write_scope || self.state_read_scope {
             return Err(Diagnostic::new(e.pos, "E_SUSPEND",
                 "await and task { } are only valid in a susp/suspends callable, outside cleanup and critical scopes"));
@@ -5709,21 +5875,27 @@ impl<'a> FnCx<'a> {
                             v
                         }
                     };
-                    Ok((TSuspend::Sleep(ms), Type::Void))
+                    Ok((CheckedSuspension::Pending(TSuspend::Sleep(ms)), Type::Void))
                 }
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
                     let targs = self.args(name, args, &params)?;
-                    Ok((TSuspend::Call { function: idx, args: targs }, ret))
+                    Ok((CheckedSuspension::Pending(TSuspend::Call { function: idx, args: targs }), ret))
                 }
                 _ => {
                     self.consuming_future = matches!(op.kind, ExprKind::Var(_));
                     let v = self.value(op);
                     self.consuming_future = false;
                     let v = v?;
+                    // The normative suspension-alias contract admits await
+                    // of an immediately-ready int. Evaluate once in place;
+                    // retain all static effect/cleanup/critical checks above.
+                    if v.ty == Type::Int {
+                        return Ok((CheckedSuspension::Ready(v), Type::Int));
+                    }
                     if v.ty != Type::FutureInt {
                         return Err(type_err(op.pos, format!(
-                            "await needs a Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
+                            "await needs an int, Future<int>, a susp call or sleeper(..), not {}", self.tn(v.ty))));
                     }
                     // Affine receipt (core_future_ownership): consumed exactly once.
                     if let TExpr::Local(slot) = v.e {
@@ -5733,7 +5905,7 @@ impl<'a> FnCx<'a> {
                         }
                         self.moved.insert(slot);
                     }
-                    Ok((TSuspend::Await(v), Type::Int))
+                    Ok((CheckedSuspension::Pending(TSuspend::Await(v)), Type::Int))
                 }
             },
             ExprKind::SpawnTask { func, args, detached } => {
@@ -5741,7 +5913,7 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| Diagnostic::new(e.pos, "E_UNBOUND", "unknown task body"))?;
                 let targs = self.args(func, args, &params)?;
                 let ty = if *detached { Type::Void } else { Type::FutureInt };
-                Ok((TSuspend::Spawn { function: idx, args: targs, detached: *detached }, ty))
+                Ok((CheckedSuspension::Pending(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
             _ => unreachable!("caller checked the suspension form"),
         }
