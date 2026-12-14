@@ -477,3 +477,11 @@ path = "tests/cross_file_linking.rs"
 [[test]]
 name = "const_import_link"
 path = "tests/const_import_link.rs"
+
+[[test]]
+name = "direct_result_disposition"
+path = "tests/direct_result_disposition.rs"
+
+[[test]]
+name = "core_option_result_scalar"
+path = "tests/core_option_result_scalar.rs"
