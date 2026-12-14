@@ -153,6 +153,7 @@ pub mod buffered_stdio;
 /// Owner-lane stdio continuation adapter; not a guest transport.
 pub mod stdio_scheduler;
 mod static_stdio_display;
+pub mod hosted_dual_stdio_v1;
 pub mod runtime_parking_effects;
 pub mod actor_scalar_signature;
 pub mod v2;
