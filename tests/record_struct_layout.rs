@@ -316,3 +316,22 @@ fn nested_names_and_wide_tuples_charge_before_interning() {
     assert_eq!(layouts.closed_record(&[named("wide", wide)]), Err(Error::TypeBudget));
     assert_eq!(layouts.len(), 1);
 }
+
+#[test]
+fn nested_rows_require_canonical_unique_field_identity_before_interning() {
+    let mut layouts = LayoutInterner::new();
+    let row = T::Record(vec![named("a", T::Int), named("z", T::Bool)]);
+    let original = layouts.closed_record(&[named("nested", row.clone())]).unwrap();
+    assert_eq!(layouts.closed_record(&[named("nested", row)]).unwrap(), original);
+    let noncanonical = T::Record(vec![named("z", T::Bool), named("a", T::Int)]);
+    assert_eq!(layouts.closed_record(&[named("nested", noncanonical.clone())]),
+        Err(Error::NonCanonicalRecord));
+    assert_eq!(layouts.nominal_struct("pkg::Bad", &[named("nested", noncanonical)]),
+        Err(Error::NonCanonicalRecord));
+    let repeated = T::Record(vec![named("a", T::Int), named("z", T::Bool), named("a", T::Int)]);
+    assert_eq!(layouts.closed_record(&[named("nested", repeated)]), Err(Error::DuplicateField));
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts.shape(original.shape_id).unwrap().slot("nested"), Some(0));
+    // A refused nominal definition never reserves its name.
+    assert!(layouts.nominal_struct("pkg::Bad", &[named("valid", T::Int)]).is_ok());
+}

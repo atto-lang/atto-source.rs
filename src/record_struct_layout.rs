@@ -57,6 +57,7 @@ pub enum Error {
     TooManyShapes,
     TooManyNameBytes,
     DuplicateField,
+    NonCanonicalRecord,
     InvalidStructName,
     InvalidStructField,
     ChangedNominalDefinition,
@@ -295,6 +296,19 @@ fn validate_resolved_type(
         let child_depth = depth + 1;
         match next {
             LiteralType::Record(fields) => {
+                // Compiler-owned nested rows must already be in canonical
+                // bytewise order. Otherwise structural equality/interner keys
+                // could depend on construction order. Refuse before cloning
+                // or interning rather than silently normalize an invalid IR.
+                let mut seen = std::collections::BTreeSet::new();
+                for (name, _) in fields {
+                    if !seen.insert(name) {
+                        return Err(Error::DuplicateField);
+                    }
+                }
+                if fields.windows(2).any(|w| w[0].0 >= w[1].0) {
+                    return Err(Error::NonCanonicalRecord);
+                }
                 for (name, child) in fields {
                     *name_bytes = name_bytes.checked_add(name.len()).ok_or(Error::TooManyNameBytes)?;
                     if *name_bytes > MAX_LAYOUT_NAME_BYTES {
