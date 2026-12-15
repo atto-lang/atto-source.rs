@@ -90,3 +90,11 @@ assert.equal(x.atto_task_wake_epoch(start()), 0);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn checked_wakes_do_not_fall_back_to_plain_scalar_output() {
+    let source = "pub fnc main(): int { return 42; }";
+    assert!(compile(source).is_ok());
+    assert_eq!(compile_checked_task_wakes(source).unwrap_err().code, "E_TASK_WAKE_PROFILE");
+}
+

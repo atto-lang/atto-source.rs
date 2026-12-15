@@ -188,3 +188,5 @@ mod tests {
 pub mod decision_journal;
 
 pub mod transaction_binding;
+
+pub mod durable_acceptor;
