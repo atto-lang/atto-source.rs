@@ -94,7 +94,7 @@ impl TemporalHeap {
         let i=((h.word() & ((1u32 << s.slab.handle_slot_bits())-1))-1) as usize;
         assert!(s.slots[i].is_none(),"allocator returned occupied slot");
         let copied=s.slab.resolve_scoped_handle(&h).and_then(|r|s.slab.bytes_mut(r,N)).map(|dst|dst.copy_from_slice(input));
-        let copied=copied.and(if INJECT_POST_COPY{Err(SlabError::InvalidRef)}else{Ok(())});
+        let copied=copied.and_then(|()|if INJECT_POST_COPY{Err(SlabError::InvalidRef)}else{Ok(())});
         if let Err(e)=copied {
             // An unexpected allocator contradiction must never publish a handle.
             // Preserve source; close admission if rollback itself fails.
@@ -460,4 +460,53 @@ mod tests {
         }
         println!("RUST_TEMPORAL_PASS dual_reader_stop=100");
     }
+    #[test]
+    fn pinned_payload_charge_peer_release_order() {
+        for n in 1..=64usize {
+            for reverse in [false, true] {
+                let mut c = Config::new(65536, 65536);
+                c.commit_granule = 4096;
+                c.handle_capacity = 3;
+                let h = TemporalHeap::new(c, 3, 3).unwrap();
+                let a = h.allocate(n).unwrap();
+                let b = h.allocate(n + 1).unwrap();
+                let _peer = h.allocate(n + 2).unwrap();
+                let r1 = h.acquire(&a, Mode::Read).unwrap();
+                let r2 = h.acquire(&a, Mode::Read).unwrap();
+                let mut w = h.acquire(&b, Mode::Write).unwrap();
+                w.write(0, 42).unwrap();
+                let snapshot = || {
+                    let m = h.memory_usage().unwrap();
+                    (m.open, m.live_payload_bytes, m.retiring_payload_bytes,
+                     m.charged_payload_bytes, m.active_loans)
+                };
+                assert_eq!(snapshot(), (true, 3*n+3, 0, 3*n+3, 3));
+                h.destroy(&a).unwrap();
+                assert_eq!(snapshot(), (true, 2*n+3, n, 3*n+3, 3));
+                h.stop().unwrap();
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                assert!(h.acquire(&b, Mode::Read).is_err());
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                if reverse {
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                    assert_eq!(snapshot(), (false, 0, n, n, 2));
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n, n, 1));
+                    drop(r1);
+                } else {
+                    drop(r1);
+                    assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 2));
+                    assert_eq!(r2.read(0).unwrap(), 0);
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n+1, n+1, 1));
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                }
+                assert_eq!(snapshot(), (false, 0, 0, 0, 0));
+            }
+        }
+        println!("PINNED_PAYLOAD_CHARGE_PASS cases=128");
+    }
+
 }

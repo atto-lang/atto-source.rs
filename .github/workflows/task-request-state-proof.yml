@@ -2,9 +2,9 @@ name: Task request state abstract safety
 on:
   push:
     branches: [main]
-    paths: ['formal/TaskRequestState.smt2','.github/workflows/task-request-state-proof.yml']
+    paths: ['formal/TaskRequestState.smt2','verification/formal/downward-task-checked-wake.smt2','verification/formal/task-admission-atomic.smt2','src/wasm.rs','src/wasm/task_runtime.rs','tests/task_abi_v1.rs','.github/workflows/task-request-state-proof.yml']
   pull_request:
-    paths: ['formal/TaskRequestState.smt2','.github/workflows/task-request-state-proof.yml']
+    paths: ['formal/TaskRequestState.smt2','verification/formal/downward-task-checked-wake.smt2','verification/formal/task-admission-atomic.smt2','src/wasm.rs','src/wasm/task_runtime.rs','tests/task_abi_v1.rs','.github/workflows/task-request-state-proof.yml']
 permissions:
   contents: read
 jobs:
@@ -27,8 +27,20 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          actual="$(z3 -T:30 formal/TaskRequestState.smt2)"
-          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
-          printf '%s\n' "$actual"
-          git diff --exit-code HEAD
-          echo 'TASK_REQUEST_STATE_ABSTRACT_PASS unsat=7 sat=4 guest_executed=0'
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          verify() {
+            local file="$1" pin="$2"
+            shift 2
+            test "$(git hash-object "$file")" = "$pin"
+            timeout 60s z3 -smt2 "$file" >"$scratch/out" 2>"$scratch/err"
+            test ! -s "$scratch/err"
+            printf '%s\n' "$@" >"$scratch/expected"
+            diff -u "$scratch/expected" "$scratch/out"
+            cat "$scratch/out"
+          }
+          verify formal/TaskRequestState.smt2 34271abd0a1c3b003c6a273d0c1747e27d136c3f unsat unsat unsat unsat unsat unsat unsat sat sat sat sat
+          verify verification/formal/downward-task-checked-wake.smt2 6965329bf552682d9077933596899891def7fc10 unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat
+          verify verification/formal/task-admission-atomic.smt2 61331c177c5f2ae33fb0a4b636a51c53bb0b25c5 unsat unsat unsat unsat unsat sat sat sat sat sat
+          git diff --exit-code HEAD --
+          echo 'TASK_ADMISSION_REFERENCE_PASS unsat=20 sat=13 guest_executed=0'

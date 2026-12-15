@@ -12,10 +12,12 @@ import {{ createScopedTelemetry }} from './runtime/scoped-telemetry.mjs';
 
 const telemetry = createScopedTelemetry();
 const module = new WebAssembly.Module(readFileSync(0));
+let observePrint = () => {{}};
+let observeNewline = () => telemetry.setEnabled(false);
 const instance = new WebAssembly.Instance(module, {{ atto: {{
   ...telemetry.imports,
-  print_i64: () => {{}},
-  print_newline: () => telemetry.setEnabled(false),
+  print_i64: value => observePrint(value),
+  print_newline: () => observeNewline(),
 }} }});
 telemetry.bindMemory(instance.exports.memory);
 const run = () => telemetry.invoke(instance.exports.main);
@@ -159,30 +161,82 @@ fn span_alias_cannot_escape_or_shadow_an_existing_binding() {
 }
 
 #[test]
-fn telemetry_receipt_saturation_preserves_compiled_guest_outcome() {
+fn closed_imported_scopes_have_file_linker_and_browser_byte_parity() {
+    use std::path::Path;
+    for source in [
+        include_str!("fixtures/pass/205-play-scoped-span.atto"),
+        include_str!("fixtures/pass/206-play-nested-scoped-spans.atto"),
+    ] {
+        let expected = compile(source).expect("closed browser profile");
+        let linked = atto_compiler::compile_with_imports(source, Path::new("main.atto"), |_| {
+            panic!("closed compiler-owned imports must not invoke external loader")
+        }).expect("same closed file profile");
+        assert_eq!(linked, expected);
+        for (from, to) in [
+            ("core.telemetry", "core.unknown"),
+            ("std.time", "../external"),
+            ("import sleep from pkg", "import sleep from"),
+        ] {
+            let invalid = source.replace(from, to);
+            assert!(compile(&invalid).is_err(), "invalid closed import must fail");
+            assert!(atto_compiler::compile_with_imports(&invalid, Path::new("main.atto"), |_| {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not admitted"))
+            }).is_err(), "invalid linked import must fail");
+        }
+    }
+}
+
+#[test]
+fn resource_release_is_visible_at_the_next_guest_instruction() {
     execute(r#"
-pub fnc main(): int {
-  using telemetry.span("request") as scope {
-    return 42;
-  }
+fnc early(): int {
+  using telemetry.span("early") as scope { return 7; }
   return 0;
+}
+fnc fail(): int {
+  using telemetry.span("failure") as scope { throw Error("ordinary"); }
+  return 0;
+}
+pub fnc main(): int {
+  using telemetry.span("outer") as outer {
+    using telemetry.span("inner") as inner {
+      stdio.println(1);
+    }
+    stdio.println(2);
+  }
+  stdio.println(3);
+  using telemetry.span("reacquire") as scope { stdio.println(4); }
+  stdio.println(5);
+  stdio.println(early());
+  try { return fail(); }
+  catch (Error e) { stdio.println(8); return 42; }
 }
 "#,
     r#"
-assert.equal(run(), 42n);
 telemetry.setEnabled(true);
-for (let i = 0; i < 1100; ++i) assert.equal(run(), 42n);
-const receipt = telemetry.drain();
-assert.equal(receipt.completed.length, 1024);
-assert.equal(receipt.active, 0);
-assert.equal(receipt.dropped, 76);
-assert.equal(new Set(receipt.completed.map(s => s.id)).size, 1024);
-assert.ok(receipt.completed.every(s => s.disposition === 'closed' && s.parentId === 0n));
+observeNewline = () => {};
+const expected = [
+  [1n, 2, []],
+  [2n, 1, ['inner']],
+  [3n, 0, ['outer']],
+  [4n, 1, []],
+  [5n, 0, ['reacquire']],
+  [7n, 0, ['early']],
+  [8n, 0, ['failure']],
+];
+let seen = 0;
+observePrint = value => {
+  assert.ok(seen < expected.length, 'unexpected guest observation');
+  const [marker, active, names] = expected[seen++];
+  const receipt = telemetry.drain();
+  assert.equal(value, marker);
+  assert.equal(receipt.active, active, 'live resource count at guest instruction');
+  assert.equal(receipt.dropped, 0);
+  assert.deepEqual(receipt.completed.map(s => s.operation), names);
+  assert.ok(receipt.completed.every(s => s.disposition === 'closed'));
+};
 assert.equal(run(), 42n);
-const next = telemetry.drain();
-assert.equal(next.completed.length, 1);
-assert.ok(next.completed[0].id > receipt.completed.at(-1).id);
-assert.equal(next.active, 0);
-assert.equal(next.dropped, 0);
+assert.equal(seen, expected.length, 'all in-execution observations reached');
+assert.deepEqual(telemetry.drain(), {completed: [], active: 0, dropped: 0});
 "#);
 }

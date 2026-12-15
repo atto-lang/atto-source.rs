@@ -52,7 +52,7 @@ pub enum SlabError {
     Retired,
 }
 
-/// Offset32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
+/// Scaled8-plus1 Ref32 actor reference: `offset / 8 + 1`. Zero (null) is unrepresentable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Ref32(NonZeroU32);
@@ -77,6 +77,16 @@ impl Ref32 {
     }
     fn offset(self) -> u64 {
         (self.0.get() as u64 - 1) * 8
+    }
+    /// Encoding/region geometry only, never allocation or access authority.
+    /// Live-block validation remains mandatory before exposing bytes.
+    pub fn checked_region_offset(self, region_bytes: u64, access_bytes: u64) -> Option<u64> {
+        let at = self.offset();
+        if region_bytes > MAX_SPAN || access_bytes == 0 || at >= region_bytes
+            || access_bytes > region_bytes - at {
+            return None;
+        }
+        Some(at)
     }
 }
 
@@ -188,6 +198,15 @@ fn class_for(bytes: usize, align: usize) -> Option<u8> {
         .map(|c| c as u8)
 }
 
+// Clamp the mathematical rounded extent before narrowing. If the product
+// overflows usize, it necessarily exceeds the representable reserve.
+fn rounded_commit_target(end: usize, granule: usize, reserve: usize) -> usize {
+    end.div_ceil(granule)
+        .checked_mul(granule)
+        .unwrap_or(reserve)
+        .min(reserve)
+}
+
 pub struct ActorSlabHeap {
     issuer: std::sync::Arc<()>,
     mem: Vec<u8>,
@@ -265,8 +284,7 @@ impl ActorSlabHeap {
         let first = self.high_water;
         let end = needed * PAGE_BYTES;
         let target = if end <= self.mem.len() { self.mem.len() } else {
-            (((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-                .min(self.reserve as u64) as usize).min(self.budget)
+            rounded_commit_target(end, self.granule, self.reserve).min(self.budget)
         };
         let mut remaining = cap.checked_sub(self.aggregate_backing_capacity_bytes().ok_or(SlabError::BudgetExceeded)?)
             .ok_or(SlabError::BudgetExceeded)?;
@@ -423,8 +441,7 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-            .min(self.reserve as u64) as usize;
+        let mut target = rounded_commit_target(end, self.granule, self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);
@@ -665,11 +682,8 @@ impl ActorSlabHeap {
         if self.retired {
             return Err(SlabError::Retired);
         }
-        let offset = r.offset();
-        if offset >= self.reserve as u64 {
-            return Err(SlabError::InvalidRef);
-        }
-        let offset = offset as usize;
+        let offset = r.checked_region_offset(self.reserve as u64, 1)
+            .ok_or(SlabError::InvalidRef)? as usize;
         let index = (offset / PAGE_BYTES) as u32;
         let within = offset % PAGE_BYTES;
         if index >= self.high_water || within < HEADER_BYTES {
@@ -1160,6 +1174,15 @@ mod tests {
     }
 
     #[test]
+    fn commit_rounding_clamps_before_target_width_overflow() {
+        let reserve = usize::MAX / PAGE_BYTES * PAGE_BYTES;
+        let granule = reserve - PAGE_BYTES;
+        assert_eq!(rounded_commit_target(reserve, granule, reserve), reserve);
+        assert_eq!(rounded_commit_target(PAGE_BYTES + 1, PAGE_BYTES, reserve), 2 * PAGE_BYTES);
+        assert_eq!(rounded_commit_target(PAGE_BYTES, PAGE_BYTES, reserve), PAGE_BYTES);
+    }
+
+    #[test]
     fn oversized_handle_geometry_rejected_before_table_allocation() {
         // 2^29 entries require 2^32 + HEADER_BYTES, which would wrap a
         // target-width table calculation on wasm32. Use a tiny reserve so
@@ -1197,6 +1220,33 @@ mod tests {
         }
         h.free(raw).unwrap();
         assert_eq!(h.stats().live_objects, 0);
+    }
+
+    #[test]
+    fn ref32_region_geometry_boundary_oracle() {
+        assert!(Ref32::from_word(0).is_none());
+        let words = [1, 2, 9, (1u32 << 29), (1u32 << 29) + 1, u32::MAX - 1, u32::MAX];
+        let sizes = [0, 1, 7, 8, 9, 64, u32::MAX as u64, MAX_SPAN, u64::MAX];
+        let regions = [0, 1, 8, 9, 64, 4096, 1u64 << 32, MAX_SPAN - 1, MAX_SPAN, MAX_SPAN + 1, u64::MAX];
+        let mut cases = 0;
+        for word in words {
+            let r = Ref32::from_word(word).unwrap();
+            let at = (u128::from(word) - 1) * 8;
+            for region in regions {
+                for size in sizes {
+                    let expected = if region <= MAX_SPAN && size != 0
+                        && at + u128::from(size) <= u128::from(region) {
+                        Some(at as u64)
+                    } else {
+                        None
+                    };
+                    assert_eq!(r.checked_region_offset(region, size), expected,
+                        "word={word} region={region} size={size}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 693);
     }
 
     #[test]
