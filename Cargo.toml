@@ -563,6 +563,843 @@ path = "tests/inheritance_current_main.rs"
 name = "iterator_stream_admission"
 path = "tests/iterator_stream_admission.rs"
 
+# Restore all source-owned browser tests required by the existing inventory gate.
+[[test]]
+name = "actor_adt_mailbox_host_v1"
+path = "tests/actor_adt_mailbox_host_v1.rs"
+
+[[test]]
+name = "actor_allocation_grant_histories"
+path = "tests/actor_allocation_grant_histories.rs"
+
+[[test]]
+name = "actor_arena_context"
+path = "tests/actor_arena_context.rs"
+
+[[test]]
+name = "actor_arena_upgrade_v1"
+path = "tests/actor_arena_upgrade_v1.rs"
+
+[[test]]
+name = "actor_bounded_checkpoint_v2"
+path = "tests/actor_bounded_checkpoint_v2.rs"
+
+[[test]]
+name = "actor_placement"
+path = "tests/actor_placement.rs"
+
+[[test]]
+name = "actor_placement_owned"
+path = "tests/actor_placement_owned.rs"
+
+[[test]]
+name = "actor_protocol_typestate_source"
+path = "tests/actor_protocol_typestate_source.rs"
+
+[[test]]
+name = "actor_scalar_signature_shared"
+path = "tests/actor_scalar_signature_shared.rs"
+
+[[test]]
+name = "actor_slab_placement_parity"
+path = "tests/actor_slab_placement_parity.rs"
+
 [[test]]
 name = "actor_spawn_reservation"
 path = "tests/actor_spawn_reservation.rs"
+
+[[test]]
+name = "actor_std_native_guest"
+path = "tests/actor_std_native_guest.rs"
+
+[[test]]
+name = "actor_task_debt_snapshot"
+path = "tests/actor_task_debt_snapshot.rs"
+
+[[test]]
+name = "actor_task_lifecycle_product"
+path = "tests/actor_task_lifecycle_product.rs"
+
+[[test]]
+name = "actor_terminal_drain_byte_domain"
+path = "tests/actor_terminal_drain_byte_domain.rs"
+
+[[test]]
+name = "agent_diagnostics"
+path = "tests/agent_diagnostics.rs"
+
+[[test]]
+name = "alias_free_quantity_entry"
+path = "tests/alias_free_quantity_entry.rs"
+
+[[test]]
+name = "alloc_foundations_compiler_owned"
+path = "tests/alloc_foundations_compiler_owned.rs"
+
+[[test]]
+name = "alloc_parity_ownership_v1"
+path = "tests/alloc_parity_ownership_v1.rs"
+
+[[test]]
+name = "allocation_census"
+path = "tests/allocation_census.rs"
+
+[[test]]
+name = "allocation_guarantees_direct_ops_v1"
+path = "tests/allocation_guarantees_direct_ops_v1.rs"
+
+[[test]]
+name = "allocation_guarantees_v1"
+path = "tests/allocation_guarantees_v1.rs"
+
+[[test]]
+name = "architecture_metadata_v1"
+path = "tests/architecture_metadata_v1.rs"
+
+[[test]]
+name = "arena_ledger_trace_parity_v1"
+path = "tests/arena_ledger_trace_parity_v1.rs"
+
+[[test]]
+name = "automatic_prelude"
+path = "tests/automatic_prelude.rs"
+
+[[test]]
+name = "bang_keyword_whitespace_v1"
+path = "tests/bang_keyword_whitespace_v1.rs"
+
+[[test]]
+name = "boolean_word_ops"
+path = "tests/boolean_word_ops.rs"
+
+[[test]]
+name = "bounded_map_guest"
+path = "tests/bounded_map_guest.rs"
+
+[[test]]
+name = "bounded_scalar_array_dynamic"
+path = "tests/bounded_scalar_array_dynamic.rs"
+
+[[test]]
+name = "bounded_scalar_array_recovery"
+path = "tests/bounded_scalar_array_recovery.rs"
+
+[[test]]
+name = "bounded_scalar_array_static"
+path = "tests/bounded_scalar_array_static.rs"
+
+[[test]]
+name = "bounded_set_guest"
+path = "tests/bounded_set_guest.rs"
+
+[[test]]
+name = "browser_execution_domain_diagnostics"
+path = "tests/browser_execution_domain_diagnostics.rs"
+
+[[test]]
+name = "browser_http_abi_v1"
+path = "tests/browser_http_abi_v1.rs"
+
+[[test]]
+name = "buffered_stdio_shared_capacity"
+path = "tests/buffered_stdio_shared_capacity.rs"
+
+[[test]]
+name = "call_spread_ellipsis_admission"
+path = "tests/call_spread_ellipsis_admission.rs"
+
+[[test]]
+name = "callable_aggregate_pattern_admission"
+path = "tests/callable_aggregate_pattern_admission.rs"
+
+[[test]]
+name = "callable_metadata_closed_guest_v1"
+path = "tests/callable_metadata_closed_guest_v1.rs"
+
+[[test]]
+name = "callable_tuple_pattern_guest"
+path = "tests/callable_tuple_pattern_guest.rs"
+
+[[test]]
+name = "canonical_keyword_conditionals_main"
+path = "tests/canonical_keyword_conditionals_main.rs"
+
+[[test]]
+name = "canonical_trap_bang_admission"
+path = "tests/canonical_trap_bang_admission.rs"
+
+[[test]]
+name = "charged_native_backing_v1"
+path = "tests/charged_native_backing_v1.rs"
+
+[[test]]
+name = "check_runtime_mode_transport"
+path = "tests/check_runtime_mode_transport.rs"
+
+[[test]]
+name = "cli_linkage_admission"
+path = "tests/cli_linkage_admission.rs"
+
+[[test]]
+name = "closed_int_match_binding"
+path = "tests/closed_int_match_binding.rs"
+
+[[test]]
+name = "compiler_stack_chain_regression"
+path = "tests/compiler_stack_chain_regression.rs"
+
+[[test]]
+name = "constant_import_syntax"
+path = "tests/constant_import_syntax.rs"
+
+[[test]]
+name = "contextual_collection_of"
+path = "tests/contextual_collection_of.rs"
+
+[[test]]
+name = "copy_flat_loan_forwardport"
+path = "tests/copy_flat_loan_forwardport.rs"
+
+[[test]]
+name = "copy_graph_v1_contract"
+path = "tests/copy_graph_v1_contract.rs"
+
+[[test]]
+name = "copy_nested_immutable"
+path = "tests/copy_nested_immutable.rs"
+
+[[test]]
+name = "core_future_ownership"
+path = "tests/core_future_ownership.rs"
+
+[[test]]
+name = "core_math_hash_cell_source"
+path = "tests/core_math_hash_cell_source.rs"
+
+[[test]]
+name = "core_namespace_import"
+path = "tests/core_namespace_import.rs"
+
+[[test]]
+name = "core_namespace_wasm_guest"
+path = "tests/core_namespace_wasm_guest.rs"
+
+[[test]]
+name = "core_option_result_namespace"
+path = "tests/core_option_result_namespace.rs"
+
+[[test]]
+name = "core_slice_iter_cmp_package"
+path = "tests/core_slice_iter_cmp_package.rs"
+
+[[test]]
+name = "core_types_namespace_import"
+path = "tests/core_types_namespace_import.rs"
+
+[[test]]
+name = "coverage_function_guest"
+path = "tests/coverage_function_guest.rs"
+
+[[test]]
+name = "default_stack_binary"
+path = "tests/default_stack_binary.rs"
+
+[[test]]
+name = "delimited_match_subject"
+path = "tests/delimited_match_subject.rs"
+
+[[test]]
+name = "denote_scalar_types"
+path = "tests/denote_scalar_types.rs"
+
+[[test]]
+name = "direct_adt_lazy_dispatch"
+path = "tests/direct_adt_lazy_dispatch.rs"
+
+[[test]]
+name = "direct_census_identity"
+path = "tests/direct_census_identity.rs"
+
+[[test]]
+name = "direct_constant_defaults_v2"
+path = "tests/direct_constant_defaults_v2.rs"
+
+[[test]]
+name = "direct_omission_provenance_v2"
+path = "tests/direct_omission_provenance_v2.rs"
+
+[[test]]
+name = "direct_typed_overloads_v2"
+path = "tests/direct_typed_overloads_v2.rs"
+
+[[test]]
+name = "disjoint_field_loan_guest"
+path = "tests/disjoint_field_loan_guest.rs"
+
+[[test]]
+name = "dispatch_return_match_result"
+path = "tests/dispatch_return_match_result.rs"
+
+[[test]]
+name = "electrical_dimensions_guest"
+path = "tests/electrical_dimensions_guest.rs"
+
+[[test]]
+name = "empty_owned_array_guest"
+path = "tests/empty_owned_array_guest.rs"
+
+[[test]]
+name = "ensemble_alias_admission"
+path = "tests/ensemble_alias_admission.rs"
+
+[[test]]
+name = "error_census_wire_v1"
+path = "tests/error_census_wire_v1.rs"
+
+[[test]]
+name = "error_path_census"
+path = "tests/error_path_census.rs"
+
+[[test]]
+name = "escape_new_site_seed"
+path = "tests/escape_new_site_seed.rs"
+
+[[test]]
+name = "generated_header_scalar_v1"
+path = "tests/generated_header_scalar_v1.rs"
+
+[[test]]
+name = "gradual_scalar_audit"
+path = "tests/gradual_scalar_audit.rs"
+
+[[test]]
+name = "grouped_spawn_admission"
+path = "tests/grouped_spawn_admission.rs"
+
+[[test]]
+name = "growing_array_heap32_guest"
+path = "tests/growing_array_heap32_guest.rs"
+
+[[test]]
+name = "growing_array_host_backed_guest"
+path = "tests/growing_array_host_backed_guest.rs"
+
+[[test]]
+name = "guard_dual_form_main"
+path = "tests/guard_dual_form_main.rs"
+
+[[test]]
+name = "guard_keyword_current"
+path = "tests/guard_keyword_current.rs"
+
+[[test]]
+name = "guard_void_integration"
+path = "tests/guard_void_integration.rs"
+
+[[test]]
+name = "hybrid_memory_compiler_admission"
+path = "tests/hybrid_memory_compiler_admission.rs"
+
+[[test]]
+name = "identity_negative_census"
+path = "tests/identity_negative_census.rs"
+
+[[test]]
+name = "identity_unicode_census"
+path = "tests/identity_unicode_census.rs"
+
+[[test]]
+name = "import_tree"
+path = "tests/import_tree.rs"
+
+[[test]]
+name = "index_scalar_cfg"
+path = "tests/index_scalar_cfg.rs"
+
+[[test]]
+name = "index_sidecar_equivalence"
+path = "tests/index_sidecar_equivalence.rs"
+
+[[test]]
+name = "inline_factory"
+path = "tests/inline_factory.rs"
+
+[[test]]
+name = "inline_factory_certificate"
+path = "tests/inline_factory_certificate.rs"
+
+[[test]]
+name = "inline_self_receiver_parity"
+path = "tests/inline_self_receiver_parity.rs"
+
+[[test]]
+name = "leading_lambda_result_heads"
+path = "tests/leading_lambda_result_heads.rs"
+
+[[test]]
+name = "legacy_switch_diagnostic"
+path = "tests/legacy_switch_diagnostic.rs"
+
+[[test]]
+name = "list_pattern_guest"
+path = "tests/list_pattern_guest.rs"
+
+[[test]]
+name = "llvm_aot_frontend_ownership"
+path = "tests/llvm_aot_frontend_ownership.rs"
+
+[[test]]
+name = "loan_binding_census"
+path = "tests/loan_binding_census.rs"
+
+[[test]]
+name = "local_binding_permission_compat"
+path = "tests/local_binding_permission_compat.rs"
+
+[[test]]
+name = "local_name_first_as_binding"
+path = "tests/local_name_first_as_binding.rs"
+
+[[test]]
+name = "lsp_diagnostics"
+path = "tests/lsp_diagnostics.rs"
+
+[[test]]
+name = "mask_membership_typed_ir"
+path = "tests/mask_membership_typed_ir.rs"
+
+[[test]]
+name = "move_origin_diagnostics"
+path = "tests/move_origin_diagnostics.rs"
+
+[[test]]
+name = "move_origin_match_diagnostics"
+path = "tests/move_origin_match_diagnostics.rs"
+
+[[test]]
+name = "move_take_equivalence"
+path = "tests/move_take_equivalence.rs"
+
+[[test]]
+name = "named_aggregate_type_inference"
+path = "tests/named_aggregate_type_inference.rs"
+
+[[test]]
+name = "named_integer_remainder"
+path = "tests/named_integer_remainder.rs"
+
+[[test]]
+name = "named_integer_remainder_guest"
+path = "tests/named_integer_remainder_guest.rs"
+
+[[test]]
+name = "namespace_completion_v2"
+path = "tests/namespace_completion_v2.rs"
+
+[[test]]
+name = "namespace_relative_function_imports"
+path = "tests/namespace_relative_function_imports.rs"
+
+[[test]]
+name = "noalloc_callgraph_refinement"
+path = "tests/noalloc_callgraph_refinement.rs"
+
+[[test]]
+name = "nominal_array_value_diagnostic"
+path = "tests/nominal_array_value_diagnostic.rs"
+
+[[test]]
+name = "nominal_enum_local_dispatch_v1"
+path = "tests/nominal_enum_local_dispatch_v1.rs"
+
+[[test]]
+name = "nominal_generic_diagnostic_recovery"
+path = "tests/nominal_generic_diagnostic_recovery.rs"
+
+[[test]]
+name = "nos_color_pilot"
+path = "tests/nos_color_pilot.rs"
+
+[[test]]
+name = "open_map_schema_admission"
+path = "tests/open_map_schema_admission.rs"
+
+[[test]]
+name = "option_match_memory_v2"
+path = "tests/option_match_memory_v2.rs"
+
+[[test]]
+name = "option_suffix_current_main_v2"
+path = "tests/option_suffix_current_main_v2.rs"
+
+[[test]]
+name = "ordinary_contract_browser_entry"
+path = "tests/ordinary_contract_browser_entry.rs"
+
+[[test]]
+name = "ordinary_typed_quantity_browser_guest"
+path = "tests/ordinary_typed_quantity_browser_guest.rs"
+
+[[test]]
+name = "owned_unwind_v1"
+path = "tests/owned_unwind_v1.rs"
+
+[[test]]
+name = "owner_lease_lifecycle_v1"
+path = "tests/owner_lease_lifecycle_v1.rs"
+
+[[test]]
+name = "owner_lease_runtime_adapter_v1"
+path = "tests/owner_lease_runtime_adapter_v1.rs"
+
+[[test]]
+name = "ownership_arrow_scalar"
+path = "tests/ownership_arrow_scalar.rs"
+
+[[test]]
+name = "ownership_arrow_token_boundary"
+path = "tests/ownership_arrow_token_boundary.rs"
+
+[[test]]
+name = "ownership_arrow_wasm_guest"
+path = "tests/ownership_arrow_wasm_guest.rs"
+
+[[test]]
+name = "phase_locked_interval_host"
+path = "tests/phase_locked_interval_host.rs"
+
+[[test]]
+name = "physical_ledger_dual_u64_v1"
+path = "tests/physical_ledger_dual_u64_v1.rs"
+
+[[test]]
+name = "placement_preview"
+path = "tests/placement_preview.rs"
+
+[[test]]
+name = "pointer_local_aot"
+path = "tests/pointer_local_aot.rs"
+
+[[test]]
+name = "pool_multi_lease_v1"
+path = "tests/pool_multi_lease_v1.rs"
+
+[[test]]
+name = "pool_owned_physical_tail_v1"
+path = "tests/pool_owned_physical_tail_v1.rs"
+
+[[test]]
+name = "portable_move_spans_v1"
+path = "tests/portable_move_spans_v1.rs"
+
+[[test]]
+name = "protocol_cfg_ledger_failure"
+path = "tests/protocol_cfg_ledger_failure.rs"
+
+[[test]]
+name = "protocol_physical_bridge_v1"
+path = "tests/protocol_physical_bridge_v1.rs"
+
+[[test]]
+name = "protocol_session_ledger_v1"
+path = "tests/protocol_session_ledger_v1.rs"
+
+[[test]]
+name = "protocol_settlement_ir_v1"
+path = "tests/protocol_settlement_ir_v1.rs"
+
+[[test]]
+name = "protocol_source_plan_ledger"
+path = "tests/protocol_source_plan_ledger.rs"
+
+[[test]]
+name = "protocol_unary_cfg_v1"
+path = "tests/protocol_unary_cfg_v1.rs"
+
+[[test]]
+name = "protocol_unary_plan_v1"
+path = "tests/protocol_unary_plan_v1.rs"
+
+[[test]]
+name = "quorum_guard_semantic_forwardport"
+path = "tests/quorum_guard_semantic_forwardport.rs"
+
+[[test]]
+name = "random_u32_map_guest"
+path = "tests/random_u32_map_guest.rs"
+
+[[test]]
+name = "raw_pointer_slot"
+path = "tests/raw_pointer_slot.rs"
+
+[[test]]
+name = "region_escape_transitive_model_v1"
+path = "tests/region_escape_transitive_model_v1.rs"
+
+[[test]]
+name = "registry_namespace"
+path = "tests/registry_namespace.rs"
+
+[[test]]
+name = "return_first_begin_parity"
+path = "tests/return_first_begin_parity.rs"
+
+[[test]]
+name = "scalar_binding_arrow_current_main"
+path = "tests/scalar_binding_arrow_current_main.rs"
+
+[[test]]
+name = "scalar_denotation_parity"
+path = "tests/scalar_denotation_parity.rs"
+
+[[test]]
+name = "scalar_denotation_wasm_guest"
+path = "tests/scalar_denotation_wasm_guest.rs"
+
+[[test]]
+name = "scalar_interface_codec_v1_host"
+path = "tests/scalar_interface_codec_v1_host.rs"
+
+[[test]]
+name = "scalar_slot_reference"
+path = "tests/scalar_slot_reference.rs"
+
+[[test]]
+name = "scalar_wire_v1_host"
+path = "tests/scalar_wire_v1_host.rs"
+
+[[test]]
+name = "shared_class_loan_wire"
+path = "tests/shared_class_loan_wire.rs"
+
+[[test]]
+name = "shared_nominal_matrix"
+path = "tests/shared_nominal_matrix.rs"
+
+[[test]]
+name = "shared_reference_encoding"
+path = "tests/shared_reference_encoding.rs"
+
+[[test]]
+name = "source_control_admission"
+path = "tests/source_control_admission.rs"
+
+[[test]]
+name = "source_control_admission_v1"
+path = "tests/source_control_admission_v1.rs"
+
+[[test]]
+name = "source_control_order_qualification"
+path = "tests/source_control_order_qualification.rs"
+
+[[test]]
+name = "source_unicode_control_admission"
+path = "tests/source_unicode_control_admission.rs"
+
+[[test]]
+name = "standard_assert_module"
+path = "tests/standard_assert_module.rs"
+
+[[test]]
+name = "state_scalar_alias_forwardport"
+path = "tests/state_scalar_alias_forwardport.rs"
+
+[[test]]
+name = "state_schema_current_alias"
+path = "tests/state_schema_current_alias.rs"
+
+[[test]]
+name = "static_import_graph"
+path = "tests/static_import_graph.rs"
+
+[[test]]
+name = "static_imports_v2"
+path = "tests/static_imports_v2.rs"
+
+[[test]]
+name = "std_time_guest_admission"
+path = "tests/std_time_guest_admission.rs"
+
+[[test]]
+name = "stdlib_native_guest"
+path = "tests/stdlib_native_guest.rs"
+
+[[test]]
+name = "strict_contract_annotations"
+path = "tests/strict_contract_annotations.rs"
+
+[[test]]
+name = "strict_contract_delimiters_main"
+path = "tests/strict_contract_delimiters_main.rs"
+
+[[test]]
+name = "strict_fixed_array_integration"
+path = "tests/strict_fixed_array_integration.rs"
+
+[[test]]
+name = "strict_loop_exit_integration"
+path = "tests/strict_loop_exit_integration.rs"
+
+[[test]]
+name = "strict_verified_entry_integration"
+path = "tests/strict_verified_entry_integration.rs"
+
+[[test]]
+name = "struct_with_js_target"
+path = "tests/struct_with_js_target.rs"
+
+[[test]]
+name = "struct_with_members_target"
+path = "tests/struct_with_members_target.rs"
+
+[[test]]
+name = "structural_ast_depth_cli"
+path = "tests/structural_ast_depth_cli.rs"
+
+[[test]]
+name = "task_checked_wake_epoch"
+path = "tests/task_checked_wake_epoch.rs"
+
+[[test]]
+name = "task_cleanup_interleavings"
+path = "tests/task_cleanup_interleavings.rs"
+
+[[test]]
+name = "task_cleanup_live_successors"
+path = "tests/task_cleanup_live_successors.rs"
+
+[[test]]
+name = "task_cleanup_three_frames"
+path = "tests/task_cleanup_three_frames.rs"
+
+[[test]]
+name = "task_future_control_failclosed"
+path = "tests/task_future_control_failclosed.rs"
+
+[[test]]
+name = "task_terminal_generation_isolation"
+path = "tests/task_terminal_generation_isolation.rs"
+
+[[test]]
+name = "terminal_positive_divisor"
+path = "tests/terminal_positive_divisor.rs"
+
+[[test]]
+name = "ternary_explicit_arm"
+path = "tests/ternary_explicit_arm.rs"
+
+[[test]]
+name = "timer_mailbox_replay"
+path = "tests/timer_mailbox_replay.rs"
+
+[[test]]
+name = "typed_actor_contract_mainline"
+path = "tests/typed_actor_contract_mainline.rs"
+
+[[test]]
+name = "typed_cfg_census"
+path = "tests/typed_cfg_census.rs"
+
+[[test]]
+name = "typed_checked_trap_frame"
+path = "tests/typed_checked_trap_frame.rs"
+
+[[test]]
+name = "typed_checked_trap_matrix"
+path = "tests/typed_checked_trap_matrix.rs"
+
+[[test]]
+name = "typed_receive_mainline_merge"
+path = "tests/typed_receive_mainline_merge.rs"
+
+[[test]]
+name = "typed_scalar_forwarding_rewrite"
+path = "tests/typed_scalar_forwarding_rewrite.rs"
+
+[[test]]
+name = "typed_scalar_frame_cfg"
+path = "tests/typed_scalar_frame_cfg.rs"
+
+[[test]]
+name = "typed_scalar_frame_cfg_matrix"
+path = "tests/typed_scalar_frame_cfg_matrix.rs"
+
+[[test]]
+name = "typed_scalar_loop_frame"
+path = "tests/typed_scalar_loop_frame.rs"
+
+[[test]]
+name = "typed_scalar_loop_frame_matrix"
+path = "tests/typed_scalar_loop_frame_matrix.rs"
+
+[[test]]
+name = "typed_seq_fragment_admission"
+path = "tests/typed_seq_fragment_admission.rs"
+
+[[test]]
+name = "typed_serde_contract_admission"
+path = "tests/typed_serde_contract_admission.rs"
+
+[[test]]
+name = "typed_set_factory_admission"
+path = "tests/typed_set_factory_admission.rs"
+
+[[test]]
+name = "udp_raw_socket_failclosed"
+path = "tests/udp_raw_socket_failclosed.rs"
+
+[[test]]
+name = "unicode_identifier_negation_v1"
+path = "tests/unicode_identifier_negation_v1.rs"
+
+[[test]]
+name = "unsafe_g0_current_main"
+path = "tests/unsafe_g0_current_main.rs"
+
+[[test]]
+name = "value_loop_tuple_boundary"
+path = "tests/value_loop_tuple_boundary.rs"
+
+[[test]]
+name = "virtual_nic_guest"
+path = "tests/virtual_nic_guest.rs"
+
+[[test]]
+name = "virtual_timer_host"
+path = "tests/virtual_timer_host.rs"
+
+[[test]]
+name = "vrtl_dsp_actor"
+path = "tests/vrtl_dsp_actor.rs"
+
+[[test]]
+name = "vrtl_dsp_canonical"
+path = "tests/vrtl_dsp_canonical.rs"
+
+[[test]]
+name = "vrtl_dsp_guest"
+path = "tests/vrtl_dsp_guest.rs"
+
+[[test]]
+name = "vrtl_dsp_v2"
+path = "tests/vrtl_dsp_v2.rs"
+
+[[test]]
+name = "vrtl_lifecycle_guest"
+path = "tests/vrtl_lifecycle_guest.rs"
+
+[[test]]
+name = "vrtl_policy_guest"
+path = "tests/vrtl_policy_guest.rs"
+
+[[test]]
+name = "vrtl_scalar_compute_guest"
+path = "tests/vrtl_scalar_compute_guest.rs"
+
+[[test]]
+name = "vrtl_timeline_actor"
+path = "tests/vrtl_timeline_actor.rs"
+
+[[test]]
+name = "zero_arity_lambda_direct"
+path = "tests/zero_arity_lambda_direct.rs"

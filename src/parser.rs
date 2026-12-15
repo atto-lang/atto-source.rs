@@ -788,17 +788,6 @@ impl Parser {
                 prog.classes.push(self.parse_class(true)?);
                 continue;
             }
-            // Canonical contract visibility mirrors class visibility.
-            if self.word_at(at) == Some("define")
-                && self.word_at(at + 1) == Some("pub")
-                && matches!(self.word_at(at + 2), Some("trait" | "interface"))
-            {
-                if public { return Err(Diagnostic::new(start, "E_SYNTAX", "duplicate public contract visibility")); }
-                let interface = self.word_at(at + 2) == Some("interface");
-                self.i += 3;
-                prog.contracts.push(self.parse_contract(true, interface)?);
-                continue;
-            }
             // Canonical 'define [pub] (persistent | durable) actor'.
             // Also retain legacy 'pub define ...' visibility placement.
             // Never downgrade a qualified actor to ordinary volatile state.
@@ -825,6 +814,12 @@ impl Parser {
                 }
             }
             match (self.word_at(at), self.word_at(at + 1)) {
+                (Some("define"), Some("pub")) if !public
+                    && matches!(self.word_at(2), Some("trait" | "interface")) => {
+                    let interface = self.word_at(2) == Some("interface");
+                    self.i += 3;
+                    prog.contracts.push(self.parse_contract(true, interface)?);
+                }
                 (Some("define"), Some("trait" | "interface")) => {
                     let interface = self.word_at(at + 1) == Some("interface");
                     self.i += at + 2;
@@ -1126,6 +1121,68 @@ impl Parser {
     }
 
     /// After `define class`: `Name as { class_member } end`.
+    fn parse_parent_names(&mut self, context: &str) -> R<Vec<(String, Pos)>> {
+        let mut names = Vec::new();
+        loop {
+            if names.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many inherited types"));
+            }
+            let (name, pos) = self.ident(context)?;
+            if names.iter().any(|(n, _): &(String, Pos)| n == &name) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE",
+                    format!("duplicate {context} '{name}'")));
+            }
+            names.push((name, pos));
+            if !self.eat(&Tok::Comma) { break; }
+        }
+        Ok(names)
+    }
+
+    /// A trait supplies default methods; an interface only specifies required signatures.
+    fn parse_contract(&mut self, public: bool, interface: bool) -> R<ContractDecl> {
+        let (name, pos) = self.ident("a trait or interface name")?;
+        self.expect_word("as")?;
+        let mut methods: Vec<Method> = Vec::new();
+        while !self.eat_word("end") {
+            if *self.peek() == Tok::Eof {
+                return Err(self.expected("'end' to close trait or interface"));
+            }
+            if methods.len() >= MAX_MEMBERS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many trait/interface members"));
+            }
+            self.eat_word("pub");
+            if self.eat_word("private") || self.is_word("static") || self.is_word("override") {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "trait/interface members cannot be private, static or override"));
+            }
+            self.eat_word("fnc");
+            self.eat_word("method");
+            let (method_name, mpos) = self.ident("a trait/interface method")?;
+            self.expect(Tok::LParen, "'('")?;
+            let params = self.parse_params()?;
+            let (ret, infer) = self.parse_return_spec(&params)?;
+            if infer { return Err(unsupported(mpos, "inferred trait/interface return type")); }
+            let body = if interface {
+                if *self.peek() == Tok::LBrace {
+                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                        "interface methods require signatures without bodies"));
+                }
+                self.terminator()?;
+                Vec::new()
+            } else {
+                self.parse_block()?
+            };
+            if methods.iter().any(|m| m.name == method_name && m.params.len() == params.len()) {
+                return Err(Diagnostic::new(mpos, "E_DUPLICATE",
+                    format!("duplicate member '{method_name}' with arity {} in '{name}'", params.len())));
+            }
+            methods.push(Method { name: method_name, pos: mpos, public: true,
+                is_static: false, override_member: false, params, ret, body });
+        }
+        Ok(ContractDecl { name, pos, public, interface, methods })
+    }
+
+
     fn parse_class(&mut self, public: bool) -> R<ClassDecl> {
         let (name, pos) = self.ident("a class name")?;
         reject_intrinsic_type_name(&name, pos)?;
@@ -1136,9 +1193,9 @@ impl Parser {
                 "Pointer is a compiler-known builtin and may not be defined as a user class",
             ));
         }
+        if *self.peek() == Tok::Lt { return Err(unsupported(self.pos(), "generic classes")); }
         let bases = if self.eat_word("extends") { self.parse_parent_names("class base")? } else { Vec::new() };
         let implements = if self.eat_word("implements") { self.parse_parent_names("trait or interface")? } else { Vec::new() };
-        self.decl_head("class")?;
         self.expect_word("as")?;
         let m = self.parse_members(&name, false, "end")?;
         Ok(ClassDecl {
@@ -1146,66 +1203,13 @@ impl Parser {
             pos,
             public,
             state_container: false,
-            bases,
-            implements,
+            bases, implements,
             fields: m.fields,
             ctor: m.ctor,
             methods: m.methods,
         })
     }
 
-
-    fn parse_parent_names(&mut self, context: &str) -> R<Vec<(String, Pos)>> {
-        let mut names = Vec::new();
-        loop {
-            if names.len() >= MAX_MEMBERS {
-                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many inherited types"));
-            }
-            let (name, pos) = self.ident(context)?;
-            if names.iter().any(|(n, _): &(String, Pos)| n == &name) {
-                return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate {context} '{name}'")));
-            }
-            names.push((name, pos));
-            if !self.eat(&Tok::Comma) { break; }
-        }
-        Ok(names)
-    }
-
-    // Contract declarations retain the bounded explicit signature profile.
-    fn parse_contract(&mut self, public: bool, interface: bool) -> R<ContractDecl> {
-        let (name, pos) = self.ident("a trait or interface name")?;
-        reject_intrinsic_type_name(&name, pos)?;
-        self.expect_word("as")?;
-        let mut methods: Vec<Method> = Vec::new();
-        while !self.eat_word("end") {
-            if *self.peek() == Tok::Eof { return Err(self.expected("'end' to close trait or interface")); }
-            if methods.len() >= MAX_MEMBERS {
-                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many trait/interface members"));
-            }
-            self.eat_word("pub");
-            if self.eat_word("private") || self.is_word("static") || self.is_word("override") {
-                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "contract members cannot be private, static or override"));
-            }
-            if !self.eat_word("fnc") && !self.eat_word("method") { self.eat_word("mtd"); }
-            let (method_name, mpos) = self.ident("a trait/interface method")?;
-            self.expect(Tok::LParen, "'('")?;
-            let params = self.parse_params()?;
-            let (ret, infer) = self.parse_return_spec(&params)?;
-            if infer || params.iter().any(|p| p.omittable || p.none_default.is_some() || p.omission_default.is_some()) {
-                return Err(unsupported(mpos, "inferred or omittable inherited signatures"));
-            }
-            let body = if interface {
-                self.terminator()?;
-                Vec::new()
-            } else { self.parse_block()? };
-            if methods.iter().any(|m| m.name == method_name) {
-                return Err(Diagnostic::new(mpos, "E_DUPLICATE", format!("duplicate contract member '{method_name}'")));
-            }
-            methods.push(Method { name: method_name, pos: mpos, public: true,
-                is_static: false, override_member: false, params, ret, body });
-        }
-        Ok(ContractDecl { name, pos, public, interface, methods })
-    }
 
     /// Browser-only single-worker state profile; class instances cannot cross
     /// guest Wasm memories. This does not provide a cross-worker RW lock.
@@ -1264,7 +1268,7 @@ impl Parser {
                     "state container supports only a state {} block and instance methods"));
             }
             self.state_method = true;
-            let result = self.parse_method(method_public, false);
+            let result = self.parse_method(method_public, false, false);
             self.state_method = false;
             let method = result?;
             if method.params.iter().any(|p| p.name == "s") {
@@ -1280,8 +1284,8 @@ impl Parser {
         if fields.is_empty() {
             return Err(Diagnostic::new(pos, "E_STATE", "protected state requires at least one scalar field"));
         }
-        Ok(ClassDecl { name, pos, public, state_container: true,
-            bases: Vec::new(), implements: Vec::new(), fields, ctor: None, methods })
+        Ok(ClassDecl { name, pos, public, state_container: true, bases: Vec::new(), implements: Vec::new(),
+            fields, ctor: None, methods })
     }
 
     /// After `define actor` (`defined`) or a bare `actor`.
@@ -1505,10 +1509,8 @@ impl Parser {
             let public = visibility == FieldVisibility::Public;
             let override_member = self.eat_word("override");
             if override_member && (actor || visibility == FieldVisibility::Package ||
-                !(matches!(self.word_at(0), Some("fnc" | "method" | "mtd")) ||
-                  self.is_return_first_header() || *self.peek_at(1) == Tok::LParen) ||
-                matches!(self.word_at(0), Some("static" | "constructor" | "receive"))) {
-                return Err(Diagnostic::new(mpos, "E_OVERRIDE", "override requires a class instance method"));
+                !(matches!(self.word_at(0), Some("fnc" | "method" | "mtd")) || *self.peek_at(1) == Tok::LParen || self.is_return_first_header())) {
+                return Err(Diagnostic::new(mpos, "E_OVERRIDE", "override requires a class instance method declaration"));
             }
             // Inline actor mtd receive is the same sealed ingress as bare
             // receive. Keep the visibility and duplicate checks below; never
@@ -1533,7 +1535,7 @@ impl Parser {
                         return Err(unsupported(self.pos(), &format!("'{w}' static functions")));
                     }
                     self.expect_word("fnc")?;
-                    let method = self.parse_method(public, true)?;
+                    let method = self.parse_method(public, true, false)?;
                     m.methods.push(method);
                 }
                 Some("constructor") => {
@@ -1615,8 +1617,7 @@ impl Parser {
                 }
                 Some("fnc" | "method" | "mtd") => {
                     self.advance();
-                    let mut method = self.parse_method(public, false)?;
-                    method.override_member = override_member;
+                    let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
                 // No keyword: return-first class/actor method, e.g.
@@ -1625,8 +1626,7 @@ impl Parser {
                     if visibility == FieldVisibility::Package {
                         return Err(unsupported(mpos, "pub[pkg] on non-field class members"));
                     }
-                    let mut method = self.parse_method(public, false)?;
-                    method.override_member = override_member;
+                    let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
                 Some("susp" | "suspends") if actor => {
@@ -1664,8 +1664,7 @@ impl Parser {
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
-                    let mut method = self.parse_method(public, false)?;
-                    method.override_member = override_member;
+                    let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
                 Some(_) if *self.peek_at(1) == Tok::Colon && !actor => {
@@ -1837,7 +1836,7 @@ impl Parser {
     }
 
     /// Method head after any `fnc`/`method`/`static fnc` keyword.
-    fn parse_method(&mut self, public: bool, is_static: bool) -> R<Method> {
+    fn parse_method(&mut self, public: bool, is_static: bool, override_member: bool) -> R<Method> {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a method name")?;
@@ -1851,7 +1850,7 @@ impl Parser {
             pos,
             public,
             is_static,
-            override_member: false,
+            override_member,
             params,
             ret,
             body,
@@ -3018,6 +3017,10 @@ impl Parser {
             Some("do") if self.word_at(1) == Some("maybe") => {
                 Err(unsupported(pos, "'do maybe' value matching"))
             }
+            // A bare select statement discards the produced Future. Do not
+            // let this fall through to the generic unsupported-expression path.
+            Some("select") => Err(Diagnostic::new(pos, "E_SELECT_UNUSED",
+                "unused select Future; bind it, explicitly await it, or use supervised do select")),
             Some("do") if self.word_at(1) == Some("select") => {
                 Err(unsupported(pos, "supervised detached 'do select' (legacy lexical block retired)"))
             }

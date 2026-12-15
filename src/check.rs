@@ -16,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 
-mod inheritance;
 mod generator_lower;
 mod loan_liveness;
 pub mod typed_cfg_census;
@@ -24,6 +23,7 @@ pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
 mod task_desugar;
+mod inheritance;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};

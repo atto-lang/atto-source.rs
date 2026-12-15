@@ -4,7 +4,7 @@
 //! This intentionally does not claim dynamic upcasts or virtual tables.
 
 use std::collections::{BTreeMap, BTreeSet};
-use crate::ast::{ContractDecl, Field, FieldVisibility, Method, Program};
+use crate::ast::{ContractDecl, Field, Method, Program, Type};
 use crate::diag::{Diagnostic, Pos};
 
 type R<T> = Result<T, Diagnostic>;
@@ -35,13 +35,20 @@ fn fail(pos: Pos, code: &'static str, message: impl Into<String>) -> Diagnostic 
     Diagnostic::new(pos, code, message)
 }
 
-fn compatible(a: &Method, b: &Method, _program: &Program) -> bool {
+fn type_name(ty: Type, program: &Program) -> String {
+    match ty {
+        Type::Named(n) | Type::NamedRef(n) | Type::Callable(n) =>
+            program.type_names.get(n as usize).map(|v| v.0.clone())
+                .unwrap_or_else(|| format!("invalid-type-{n}")),
+        other => format!("{other:?}"),
+    }
+}
+
+fn compatible(a: &Method, b: &Method, program: &Program) -> bool {
     !a.is_static && !b.is_static && a.params.len() == b.params.len()
-        && a.ret == b.ret
+        && type_name(a.ret, program) == type_name(b.ret, program)
         && a.params.iter().zip(&b.params).all(|(x, y)|
-            x.ty == y.ty && x.mutable == y.mutable && !x.omittable && !y.omittable &&
-            x.none_default.is_none() && y.none_default.is_none() &&
-            x.omission_default.is_none() && y.omission_default.is_none())
+            type_name(x.ty, program) == type_name(y.ty, program))
 }
 
 fn merge_pick<T: Clone, K: Ord>(
@@ -96,14 +103,22 @@ impl Resolver<'_> {
             };
             // No implicit constructor chain: the v1 lowering supports parents
             // with field initializers, but not user-defined base constructors.
-            if self.program.classes[parent_index].ctor.is_some() || self.program.classes[parent_index].state_container || class.state_container {
+            if self.program.classes[parent_index].ctor.is_some()
+                || self.program.classes[parent_index].state_container
+                || class.state_container {
+
                 return Err(fail(*pos, "E_UNSUPPORTED",
                     format!("inherited constructor '{}' requires explicit base initialization", base)));
             }
             let inherited = self.expand(parent_index, depth + 1)?;
             interfaces.extend(inherited.interfaces);
             for f in inherited.fields {
-                if f.value.visibility != FieldVisibility::Public || f.value.init.is_none() {
+                // A derived constructor never acquires the missing initialization
+                // obligation of a parent. No implicit base-constructor lowering.
+                if f.value.init.is_none() {
+                    return Err(fail(*pos, "E_INIT", "inherited field requires an explicit base initializer"));
+                }
+                if f.value.visibility != crate::ast::FieldVisibility::Public {
                     return Err(fail(*pos, "E_UNSUPPORTED",
                         format!("inheriting private field '{}.{}' is not yet supported",
                             f.origin, f.value.name)));
@@ -117,7 +132,6 @@ impl Resolver<'_> {
                         format!("inheriting private method '{}.{}' is not yet supported",
                             m.origin, m.value.name)));
                 }
-                let name = m.value.name.clone();
                 merge_pick(&mut methods, method_slot(&m.value), m);
             }
         }
@@ -243,11 +257,6 @@ impl Resolver<'_> {
 /// Lower inheritance into concrete class layouts and statically callable methods.
 /// No runtime parent-selection precedence is encoded or inferred.
 pub fn lower(input: &Program) -> R<Program> {
-    if input.contracts.is_empty() && input.classes.iter().all(|c|
-        c.bases.is_empty() && c.implements.is_empty() &&
-        c.methods.iter().all(|m| !m.override_member)) {
-        return Ok(input.clone());
-    }
     let mut names = BTreeMap::<String, Pos>::new();
     for (name, pos) in input.classes.iter().map(|c| (&c.name, c.pos))
         .chain(input.contracts.iter().map(|c| (&c.name, c.pos)))
@@ -264,6 +273,11 @@ pub fn lower(input: &Program) -> R<Program> {
                 format!("function '{}' conflicts with a type name", func.name)));
         }
     }
+    if input.contracts.is_empty() && input.classes.iter().all(|c|
+        c.bases.is_empty() && c.implements.is_empty() &&
+        c.methods.iter().all(|m| !m.override_member)) {
+        return Ok(input.clone());
+    }
     let classes = input.classes.iter().enumerate()
         .map(|(i, c)| (c.name.clone(), i)).collect();
     let contracts = input.contracts.iter().map(|c| (c.name.clone(), c)).collect();
@@ -272,9 +286,8 @@ pub fn lower(input: &Program) -> R<Program> {
         visiting: vec![false; n], cache: vec![None; n] };
     let mut program = input.clone();
     for (i, class) in program.classes.iter_mut().enumerate() {
-        // An unrelated ordinary class keeps its original field and method
-        // order, even when another class requests inheritance.
-        if class.bases.is_empty() && class.implements.is_empty() && class.methods.iter().all(|m| !m.override_member) {
+        if class.bases.is_empty() && class.implements.is_empty()
+            && class.methods.iter().all(|m| !m.override_member) {
             continue;
         }
         if class.state_container {

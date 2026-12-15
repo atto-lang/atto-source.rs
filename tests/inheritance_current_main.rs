@@ -15,6 +15,15 @@ fn rejects(source: &str, expected: &str) {
     assert_eq!(error.code, expected, "{error}");
 }
 
+// The production nominal preflight is earlier than the AST resolver and
+// owns the established E_SIGNATURE/E_CYCLE categories. Keep those exact
+// public codes and assert the specific reason, not generic rejection.
+fn rejects_with_detail(source: &str, expected: &str, detail: &str) {
+    let error = compile(source).expect_err("invalid source must not emit guest Wasm");
+    assert_eq!(error.code, expected, "{error}");
+    assert!(error.to_string().contains(detail), "{error}");
+}
+
 #[test]
 fn exact_current_website_traits_interfaces_preview_compiles() {
     compile_guest(include_str!("playground_previews/traits-interfaces.atto"));
@@ -43,11 +52,11 @@ fn override_is_explicit_and_signature_checked() {
         define class Child extends Root as pub value(): int { return 1; } end
         pub fnc main(): int { return 0; }
     "#, "E_OVERRIDE_REQUIRED");
-    rejects(r#"
+    rejects_with_detail(r#"
         define class Root as pub value(): int { return 0; } end
         define class Child extends Root as pub override value(): bool { return true; } end
         pub fnc main(): int { return 0; }
-    "#, "E_OVERRIDE_SIGNATURE");
+    "#, "E_SIGNATURE", "must match all inherited method signatures");
 }
 
 #[test]
@@ -57,11 +66,11 @@ fn contract_and_ancestry_fail_closed() {
         define class Missing implements Named as end
         pub fnc main(): int { return 0; }
     "#, "E_INTERFACE");
-    rejects(r#"
+    rejects_with_detail(r#"
         define class Left extends Right as end
         define class Right extends Left as end
         pub fnc main(): int { return 0; }
-    "#, "E_INHERITANCE_CYCLE");
+    "#, "E_CYCLE", "class inheritance cycle");
 }
 
 #[test]
