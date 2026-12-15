@@ -7,6 +7,8 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Bounded finite positive ontology host candidate; no guest or authority claim.
+pub mod finite_ontology_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
 pub mod actor_adt_data_wire_v1;
 /// Bounded typed-IR application DATA effect closure.
