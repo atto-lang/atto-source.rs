@@ -55,13 +55,17 @@ impl Resource{
  }
  fn fence(db:&Connection,op:Id)->R<Option<u64>>{
     let raw:Option<Vec<u8>>=db.query_row("SELECT CASE WHEN typeof(epoch)=\'blob\' AND length(epoch)=8 THEN epoch END FROM fence WHERE op=?1",[&op[..]],|r|r.get(0)).optional()?;
-    raw.map(epoch).transpose()
+    raw.map(|b|{let e=epoch(b)?;if e==0{return Err("zero resource fence".into())}Ok(e)}).transpose()
  }
  fn advance_fence(&mut self,op:Id,next:u64)->R<()>{
     if op==[0;16]||next==0{return Err("invalid fence".into())}
     let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     Self::owner(&tx,self.id)?;
-    if Self::fence(&tx,op)?.is_some_and(|old|old>next){return Err("stale fence".into())}
+    let prior=Self::fence(&tx,op)?;
+    if let Some((e,_,_,_))=Self::row(&tx,op)?{
+       if !prior.is_some_and(|f|f>=e){return Err("missing or regressed resource fence".into())}
+    }
+    if prior.is_some_and(|old|old>next){return Err("stale fence".into())}
     if tx.execute("INSERT INTO fence VALUES(?1,?2) ON CONFLICT(op) DO UPDATE SET epoch=excluded.epoch",params![&op[..],&next.to_be_bytes()[..]])?!=1{return Err("fence not persisted".into())}
     if Self::fence(&tx,op)?!=Some(next){return Err("fence readback mismatch".into())}
     tx.commit()?;Ok(())
@@ -77,7 +81,7 @@ impl Resource{
     if let Some(f)=Self::fence(&tx,l.op)?{if f!=l.epoch{return Err("stale resource fence".into())}}
     if let Some((e,m,status,_))=Self::row(&tx,l.op)?{
         if status!=0||e!=l.epoch||m!=l.mode{return Err("retired, stale or conflicting lease".into())}
-        tx.commit()?;return Ok(true)
+        Self::require(&tx,l)?;tx.commit()?;return Ok(true)
     }
     let active:i64=tx.query_row("SELECT count(*) FROM reservation WHERE status=0",[],|r|r.get(0))?;
     if active!=0{tx.commit()?;return Ok(false)}
@@ -96,9 +100,9 @@ impl Resource{
     let next=Lease{epoch:new_epoch,..old};
     if Self::require(&tx,next).is_ok(){tx.commit()?;return Ok(next)}
     if Self::fence(&tx,old.op)?!=Some(new_epoch){return Err("new fence not installed".into())}
-    match Self::row(&tx,old.op)?{Some((e,m,0,_)) if e==old.epoch&&m==old.mode=>{},_=>return Err("stale adoption".into())}
+    let prior=match Self::row(&tx,old.op)?{Some((e,m,0,a)) if e==old.epoch&&m==old.mode=>a,_=>return Err("stale adoption".into())};
     if tx.execute("UPDATE reservation SET epoch=?1 WHERE op=?2 AND status=0",params![&new_epoch.to_be_bytes()[..],&old.op[..]])?!=1{return Err("adoption not persisted".into())}
-    Self::require(&tx,next)?;tx.commit()?;Ok(next)
+    if Self::require(&tx,next)?!=prior{return Err("adoption changed applied effect".into())}tx.commit()?;Ok(next)
  }
  fn sample(&mut self,l:Lease)->R<i64>{
     if l.mode!=Mode::Read{return Err("not a read reservation".into())}
@@ -133,7 +137,7 @@ impl Resource{
     let applied=Self::require(&tx,l)?;
     if l.mode==Mode::Write&&applied.is_some()!=committed{return Err("unsettled write".into())}
     if tx.execute("UPDATE reservation SET status=1 WHERE op=?1 AND status=0",[&l.op[..]])?!=1{return Err("retirement not persisted".into())}
-    if Self::row(&tx,l.op)?!=Some((l.epoch,l.mode,1,applied)){return Err("retirement readback mismatch".into())}
+    if Self::fence(&tx,l.op)?!=Some(l.epoch)||Self::row(&tx,l.op)?!=Some((l.epoch,l.mode,1,applied)){return Err("retirement readback mismatch".into())}
     tx.commit()?;Ok(())
  }
 }
@@ -195,4 +199,27 @@ fn fence_installation_survives_crash_before_adoption(){
  let nw=a.adopt(w,2).unwrap();assert_eq!(a.adopt(w,2).unwrap(),nw);assert!(a.apply(nw,-60).unwrap());
  a.retire(nw,true).unwrap();assert!(a.retire(w,true).is_err());
  println!("RESOURCE_FENCE_INSTALL_PASS stale_before_adoption=1 durable_restart=1 guest_atto=0");
+}
+
+#[test]
+fn missing_zero_or_regressed_fence_does_not_admit_or_recreate_authority(){
+ for ddl in ["DELETE FROM fence","UPDATE fence SET epoch=zeroblob(8)","UPDATE fence SET epoch=x'0000000000000001'"]{
+  let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("r");
+  let mut a=Resource::provision(&path,[1;16],100).unwrap();let w=Lease{op:[4;16],epoch:2,mode:Mode::Write};
+  assert!(a.reserve(w).unwrap());a.db.execute_batch(ddl).unwrap();drop(a);
+  let mut a=Resource::open(&path,[1;16]).unwrap();
+  assert!(a.reserve(w).is_err());assert!(a.apply(w,-60).is_err());assert!(a.retire(w,false).is_err());
+  assert!(a.advance_fence(w.op,3).is_err());assert!(a.adopt(w,3).is_err());
+  assert_eq!(Resource::owner(&a.db,a.id).unwrap(),100);
+ }
+}
+#[test]
+fn adoption_must_preserve_applied_effect(){
+ let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("r");
+ let mut a=Resource::provision(&path,[1;16],100).unwrap();let w=Lease{op:[4;16],epoch:1,mode:Mode::Write};
+ assert!(a.reserve(w).unwrap());assert!(a.apply(w,-60).unwrap());a.advance_fence(w.op,2).unwrap();
+ a.db.execute_batch("CREATE TRIGGER fail AFTER UPDATE OF epoch ON reservation BEGIN UPDATE reservation SET applied=NULL; END;").unwrap();
+ assert!(a.adopt(w,2).is_err());assert_eq!(Resource::row(&a.db,w.op).unwrap(),Some((1,Mode::Write,0,Some(-60))));
+ a.db.execute_batch("DROP TRIGGER fail;").unwrap();let nw=a.adopt(w,2).unwrap();
+ assert!(!a.apply(nw,-60).unwrap());assert_eq!(Resource::owner(&a.db,a.id).unwrap(),40);
 }
