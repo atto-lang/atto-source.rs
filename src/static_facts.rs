@@ -151,6 +151,88 @@ pub fn export(module: &Module, source: &str) -> Result<Value, String> {
         "taint_sources":[],"flows":[],"sinks":[],"permission_checks":[]
     }))
 }
+/// Experimental advisory direct-call inventory from the actual checked native
+/// scalar MIR. Accept source, not an externally paired MIR/source claim.
+/// The per-unit caller preorder ordinal describes IR occurrences, not
+/// evaluation order, source spans, dynamic invocations or actor DATA edges.
+pub fn static_call_sites_v1(source: &str) -> Result<Value, String> {
+    if source.len() > 1_048_576 || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err("invalid/bom/oversized exact source".into());
+    }
+    let ast = crate::frontend::parse(source).map_err(|e| e.to_string())?;
+    let module = crate::mir::lower(ast).map_err(|e| e.to_string())?;
+    if module.functions.is_empty() || module.functions.len() > 512 {
+        return Err("procedure budget exceeded".into());
+    }
+    let mut sym = HashMap::new();
+    let mut procedures = Vec::new();
+    for f in &module.functions {
+        if f.symbol.len() > 200 || f.params.len() > 128 {
+            return Err("symbol/arity budget exceeded".into());
+        }
+        let id = format!("__root__.{}/{}", f.symbol, f.params.len());
+        if sym.insert(f.symbol.as_str(), id.clone()).is_some() {
+            return Err("duplicate function identity".into());
+        }
+        procedures.push(id);
+    }
+    let mut sites = Vec::new();
+    let mut edges = std::collections::BTreeSet::new();
+    let mut visited = 0usize;
+    for f in &module.functions {
+        let caller = sym.get(f.symbol.as_str()).ok_or("unknown checked caller")?;
+        let mut ordinal = 0usize;
+        // Reverse push to visit local initializers in declaration order,
+        // then the return expression. Preorder is canonical, not runtime order.
+        let mut stack = vec![(&f.return_value, 0usize)];
+        for (_, expr) in f.locals.iter().rev() {
+            stack.push((expr, 0));
+        }
+        while let Some((expr, depth)) = stack.pop() {
+            visited += 1;
+            if visited > 30_000 || depth > 128 {
+                return Err("fact traversal budget exceeded".into());
+            }
+            match expr {
+                Expr::Integer(_) | Expr::Name(_) => {}
+                Expr::Negate(e) => stack.push((e, depth + 1)),
+                Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) => {
+                    stack.push((b,depth+1));
+                    stack.push((a,depth+1));
+                }
+                Expr::Call { name,args } => {
+                    let callee = sym.get(name.as_str()).ok_or("unresolved checked MIR target")?;
+                    if sites.len() >= 8192 {
+                        return Err("fact callsite budget exceeded".into());
+                    }
+                    sites.push((caller.clone(),ordinal,callee.clone()));
+                    edges.insert((caller.clone(),callee.clone()));
+                    ordinal += 1;
+                    for arg in args.iter().rev() { stack.push((arg,depth+1)); }
+                }
+            }
+        }
+    }
+    procedures.sort();
+    sites.sort();
+    let site_count = sites.len();
+    let distinct_edge_count = edges.len();
+    Ok(json!({
+        "version":"atto-static-call-sites/v1",
+        "unit":format!("sha256:{}",sha256_hex(source.as_bytes())),
+        "scope":"checked-scalar-ir",
+        "call_sites_complete":true,
+        "communication_complete":false,
+        "procedures":procedures,
+        "sites":sites.into_iter().map(|(caller,ordinal,callee)|
+            json!({"caller":caller,"ordinal":ordinal,"callee":callee,"relation":"call","guard":"unproved"})).collect::<Vec<_>>(),
+        "distinct_call_edges":edges.into_iter().map(|(caller,callee)|
+            json!({"caller":caller,"callee":callee})).collect::<Vec<_>>(),
+        "site_count":site_count,
+        "distinct_edge_count":distinct_edge_count
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +240,48 @@ mod tests {
         let ast = crate::frontend::parse(src).map_err(|x| x.to_string())?;
         let ir = crate::mir::lower(ast).map_err(|x| x.to_string())?;
         export(&ir, src)
+    }
+    #[test]
+    fn checked_direct_call_sites_preserve_occurrences_and_edge_projection() {
+        let source = "pub fnc main():int{return add(id(20),id(22));} fnc id(int x):int{return x;} fnc add(int a,int b):int{return a+b;}";
+        let d = static_call_sites_v1(source).unwrap();
+        assert_eq!(d["unit"],format!("sha256:{}",sha256_hex(source.as_bytes())));
+        assert_eq!(d["scope"],"checked-scalar-ir");
+        assert_eq!(d["call_sites_complete"],true);
+        assert_eq!(d["communication_complete"],false);
+        assert_eq!(d["procedures"],json!(["__root__.add/2","__root__.id/1","__root__.main/0"]));
+        assert_eq!(d["sites"],json!([
+            {"caller":"__root__.main/0","ordinal":0,"callee":"__root__.add/2","relation":"call","guard":"unproved"},
+            {"caller":"__root__.main/0","ordinal":1,"callee":"__root__.id/1","relation":"call","guard":"unproved"},
+            {"caller":"__root__.main/0","ordinal":2,"callee":"__root__.id/1","relation":"call","guard":"unproved"}
+        ]));
+        assert_eq!(d["site_count"],3);
+        assert_eq!(d["distinct_edge_count"],2);
+        assert_eq!(d["distinct_call_edges"],json!([
+            {"caller":"__root__.main/0","callee":"__root__.add/2"},
+            {"caller":"__root__.main/0","callee":"__root__.id/1"}
+        ]));
+        assert_eq!(static_call_sites_v1(source).unwrap(),d);
+        assert_ne!(static_call_sites_v1(&format!("{source} ")).unwrap()["unit"],d["unit"]);
+        assert!(facts(source).is_err()); // v0 cannot express multiplicity.
+        println!("RUST_CHECKED_CALL_SITE_PASS sites=3 edges=2");
+    }
+    #[test]
+    fn call_sites_owner_scope_and_rejections() {
+        let d=static_call_sites_v1("pub fnc main():int{return x()+y();} fnc x():int{return z();} fnc y():int{return z();} fnc z():int{return 21;}").unwrap();
+        let rows:Vec<_>=d["sites"].as_array().unwrap().iter().map(|s|json!([s["caller"],s["ordinal"],s["callee"]])).collect();
+        assert_eq!(rows,vec![
+            json!(["__root__.main/0",0,"__root__.x/0"]),
+            json!(["__root__.main/0",1,"__root__.y/0"]),
+            json!(["__root__.x/0",0,"__root__.z/0"]),
+            json!(["__root__.y/0",0,"__root__.z/0"])
+        ]);
+        let zero=static_call_sites_v1("pub fnc main():int{return 42;}").unwrap();
+        assert_eq!(zero["site_count"],0);
+        assert_eq!(zero["communication_complete"],false);
+        for bad in ["fnc main():int{return missing();}","define actor A as end","\u{feff}pub fnc main():int{return 42;}","pub fnc main():int{return 42;}\0"] {
+            assert!(static_call_sites_v1(bad).is_err());
+        }
     }
     #[test]
     fn sha_matches_standard_vectors() {

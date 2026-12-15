@@ -116,14 +116,61 @@ impl ImportGraph {
 /// Editor-only refresh planning. Retains both old and new graph edges across
 /// an edit, including removed and rebound dependencies. Not a semantic cache
 /// authorization: compile_linked still validates the entire supplied graph.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::left_right_metadata::{Store, Snapshot, Publish, Step};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+
+/// Read-only receipt of the last admitted editor inventory. Not a semantic
+/// cache authorization; failed parsing can still increase parsed_units().
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshMetadata {
+    pub generation: u64,
+    pub units: u64,
+    pub changed: u64,
+    pub affected: u64,
+    pub edges: u64,
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct RefreshObservation(Arc<Store<3>>);
+#[cfg(not(target_arch = "wasm32"))]
+impl RefreshObservation {
+    /// Slots 0/1 are reader slots; slot 2 is private to the planner.
+    pub fn read(&self, slot: usize) -> Option<RefreshMetadata> {
+        if slot >= 2 { return None; }
+        let token = self.0.read(slot)?;
+        Some(RefreshMetadata {
+            generation: token.revision(), units: token.lookup(1).unwrap_or(0),
+            changed: token.lookup(2).unwrap_or(0), affected: token.lookup(3).unwrap_or(0),
+            edges: token.lookup(4).unwrap_or(0),
+        })
+    }
+    fn prepare(&self) -> R<Snapshot> {
+        if !matches!(self.0.step(), Step::Idle | Step::Repaired) {
+            return Err(err("E_CACHE", "refresh observation repair pending"));
+        }
+        let token = self.0.read(2).ok_or_else(||err("E_CACHE","refresh observation ticket exhausted"))?;
+        if token.revision() == u64::MAX { return Err(err("E_CACHE","refresh observation revision exhausted")); }
+        Ok(token)
+    }
+}
 #[derive(Default)]
 pub struct RefreshPlanner {
     graph: ImportGraph,
     digests: BTreeMap<String, [u8; 32]>,
     parsed_units: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    observation: Option<RefreshObservation>,
 }
 
 impl RefreshPlanner {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn observed() -> (Self, RefreshObservation) {
+        let reader = RefreshObservation(Arc::new(Store::new(0, [(0,0);4]).expect("valid initial table")));
+        (Self { observation: Some(reader.clone()), ..Self::default() }, reader)
+    }
     /// A failed graph admission does not commit the next snapshot. Missing
     /// dependencies are retained as edges for negative-lookup refresh.
     pub fn update(&mut self, units: &[LinkUnit<'_>]) -> R<BTreeSet<String>> {
@@ -132,6 +179,8 @@ impl RefreshPlanner {
         if units.len() > MAX_UNITS {
             return Err(err("E_SOURCE_LIMIT", "invalid incremental source-unit count"));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let token = self.observation.as_ref().map(RefreshObservation::prepare).transpose()?;
         let mut next = ImportGraph::default();
         let mut digests = BTreeMap::new();
         for unit in units {
@@ -176,8 +225,16 @@ impl RefreshPlanner {
             edges.dedup();
         }
         let affected = union.affected_by(&changed);
+        #[cfg(not(target_arch = "wasm32"))]
+        let table = [(1,next.edges.len() as u64),(2,changed.len() as u64),
+            (3,affected.len() as u64),(4,next.edges.values().map(Vec::len).sum::<usize>() as u64)];
         self.graph = next;
         self.digests = digests;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(reader),Some(token)) = (&self.observation,token) {
+            // One exclusive planner writer; prepare completed prior repair.
+            assert_eq!(reader.0.publish(&token,table),Publish::Published);
+        }
         Ok(affected)
     }
 
@@ -221,7 +278,7 @@ fn encode_build_key(entry: &str, units: &[LinkUnit<'_>]) -> BuildKey {
 }
 
 // Reject ambiguous inventories before constructing the canonical key.
-// On invalid shape, delegate to the linker for canonical diagnostic precedence.
+// On invalid shape, bypass the cache and use cold linker diagnostic precedence.
 fn has_keyable_inventory(entry: &str, units: &[LinkUnit<'_>]) -> bool {
     if units.is_empty() || units.len() > MAX_UNITS {
         return false;
@@ -287,7 +344,7 @@ impl IncrementalCompiler {
         self.stats
     }
 
-    /// Count cache graph admission attempts, including rejected inventory shapes.
+    /// Count cache inventory/graph admission attempts (not linker-internal parsing).
     pub fn graph_validations(&self) -> u64 {
         self.graph_validations
     }
@@ -320,8 +377,9 @@ impl IncrementalCompiler {
         }
         if !has_keyable_inventory(entry, units) {
             self.graph_validations += 1;
-            // The editor/key validator has a different diagnostic contract.
-            // Invalid inventory must use the same precedence as a cold linker.
+            // The editor graph/key validator is not the semantic compiler.
+            // Invalid inventory never gets a cache key or retained result; the
+            // cold linker owns exact diagnostic ordering, positions and text.
             return linker::compile_linked(entry, units);
         }
         let key = encode_build_key(entry, units);
@@ -338,8 +396,8 @@ impl IncrementalCompiler {
         // including an order-sensitive diagnostic miss, must validate anew.
         self.graph_validations += 1;
         if ImportGraph::build(units).and_then(|graph| graph.reachable(entry)).is_err() {
-            // A graph admission failure is not a canonical compiler diagnostic.
-            // Return the cold linker result without touching retained cache state.
+            // A graph-only rejection is not a substitute for the canonical
+            // linked compiler result. Do not insert an unadmitted cache entry.
             return linker::compile_linked(entry, units);
         }
         if let Some((_, _, bytes)) = self.entries.remove(&key) {
@@ -401,6 +459,31 @@ impl IncrementalCompiler {
 mod tests {
     use super::*;
     use crate::library::{with_target_os, TargetOs};
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn observed_refresh_union_rollback_and_detached_lifetime() {
+        let (mut planner,reader)=RefreshPlanner::observed();
+        let initial=RefreshMetadata{generation:0,units:0,changed:0,affected:0,edges:0};
+        assert_eq!(reader.read(0),Some(initial));
+        assert!(reader.read(2).is_none());
+        let a=LinkUnit{path:"main.atto",package:"p@1",source:"use namespace app; import module Math from \"+math.atto\"; pub fnc main(): int { return Math.double(21); }"};
+        let b=LinkUnit{path:"math.atto",package:"p@1",source:"use namespace maths; export pub module Math; define module Math as pub fnc double(int x): int { return x*2; } end"};
+        assert_eq!(planner.update(&[a.clone(),b.clone()]).unwrap().len(),2);
+        let first=RefreshMetadata{generation:1,units:2,changed:2,affected:2,edges:1};
+        assert_eq!(reader.read(0),Some(first));
+        let other=reader.clone();
+        std::thread::spawn(move||assert_eq!(other.read(1),Some(first))).join().unwrap();
+        assert!(planner.update(&[a.clone(),a.clone()]).is_err());
+        assert_eq!(reader.read(0),Some(first));
+        assert!(planner.update(&[a.clone(),b.clone()]).unwrap().is_empty());
+        assert_eq!(reader.read(0),Some(RefreshMetadata{generation:2,units:2,changed:0,affected:0,edges:1}));
+        let removed=planner.update(&[a]).unwrap();
+        assert_eq!(removed,BTreeSet::from(["math.atto".into(),"main.atto".into()]));
+        let last=RefreshMetadata{generation:3,units:1,changed:1,affected:2,edges:1};
+        drop(planner);
+        assert_eq!(reader.read(1),Some(last));
+        println!("RUST_REFRESH_OBSERVATION_PASS");
+    }
     #[test]
     fn platform_is_part_of_key_and_scope_restores() {
         let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: "pub fnc main(): int { return 42; }" }];
@@ -412,6 +495,29 @@ mod tests {
             build_key("main.atto", &units).unwrap()
         });
         assert_ne!(a,b);
+    }
+
+    #[test]
+    fn target_specific_cache_hits_execute_current_target_guest() {
+        let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: "pub fnc main(): int { return 42; }" }];
+        let mut c = IncrementalCompiler::default();
+        let a = with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap();
+        let b = with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap();
+        // Identical scalar behavior may produce identical bytes, but the target
+        // keys must still be distinct and each profile must miss once.
+        assert_eq!(a, with_target_os(TargetOs::Posix, || linker::compile_linked("main.atto", &units)).unwrap());
+        assert_eq!(b, with_target_os(TargetOs::Windows, || linker::compile_linked("main.atto", &units)).unwrap());
+        assert_eq!(with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap(),a);
+        assert_eq!(with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap(),b);
+        assert_eq!((c.stats().hits,c.stats().misses),(2,2));
+        use std::io::Write;
+        use std::process::{Command,Stdio};
+        for (bytes,expected) in [(&a,"42"),(&b,"42")] {
+            let script="const fs=require('node:fs'),assert=require('node:assert/strict');const b=fs.readFileSync(0);assert.ok(WebAssembly.validate(b));const m=new WebAssembly.Module(b);assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),BigInt(process.argv[1]));console.log('INCREMENTAL_TARGET_GUEST|result='+process.argv[1])";
+            let mut child=Command::new("node").args(["-e",script,expected]).stdin(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
     }
 
     #[test]
@@ -503,5 +609,6 @@ mod tests {
         assert_eq!(keys.len(), 4);
         assert_eq!((cache.stats().hits, cache.stats().misses, cache.stats().evictions), (8, 4, 0));
         assert_eq!(cache.graph_validations(), 4);
+        println!("INCREMENTAL_TARGET_EDIT_PASS hits=8 misses=4 guests=12");
     }
 }

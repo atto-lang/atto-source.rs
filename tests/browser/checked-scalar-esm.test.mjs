@@ -40,6 +40,47 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.equal(guest.exports.main(),expected);
     assert.equal(e.panic_code.value,0);
   }
+  // Forward-port the historical Rust #452 line-comment shielding cases to
+  // both current browser code generators, including actual guest execution.
+  for (const newline of ['\n','\r','\r\n']) {
+    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; x=x+2; return x; }';
+    const js=await run(source);
+    const wasm=compile(source,'compile');
+    assert.equal(wasm.status,0,wasm.diagnostic+' '+JSON.stringify(source));
+    assert.equal(js.main(),42n);
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n);
+  }
+  // Byte-identical shared corpus from atto-common-source #314.
+  const corpus=JSON.parse(readFileSync(new URL('../fixtures/line-ending-guest-v1.json',import.meta.url),'utf8'));
+  assert.equal(corpus.schema,'atto-line-ending-guest-v1');
+  assert.equal(corpus.status,'TEST_PLAN_NOT_EXECUTED');
+  assert.equal(corpus.cases.length,12);
+  assert.equal(new Set(corpus.cases.map(c=>c.id)).size,12);
+  let linePositive=0,lineNegative=0;
+  for(const c of corpus.cases){
+    assert.match(c.sourceHex,/^(?:[0-7][0-9a-f])+$/);
+    const source=Buffer.from(c.sourceHex,'hex').toString('ascii');
+    if(c.expected.kind==='return'){
+      assert.equal(c.expected.value,42,c.id);
+      const js=await run(source),wasm=compile(source,'compile');
+      assert.equal(wasm.status,0,c.id+' '+wasm.diagnostic);
+      assert.equal(js.main(),42n,c.id);
+      assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n,c.id);
+      linePositive+=2;
+    }else{
+      assert.deepEqual(c.expected,{kind:'reject',phase:'compile'});
+      for(const target of ['compile','compile_js']){
+        const denied=compile(source,target);
+        assert.notEqual(denied.status,0,c.id);
+        assert.equal(denied.bytes.length,0,c.id);
+        assert.match(denied.diagnostic,/E_COMMENT/,c.id);
+        lineNegative++;
+      }
+    }
+  }
+  assert.equal(linePositive,18);
+  assert.equal(lineNegative,6);
+  console.log('LINE_ENDING_SHARED_CORPUS positive='+linePositive+' negative='+lineNegative);
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
     ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],
@@ -133,6 +174,13 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.deepEqual(js,wasm,file);
     assert.ok(js.events.length>0,file);
   }
+  // Static empty print emits no record; static println preserves only LF.
+  // A dynamic empty string retains the existing value-based sink semantics.
+  const empty='fnc echo(string s):string{return s;} pub fnc main():int{stdio.print("");stdio.println("");stdio.println(echo(""));return 42;}';
+  const emptyJs=await outputGuest(empty,'compile_js'),emptyWasm=await outputGuest(empty,'compile');
+  assert.deepEqual(emptyJs,emptyWasm);
+  assert.deepEqual(emptyJs,{value:42n,events:[['newline'],['str',''],['newline']]});
+  console.log('DUAL_TARGET_EMPTY_OUTPUT_EVENTS_PASS');
   // Both emitters must trap instead of growing the bounded string heap.
   const exhaustion='pub fnc main(): int { let s: string = "a"; for (let i=0; i<22; i=i+1) { s=s+s; } return 42; }';
   const jsEx=await run(exhaustion);

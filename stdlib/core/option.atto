@@ -1,4 +1,4 @@
-// core/option (atto-source.rs): helpers over the prelude Option<int>.
+// core/option: helpers over the prelude Option<int>.
 define module option as
   pub fnc is_some(Option<int> subject): bool {
     match subject over

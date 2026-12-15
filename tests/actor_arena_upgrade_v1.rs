@@ -20,6 +20,7 @@ const STATIC: &[(&str, &str)] = &[
     ("migrate.no_memory.1", "migrate allocates nothing: both arenas are inline"),
     ("migrate.no_memory.2", "migrate allocates nothing: both arenas are inline"),
     ("migrate.no_memory.3", "migrate allocates nothing: both arenas are inline"),
+    ("migrate.over_budget", "no runtime staging allocation: both arenas are inline, sized at compile time and bounded by MAX_ARENA_INLINE_BYTES"),
     (
         "fence.old_turn_aborts",
         "the old arena and its ArenaContext were consumed by the move",

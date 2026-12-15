@@ -363,7 +363,7 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
     }
     let metadata = parse_package_manifest(&manifest)?;
     metadata.check_project_entry(entry)?;
-    let loaded = load_package_graph(&metadata, entry, |relative| {
+    let (loaded, digests) = load_package_graph(&metadata, entry, |relative| {
         #[cfg(target_os = "linux")]
         let src = root_reader.read(relative, crate::SOURCE_CAP, "E_IMPORT_PATH")?;
         #[cfg(not(target_os = "linux"))]
@@ -400,7 +400,7 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             return Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins"));
         }
     }
-    compile_package_graph(&metadata, entry, &loaded)
+    compile_package_graph(&metadata, entry, &loaded, &digests)
 }
 
 /// Compile an editable, unpinned local project snapshot. The manifest names
@@ -437,7 +437,7 @@ pub(crate) fn compile_local_snapshot(
     // Provider source must not gain access to the entry's builtin modules
     // after the linker combines the graph.
     let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
-    let loaded = load_package_graph(metadata, entry, |path| {
+    let (loaded, digests) = load_package_graph(metadata, entry, |path| {
         if path == entry {
             return Ok(source.clone());
         }
@@ -452,16 +452,17 @@ pub(crate) fn compile_local_snapshot(
         }
         Ok(provider)
     })?;
-    compile_package_graph(metadata, entry, &loaded)
+    compile_package_graph(metadata, entry, &loaded, &digests)
 }
 
 fn load_package_graph(
     metadata: &PackageManifest,
     entry: &str,
     mut load: impl FnMut(&str) -> R<String>,
-) -> R<BTreeMap<String, String>> {
+) -> R<(BTreeMap<String, String>, BTreeMap<String, String>)> {
     let mut pending = vec![entry.to_string()];
     let mut loaded = BTreeMap::new();
+    let mut digests = BTreeMap::new();
     while let Some(relative) = pending.pop() {
         metadata.check_project_source(&relative)?;
         if loaded.contains_key(&relative) {
@@ -470,7 +471,11 @@ fn load_package_graph(
         if loaded.len() >= MAX_FILES {
             return Err(error("E_SOURCE_LIMIT", "too many reachable package source files"));
         }
-        let src = linker::resolve_manifest_imports(&load(&relative)?, &relative, metadata)?;
+        let original = load(&relative)?;
+        if crate::borrow_export::enabled() {
+            digests.insert(relative.clone(), crate::sha256::hex_digest(original.as_bytes()));
+        }
+        let src = linker::resolve_manifest_imports(&original, &relative, metadata)?;
         metadata.check_provider(&relative, &src)?;
         for child in linker::import_paths(&src, &relative)? {
             // Compiler-embedded allocation libraries never live in the
@@ -480,13 +485,14 @@ fn load_package_graph(
         }
         loaded.insert(relative, src);
     }
-    Ok(loaded)
+    Ok((loaded, digests))
 }
 
 fn compile_package_graph(
     metadata: &PackageManifest,
     entry: &str,
     loaded: &BTreeMap<String, String>,
+    digests: &BTreeMap<String, String>,
 ) -> R<Vec<u8>> {
     if loaded.len() == 1 {
         if let Some(source) = loaded.get(entry) {
@@ -504,7 +510,7 @@ fn compile_package_graph(
             package: &identity,
         })
         .collect();
-    linker::compile_linked(entry, &units)
+    linker::compile_linked_with_digests(entry, &units, digests)
 }
 
 /// Discover the *nearest* package manifest above an entry file and return its
@@ -769,7 +775,7 @@ pub fn compile_locked_snapshot(
             package: &identity,
         })
         .collect();
-    linker::compile_linked(entry, &units)
+    linker::compile_linked_with_digests(entry, &units, &pins.files)
 }
 
 
