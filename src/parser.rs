@@ -336,6 +336,7 @@ pub struct Parser {
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
     pattern_alias_uses: std::collections::BTreeSet<usize>,
     implicit_local_loan_profile: bool,
+    warnings: Vec<Diagnostic>,
 }
 
 struct TypeFirstField {
@@ -487,6 +488,7 @@ impl Parser {
             pattern_type_aliases: Default::default(),
             pattern_alias_uses: Default::default(),
             implicit_local_loan_profile: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -494,6 +496,12 @@ impl Parser {
         let mut parser = Self::new(toks);
         parser.implicit_local_loan_profile = true;
         parser
+    }
+
+    /// Nonfatal parser diagnostics. Speculative parser clones retain their
+    /// own warnings; only a selected parse may publish them.
+    pub fn warnings(&self) -> &[Diagnostic] {
+        &self.warnings
     }
 
     fn peek(&self) -> &Tok {
@@ -3395,27 +3403,19 @@ impl Parser {
             if explicit { self.advance(); }
             return self.parse_conditional_return(pos, explicit);
         }
-        // Declaration-only const sigil. Keep annotation and expression
-        // contexts unchanged; the existing checked Const AST owns semantics.
-        if *self.peek() == Tok::At && matches!(self.peek_at(1), Tok::Ident(_))
-            && *self.peek_at(2) == Tok::Assign
-        {
-            return self.parse_local_const_sigil(false);
-        }
-        if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
-            && *self.peek_at(1) == Tok::At && matches!(self.peek_at(2), Tok::Ident(_))
-            && *self.peek_at(3) == Tok::Assign
-        {
-            return self.parse_local_const_sigil(true);
-        }
         // atto-spec #151: a statement-leading single `^` is `return`.
         // `^^` is integer XOR and never starts a statement; `^?` is handled above.
         if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
             self.advance();
             return self.parse_return_tail(pos);
         }
-        if *self.peek() == Tok::At {
-            return Err(unsupported(pos, "annotations"));
+        if *self.peek() == Tok::At
+            || (matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+                && *self.peek_at(1) == Tok::At)
+        {
+            let stmt = self.parse_binding()?;
+            self.terminator()?;
+            return Ok(stmt);
         }
         if *self.peek() == Tok::LBrace || *self.peek() == Tok::LBracket {
             return Err(unsupported(pos, "destructuring"));
@@ -4086,45 +4086,28 @@ impl Parser {
         Ok(ExprKind::StateRead(field))
     }
 
-    // First slice: the existing primitive type-first local profile and
-    // inferred local const. No module, field, parameter or annotation widening.
-    fn parse_local_const_sigil(&mut self, typed: bool) -> R<Stmt> {
-        let pos = self.pos();
-        let ty = if typed { Some(self.parse_type()?) } else { None };
-        self.expect(Tok::At, "'@' for a const declaration")?;
-        let (name, _) = self.ident("a variable name")?;
-        if self.state_method && name == "s" {
-            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
-                "a local named s would shadow the critical lease binder"));
-        }
-        self.expect(Tok::Assign, "'=' after const declaration")?;
-        let init = self.parse_expr()?;
-        self.terminator()?;
-        Ok(Stmt::Bind { kind: BindKind::Const, name, ty, init, pos })
-    }
-
     /// Local binding: qualifier (IDENT (":"|"as") type_ref | [type_ref] IDENT) "=" expression.
     fn parse_binding(&mut self) -> R<Stmt> {
         let pos = self.pos();
+        let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+            && *self.peek_at(1) == Tok::At
+        {
+            Some(self.parse_type()?)
+        } else { None };
         let mut kind = if self.eat_word("val") {
             BindKind::Val
-        } else if self.eat_word("const") {
+        } else if self.eat_word("const") || self.eat(&Tok::At) {
             BindKind::Const
         } else if self.eat_word("let") {
             BindKind::Let
         } else {
-            return Err(self.expected("'val', 'const' or 'let'"));
+            return Err(self.expected("'val', 'const', '@' or 'let'"));
         };
-        // Java Parser.parseReferentMutability: `const mut` / `let mut` request a
-        // mutable referent (no effect on scalar values); `val` already means
-        // `const mut`, so `val mut` is a duplicate qualifier.
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
             if kind == BindKind::Val {
-                return Err(Diagnostic::new(
-                    self.pos(),
-                    "E_SYNTAX",
-                    "'val' already means 'const mut'; 'val mut' is a duplicate mutability qualifier",
+                self.warnings.push(Diagnostic::new(
+                    self.pos(), "redundant_mut", "'val' already implies mutable contents",
                 ));
             }
             self.advance();
@@ -4132,7 +4115,10 @@ impl Parser {
                 kind = BindKind::Val;
             }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_))
+        let (name, ty) = if let Some(ty) = prefix_ty {
+            let (name, _) = self.ident("a variable name")?;
+            (name, Some(ty))
+        } else if matches!(self.peek(), Tok::Ident(_))
             && (*self.peek_at(1) == Tok::Colon || self.word_at(1) == Some("as"))
         {
             let (name, _) = self.ident("a variable name")?;
