@@ -3430,7 +3430,8 @@ impl Parser {
                 self.expect(Tok::Lt, "'<' after select")?;
                 self.expect_word("void")?;
                 self.expect(Tok::Gt, "'>' after void")?;
-                self.expect(Tok::LBrace, "'{' after select")?;
+                let braced = self.eat(&Tok::LBrace);
+                if !braced { self.expect_word("over")?; }
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default body")?;
@@ -3457,7 +3458,8 @@ impl Parser {
                         return Err(unsupported(e.pos, "ready void select requires closed scalar or stdio effects"));
                     }
                 }
-                self.expect(Tok::RBrace, "'}' after sole default arm")?;
+                if braced { self.expect(Tok::RBrace, "'}' after sole default arm")?; }
+                else { self.expect_word("end")?; }
                 self.terminator()?;
                 Ok(Stmt::Block(body))
             }
@@ -6597,7 +6599,8 @@ impl Parser {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int or bool"));
                 }
                 self.expect(Tok::Gt, "'>' after select result type")?;
-                self.expect(Tok::LBrace, "'{' after select")?;
+                let braced = self.eat(&Tok::LBrace);
+                if !braced { self.expect_word("over")?; }
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default value")?;
@@ -6617,7 +6620,8 @@ impl Parser {
                 if !closed(&value, 0) {
                     return Err(Diagnostic::new(value.pos, "E_UNSUPPORTED", "ready select requires a closed scalar expression"));
                 }
-                self.expect(Tok::RBrace, "'}' after sole default value")?;
+                if braced { self.expect(Tok::RBrace, "'}' after sole default value")?; }
+                else { self.expect_word("end")?; }
                 // Static ascription is not a conversion. The ordinary checker
                 // enforces the arm result even when the caller discards it.
                 if matches!((&value.kind, ty), (ExprKind::Int(Some(_)), Type::Int) | (ExprKind::Bool(_), Type::Bool)) {
