@@ -23,6 +23,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
       - name: Check actual compiler and rank witness tests
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -34,6 +37,7 @@ jobs:
           cargo check --locked --lib
           cargo test --locked --lib task_turn_bound::direct_call_order_tests -- --nocapture | tee "$RUNNER_TEMP/rank.log"
           grep -Fx 'DIRECT_TASK_RANK_MODEL_PASS graphs=64 assignments=1728 dags=25 accepted=123' "$RUNNER_TEMP/rank.log"
-          cargo test --locked --test task_turn_bound
+          cargo test --locked --test task_turn_bound -- --nocapture | tee "$RUNNER_TEMP/guest.log"
+          test "$(grep -c '^DIRECT_TASK_GUEST_PASS repetitions=16' "$RUNNER_TEMP/guest.log")" -eq 3
           cargo test --locked --release --test task_turn_bound
           test -z "$(git status --porcelain --untracked-files=all)"
