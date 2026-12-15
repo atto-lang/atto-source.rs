@@ -144,7 +144,8 @@ mod tests {
 
     #[test]
     fn permutations_and_rollover() {
-        for n in 2..=64 {
+        // Qualify the maximum 512-lane configuration, as in Cranelift.
+        for n in (2..=64).chain([512]) {
             let l: Vec<_> = (0..n)
                 .map(|i| Location {
                     cpu: i,
