@@ -22,10 +22,19 @@ For relative-file function imports through `attoc <entry.atto>` or
 `attoc --check <entry.atto>`, an imported function uses its provider's project-relative path,
 SHA-256 of the exact loaded bytes and a report-local source unit ID. Aliases
 and private helpers retain the same provider identity. Entry-local functions
-use source unit 1. The package resolver's CLI and complete dependency-snapshot
-attestation are separate coverage gaps. Source transformations without an original
-body map (including constant substitution) suppress unmapped MIR rather than
-assigning evidence to the entry's source hash.
+use source unit 1. Source transformations without an original body map
+(including constant substitution) suppress unmapped MIR rather than assigning
+evidence to the entry's source hash.
+
+Package CLI and authenticated snapshot APIs bind report rows to canonical
+package-relative paths and the exact original bytes before manifest rewriting.
+The entry is unit 1, providers are numbered in deterministic link order.
+The package linker's instruction node positions remain flattened compiler
+coordinates, not original source spans; the source identity is not a proof
+of original-coordinate refinement. Library expansion invalidates the segment map
+and suppresses MIR. The incremental cache bypasses reuse when collecting
+evidence. A report is not a complete dependency snapshot or lock attestation;
+verify manifest, lock and source inventory independently.
 
 ## What is exported
 
