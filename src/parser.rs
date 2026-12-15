@@ -2956,7 +2956,7 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                if self.is_word("match") {
+                if self.is_word("match") || self.is_word("switch") {
                     // Return-position match is a value. Generators cannot
                     // return values, including an exhaustive match.
                     if self.in_generator {
@@ -3036,7 +3036,9 @@ impl Parser {
             }
             Some("do") if self.word_at(1) == Some("match") => {
                 self.advance();
-                self.parse_match(true)
+                let statement = self.parse_match(true)?;
+                self.eat(&Tok::Semi);
+                Ok(statement)
             }
             // The future maybe/?=/else syntax is a value-match scope, not
             // ordinary exception handling. Reject it explicitly even when
@@ -3719,8 +3721,72 @@ impl Parser {
         ] })
     }
 
+    // The return-position slice uses callable-return lowering only after
+    // a value-producing arm is established. Unlike guard_failure_exits,
+    // a trailing return cannot conceal an earlier escaping loop transfer.
+    // Preserve straight-line prefixes and lexical cleanup registration;
+    // richer control-flow prefixes require an explicit result-region CFG.
+    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
+        let Some((last, prefix)) = body.split_last() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } |
+            Stmt::Expr(_) | Stmt::Defer { .. } | Stmt::Recover { .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(_), _) => true,
+            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter().all(|(_, b)| Self::return_match_arm_has_result(b))
+                    && Self::return_match_arm_has_result(other),
+            _ => false,
+        }
+    }
+
+    // Restricted typed braced arms: every admitted normal path must end in
+    // a valued callable return. Attach the same exact ascription used by
+    // expression arms to each leaf, before ordinary checking/lowering.
+    // Reject cleanup, loop transfers and arbitrary control-flow prefixes
+    // until explicit MIR result-region edges can represent them.
+    fn ascribe_typed_match_arm(body: &mut [Stmt], ty: Type) -> bool {
+        let Some((last, prefix)) = body.split_last_mut() else { return false; };
+        if !prefix.iter().all(|stmt| matches!(stmt,
+            Stmt::Bind { kind: BindKind::Val | BindKind::Const, .. })) {
+            return false;
+        }
+        match last {
+            Stmt::Return(Some(value), at) => {
+                let old = value.clone();
+                *value = Expr { kind: ExprKind::Ascribe(Box::new(old), ty, false), pos: *at };
+                true
+            }
+            Stmt::Block(inner) => Self::ascribe_typed_match_arm(inner, ty),
+            Stmt::If { arms, otherwise: Some(other), .. } =>
+                !arms.is_empty()
+                    && arms.iter_mut().all(|(_, branch)| Self::ascribe_typed_match_arm(branch, ty))
+                    && Self::ascribe_typed_match_arm(other, ty),
+            _ => false,
+        }
+    }
+
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
-        self.expect_word("match")?;
+        let switch = self.eat_word("switch");
+        if !switch { self.expect_word("match")?; }
+        // Restricted return-position typed match: use the existing exact,
+        // non-converting type ascription on every value arm.
+        let result_type = if self.eat(&Tok::Lt) {
+            let at = self.pos();
+            let ty = self.parse_type()?;
+            self.expect(Tok::Gt, "'>' after match result type")?;
+            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(unsupported(at, "typed match result outside primitive profile"));
+            }
+            Some(ty)
+        } else { None };
+        if switch && result_type.is_none() {
+            return Err(unsupported(pos, "return switch requires an explicit primitive result type"));
+        }
         let subject = self.parse_expr()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -3730,7 +3796,34 @@ impl Parser {
             }
             self.grow(1)?;
             let apos = self.pos();
-            let pattern = if self.eat_word("default") {
+            let pattern = if switch {
+                if self.eat_word("default") {
+                    Pattern::Wild
+                } else {
+                    self.expect_word("case")?;
+                    let negative = self.eat(&Tok::Minus);
+                    let pat = if negative {
+                        let at = self.pos();
+                        let value = match self.peek().clone() {
+                            Tok::Int(Some(v)) => -(v as i64),
+                            Tok::Int(None) => i64::MIN,
+                            _ => return Err(unsupported(at, "negative switch label requires an integer literal")),
+                        };
+                        self.advance();
+                        Pattern::Int(value)
+                    } else {
+                        if !matches!(self.peek(), Tok::Int(_))
+                            && !matches!(self.word_at(0), Some("true" | "false")) {
+                            return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                        }
+                        self.parse_pattern()?
+                    };
+                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_)) {
+                        return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
+                    }
+                    pat
+                }
+            } else if self.eat_word("default") {
                 Pattern::Wild
             } else {
                 self.expect_word("on")?;
@@ -3747,14 +3840,22 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                let body = self.parse_block()?;
-                if !guard_failure_exits(&body) {
+                let mut body = self.parse_block()?;
+                if let Some(ty) = result_type {
+                    if !Self::ascribe_typed_match_arm(&mut body, ty) {
+                        return Err(Diagnostic::new(apos, "E_RETURN",
+                            "braced typed match arm must produce a value on every admitted normal path"));
+                    }
+                } else if !Self::return_match_arm_has_result(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
-                        "braced return match arm must return or throw on every path"));
+                        "braced return match arm must produce a value on every normal path"));
                 }
                 body
             } else {
                 let value = self.parse_expr()?;
+                let value = if let Some(ty) = result_type {
+                    Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos }
+                } else { value };
                 vec![Stmt::Return(Some(value), apos)]
             };
             arms.push(MatchArm {
