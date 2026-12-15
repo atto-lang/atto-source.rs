@@ -550,3 +550,7 @@ path = "tests/mut_bang_alias_v1.rs"
 [[test]]
 name = "bare_callable_root_v1"
 path = "tests/bare_callable_root_v1.rs"
+
+[[test]]
+name = "named_static_call_v1"
+path = "tests/named_static_call_v1.rs"
