@@ -3515,10 +3515,17 @@ impl Parser {
                 let (name, _) = self.ident("a local variable name")?;
                 self.expect(Tok::LeftArrow, "'<-'")?;
                 let value = self.parse_expr()?;
-                if !matches!(&value.kind, ExprKind::Int(Some(_))) {
-                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                        "explicit set arrow currently requires an intrinsic int literal"));
-                }
+                // Preserve the established literal path; nonliteral arrows
+                // carry the existing typed binding-transfer gate into the
+                // checker. It only admits intrinsic int/bool results, not
+                // aggregate or affine ownership transfer.
+                let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
+                    value
+                } else {
+                    let rhs_pos = value.pos;
+                    Expr { kind: ExprKind::Ownership(OwnershipOp::BindingTransfer,
+                        false, Box::new(value)), pos: rhs_pos }
+                };
                 self.terminator()?;
                 // Existing checker owns mutability, exact type and scope.
                 Ok(Stmt::Assign { name, value, pos })
