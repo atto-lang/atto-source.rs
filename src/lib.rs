@@ -1078,8 +1078,26 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     }
     // Only ambiguous mtd tokens may use the ordinary parser first.
     // Explicit target declarations retain every existing admission gate.
+    let parse_selected = |tokens| {
+        let mut parser = parser::Parser::new(tokens);
+        let result = parser.parse_program();
+        for warning in parser.warnings() {
+            eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
+                warning.code, warning.message);
+        }
+        result
+    };
     let ordinary = if target && !explicit_target {
-        parser::Parser::new(toks.clone()).parse_program().ok()
+        let mut candidate = parser::Parser::new(toks.clone());
+        let result = candidate.parse_program().ok();
+        // Do not publish diagnostics from a rejected speculative parse.
+        if result.is_some() {
+            for warning in candidate.warnings() {
+                eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
+                    warning.code, warning.message);
+            }
+        }
+        result
     } else { None };
     let mut program = if let Some(program) = ordinary {
         program
@@ -1092,7 +1110,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             // Namespace, imports, actor receivers and mutable-self are gated
             // inside the lowering helper, never silently compiled as classes.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
-            parser::Parser::new(lowered).parse_program()?
+            parse_selected(lowered)?
         } else if headers.namespace.is_some()
             && headers.imports.is_empty()
             && headers.actors.is_empty()
@@ -1113,7 +1131,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             let end = toks.iter().position(|t| t.tok == lexer::Tok::Semi)
                 .ok_or_else(|| Diagnostic::new(toks[0].pos, "E_SYNTAX",
                     "unterminated file namespace"))?;
-            parser::Parser::new(toks[end + 1..].to_vec()).parse_program()?
+            parse_selected(toks[end + 1..].to_vec())?
         } else {
             // Actor mtd stays strictly syntax/type preflight only. An ActorRef
             // must never acquire unverified synchronous method dispatch.
@@ -1124,7 +1142,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
                 "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
         }
     } else {
-        parser::Parser::new(toks).parse_program()?
+        parse_selected(toks)?
     };
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

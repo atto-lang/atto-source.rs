@@ -287,6 +287,7 @@ pub struct Parser {
     named_stage_allowed: bool,
     named_stage_helpers: Vec<Func>,
     implicit_local_loan_profile: bool,
+    warnings: Vec<Diagnostic>,
 }
 
 struct TypeFirstField {
@@ -425,6 +426,7 @@ impl Parser {
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
             implicit_local_loan_profile: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -432,6 +434,12 @@ impl Parser {
         let mut parser = Self::new(toks);
         parser.implicit_local_loan_profile = true;
         parser
+    }
+
+    /// Nonfatal parser diagnostics. Speculative parser clones retain their
+    /// own warnings; only a selected parse may publish them.
+    pub fn warnings(&self) -> &[Diagnostic] {
+        &self.warnings
     }
 
     fn peek(&self) -> &Tok {
@@ -2767,8 +2775,13 @@ impl Parser {
             if explicit { self.advance(); }
             return self.parse_conditional_return(pos, explicit);
         }
-        if *self.peek() == Tok::At {
-            return Err(unsupported(pos, "annotations"));
+        if *self.peek() == Tok::At
+            || (matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+                && *self.peek_at(1) == Tok::At)
+        {
+            let stmt = self.parse_binding()?;
+            self.terminator()?;
+            return Ok(stmt);
         }
         if *self.peek() == Tok::LBrace || *self.peek() == Tok::LBracket {
             return Err(unsupported(pos, "destructuring"));
@@ -3368,30 +3381,36 @@ impl Parser {
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
         let pos = self.pos();
-        let kind = if self.eat_word("val") {
+        let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+            && *self.peek_at(1) == Tok::At
+        {
+            Some(self.parse_type()?)
+        } else { None };
+        let mut kind = if self.eat_word("val") {
             BindKind::Val
-        } else if self.eat_word("const") {
+        } else if self.eat_word("const") || self.eat(&Tok::At) {
             BindKind::Const
         } else if self.eat_word("let") {
             BindKind::Let
         } else {
-            return Err(self.expected("'val', 'const' or 'let'"));
+            return Err(self.expected("'val', 'const', '@' or 'let'"));
         };
-        // Java Parser.parseReferentMutability: `const mut` / `let mut` request a
-        // mutable referent (no effect on scalar values); `val` already means
-        // `const mut`, so `val mut` is a duplicate qualifier.
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
             if kind == BindKind::Val {
-                return Err(Diagnostic::new(
-                    self.pos(),
-                    "E_SYNTAX",
-                    "'val' already means 'const mut'; 'val mut' is a duplicate mutability qualifier",
+                self.warnings.push(Diagnostic::new(
+                    self.pos(), "redundant_mut", "'val' already implies mutable contents",
                 ));
             }
             self.advance();
+            // All fixed mutable spellings use the existing Val AST. This
+            // does not widen the legacy checker's aggregate write authority.
+            if kind == BindKind::Const { kind = BindKind::Val; }
         }
-        let (name, ty) = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+        let (name, ty) = if let Some(ty) = prefix_ty {
+            let (name, _) = self.ident("a variable name")?;
+            (name, Some(ty))
+        } else if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
             let (name, _) = self.ident("a variable name")?;
             self.advance();
             (name, Some(self.parse_type()?))
