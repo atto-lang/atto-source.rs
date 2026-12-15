@@ -412,10 +412,45 @@ pub(crate) fn compile_local_snapshot(
 ) -> R<Vec<u8>> {
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
-    // Preserve the exact entry snapshot; never load it twice or reinterpret
-    // a failed class import as a different source-domain request.
+    let tokens = crate::lexer::lex(&source)?;
+    if crate::const_import_link::has_selections(&tokens) {
+        // Reuse the checked one-hop literal and function linker. The editable
+        // manifest still authorizes each canonical source path and provider.
+        metadata.check_provider(entry, &source)?;
+        let mut provider_error = None;
+        let result = crate::compile_with_imports(&source, Path::new(entry), |path| {
+            let source = (|| {
+                let relative = path.to_str().ok_or_else(|| error("E_IMPORT_PATH", "invalid relative file path"))?;
+                metadata.check_project_source(relative)?;
+                let provider = load(relative)?;
+                metadata.check_provider(relative, &provider)?;
+                Ok(provider)
+            })();
+            source.map_err(|diagnostic| {
+                provider_error = Some(diagnostic);
+                std::io::Error::from(std::io::ErrorKind::InvalidData)
+            })
+        });
+        return provider_error.map_or(result, Err);
+    }
+    // Resolve the entry's compiler-owned imports against the registry.
+    // Provider source must not gain access to the entry's builtin modules
+    // after the linker combines the graph.
+    let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
     let (loaded, digests) = load_package_graph(metadata, entry, |path| {
-        if path == entry { Ok(source.clone()) } else { load(path) }
+        if path == entry {
+            return Ok(source.clone());
+        }
+        let provider = load(path)?;
+        if !builtin_modules.is_empty() {
+            for token in crate::lexer::lex(&provider)? {
+                if matches!(&token.tok, crate::lexer::Tok::Ident(name) if builtin_modules.contains(name)) {
+                    return Err(Diagnostic::new(token.pos, "E_VISIBILITY",
+                        "provider cannot access a builtin imported by the entry"));
+                }
+            }
+        }
+        Ok(provider)
     })?;
     compile_package_graph(metadata, entry, &loaded, &digests)
 }
@@ -459,6 +494,13 @@ fn compile_package_graph(
     loaded: &BTreeMap<String, String>,
     digests: &BTreeMap<String, String>,
 ) -> R<Vec<u8>> {
+    if loaded.len() == 1 {
+        if let Some(source) = loaded.get(entry) {
+            if crate::lexer::lex(source).is_ok_and(|tokens| crate::typed_overflow_wasm_v1::division_handler(&tokens)) {
+                return crate::typed_overflow_wasm_v1::compile_browser(source);
+            }
+        }
+    }
     let identity = metadata.identity();
     let units: Vec<LinkUnit<'_>> = loaded
         .iter()

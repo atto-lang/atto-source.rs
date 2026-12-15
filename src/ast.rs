@@ -184,6 +184,7 @@ pub struct Method {
     pub pos: Pos,
     pub public: bool,
     pub is_static: bool,
+    pub mutable_receiver: bool,
     /// True only for a source-declared explicit instance override.
     pub override_member: bool,
     pub params: Vec<Param>,

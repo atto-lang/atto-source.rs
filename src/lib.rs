@@ -86,6 +86,7 @@ pub mod parser;
 mod raw_pointer_slot;
 mod struct_value_guest;
 mod bounded_set_guest;
+mod bounded_vector_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
@@ -500,6 +501,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    if typed_overflow_wasm_v1::division_handler(&lexical) {
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     if allocation_guarantees::present(&lexical) {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
             "annotated linked-source compilation requires a verified cross-file effect contract"));
@@ -537,22 +541,30 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         Ok(loaded)
     };
     let expanded = library::expand_for_file_linker(source)?;
-    let unchanged = expanded == source;
+    let mut unchanged = expanded == source;
     let source = expanded;
-    // Bounded relative-file scalar `import const` can substitute only
-    // verified literal values, before the existing checker and guest emitter.
-    // Full package and environment-backed initialization still fail closed.
-    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        // Const substitution changes the evidence source; no original body
-        // mapping is available in this lane.
-        return if capture_borrow {
-            borrow_export::with_import_origins(Default::default(), true,
-                || compile_prelexed(tokens, Some(logical_path)))
-        } else { compile_prelexed(tokens, Some(logical_path)) };
-    }
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
-    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    let lowered = match const_import_link::lower(&source, logical_path, &mut checked_load)? {
+        Some(constants) if !constants.has_function_imports => {
+            let compile = || compile_prelexed(constants.tokens, Some(logical_path));
+            return if capture_borrow {
+                borrow_export::with_import_origins(Default::default(), true, compile)
+            } else { compile() };
+        }
+        Some(constants) => {
+            unchanged = false;
+            let mut providers = constants.providers;
+            let load_once = |path: &std::path::Path| match providers.remove(path) {
+                Some(source) => Ok(source),
+                None => checked_load(path),
+            };
+            import_link::lower_tokens_with_origin(constants.tokens, logical_path, load_once,
+                origin, &mut return_origins, &mut body_origins)
+        }
+        None => import_link::lower_with_origin(&source, logical_path, checked_load,
+            origin, &mut return_origins, &mut body_origins),
+    };
     if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
     let tokens = lowered?;
     *origin = None;
@@ -669,6 +681,12 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
+    if typed_overflow_wasm_v1::division_handler(&tokens) {
+        if coverage { return Err(coverage_unsupported()); }
+        if javascript { return Err(js_scalar::unsupported()); }
+        return typed_overflow_wasm_v1::compile_browser(source);
+    }
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -1159,11 +1177,11 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     } else if target {
         let headers = target_syntax::parse_target_declarations(&toks)?;
         if !headers.classes.is_empty() {
-            // Out-of-line *immutable class* mtd is executable: translate the
+            // Out-of-line class mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
             // reuse the full production parser, checker and guest Wasm emitter.
-            // Namespace, imports, actor receivers and mutable-self are gated
-            // inside the lowering helper, never silently compiled as classes.
+            // Namespace, imported and actor receivers still require their
+            // own linker and runtime authority.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
             parse_selected(lowered)?
         } else if headers.namespace.is_some()
@@ -1203,6 +1221,8 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     if visibility.exports.is_empty() {
+        check::lower_forwarded_scalar_callback(&mut program);
+        bounded_vector_guest::lower(&mut program);
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
@@ -1512,7 +1532,6 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
     }
     Ok(bytes)
 }
-
 
 /// Existing bounded opt-in host profile; no ordinary guest admission.
 pub mod nominal_enum_local_dispatch_v1;

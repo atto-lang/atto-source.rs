@@ -858,7 +858,6 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let source_tokens = lexer::lex(&hdr.body)?;
         let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
@@ -1054,6 +1053,7 @@ fn preflight_file_authority(
     provider_names: &BTreeSet<&str>,
     entry_modules: &BTreeSet<&str>,
     root_funcs: &BTreeMap<String, ()>,
+    root_preprocessed_names: &BTreeSet<String>,
     is_entry: bool,
 ) -> R<()> {
     let hdr = header(source, path)?;
@@ -1080,6 +1080,13 @@ fn preflight_file_authority(
                 token.pos,
                 "E_RESERVED",
                 "source must not forge a compiler-owned module identity",
+            ));
+        }
+        if !is_entry && root_preprocessed_names.contains(name) {
+            return Err(err(
+                token.pos,
+                "E_VISIBILITY",
+                format!("imported source cannot reference entry-local declaration '{name}'"),
             ));
         }
         // A direct call to a root-level function cannot become visible to an
@@ -1283,6 +1290,26 @@ fn compile_linked_impl(
             k += 1;
         }
     }
+    // Record and generic lowering rewrite declarations before the parser.
+    // Keep their source names for the file-local authority check.
+    let has_records = pre.windows(2).any(|tokens| word(tokens, 0, "define") && word(tokens, 1, "record"));
+    let root_preprocessed_names: BTreeSet<_> = pre.windows(3)
+        .filter_map(|tokens| match &tokens[2].tok {
+            Tok::Ident(name) if word(tokens, 0, "define") && word(tokens, 1, "record") => Some(name.clone()),
+            Tok::Lt if word(tokens, 0, "fnc") => match &tokens[1].tok {
+                Tok::Ident(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let pre = crate::scalar_generic::lower(pre)?;
+    let pre = if has_records { crate::shape_lower::lower(pre)? } else { pre };
+    let pre = if hdr.imports.is_empty() && pre.windows(2)
+        .any(|tokens| word(tokens, 0, "mtd") && tokens[1].tok == Tok::LParen) {
+        let headers = crate::target_syntax::parse_target_declarations(&pre)?;
+        crate::target_syntax::lower_class_receivers(&pre, &headers)?
+    } else { pre };
     let root_parsed = parser::Parser::new(pre).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
@@ -1292,7 +1319,7 @@ fn compile_linked_impl(
     }
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, *path == entry_path)?;
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &root_preprocessed_names, *path == entry_path)?;
         }
     }
     // Translate source-owned qualified module identities to deterministic

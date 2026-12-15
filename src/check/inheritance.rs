@@ -46,6 +46,7 @@ fn type_name(ty: Type, program: &Program) -> String {
 
 fn compatible(a: &Method, b: &Method, program: &Program) -> bool {
     !a.is_static && !b.is_static && a.params.len() == b.params.len()
+        && a.mutable_receiver == b.mutable_receiver
         && type_name(a.ret, program) == type_name(b.ret, program)
         && a.params.iter().zip(&b.params).all(|(x, y)|
             type_name(x.ty, program) == type_name(y.ty, program))

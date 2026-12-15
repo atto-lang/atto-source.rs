@@ -163,6 +163,12 @@ pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnosti
 /// the one-hop contract. The same ATP1 frame and diagnostic ordinals apply.
 pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
     let (entry, files) = decode_request(input)?;
+    let (source, ordinal) = files.get(entry).ok_or_else(malformed)?;
+    if crate::lexer::lex(source).is_ok_and(|tokens| crate::typed_overflow_wasm_v1::division_handler(&tokens)) {
+        return crate::typed_overflow_wasm_v1::compile_browser(source).map_err(|diagnostic| {
+            ProjectDiagnostic { diagnostic, file_index: Some(*ordinal) }
+        });
+    }
     let linked = crate::import_link::link_project_graph(entry,&files)?;
     let mut checked_origin = None;
     let result = crate::compile_prelexed_mode(linked.tokens,Some(Path::new(entry)),false,false,None,

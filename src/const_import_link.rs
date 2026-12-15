@@ -7,7 +7,7 @@
 //! initialization, mutable storage or unsafe namespace alias is invented.
 //! Every unsupported form fails before publishing a guest artifact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::diag::{Diagnostic, Pos};
@@ -91,12 +91,12 @@ fn reject_reserved(tokens: &[Token]) -> R<()> {
     Ok(())
 }
 
-fn file_constants(src: &str) -> R<BTreeMap<String, ConstExport>> {
+fn file_constants(src: &str, path: &Path) -> R<BTreeMap<String, ConstExport>> {
     if src.len() > crate::SOURCE_CAP {
         return Err(fail(Pos::default(), "E_SOURCE_LIMIT", "imported file exceeds byte limit"));
     }
     let tokens = lexer::lex(src)?;
-    file_constants_tokens(&tokens)
+    file_constants_tokens(&crate::namespace::normalize(&tokens, Some(path))?)
 }
 
 fn file_constants_tokens(tokens: &[Token]) -> R<BTreeMap<String, ConstExport>> {
@@ -338,53 +338,93 @@ pub(crate) fn is_disallowed_reference_context(tokens: &[Token], i: usize) -> Opt
     None
 }
 
-/// Rewrite a strictly bounded, const-import-only relative source unit.
-/// `None` delegates all existing import forms to the established linker.
-pub fn lower<F>(source: &str, logical: &Path, mut load: F) -> R<Option<Vec<Token>>>
+pub(crate) fn has_selections(tokens: &[Token]) -> bool {
+    (0..tokens.len()).any(|i| word(tokens, i, "import")
+        && (word(tokens, i + 1, "const")
+            || (crate::import_v2::is_mixed(tokens, i + 1)
+                && crate::import_v2::parse_mixed(tokens, i + 1).is_ok_and(|(group, _)|
+                    crate::import_v2::local_constant_group(&group)))))
+}
+
+pub(crate) struct LoweredConstants {
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) providers: BTreeMap<PathBuf, String>,
+    pub(crate) has_function_imports: bool,
+}
+
+struct ConstSelection {
+    path: PathBuf,
+    names: Vec<(String, String)>,
+    pos: Pos,
+}
+
+fn retain_functions(output: &mut Vec<Token>, group: &crate::import_v2::MixedImport, path: String, pos: Pos) {
+    let mut functions = group.selectors.iter().filter(|item| item.kind == crate::import_v2::Kind::Fnc).peekable();
+    if functions.peek().is_none() { return; }
+    let mut push = |tok| output.push(Token { tok, pos });
+    push(Tok::Ident("import".into()));
+    push(Tok::Ident("fnc".into()));
+    push(Tok::LParen);
+    while let Some(item) = functions.next() {
+        push(Tok::Ident(item.path.clone()));
+        if item.explicit_alias {
+            push(Tok::Ident("as".into()));
+            push(Tok::Ident(item.binding.clone()));
+        }
+        if functions.peek().is_some() { push(Tok::Comma); }
+    }
+    push(Tok::RParen);
+    push(Tok::Ident("from".into()));
+    push(Tok::Str(path));
+    push(Tok::Semi);
+}
+
+/// Resolve leading local literal selections and retain the validated function
+/// selections for the ordinary linker. Both kinds share one binding inventory.
+pub(crate) fn lower<F>(source: &str, logical: &Path, mut load: F) -> R<Option<LoweredConstants>>
 where F: FnMut(&Path) -> std::io::Result<String> {
     if source.len() > crate::SOURCE_CAP {
         return Err(fail(Pos::default(), "E_SOURCE_LIMIT", "source exceeds byte limit"));
     }
     let tokens = lexer::lex(source)?;
-    let has_typed = tokens.windows(2).any(|w|
-        word(w, 0, "import") && word(w, 1, "const"));
-    if !has_typed {
-        return Ok(None);
-    }
+    if !has_selections(&tokens) { return Ok(None); }
     reject_reserved(&tokens)?;
-    // Validate the original source ordering before extracting the imports.
-    // This prevents late namespace headers becoming first after rewriting.
+    // Normalize the original ordering before extracting any header.
     let tokens = crate::namespace::normalize(&tokens, Some(logical))?;
-    // A namespace header is legal before import declarations. Preserve its
-    // original tokens for namespace::normalize and the production checker:
-    // this bounded literal linker must not silently discard source identity.
-    let mut i = 0usize;
+    let mut i = 0;
     if word(&tokens, i, "use") {
-        let pos = tokens[i].pos;
-        if !word(&tokens, i + 1, "namespace") && !word(&tokens, i + 1, "default") {
-            return Err(fail(pos, "E_SYNTAX", "expected namespace header before const imports"));
-        }
-        while tokens.get(i).is_some_and(|t| !matches!(t.tok, Tok::Semi | Tok::Eof)) {
-            i += 1;
-        }
-        if tokens.get(i).is_none_or(|t| t.tok != Tok::Semi) {
-            return Err(fail(pos, "E_SYNTAX", "unterminated namespace header"));
-        }
-        i += 1;
+        i = tokens.iter().position(|t| t.tok == Tok::Semi)
+            .ok_or_else(|| fail(tokens[0].pos, "E_SYNTAX", "unterminated namespace header"))? + 1;
     }
-    if !word(&tokens, i, "import") {
-        return Err(fail(tokens[i.min(tokens.len() - 1)].pos, "E_UNSUPPORTED",
-            "executable constant file imports require import declarations after the namespace header"));
-    }
-    let prefix = tokens[..i].to_vec();
-    let mut loaded = BTreeMap::<PathBuf, BTreeMap<String, ConstExport>>::new();
-    let mut bound = BTreeMap::<String, Vec<Tok>>::new();
+    let prefix_end = i;
+    let mut output = tokens[..i].to_vec();
+    let mut selected = Vec::new();
     while word(&tokens, i, "import") {
+        let start = i;
         let pos = tokens[i].pos;
         i += 1;
+        if crate::import_v2::is_mixed(&tokens, i) {
+            let (group, end) = crate::import_v2::parse_mixed(&tokens, i)?;
+            i = end;
+            if crate::import_v2::local_constant_group(&group) {
+                let crate::import_v2::Source::Local(path) = &group.source else { unreachable!() };
+                retain_functions(&mut output, &group, path.clone(), pos);
+                let path = source_path(logical, path, pos)?;
+                let names = group.selectors.into_iter()
+                    .filter(|item| item.kind == crate::import_v2::Kind::Const)
+                    .map(|item| (item.path, item.binding)).collect();
+                selected.push(ConstSelection { path, names, pos });
+            } else {
+                output.extend_from_slice(&tokens[start..i]);
+            }
+            continue;
+        }
         if !word(&tokens, i, "const") {
-            return Err(fail(pos, "E_UNSUPPORTED",
-                "mixed const/function imports need the full typed linker"));
+            let semi = tokens[i..].iter().position(|token| token.tok == Tok::Semi)
+                .ok_or_else(|| fail(pos, "E_SYNTAX", "unterminated import"))?;
+            i += semi + 1;
+            output.extend_from_slice(&tokens[start..i]);
+            continue;
         }
         i += 1;
         let mut names = Vec::new();
@@ -416,20 +456,41 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             return Err(fail(pos, "E_SYNTAX", "expected ';' after constant import"));
         }
         i += 1;
+        selected.push(ConstSelection { path, names, pos });
+    }
+    if selected.is_empty() {
+        return Err(fail(tokens[i].pos, "E_UNSUPPORTED", "executable constant imports must appear in the file header"));
+    }
+    let mut bindings = BTreeSet::new();
+    for selection in &selected {
+        for (_, name) in &selection.names {
+            if !bindings.insert(name.clone()) {
+                return Err(fail(selection.pos, "E_DUPLICATE", format!("duplicate local import '{name}'")));
+            }
+            if bindings.len() > MAX_BINDINGS {
+                return Err(fail(selection.pos, "E_SOURCE_LIMIT", "too many imported constant bindings"));
+            }
+        }
+    }
+    let has_function_imports = output.len() != prefix_end;
+    if has_function_imports {
+        crate::import_link::check_const_bindings(&output, logical, &bindings)?;
+    }
+    let mut providers = BTreeMap::new();
+    let mut loaded = BTreeMap::<PathBuf, BTreeMap<String, ConstExport>>::new();
+    let mut bound = BTreeMap::new();
+    for ConstSelection { path, names, pos } in selected {
         if !loaded.contains_key(&path) {
             if loaded.len() >= MAX_FILES {
                 return Err(fail(pos, "E_SOURCE_LIMIT", "too many imported files"));
             }
             let text = load(&path).map_err(|err| fail(pos, "E_IMPORT",
                 format!("cannot load source file: {:?}", err.kind())))?;
-            loaded.insert(path.clone(), file_constants(&text)?);
+            loaded.insert(path.clone(), file_constants(&text, &path)?);
+            providers.insert(path.clone(), text);
         }
-        let exports = loaded.get(&path).expect("file inserted into bounded cache");
         for (remote, local) in names {
-            if bound.contains_key(&local) {
-                return Err(fail(pos, "E_DUPLICATE", format!("duplicate local import '{local}'")));
-            }
-            let item = exports.get(&remote).ok_or_else(|| fail(pos, "E_UNBOUND",
+            let item = loaded[&path].get(&remote).ok_or_else(|| fail(pos, "E_UNBOUND",
                 format!("file has no constant '{remote}'")))?;
             if !item.public {
                 return Err(fail(pos, "E_PRIVATE", format!("constant '{remote}' is not public")));
@@ -437,12 +498,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             let value = item.value.as_ref().ok_or_else(|| fail(pos, "E_IMPORT_KIND",
                 format!("export '{remote}' is a function, not a static constant")))?;
             bound.insert(local, value.clone());
-            if bound.len() > MAX_BINDINGS {
-                return Err(fail(pos, "E_SOURCE_LIMIT", "too many imported constant bindings"));
-            }
         }
     }
-    let mut output = prefix;
     for (j, item) in tokens[i..].iter().enumerate() {
         if let Tok::Ident(name) = &item.tok {
             if let Some(value) = bound.get(name) {
@@ -451,9 +508,11 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                     return Err(fail(item.pos, code,
                         format!("imported constant '{name}' used in disallowed context")));
                 }
+                output.push(Token { tok: Tok::LParen, pos: item.pos });
                 for tok in value {
                     output.push(Token { tok: tok.clone(), pos: item.pos });
                 }
+                output.push(Token { tok: Tok::RParen, pos: item.pos });
                 continue;
             }
         }
@@ -462,5 +521,5 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     if output.len() > lexer::MAX_TOKENS {
         return Err(fail(tokens[0].pos, "E_SOURCE_LIMIT", "linked token limit exceeded"));
     }
-    Ok(Some(output))
+    Ok(Some(LoweredConstants { tokens: output, providers, has_function_imports }))
 }
