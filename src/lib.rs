@@ -17,6 +17,10 @@ pub mod perf_probe_registry;
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+/// Host-only SQLite ownership and completion admission; no guest imports enabled.
+pub mod sqlite_owned_gate_v1;
+#[cfg(all(feature = "sqlite-native-host-v1", target_os = "linux", target_pointer_width = "64"))]
+pub mod sqlite_fenced_host_v1;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
@@ -1485,3 +1489,6 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
     Ok(bytes)
 }
 
+
+/// Experimental restricted SQLite mutation guest; not default lowering.
+pub mod sqlite_mutation_guest_v1;
