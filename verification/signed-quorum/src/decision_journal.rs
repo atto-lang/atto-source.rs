@@ -7,7 +7,7 @@ use std::{path::Path,fs::OpenOptions,time::Duration};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 #[derive(Debug,PartialEq,Eq)]
 pub enum Publication { New(Certificate), Replay(Certificate), Conflict }
-pub struct Journal { db:Connection, roster:Roster }
+pub struct Journal { db:Connection, roster:Roster, scope:Option<Value> }
 
 fn encode(votes:&[AcceptVote])->Vec<u8>{
     let mut ordered=votes.to_vec();ordered.sort_by_key(|v|v.signer);
@@ -28,24 +28,28 @@ fn decode(bytes:&[u8],ballot:u64,value:Value)->Result<Vec<AcceptVote>>{
     }
     Ok(votes)
 }
-fn fingerprint(roster:&Roster,ballot:u64,value:Value,bytes:&[u8])->Value{
+fn fingerprint(roster:&Roster,ballot:u64,value:Value,bytes:&[u8],scope:Option<Value>,evidence:Option<&[u8]>)->Value{
     let mut h=Sha256::new();h.update(b"decision-journal-v1");h.update(roster.domain);
-    h.update(roster.digest());h.update(ballot.to_be_bytes());h.update(value);h.update(bytes);h.finalize().into()
+    h.update(roster.digest());h.update(ballot.to_be_bytes());h.update(value);h.update(bytes);
+    if let Some(scope)=scope {h.update(b"atto-tx-journal-evidence-v1\0");h.update(scope);h.update(evidence.unwrap_or(&[]));}
+    h.finalize().into()
 }
 impl Journal{
-    pub fn provision(path:&Path,roster:Roster)->Result<Self>{
+    pub fn provision(path:&Path,roster:Roster)->Result<Self>{Self::provision_impl(path,roster,None)}
+    pub(crate) fn provision_bound(path:&Path,roster:Roster,scope:Value)->Result<Self>{Self::provision_impl(path,roster,Some(scope))}
+    fn provision_impl(path:&Path,roster:Roster,scope:Option<Value>)->Result<Self>{
         let mut options=OpenOptions::new();options.write(true).create_new(true);
         #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
         options.open(path)?;
-        let mut j=Self::connect(path,roster)?;
+        let mut j=Self::connect(path,roster,scope)?;
         let tx=j.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE enrollment(slot INTEGER PRIMARY KEY CHECK(slot=1),domain BLOB NOT NULL CHECK(length(domain)=16),roster BLOB NOT NULL CHECK(length(roster)=32), publication BLOB CHECK(publication IS NULL OR length(publication)=32)) STRICT;
-          CREATE TABLE decision(slot INTEGER PRIMARY KEY CHECK(slot=1),ballot BLOB NOT NULL CHECK(length(ballot)=8),value BLOB NOT NULL CHECK(length(value)=32),votes BLOB NOT NULL CHECK(length(votes) BETWEEN 161 AND 2481)) STRICT;
+        tx.execute_batch("CREATE TABLE enrollment(slot INTEGER PRIMARY KEY CHECK(slot=1),domain BLOB NOT NULL CHECK(length(domain)=16),roster BLOB NOT NULL CHECK(length(roster)=32), publication BLOB CHECK(publication IS NULL OR length(publication)=32), tx_scope BLOB CHECK(tx_scope IS NULL OR length(tx_scope)=32)) STRICT;
+          CREATE TABLE decision(slot INTEGER PRIMARY KEY CHECK(slot=1),ballot BLOB NOT NULL CHECK(length(ballot)=8),value BLOB NOT NULL CHECK(length(value)=32),votes BLOB NOT NULL CHECK(length(votes) BETWEEN 161 AND 2481), evidence BLOB CHECK(evidence IS NULL OR length(evidence) BETWEEN 1 AND 4865)) STRICT;
           CREATE TABLE audit(slot INTEGER PRIMARY KEY CHECK(slot=1),digest BLOB NOT NULL CHECK(length(digest)=32)) STRICT;")?;
-        tx.execute("INSERT INTO enrollment VALUES(1,?1,?2,NULL)",params![&j.roster.domain[..],&j.roster.digest()[..]])?;
+        tx.execute("INSERT INTO enrollment VALUES(1,?1,?2,NULL,?3)",params![&j.roster.domain[..],&j.roster.digest()[..],scope.as_ref().map(|x|&x[..])])?;
         tx.commit()?;Ok(j)
     }
-    fn connect(path:&Path,roster:Roster)->Result<Self>{
+    fn connect(path:&Path,roster:Roster,scope:Option<Value>)->Result<Self>{
         let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let mode:String=db.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0))?;
@@ -53,52 +57,75 @@ impl Journal{
         db.pragma_update(None,"synchronous","FULL")?;
         let sync:i64=db.pragma_query_value(None,"synchronous",|r|r.get(0))?;
         if sync!=2{return Err("FULL synchronous unavailable".into())}
-        Ok(Self{db,roster})
+        Ok(Self{db,roster,scope})
     }
     pub fn open(path:&Path,roster:Roster)->Result<Self>{
-        let mut j=Self::connect(path,roster)?;j.recover()?;Ok(j)
+        let mut j=Self::connect(path,roster,None)?;j.recover()?;Ok(j)
     }
-    fn read(db:&Connection,roster:&Roster)->Result<Option<Certificate>>{
-        let (domain,digest,marker):(Vec<u8>,Vec<u8>,Option<Vec<u8>>)=db.query_row(
+    pub(crate) fn open_bound(path:&Path,roster:Roster,scope:Value)->Result<Self>{
+        let mut j=Self::connect(path,roster,Some(scope))?;j.recover_impl()?;Ok(j)
+    }
+    fn read(db:&Connection,roster:&Roster,scope:Option<Value>)->Result<Option<(Certificate,Option<Vec<u8>>)>>{
+        let (domain,digest,marker,stored_scope):(Vec<u8>,Vec<u8>,Option<Vec<u8>>,Option<Vec<u8>>)=db.query_row(
             "SELECT CASE WHEN typeof(domain)='blob' AND length(domain)=16 THEN domain ELSE NULL END,
                     CASE WHEN typeof(roster)='blob' AND length(roster)=32 THEN roster ELSE NULL END,
-                    CASE WHEN publication IS NULL THEN NULL WHEN typeof(publication)='blob' AND length(publication)=32 THEN publication ELSE x'00' END
-             FROM enrollment WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+                    CASE WHEN publication IS NULL THEN NULL WHEN typeof(publication)='blob' AND length(publication)=32 THEN publication ELSE x'00' END,
+                    CASE WHEN tx_scope IS NULL THEN NULL WHEN typeof(tx_scope)='blob' AND length(tx_scope)=32 THEN tx_scope ELSE x'' END
+             FROM enrollment WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        if stored_scope.as_deref()!=scope.as_ref().map(|v|&v[..]){return Err("transaction scope mismatch".into())}
         if marker.as_ref().is_some_and(|m|m.len()!=32){return Err("invalid publication marker".into())}
         if domain.as_slice()!=roster.domain||digest.as_slice()!=roster.digest(){return Err("enrollment mismatch".into())}
-        type Row=(Vec<u8>,Vec<u8>,Vec<u8>);
+        type Row=(Vec<u8>,Vec<u8>,Vec<u8>,Option<Vec<u8>>);
         let row:Option<Row>=db.query_row("SELECT CASE WHEN typeof(ballot)='blob' AND length(ballot)=8 THEN ballot ELSE NULL END,
                     CASE WHEN typeof(value)='blob' AND length(value)=32 THEN value ELSE NULL END,
-                    CASE WHEN typeof(votes)='blob' AND length(votes) BETWEEN 161 AND 2481 THEN votes ELSE NULL END
-             FROM decision WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+                    CASE WHEN typeof(votes)='blob' AND length(votes) BETWEEN 161 AND 2481 THEN votes ELSE NULL END,
+                    CASE WHEN evidence IS NULL THEN NULL WHEN typeof(evidence)='blob' AND length(evidence) BETWEEN 1 AND 4865 THEN evidence ELSE x'' END
+             FROM decision WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
         let audit:Option<Vec<u8>>=db.query_row("SELECT CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest ELSE NULL END FROM audit WHERE slot=1",[],|r|r.get(0)).optional()?;
         match (row,audit,marker){
             (None,None,None)=>Ok(None),
-            (Some((b,v,bytes)),Some(a),Some(m))=>{
+            (Some((b,v,bytes,evidence)),Some(a),Some(m))=>{
+                if evidence.is_some()!=scope.is_some()||evidence.as_ref().is_some_and(|e|e.is_empty()){return Err("invalid transaction evidence".into())}
                 let ballot=u64::from_be_bytes(b.as_slice().try_into()?);let value:Value=v.as_slice().try_into()?;
                 let votes=decode(&bytes,ballot,value)?;
                 let cert=roster.certify(ballot,value,&votes).map_err(|e|format!("invalid persisted certificate: {e:?}"))?;
-                let expected=fingerprint(roster,ballot,value,&bytes);
+                let expected=fingerprint(roster,ballot,value,&bytes,scope,evidence.as_deref());
                 if a.as_slice()!=expected || m.as_slice()!=expected{return Err("publication digest mismatch".into())}
-                Ok(Some(cert))
+                Ok(Some((cert,evidence)))
             },
             _=>Err("incomplete publication".into()),
         }
     }
     pub fn recover(&mut self)->Result<Option<Certificate>>{
+        if self.scope.is_some(){return Err("bound transaction requires evidence recovery".into())}
+        Ok(self.recover_impl()?.map(|(c,_)|c))
+    }
+    pub(crate) fn recover_bound(&mut self)->Result<Option<(Certificate,Vec<u8>)>>{
+        if self.scope.is_none(){return Err("unbound journal".into())}
+        self.recover_impl()?.map(|(c,e)|e.map(|b|(c,b)).ok_or_else(||"missing transaction evidence".into())).transpose()
+    }
+    fn recover_impl(&mut self)->Result<Option<(Certificate,Option<Vec<u8>>)>>{
         // All reads share one snapshot, even with a concurrent publication.
-        let tx=self.db.transaction()?;let result=Self::read(&tx,&self.roster)?;tx.commit()?;Ok(result)
+        let tx=self.db.transaction()?;let result=Self::read(&tx,&self.roster,self.scope)?;tx.commit()?;Ok(result)
     }
     pub fn publish(&mut self,ballot:u64,value:Value,votes:&[AcceptVote])->Result<Publication>{
+        if self.scope.is_some(){return Err("bound transaction requires authenticated evidence".into())}
+        self.publish_impl(ballot,value,votes,None)
+    }
+    pub(crate) fn publish_bound(&mut self,ballot:u64,value:Value,votes:&[AcceptVote],evidence:&[u8])->Result<Publication>{
+        if self.scope.is_none()||!(1..=4865).contains(&evidence.len()){return Err("invalid bound evidence".into())}
+        self.publish_impl(ballot,value,votes,Some(evidence))
+    }
+    fn publish_impl(&mut self,ballot:u64,value:Value,votes:&[AcceptVote],evidence:Option<&[u8]>)->Result<Publication>{
         let cert=self.roster.certify(ballot,value,votes).map_err(|e|format!("invalid quorum: {e:?}"))?;
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(previous)=Self::read(&tx,&self.roster)?{
+        if let Some((previous,_))=Self::read(&tx,&self.roster,self.scope)?{
             let out=if previous.value()==value{Publication::Replay(previous)}else{Publication::Conflict};
             tx.commit()?;return Ok(out)
         }
         let encoded=encode(votes);
-        let audit=fingerprint(&self.roster,ballot,value,&encoded);
-        tx.execute("INSERT INTO decision VALUES(1,?1,?2,?3)",params![&ballot.to_be_bytes()[..],&value[..],encoded])?;
+        let audit=fingerprint(&self.roster,ballot,value,&encoded,self.scope,evidence);
+        tx.execute("INSERT INTO decision VALUES(1,?1,?2,?3,?4)",params![&ballot.to_be_bytes()[..],&value[..],encoded,evidence])?;
         tx.execute("INSERT INTO audit VALUES(1,?1)",params![&audit[..]])?;
         let changed=tx.execute("UPDATE enrollment SET publication=?1 WHERE slot=1 AND publication IS NULL",params![&audit[..]])?;
         if changed!=1{return Err("publication marker changed or missing".into())}
