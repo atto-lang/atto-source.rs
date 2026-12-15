@@ -494,7 +494,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
     // argument order, arity, signature, captures and the private target.
     if let ExprKind::MethodCall(receiver, member, args) = &mut e.kind {
         if matches!(&receiver.kind, ExprKind::Var(name) if *name == d.source) {
-            if member == "call" {
+            if member == "call" || member == "$atto_bare_call" {
                 e.kind = ExprKind::Call(d.source.clone(), std::mem::take(args));
             } else if member == "apply" {
                 if d.declared.is_none() {
