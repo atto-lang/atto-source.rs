@@ -2,7 +2,7 @@
 use atto_compiler::{compile, lexer, parser::Parser};
 
 #[test]
-fn default_only_procedural_select_uses_normal_checked_blocks() {
+fn obsolete_lexical_do_select_never_emits_guest_bytes() {
     for source in [
         "pub fnc main(): int { do select { default: -> { return 42; } } return 99; }",
         "pub fnc main(): int { do select first over default: { return 42; } end return 99; }",
@@ -10,8 +10,7 @@ fn default_only_procedural_select_uses_normal_checked_blocks() {
         "pub fnc main(): int { do select random over default: { do select { default: { return 42; } } } end return 99; }",
         "pub fnc main(): int { let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n; }",
     ] {
-        let bytes = compile(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-        assert!(bytes.starts_with(b"\0asm"), "{source}");
+        assert!(compile(source).is_err(), "legacy caller transfer must not emit bytes: {source}");
     }
 }
 
@@ -45,10 +44,43 @@ fn unsupported_or_malformed_selects_never_emit_guest_bytes() {
 }
 
 #[test]
-fn default_arm_is_a_lexical_block_not_a_callback() {
-    let source = "pub fnc main(): int { do select over default: { return 42; } end return 99; }";
-    let p = Parser::new(lexer::lex(source).unwrap()).parse_program().unwrap();
-    assert!(matches!(&p.funcs[0].body[0], atto_compiler::ast::Stmt::Block(_)));
+fn detached_select_is_rejected_at_parser_not_translated_to_a_block() {
+    for source in [
+        "pub fnc main(): int { do select over default: { return 42; } end return 99; }",
+        "pub fnc main(): int { do select { default: -> { return; } } return 42; }",
+        "pub fnc main(): int { do select { default: -> {} } return 42; }",
+    ] {
+        let error = match Parser::new(lexer::lex(source).unwrap()).parse_program() {
+            Ok(_) => panic!("unexpected legacy lexical block: {source}"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("supervised detached"), "{error}");
+        assert!(compile(source).is_err());
+    }
+    let control = compile("pub fnc main(): int { return 42; }").unwrap();
+    assert!(control.starts_with(b"\0asm"));
+}
+
+#[test]
+fn retired_select_spellings_have_specific_migration_diagnostic() {
+    for spelling in ["nb select", "nb-select", "do nb select", "do nb-select"] {
+        let source = format!("pub fnc main(): int {{ {spelling} {{ default: -> {{}} }} return 42; }}");
+        let error = match Parser::new(lexer::lex(&source).unwrap()).parse_program() {
+            Ok(_) => panic!("retired spelling admitted: {spelling}"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("retired"), "{error}");
+        assert!(compile(&source).is_err());
+    }
+    for spelling in ["nb select", "nb-select"] {
+        let source = format!("pub fnc main(): int {{ val x = {spelling} {{ default: -> 7 }}; return 42; }}");
+        let error = match Parser::new(lexer::lex(&source).unwrap()).parse_program() {
+            Ok(_) => panic!("retired value spelling admitted: {spelling}"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("retired"), "{error}");
+        assert!(compile(&source).is_err());
+    }
 }
 
 #[test]
@@ -61,15 +93,15 @@ fn mixed_counted_portable_sources_fail_closed_until_guest_lowering() {
     ] {
         assert!(compile(source).is_err(), "{name}: unsupported counted source must not emit guest bytes");
     }
-    let control = compile("pub fnc main(): int { do select { default: -> { return 42; } } return 99; }").unwrap();
+    // Scalar control proves compiler availability, not supported select admission.
+    let control = compile("pub fnc main(): int { return 42; }").unwrap();
     assert!(control.starts_with(b"\0asm"));
 }
 
 #[test]
 fn stateful_policy_targets_fail_closed_until_checked_lowering() {
-    // These are target spellings, NOT claims that the default-only browser
-    // compiler implements event-arm registration or policy accounting.
-    // A valid default body must not hide an unsupported event arm.
+    // These are target spellings. The detached select mode is currently
+    // unsupported as a whole; this is not policy-specific rejection evidence.
     for arm in [
         "ready readch ch: int v -> { return v; }",
         "once readch ch: int v -> { return v; }",
@@ -83,6 +115,7 @@ fn stateful_policy_targets_fail_closed_until_checked_lowering() {
         let source = format!("pub fnc main(): int {{ do select {{ {arm} default: -> {{ return 42; }} }} return 99; }}");
         assert!(compile(&source).is_err(), "unsupported event arm emitted bytes: {arm}");
     }
-    let control = compile("pub fnc main(): int { do select { default: -> { return 42; } } return 99; }").unwrap();
+    // Scalar control proves compiler availability, not supported select admission.
+    let control = compile("pub fnc main(): int { return 42; }").unwrap();
     assert!(control.starts_with(b"\0asm"));
 }

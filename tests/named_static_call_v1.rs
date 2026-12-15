@@ -125,3 +125,15 @@ fn callable_infix_argument_boundary_is_not_reassociated() {
         assert_eq!(compile(&body(&format!("return {expr};"))).unwrap(), expected, "{expr}");
     }
 }
+
+#[test]
+fn invalid_bare_line_boundary_preserves_ordinary_member_arithmetic() {
+    let prefix = "fnc foo(a: int): int { return a; } define class CallCounter as pub let int call = 50; end pub fnc main():int { let foo = new CallCounter(); ";
+    let source = |t: &str| format!("{prefix}{t} }}");
+    let expected = compile(&source("return (foo.call) - 8;")).unwrap();
+    for expr in ["foo.call -\n8", "foo.call -/*\n*/8"] {
+        assert_eq!(compile(&source(&format!("return {expr};"))).unwrap(), expected, "{expr}");
+    }
+    let bad = "fnc negate(a: int): int { return -a; } pub fnc main():int { return negate.call -\n42; }";
+    assert!(compile(bad).is_err());
+}

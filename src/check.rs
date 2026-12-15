@@ -6933,6 +6933,13 @@ impl FnCx<'_> {
     }
 
     fn ix_expr(&mut self, e: &Expr) -> R<TE> {
+        // Never export the speculative ordinary AST as an extra call item.
+        // The index profile is explicitly incomplete until it has selected
+        // the same receiver-aware AST before statement provenance analysis.
+        if matches!(&e.kind, ExprKind::MethodCall(_, m, _) if m == crate::parser::SIGNED_BARE_CALL) {
+            if let Some(ix) = self.ix.as_mut() { ix.gap("signed callable candidate provenance is not indexed"); }
+            return self.expr_checked(e);
+        }
         if let ExprKind::Var(n) = &e.kind {
             if let Some(slot) = self.lookup(n).map(|l| l.slot) {
                 if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, e.pos); }

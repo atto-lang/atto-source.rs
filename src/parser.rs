@@ -2696,6 +2696,48 @@ impl Parser {
             Some("return".to_owned())
         } else { self.word_at(0).map(str::to_owned) };
         match word.as_deref() {
+            // A directly awaited, sole-default void block has no pending
+            // registration or externally observable Future. This closed
+            // completion-only lane preserves ordinary checked effects and
+            // cannot transfer control to the initiating callable.
+            Some("await") if self.in_suspending && self.word_at(1) == Some("select")
+                && *self.peek_at(2) == Tok::Lt && self.word_at(3) == Some("void") => {
+                self.advance();
+                self.advance();
+                self.expect(Tok::Lt, "'<' after select")?;
+                self.expect_word("void")?;
+                self.expect(Tok::Gt, "'>' after void")?;
+                self.expect(Tok::LBrace, "'{' after select")?;
+                self.expect_word("default")?;
+                self.expect(Tok::Colon, "':' after default")?;
+                self.expect(Tok::Arrow, "'->' before default body")?;
+                let body = self.parse_block()?;
+                fn closed(e: &Expr, depth: usize) -> bool {
+                    if depth > 64 { return false; }
+                    match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+                        ExprKind::Unary(_, a) => closed(a, depth + 1),
+                        ExprKind::Binary(_, a, b) => closed(a, depth + 1) && closed(b, depth + 1),
+                        _ => false,
+                    }
+                }
+                for stmt in &body {
+                    let Stmt::Expr(e) = stmt else {
+                        return Err(unsupported(pos, "ready void select requires closed effect statements, no control transfer"));
+                    };
+                    let admitted = match &e.kind {
+                        ExprKind::Call(name, args) if matches!(name.as_str(), "stdio.print" | "stdio.println") =>
+                            args.iter().all(|arg| closed(arg, 0)),
+                        _ => closed(e, 0),
+                    };
+                    if !admitted {
+                        return Err(unsupported(e.pos, "ready void select requires closed scalar or stdio effects"));
+                    }
+                }
+                self.expect(Tok::RBrace, "'}' after sole default arm")?;
+                self.terminator()?;
+                Ok(Stmt::Block(body))
+            }
             Some("using") if self.word_at(1) == Some("telemetry")
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
@@ -2866,28 +2908,15 @@ impl Parser {
                 Err(unsupported(pos, "'do maybe' value matching"))
             }
             Some("do") if self.word_at(1) == Some("select") => {
-                self.advance();
-                self.advance();
-                if matches!(self.word_at(0), Some("first" | "fair" | "random")) {
-                    self.advance();
-                }
-                let braced = self.eat(&Tok::LBrace);
-                if !braced && !self.eat_word("over") {
-                    return Err(unsupported(pos, "'do select' outside default-only procedural form"));
-                }
-                if !self.eat_word("default") {
-                    return Err(unsupported(pos, "'do select' event arms"));
-                }
-                self.expect(Tok::Colon, "':' after default")?;
-                self.eat(&Tok::Arrow);
-                let body = self.parse_block()?;
-                if braced {
-                    self.expect(Tok::RBrace, "'}' after sole default arm")?;
-                } else {
-                    self.expect_word("end")?;
-                }
-                self.eat(&Tok::Semi);
-                Ok(Stmt::Block(body))
+                Err(unsupported(pos, "supervised detached 'do select' (legacy lexical block retired)"))
+            }
+            Some("do") if self.word_at(1) == Some("nb") && (self.word_at(2) == Some("select")
+                || (*self.peek_at(2) == Tok::Minus && self.word_at(3) == Some("select"))) => {
+                Err(Diagnostic::new(pos, "E_SELECT_RETIRED", "'do nb select' is retired; use 'do select'"))
+            }
+            Some("nb") if self.word_at(1) == Some("select")
+                || (*self.peek_at(1) == Tok::Minus && self.word_at(2) == Some("select")) => {
+                Err(Diagnostic::new(pos, "E_SELECT_RETIRED", "'nb select' is retired; use 'select' or 'await select'"))
             }
             Some("do") if matches!(self.word_at(1), Some("switch" | "nb")) => {
                 Err(unsupported(pos, &format!("'do {}'", self.word_at(1).unwrap())))
@@ -3867,16 +3896,28 @@ impl Parser {
             let start = self.i;
             let arg = self.parse_expr()?;
             let mut groups = 0usize;
+            let mut boundary_error = None;
             for token in &self.toks[start..self.i] {
                 match token.tok {
                     Tok::LParen | Tok::LBracket | Tok::LBrace => groups += 1,
                     Tok::RParen | Tok::RBracket | Tok::RBrace => groups = groups.saturating_sub(1),
-                    Tok::PipeGt | Tok::PipeLt if groups == 0 => return Err(Diagnostic::new(
-                        token.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")),
-                    _ if groups == 0 && token.pos.line != line => return Err(Diagnostic::new(
-                        token.pos, "E_SYNTAX", "bare call arguments must stay on the logical line")),
+                    Tok::PipeGt | Tok::PipeLt if groups == 0 => { boundary_error = Some(Diagnostic::new(
+                        token.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")); break; }
+                    _ if groups == 0 && token.pos.line != line => { boundary_error = Some(Diagnostic::new(
+                        token.pos, "E_SYNTAX", "bare call arguments must stay on the logical line")); break; }
                     _ => {}
                 }
+            }
+            if let Some(err) = boundary_error {
+                // If the bare grammar itself is unavailable, preserve an
+                // ordinary single member expression. A function reference
+                // still cannot be used as a numeric value by the checker.
+                if signed && args.is_empty() && *self.peek() != Tok::Comma {
+                    if let Some(ordinary) = self.signed_member_alternative(root, self.i, None) {
+                        return Ok(ordinary);
+                    }
+                }
+                return Err(err);
             }
             args.push(arg);
             if !self.eat(&Tok::Comma) { break; }
@@ -4364,6 +4405,47 @@ impl Parser {
                 }
                 self.advance();
                 return Ok(Expr { kind: self.parse_susp_lambda()?, pos });
+            }
+            // A sole-default closed scalar has no registration, capture,
+            // owned payload or pending completion. Inline only the checked
+            // scalar expression; never erase a potentially trapping operation.
+            Tok::Ident(s) if s == "await" && self.in_suspending
+                && self.word_at(1) == Some("select") => {
+                self.advance();
+                self.advance();
+                self.expect(Tok::Lt, "'<' after select")?;
+                let ty = self.parse_type()?;
+                if !matches!(ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int or bool"));
+                }
+                self.expect(Tok::Gt, "'>' after select result type")?;
+                self.expect(Tok::LBrace, "'{' after select")?;
+                self.expect_word("default")?;
+                self.expect(Tok::Colon, "':' after default")?;
+                self.expect(Tok::Arrow, "'->' before default value")?;
+                let value = self.parse_expr()?;
+                // Limit this profile to closed scalar expressions with no calls,
+                // ownership operations, suspension, or captures. Bound the
+                // independent structural walk as well as the parser itself.
+                fn closed(e: &Expr, depth: usize) -> bool {
+                    if depth > 64 { return false; }
+                    match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Bool(_) => true,
+                        ExprKind::Unary(_, a) => closed(a, depth + 1),
+                        ExprKind::Binary(_, a, b) => closed(a, depth + 1) && closed(b, depth + 1),
+                        _ => false,
+                    }
+                }
+                if !closed(&value, 0) {
+                    return Err(Diagnostic::new(value.pos, "E_UNSUPPORTED", "ready select requires a closed scalar expression"));
+                }
+                self.expect(Tok::RBrace, "'}' after sole default value")?;
+                // Static ascription is not a conversion. The ordinary checker
+                // enforces the arm result even when the caller discards it.
+                if matches!((&value.kind, ty), (ExprKind::Int(Some(_)), Type::Int) | (ExprKind::Bool(_), Type::Bool)) {
+                    return Ok(Expr { kind: value.kind, pos });
+                }
+                return Ok(Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos });
             }
             Tok::Ident(s) if s == "await" && self.in_suspending => {
                 self.advance();
@@ -4987,6 +5069,11 @@ impl Parser {
                     }
                     self.advance();
                     ExprKind::Spawn(actor)
+                }
+                "nb" if self.word_at(1) == Some("select")
+                    || (*self.peek_at(1) == Tok::Minus && self.word_at(2) == Some("select")) => {
+                    return Err(Diagnostic::new(pos, "E_SELECT_RETIRED",
+                        "'nb select' is retired; use 'select' or 'await select'"))
                 }
                 "await" | "nb" | "super" | "match" | "maybe" | "select" | "readch" | "writech" | "obj" | "arr" | "typeof" => {
                     return Err(unsupported(pos, &format!("'{s}' expressions")))

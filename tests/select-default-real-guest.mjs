@@ -6,14 +6,17 @@ import {join, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 const compiler=resolve(process.env.ATTOC || 'target/debug/attoc');
 const dir=mkdtempSync(join(tmpdir(),'atto-select-default-'));
+// Historical lexical select is now a rejection, not a guest positive.
 const positive=[
+  "pub fnc main(): int { return 42; }",
+  "pub fnc main(): int { val n: int = 40; return n + 2; }"
+];
+const negative=[
   "pub fnc main(): int { do select { default: -> { return 42; } } return 99; }",
   "pub fnc main(): int { do select first over default: { return 42; } end return 99; }",
   "pub fnc main(): int { let n: int = 40; do select fair { default: { n = n + 2; } } return n; }",
   "pub fnc main(): int { do select random over default: { do select { default: { return 42; } } } end return 99; }",
-  "pub fnc main(): int { let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n; }"
-];
-const negative=[
+  "pub fnc main(): int { let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n; }",
   "pub fnc main(): int { do select {} return 0; }",
   "pub fnc main(): int { return select(3) { default: -> { return 42; } }; }",
   "pub fnc main(): int { return select<int>(3) over default: -> { return 42; } end; }",
@@ -60,6 +63,6 @@ try {
     assert.equal(r.status,1,source+' '+r.stderr);
     assert.ok(!existsSync(output),'rejected source emitted guest: '+source);
   }
-  assert.equal(positive.length,5);assert.equal(negative.length,21);
-  console.log('DEFAULT_SELECT_REAL_WASM_PASS positives=5 rejects=21');
+  assert.equal(positive.length,2);assert.equal(negative.length,26);
+  console.log('SELECT_MIGRATION_REAL_WASM_PASS scalar_controls=2 rejects=26');
 } finally {rmSync(dir,{recursive:true,force:true});}

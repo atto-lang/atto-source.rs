@@ -110,8 +110,13 @@ pub suspends fnc main(): int {{
         .replace("stdio.println(\"outer_closed\");", "stdio.println(\"outer_closed\"); } end;");
     let selected_timeout = timed_out.replace("using span(\"timeout\") as scope {", "do select { default: -> { using span(\"timeout\") as scope {")
         .replace("return 0;", "} }; return 0;");
-    for (text, mode) in [(&source, "normal"), (&timed_out, "timeout"),
-                         (&selected, "normal"), (&selected_timeout, "timeout")] {
+    // These two historical select forms were synchronous lexical blocks.
+    // They must not emit guest code under the supervised detached contract.
+    for text in [&selected, &selected_timeout] {
+        let error=atto_compiler::compile(text).expect_err("legacy select must not emit Wasm");
+        assert!(error.to_string().contains("supervised detached"), "{error}");
+    }
+    for (text, mode) in [(&source, "normal"), (&timed_out, "timeout")] {
         let bytes = atto_compiler::compile(text).expect("actual coroutine guest");
         let script = r#"
 import assert from 'node:assert/strict';
@@ -187,9 +192,15 @@ fn scoped_timers_accept_duration_literals_and_typed_local_values() {
 }
 
 #[test]
-fn scoped_select_does_not_admit_event_bearing_or_duplicate_arms() {
+fn scoped_select_does_not_inline_detached_or_unlowered_arms() {
+    assert!(atto_compiler::compile(EXACT).is_ok(), "ordinary scoped profile remains executable");
     let valid = EXACT.replace("await sleep(1);", "do select first { default: -> { await sleep(1); } };");
-    assert!(atto_compiler::compile(&valid).is_ok());
+    let error=atto_compiler::compile(&valid).expect_err("obsolete inline select");
+    assert!(error.to_string().contains("supervised detached"), "{error}");
+    for body in ["return 7;", "return;", "break;", "continue;"] {
+        let source=EXACT.replace("await sleep(1);", &format!("do select {{ default: -> {{ {body} }} }}; await sleep(1);"));
+        assert!(atto_compiler::compile(&source).is_err(), "cross-boundary control: {source}");
+    }
     for (from, to) in [
         ("do select first", "select first"),
         ("do select first", "do nb select first"),
