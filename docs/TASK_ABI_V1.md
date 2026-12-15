@@ -54,7 +54,7 @@ Custom section `atto.task.v1` = one byte `01`. Exports (no new imports):
 | --- | --- | --- |
 | `atto_task_main` | `() -> i64` | Frame handle of the root task (main). |
 | `atto_task_resume` | `(i64 handle, i64 wake) -> i32` | Run one turn; `wake` is the value the previous suspension resolved to. |
-| `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension (child frame handle, Future token or milliseconds). |
+| `atto_task_request` | `(i64 handle) -> i64` | Payload of the last suspension on a LIVE frame (child frame handle, Future token or milliseconds). DONE/CLOSED/RUNNING handles trap. |
 | `atto_task_result` | `(i64 handle) -> i64` | Result of a DONE task (`bool` widened, `void` = 0). |
 | `atto_task_close` | `(i64 handle)` | Recycle a LIVE/DONE frame. |
 
@@ -72,8 +72,16 @@ Step status from `atto_task_resume`:
 
 Frames are fixed 552-byte, 8-aligned, generation-fenced arena blocks
 (handle = `generation << 32 | offset`); every export revalidates the
-handle and state, so a stale, forged or recycled handle traps with
-`panic_code = 7` (invalid task handle/state). Future tokens are host-issued;
+handle, exact allocated frame start and state, so a stale or interior
+handle traps with `panic_code = 7` (invalid task handle/state). Task frames occupy a
+contiguous fixed-stride arena growing downward from the memory end, with a
+module-private frontier; all other allocations grow upward and check that
+frontier before advancing. Exact start membership is a constant number of
+unsigned range/arithmetic checks, independent of frame count. Frame size,
+exported signatures and handle encoding are unchanged; offsets are opaque and
+fresh allocation order is not an ABI guarantee. This does not authenticate
+another genuine handle or protect against arbitrary host writes to exported
+linear memory; concurrent access and hard-real-time WCET are not certified. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
