@@ -382,7 +382,167 @@ path = "tests/lambda_stack_budget.rs"
 name = "scalar_generic_specialization"
 path = "tests/scalar_generic_specialization.rs"
 
-# Readonly inline-self regression independently runs with the browser tests.
+# Explicit keyword-end try/catch/finally Rust parser conformance.
 [[test]]
-name = "inline_self_receiver_parity"
-path = "tests/inline_self_receiver_parity.rs"
+name = "try_keyword_end"
+path = "tests/try_keyword_end.rs"
+
+[[test]]
+name = "task_abi_v1"
+path = "tests/task_abi_v1.rs"
+
+[[test]]
+name = "host_backed_task_v1"
+path = "tests/host_backed_task_v1.rs"
+
+[[test]]
+name = "task_sync_admission"
+path = "tests/task_sync_admission.rs"
+
+[[test]]
+name = "task_turn_bound"
+path = "tests/task_turn_bound.rs"
+
+[[test]]
+name = "portable_diagnostics_v1"
+path = "tests/portable_diagnostics_v1.rs"
+
+# Dependency lock deterministic installation and exhaustive graph oracle.
+[[test]]
+name = "dependency_lock"
+path = "tests/dependency_lock.rs"
+
+[[test]]
+name = "dependency_lock_graph_oracle"
+path = "tests/dependency_lock_graph_oracle.rs"
+
+# Restore source-owned regression inventory lost during concurrent integration.
+[[test]]
+name = "scoped_telemetry_guest"
+path = "tests/scoped_telemetry_guest.rs"
+
+[[test]]
+name = "v2_scoped_resources"
+path = "tests/v2_scoped_resources.rs"
+
+[[test]]
+name = "physical_ledger_u64_boundaries_v1"
+path = "tests/physical_ledger_u64_boundaries_v1.rs"
+
+[[test]]
+name = "physical_ledger_common_traces_v1"
+path = "tests/physical_ledger_common_traces_v1.rs"
+
+[[test]]
+name = "wide_pool_ledger_parity"
+path = "tests/wide_pool_ledger_parity.rs"
+
+[[test]]
+name = "physical_receipt_race_product_v1"
+path = "tests/physical_receipt_race_product_v1.rs"
+
+[[test]]
+name = "pool_physical_receipt_product_v1"
+path = "tests/pool_physical_receipt_product_v1.rs"
+
+# Existing checked division regressions omitted by explicit test inventory.
+
+[[test]]
+name = "dead_guard_division"
+path = "tests/dead_guard_division.rs"
+
+[[test]]
+name = "safe_signed_division"
+path = "tests/safe_signed_division.rs"
+
+[[test]]
+name = "physical_retirement_observer_race_v1"
+path = "tests/physical_retirement_observer_race_v1.rs"
+
+# Existing terminal drain and receipt conservation regression.
+
+[[test]]
+name = "buffered_stdio_terminal_drain"
+path = "tests/buffered_stdio_terminal_drain.rs"
+
+[[test]]
+name = "incremental_build"
+path = "tests/incremental_build.rs"
+
+[[test]]
+name = "typed_scalar_frame_events"
+path = "tests/typed_scalar_frame_events.rs"
+
+[[test]]
+name = "cross_file_linking"
+path = "tests/cross_file_linking.rs"
+
+[[test]]
+name = "const_import_link"
+path = "tests/const_import_link.rs"
+
+# Restore actual source-owned host and compiler safety regression targets.
+
+[[test]]
+name = "actor_arena_contract"
+path = "tests/actor_arena_contract.rs"
+
+[[test]]
+name = "aosoa_checked_addressing"
+path = "tests/aosoa_checked_addressing.rs"
+
+[[test]]
+name = "layout_plan"
+path = "tests/layout_plan.rs"
+
+[[test]]
+name = "layout_trace"
+path = "tests/layout_trace.rs"
+
+[[test]]
+name = "owner_arena"
+path = "tests/owner_arena.rs"
+
+[[test]]
+name = "trace_sites"
+path = "tests/trace_sites.rs"
+
+[[test]]
+name = "borrow_pending_suspension"
+path = "tests/borrow_pending_suspension.rs"
+
+[[test]]
+name = "ownership_bang_admission"
+path = "tests/ownership_bang_admission.rs"
+
+[[test]]
+name = "core_option_result_scalar"
+path = "tests/core_option_result_scalar.rs"
+
+[[test]]
+name = "conditional_cleanup_guest_trace"
+path = "tests/conditional_cleanup_guest_trace.rs"
+
+[[test]]
+name = "conditional_effect_guest_trace"
+path = "tests/conditional_effect_guest_trace.rs"
+
+[[test]]
+name = "direct_result_disposition"
+path = "tests/direct_result_disposition.rs"
+
+[[test]]
+name = "borrow_export_l3"
+path = "tests/borrow_export_l3.rs"
+
+[[test]]
+name = "select_default_admission"
+path = "tests/select_default_admission.rs"
+
+[[test]]
+name = "browser_project_v1"
+path = "tests/browser_project_v1.rs"
+
+[[test]]
+name = "mut_bang_alias_v1"
+path = "tests/mut_bang_alias_v1.rs"
