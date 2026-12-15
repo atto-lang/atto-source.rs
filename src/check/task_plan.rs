@@ -3,7 +3,8 @@
 //! The checker types a suspending body with the ordinary statement checker;
 //! `await` appears as `TStmt::Suspend`. This planner flattens only the
 //! statements that *must* be resumable — those containing a suspension, a
-//! `return`, or a `break`/`continue` that leaves them — into a PC-addressed
+//! `return`, a `break`/`continue` that leaves them, or ordinary loops in
+//! scalar frames requiring scheduler back-edge fuel — into a PC-addressed
 //! step list. Every other statement stays an opaque `Run` segment emitted by
 //! the ordinary emitter, so suspending callables keep the full admitted
 //! language between suspension points.
@@ -113,11 +114,27 @@ impl Planner<'_> {
     }
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
-        if !must_flatten(s) {
+        // Empty lexical blocks have no typed statements or cleanup obligations.
+        // Do not allocate a dispatcher PC for an already complete void select.
+        if matches!(s, TStmt::Block(body) if body.is_empty()) {
+            return Ok(());
+        }
+        // A plain scalar task loop must consume dispatcher back-edge fuel
+        // even when its body contains no explicit await. Keep opaque scopes
+        // (critical state, iterators, cleanup) and non-scalar frames on the
+        // existing path; the work-bound verifier still rejects opaque work.
+        let scalar_frame = self.f.params.iter().chain(&self.f.locals)
+            .all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Void));
+        if !must_flatten(s) && !(scalar_frame && contains_plain_loop(s)) {
             self.run(s);
             return Ok(());
         }
         match s {
+            TStmt::Suspend { op: TSuspend::ReadyInt(value), dest } => {
+                // A ready value is not a host result or a Future handle.
+                // No Receive step: the already-computed value survives in its slot.
+                self.push(TTaskStep::ReadyInt { value: value.clone(), dest: *dest });
+            }
             TStmt::Suspend { op, dest } => {
                 self.push(TTaskStep::Suspend(op.clone()));
                 if let Some(dest) = *dest {
@@ -181,6 +198,18 @@ fn must_flatten(s: &TStmt) -> bool {
         || escapes(s, 0)
 }
 
+// Descend only through ordinary structural statements. In particular, do
+// not split a critical-state or iterator scope just because it has a loop.
+fn contains_plain_loop(s: &TStmt) -> bool {
+    match s {
+        TStmt::Loop { .. } => true,
+        TStmt::Block(body) => body.iter().any(contains_plain_loop),
+        TStmt::If(arms, otherwise) => arms.iter().any(|(_, b)| b.iter().any(contains_plain_loop))
+            || otherwise.as_ref().is_some_and(|b| b.iter().any(contains_plain_loop)),
+        _ => false,
+    }
+}
+
 fn escapes(s: &TStmt, depth: u32) -> bool {
     match s {
         TStmt::Break | TStmt::Continue => depth == 0,
@@ -239,5 +268,33 @@ mod frame_geometry_recovery_tests {
         assert_eq!(previous_end, TASK_FRAME_BYTES);
         assert_eq!(task_slot_offset(MAX_TASK_SLOTS), None);
         assert_eq!(task_slot_offset(usize::MAX), None);
+    }
+}
+
+#[cfg(test)]
+mod ready_fuel_recovery_tests {
+    use super::*;
+    #[test]
+    fn ready_integer_has_no_host_receive_step() {
+        let f = TFunc { name: "ready".into(), params: vec![],
+            locals: vec![Type::Int], ret: Type::Int, body: vec![
+                TStmt::Suspend { op: TSuspend::ReadyInt(TE { e: TExpr::I64(42), ty: Type::Int }), dest: Some(0) },
+                TStmt::Return(Some(TE { e: TExpr::Local(0), ty: Type::Int })),
+            ] };
+        let task = plan(&f, 0, Pos::default()).unwrap();
+        assert!(matches!(&task.steps[0], TTaskStep::ReadyInt { dest: Some(0), .. }));
+        assert!(!task.steps.iter().any(|s| matches!(s, TTaskStep::Receive { .. })));
+        assert!(matches!(&task.steps[1], TTaskStep::Return(Some(_))));
+    }
+    #[test]
+    fn ordinary_scalar_loop_has_cooperative_back_edge() {
+        let f = TFunc { name: "loop_fuel".into(), params: vec![],
+            locals: vec![Type::Int], ret: Type::Void, body: vec![
+                TStmt::Loop { cond: Some(TE { e: TExpr::Bool(true), ty: Type::Bool }),
+                    body: vec![TStmt::Set(0, TE { e: TExpr::I64(1), ty: Type::Int })], update: vec![] },
+                TStmt::Return(None),
+            ] };
+        let task = plan(&f, 0, Pos::default()).unwrap();
+        assert!(task.steps.iter().any(|s| matches!(s, TTaskStep::Jump { back: true, .. })));
     }
 }
