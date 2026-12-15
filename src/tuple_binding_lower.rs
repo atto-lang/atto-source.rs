@@ -190,19 +190,7 @@ fn tuple_items(t: &[Token]) -> Option<Vec<&[Token]>> {
     if t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
         && t.get(3).is_some_and(|x| word(x, "call"))
-        && t.get(4).is_some_and(|x| {
-            let member = &t[3];
-            x.pos.line == member.pos.line
-                && x.pos.col > member.pos.col.saturating_add(4)
-                && match &x.tok {
-                    Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) => true,
-                    Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
-                        "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
-                        || (!crate::parser::is_reserved(n) && !matches!(n.as_str(),
-                            "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
-                    _ => false,
-                }
-        })
+        && crate::parser::bare_call_operand_start(&t[3..])
     { return None; }
     let mut start = 1usize;
     let mut items = Vec::new();
