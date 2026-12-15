@@ -672,7 +672,10 @@ mod pipe_template_admission_tests {
         }
         assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
         assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
-        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
+        // Whole-source bidi rejection precedes token-specific checks.
+        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_SOURCE_BIDI");
+        assert_eq!(lex("@|\u{2028}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
+        assert_eq!(lex("@|\u{001b}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
         assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
         assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
         assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
