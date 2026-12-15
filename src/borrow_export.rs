@@ -913,6 +913,51 @@ mod trace_budget_tests {
     use super::*;
 
     #[test]
+    fn linked_source_partition_matches_independent_line_oracle() {
+        // Exhaust all three nonempty piece lengths through five lines,
+        // including every boundary and positions outside the linked file.
+        // This tests actual report admission, not only a model of it.
+        let mut cases = 0;
+        for a in 1u32..=5 {
+            for b in 1u32..=5 {
+                for c in 1u32..=5 {
+                    let lengths = [a, b, c];
+                    let mut total = 0;
+                    let pieces: LinkedOrigins = lengths.iter().enumerate().map(|(i, n)| {
+                        total += *n;
+                        (total, Arc::new(SourceOrigin {
+                            path: format!("unit{i}.atto"),
+                            sha256: format!("{:064x}", i + 1),
+                            unit_id: i + 1,
+                        }))
+                    }).collect();
+                    let oracle: Vec<_> = lengths.iter().enumerate()
+                        .flat_map(|(i, n)| std::iter::repeat(i + 1).take(*n as usize)).collect();
+                    begin();
+                    with_linked_origins(pieces, || {
+                        for line in 0..=total + 1 {
+                            let pos = Pos { line, col: 1 };
+                            let mut trace = FnTrace::new();
+                            trace.init(0, true, pos);
+                            record("body", Some(trace), "", None, pos);
+                        }
+                    });
+                    let rows = finish();
+                    assert_eq!(rows.len(), (total + 2) as usize);
+                    for (line, row) in rows.iter().enumerate() {
+                        let expected = line.checked_sub(1).and_then(|i| oracle.get(i)).copied();
+                        assert_eq!(row.origin.as_ref().map(|o| o.unit_id), expected);
+                        assert_eq!(row.mir.is_ok(), expected.is_some());
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 1375);
+        println!("BORROW_LINKED_ORIGIN_CASES={cases}");
+    }
+
+    #[test]
     fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
         let pos = Pos::default();
         begin();
