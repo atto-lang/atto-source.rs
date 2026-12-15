@@ -202,6 +202,11 @@ impl Planner<'_> {
     }
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
+        // Empty lexical blocks have no typed statements or cleanup obligations.
+        // Do not allocate a dispatcher PC for an already complete void select.
+        if matches!(s, TStmt::Block(body) if body.is_empty()) {
+            return Ok(());
+        }
         if !must_flatten(s) {
             self.run(s);
             return Ok(());

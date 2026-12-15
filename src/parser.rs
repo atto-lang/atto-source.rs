@@ -3418,6 +3418,48 @@ impl Parser {
             self.word_at(0).map(str::to_owned)
         };
         match word.as_deref() {
+            // A directly awaited, sole-default void block has no pending
+            // registration or externally observable Future. This closed
+            // completion-only lane preserves ordinary checked effects and
+            // cannot transfer control to the initiating callable.
+            Some("await") if self.in_suspending && self.word_at(1) == Some("select")
+                && *self.peek_at(2) == Tok::Lt && self.word_at(3) == Some("void") => {
+                self.advance();
+                self.advance();
+                self.expect(Tok::Lt, "'<' after select")?;
+                self.expect_word("void")?;
+                self.expect(Tok::Gt, "'>' after void")?;
+                self.expect(Tok::LBrace, "'{' after select")?;
+                self.expect_word("default")?;
+                self.expect(Tok::Colon, "':' after default")?;
+                self.expect(Tok::Arrow, "'->' before default body")?;
+                let body = self.parse_block()?;
+                fn closed(e: &Expr, depth: usize) -> bool {
+                    if depth > 64 { return false; }
+                    match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+                        ExprKind::Unary(_, a) => closed(a, depth + 1),
+                        ExprKind::Binary(_, a, b) => closed(a, depth + 1) && closed(b, depth + 1),
+                        _ => false,
+                    }
+                }
+                for stmt in &body {
+                    let Stmt::Expr(e) = stmt else {
+                        return Err(unsupported(pos, "ready void select requires closed effect statements, no control transfer"));
+                    };
+                    let admitted = match &e.kind {
+                        ExprKind::Call(name, args) if matches!(name.as_str(), "stdio.print" | "stdio.println") =>
+                            args.iter().all(|arg| closed(arg, 0)),
+                        _ => closed(e, 0),
+                    };
+                    if !admitted {
+                        return Err(unsupported(e.pos, "ready void select requires closed scalar or stdio effects"));
+                    }
+                }
+                self.expect(Tok::RBrace, "'}' after sole default arm")?;
+                self.terminator()?;
+                Ok(Stmt::Block(body))
+            }
             Some("using") if self.word_at(1) == Some("telemetry")
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),

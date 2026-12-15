@@ -795,3 +795,34 @@ fn ready_default_select_discard_preserves_checked_trap() {
         }
     }
 }
+
+
+#[test]
+fn ready_void_select_executes_ordered_effects_without_result_carrier() {
+    let sources=[
+        "pub susp fnc main(): int { await select<void> { default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { await select<void> { default: -> { 6 * 7; } }; return 42; }",
+    ];
+    for source in sources {
+        assert_eq!(run(source),r#"{"value":"42","stdout":"","now":0}"#);
+    }
+    let source="pub susp fnc main(): int { stdio.println(1); await select<void> { default: -> { stdio.println(40+2); stdio.println(7); } }; stdio.println(99); return 42; }";
+    assert_eq!(run(source),r#"{"value":"42","stdout":"1\n42\n7\n99\n","now":0}"#);
+    let a=compile("pub susp fnc main(): int { await select<void> { default: -> {} }; return 42; }").unwrap();
+    let b=compile("pub susp fnc main(): int { return 42; }").unwrap();
+    assert_eq!(a,b,"empty closed completion requires neither a task nor result carrier");
+}
+
+#[test]
+fn ready_void_select_rejects_unlowered_control_capture_and_events() {
+    for source in [
+        "pub fnc main(): int { await select<void> { default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { await select<void> { default: -> { return 7; } }; return 42; }",
+        "pub susp fnc main(): int { loop { await select<void> { default: -> { break; } }; } return 42; }",
+        "pub susp fnc main(): int { await select<void> { default: -> { await sleeper(1ms); } }; return 42; }",
+        "pub susp fnc main(): int { val x = 42; await select<void> { default: -> { stdio.println(x); } }; return 42; }",
+        "pub susp fnc main(): int { await select<void> { default: -> {} default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { val v = await select<void> { default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { select<void> { default: -> {} }; return 42; }",
+    ] { assert!(compile(source).is_err(),"unsupported void select emitted guest: {source}"); }
+}
