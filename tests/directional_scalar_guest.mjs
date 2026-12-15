@@ -21,6 +21,9 @@ const cases = [
   ['true >> val int n; return n;', null],
   ['val bool n << 42; return 0;', null],
   ['42 >> n; return 0;', null],
+  ['val int n << stdio.in; return n;', null],
+  ['stdio.in >> val n; return n;', null],
+  ['return (42 >> val n);', null],
   ['42 > > val n; return n;', null],
   ['42 >> val int n; 0 >> val int n; return n;', null],
 ];

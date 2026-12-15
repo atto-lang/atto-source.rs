@@ -70,6 +70,7 @@ const relocatedNativeTests = [
   "platform_core_v1",
   "profile_cli",
   "profile_cli_hardening",
+  "return_first_begin_parity",
   "pull_push_unsupported_gate",
   "singleton_admission",
   "source_byte_limit_cli",

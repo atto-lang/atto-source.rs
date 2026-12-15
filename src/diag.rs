@@ -15,6 +15,8 @@ pub struct Diagnostic {
     pub message: String,
     // Typed provenance, never inferred from rendered diagnostic prose.
     pub unresolved_identifier: Option<String>,
+    /// Exact checked move site only when every continuing path agrees.
+    pub checked_move_origin: Option<Pos>,
 }
 
 impl Diagnostic {
@@ -24,6 +26,7 @@ impl Diagnostic {
             code,
             message: message.into(),
             unresolved_identifier: None,
+            checked_move_origin: None,
         }
     }
 
