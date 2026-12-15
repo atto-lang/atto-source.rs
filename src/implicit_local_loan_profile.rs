@@ -42,7 +42,8 @@ pub(crate) fn elaborate(tokens: Vec<Token>) -> R<Program> {
     // can enter this standalone parsed, checked, bounded profile.
     let mut program = crate::parser::Parser::for_implicit_local_loan_profile(tokens).parse_program()?;
     if !program.actors.is_empty() || !program.enums.is_empty()
-        || program.actor_interface.is_some() || !program.array_types.is_empty() {
+        || program.actor_interface.is_some() || !program.array_types.is_empty()
+        || !program.contracts.is_empty() || program.classes.iter().any(|c| !c.bases.is_empty() || !c.implements.is_empty()) {
         return Err(deny(Pos::default(), "ordinary closed class/scalar program required"));
     }
     let mut p = Profile { classes: BTreeSet::new(), names: program.type_names.clone(), fuel: 4096 };

@@ -200,6 +200,81 @@ try {
     assert.ok(guest.exports.memory instanceof WebAssembly.Memory);
   }
   console.log('LIST_PATTERN_COUNTED_GUEST=PASS cases='+repeatCases.length);
+  // Independent ordered brute-force oracle for multi-rest patterns.
+  // Return the first complete structural witness, then evaluate the guard
+  // once; no DP recurrence is shared with the compiler.
+  const patterns=[
+    ['...',0,'...','capture','...'],
+    ['capture','...',0,'...'],
+    ['...',0,'...','capture'],
+  ];
+  function firstWitness(pattern,values,i=0,j=0,capture=null){
+    if(i===pattern.length)return j===values.length?{capture}:null;
+    const atom=pattern[i];
+    if(atom==='...'){
+      for(let k=j;k<=values.length;k++){
+        const r=firstWitness(pattern,values,i+1,k,capture);
+        if(r!==null)return r;
+      }
+      return null;
+    }
+    if(j===values.length)return null;
+    if(atom==='capture')return firstWitness(pattern,values,i+1,j+1,values[j]);
+    return values[j]===atom?firstWitness(pattern,values,i+1,j+1,capture):null;
+  }
+  let dpCases=0,dpMatches=0,dpGuardRejections=0;
+  for(let n=0;n<=5;n++)for(let k=0;k<3**n;k++){
+    let v=k;
+    const values=Array.from({length:n},()=>{const x=v%3-1;v=Math.floor(v/3);return x});
+    for(const pattern of patterns){
+      const witness=firstWitness(pattern,values);
+      const expected=witness!==null&&witness.capture>0?BigInt(witness.capture):999n;
+      if(witness!==null){dpMatches++;if(expected===999n)dpGuardRejections++;}
+      const text=pattern.map(a=>a==='capture'?'is int as val selected':a).join(', ');
+      const input=join(root,'interior-'+dpCases+'.atto'),output=join(root,'interior-'+dpCases+'.wasm');
+      writeFileSync(input,'pub fnc main(): int { val items: List<int> = List.of('+values.join(', ')+'); return match<int> items over on List.of('+text+') when selected > 0 -> selected, on _ -> 999 end; }');
+      const result=compile(input,output);
+      assert.equal(result.error,undefined,'interior compiler process');
+      assert.equal(result.status,0,result.stderr);
+      const bytes=readFileSync(output);
+      const module=new WebAssembly.Module(bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module),[]);
+      const guest=new WebAssembly.Instance(module,{});
+      assert.equal(guest.exports.main(),expected,text+' / '+values);
+      assert.equal(guest.exports.panic_code.value,0);
+      assert.ok(guest.exports.memory instanceof WebAssembly.Memory);
+      dpCases++;rmSync(input);rmSync(output);
+    }
+  }
+  assert.equal(dpCases,1092);
+  assert.ok(dpMatches>0&&dpGuardRejections>0);
+  console.log('LIST_PATTERN_INTERIOR_DP_GUEST=PASS cases='+dpCases+' matched='+dpMatches+' guard_rejections='+dpGuardRejections);
+  // Restricted nonescaping immutable integer Tuple subject: exact width,
+  // no unbounded rest. The internal scratch representation never escapes.
+  const tupleCases=[
+    ['int,int,int','7,7,8','...(2 of 7), is int','42',42n],
+    ['int,int,int','7,8,7','...(2 of 7), is int','42',9n],
+    ['int,int','1,2','is int','42',9n],
+    ['int,int','1,2','is int, is int, is int','42',9n],
+    ['int,int','1,2','is int as val x, is int as val y','x + y',3n],
+    ['int','42,','is int as val x','x',42n],
+    ['','','...(0 of int)','42',42n],
+    ['int','1,','...(0 of int)','42',9n],
+    ['int,int','1,2','...(2 of int)','42',42n],
+  ];
+  for(const [i,[ty,values,pattern,expr,expected]] of tupleCases.entries()){
+    const input=join(root,'tuple-'+i+'.atto'),output=join(root,'tuple-'+i+'.wasm');
+    writeFileSync(input,'pub fnc main(): int { val items: Tuple<'+ty+'> = ('+values+'); return match<int> items over on Tuple.of('+pattern+') -> '+expr+', on _ -> 9 end; }');
+    const result=compile(input,output);
+    assert.equal(result.error,undefined);
+    assert.equal(result.status,0,result.stderr);
+    const module=new WebAssembly.Module(readFileSync(output));
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const guest=new WebAssembly.Instance(module,{});
+    assert.equal(guest.exports.main(),expected,pattern);
+    assert.equal(guest.exports.panic_code.value,0);
+  }
+  console.log('TUPLE_FIXED_INT_PATTERN_GUEST=PASS cases='+tupleCases.length);
   // Runtime checked overflow must trap from real generated guest Wasm.
   const overflowSource=join(here,'fixtures/pass/list-pattern-overflow-panic.atto');
   const overflowOutput=join(root,'overflow-panic.wasm');
@@ -229,7 +304,7 @@ try {
     ['unlowered-nested-rest',base.replace('..., is int as val a','..., ..., is int as val a'),'E_PATTERN_SOURCE'],
     ['reserved-subject',base.replace('val items: List<int>','val match: List<int>').replace('match<int> items over','match<int> match over'),'E_RESERVED'],
     ['reserved-capture',base.replace('is int as val a','is int as val return').replace('a + b + c','return + b + c'),'E_RESERVED'],
-    ['unlowered-interior-rest',base.replace('is int as val b, is int as val c','is int as val b, ..., is int as val c'),'E_UNSUPPORTED'],
+    ['nested-interior-rest',base.replace('is int as val b, is int as val c','is int as val b, ...(1 of ...), is int as val c'),'E_UNSUPPORTED'],
   ];
   for(const [name,source,diagnostic] of negatives){
     const input=join(root,name+'.atto');

@@ -23,6 +23,7 @@ pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
 mod task_desugar;
+mod inheritance;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
@@ -573,6 +574,8 @@ struct FnCx<'a> {
     loop_floors: Vec<u32>,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
+    move_origins: BTreeMap<u32, Pos>,
+    uncertain_move_depth: u32,
     /// Directly constructed class roots, never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
@@ -938,7 +941,8 @@ pub fn check(p: &Program) -> R<TProgram> {
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     *origin = None;
-    let desugared = task_desugar::desugar(p)?;
+    let inherited = inheritance::lower(p)?;
+    let desugared = task_desugar::desugar(&inherited)?;
     let lowered = direct_lambda::lower(&desugared)?;
     check_lowered(&lowered, bodies, origin)
 }
@@ -1275,6 +1279,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
+        // Protected state has its own initialization and publication
+        // protocol. A synthesized AST must not acquire ordinary-class
+        // deferred-final authority simply by changing a field's mode.
+        if c.state_container {
+            if let Some(field) = c.fields.iter().find(|f| f.init.is_none()) {
+                return Err(Diagnostic::new(field.pos, "E_INIT",
+                    format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
+            }
+        }
         let fields = fields_of(&c.name, &c.fields, false, 0)?;
         if fields.iter().any(|f| matches!(f.ty, Type::Class(_))) &&
             (c.state_container || c.ctor.is_some() || !c.methods.is_empty() ||
@@ -2077,8 +2090,13 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
 
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
     let Some(init) = f.init.as_ref() else {
-        // Incomplete final storage is never read before a proven constructor
-        // assignment. No synthetic initializer or implicit default is emitted.
+        // Defense in depth: a missing value may only represent the checked
+        // ordinary-class final initialization obligation. Actor/state/other
+        // field modes cannot silently turn absent values into allocator bytes.
+        if actor || f.binding != FieldBinding::Final || f.mode != FieldMode::Final {
+            return Err(Diagnostic::new(f.pos, "E_INIT",
+                format!("field '{owner}.{}' has no valid deferred initialization authority", f.name)));
+        }
         return Ok(None);
     };
     if let Type::Class(child) = ty {
@@ -2834,6 +2852,8 @@ impl<'a> FnCx<'a> {
             loops: 0,
             loop_floors: Vec::new(),
             moved: BTreeSet::new(),
+            move_origins: BTreeMap::new(),
+            uncertain_move_depth: 0,
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
             nll_fuel: NLL_WORK_BUDGET,
@@ -2932,6 +2952,7 @@ impl<'a> FnCx<'a> {
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
+        let move_origins = std::mem::take(&mut self.move_origins);
         let fresh_class_roots = std::mem::take(&mut self.fresh_class_roots);
         let borrowed_slots = std::mem::take(&mut self.borrowed_slots);
         let loans = std::mem::take(&mut self.loans);
@@ -2944,6 +2965,7 @@ impl<'a> FnCx<'a> {
         self.recover_error = prev_error;
         self.loans = loans;
         self.moved = moved;
+        self.move_origins = move_origins;
         self.fresh_class_roots = fresh_class_roots;
         self.borrowed_slots = borrowed_slots;
         self.loops = loops;
@@ -3077,6 +3099,13 @@ impl<'a> FnCx<'a> {
         Ok(slot)
     }
 
+    fn join_move_origins(after: &mut Option<BTreeMap<u32, Pos>>, current: &BTreeMap<u32, Pos>) {
+        match after {
+            None => *after = Some(current.clone()),
+            Some(joined) => joined.retain(|slot, origin| current.get(slot) == Some(origin)),
+        }
+    }
+
     fn pop_scope(&mut self) {
         if let Some(ended) = self.scopes.pop() {
             if self.trace.is_some() {
@@ -3092,6 +3121,7 @@ impl<'a> FnCx<'a> {
             for l in ended {
                 self.loans.remove(&l.slot);
                 self.moved.remove(&l.slot);
+                self.move_origins.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
                 self.borrowed_slots.remove(&l.slot);
             }
@@ -3357,6 +3387,7 @@ impl<'a> FnCx<'a> {
                 self.fresh_class_roots.remove(&slot);
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
+                self.move_origins.remove(&slot);
                 TStmt::Set(slot, v)
             }
             Stmt::StateWrite { body, pos } => {
@@ -3391,6 +3422,7 @@ impl<'a> FnCx<'a> {
                 let saved = self.temp(Type::Bool, *pos)?;
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
+                self.uncertain_move_depth += 1;
                 let checked = (|| -> R<TStmt> {
                     let body = self.scoped(body)?;
                     // Conservative ownership: the handler and finally see
@@ -3433,6 +3465,7 @@ impl<'a> FnCx<'a> {
                     };
                     Ok(TStmt::Try { saved, body, catch, finally, pos: *pos })
                 })();
+                self.uncertain_move_depth -= 1;
                 self.loops = loops;
                 checked?
             }
@@ -3491,6 +3524,7 @@ impl<'a> FnCx<'a> {
                     }
                     let last_value = self.value(inner)?;
                     self.moved.insert(slot);
+                    if self.uncertain_move_depth == 0 { self.move_origins.insert(slot, e.pos); } else { self.move_origins.remove(&slot); }
                     // Evaluate the final primitive read once (no destructor).
                     return Ok(TStmt::Expr(last_value));
                 }
@@ -3575,15 +3609,20 @@ impl<'a> FnCx<'a> {
                 // fall through; arms that always return do not contribute.
                 let mut out = Vec::new();
                 let mut after: BTreeSet<u32> = BTreeSet::new();
+        let mut after_origins = None;
                 // L3 export: each condition runs in a test block; arms and the
                 // false path rejoin in a join block (see borrow_export).
                 let mut branch = self.trace.as_mut().map(|t| t.branch_begin());
                 let mut ix_prior: Vec<u32> = Vec::new();
                 for (arm_i, (c, b)) in arms.iter().enumerate() {
                     let c_src = c;
-                    let c = self.cond(c, "if")?;
+                    if arm_i != 0 { self.uncertain_move_depth += 1; }
+                    let checked = self.cond(c, "if");
+                    if arm_i != 0 { self.uncertain_move_depth -= 1; }
+                    let c = checked?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
                     let at_cond = self.moved.clone();
+                let at_cond_origins = self.move_origins.clone();
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let body = self.scoped(b)?;
                     self.ix_unguard(ix_g);
@@ -3591,8 +3630,10 @@ impl<'a> FnCx<'a> {
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
                     if !returns(&body) {
                         after.extend(self.moved.iter().copied());
+                        Self::join_move_origins(&mut after_origins, &self.move_origins);
                     }
                     self.moved = at_cond;
+                self.move_origins = at_cond_origins;
                     out.push((c, body));
                 }
                 let other = match otherwise {
@@ -3602,16 +3643,19 @@ impl<'a> FnCx<'a> {
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             after.extend(self.moved.iter().copied());
+                        Self::join_move_origins(&mut after_origins, &self.move_origins);
                         }
                         Some(body)
                     }
                     None => {
                         after.extend(self.moved.iter().copied());
+                        Self::join_move_origins(&mut after_origins, &self.move_origins);
                         None
                     }
                 };
                 if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
                 self.moved = after;
+        self.move_origins = after_origins.unwrap_or_default();
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, .. } => {
@@ -3811,6 +3855,7 @@ impl<'a> FnCx<'a> {
         // their reads require a proven matching variant tag.
         let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
+        let mut after_origins = None;
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(
@@ -4007,15 +4052,23 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let guard = match &arm.guard {
-                    Some(g) => Some(self.cond(g, "match guard")?),
+                    Some(g) => {
+                        self.uncertain_move_depth += 1;
+                        let checked = self.cond(g, "match guard");
+                        self.uncertain_move_depth -= 1;
+                        Some(checked?)
+                    },
                     None => None,
                 };
                 let at_arm = self.moved.clone();
+                let at_arm_origins = self.move_origins.clone();
                 body.extend(self.stmts(&arm.body)?);
                 if !returns(&body) {
                     after.extend(self.moved.iter().copied());
+                        Self::join_move_origins(&mut after_origins, &self.move_origins);
                 }
                 self.moved = at_arm;
+                self.move_origins = at_arm_origins;
                 let truth = TE {
                     e: TExpr::Bool(true),
                     ty: Type::Bool,
@@ -4065,6 +4118,8 @@ impl<'a> FnCx<'a> {
             ));
         }
         self.moved = after;
+        self.move_origins = after_origins.unwrap_or_default();
+        if arms.iter().any(|arm| arm.guard.is_some()) { self.move_origins.clear(); }
         match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
         Ok(TStmt::Block(match_setup))
     }
@@ -4139,6 +4194,7 @@ impl<'a> FnCx<'a> {
         // confirming the corresponding variant discriminant.
         let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
+        let mut after_origins = None;
         for (i, arm) in arms.iter().enumerate() {
             if covered {
                 return Err(Diagnostic::new(arm.pos, "E_MATCH",
@@ -4206,15 +4262,23 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 let guard = match &arm.guard {
-                    Some(g) => Some(self.cond(g, "match guard")?),
+                    Some(g) => {
+                        self.uncertain_move_depth += 1;
+                        let checked = self.cond(g, "match guard");
+                        self.uncertain_move_depth -= 1;
+                        Some(checked?)
+                    },
                     None => None,
                 };
                 let at_arm = self.moved.clone();
+                let at_arm_origins = self.move_origins.clone();
                 body.extend(self.stmts(&arm.body)?);
                 if !returns(&body) {
                     after.extend(self.moved.iter().copied());
+                        Self::join_move_origins(&mut after_origins, &self.move_origins);
                 }
                 self.moved = at_arm;
+                self.move_origins = at_arm_origins;
                 let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
                 let cond = match (test, guard) {
                     (None, None) => truth,
@@ -4248,6 +4312,8 @@ impl<'a> FnCx<'a> {
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
+        self.move_origins = after_origins.unwrap_or_default();
+        if arms.iter().any(|arm| arm.guard.is_some()) { self.move_origins.clear(); }
         match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
         Ok(TStmt::Block(match_setup))
     }
@@ -4869,6 +4935,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_MOVED", format!("cannot take '{name}' from outside a loop")));
                 }
                 self.moved.insert(slot);
+                    if self.uncertain_move_depth == 0 { self.move_origins.insert(slot, pos); } else { self.move_origins.remove(&slot); }
                 Ok(value)
             }
         }
@@ -4894,6 +4961,7 @@ impl<'a> FnCx<'a> {
                 ));
             }
             self.moved.insert(slot);
+                    if self.uncertain_move_depth == 0 { self.move_origins.insert(slot, e.pos); } else { self.move_origins.remove(&slot); }
         }
         Ok(v)
     }
@@ -5150,7 +5218,11 @@ impl<'a> FnCx<'a> {
         }
         let mut value = self.value(left)?;
         for (op, rhs, pos) in spine.into_iter().rev() {
-            let right = self.value(rhs)?;
+            let conditional = matches!(op, BinOp::And | BinOp::Or);
+            if conditional { self.uncertain_move_depth += 1; }
+            let right = self.value(rhs);
+            if conditional { self.uncertain_move_depth -= 1; }
+            let right = right?;
             value = self.binary_values(op, value, right, pos)?;
         }
         Ok(value)
@@ -5351,7 +5423,9 @@ impl<'a> FnCx<'a> {
     fn ternary_arm(&mut self, e: &Expr, untaken: bool) -> R<TE> {
         let previous = self.dead_division_arm;
         self.dead_division_arm = previous || untaken;
+        self.uncertain_move_depth += 1;
         let result = self.value(e);
+        self.uncertain_move_depth -= 1;
         self.dead_division_arm = previous;
         result
     }
@@ -5467,11 +5541,15 @@ impl<'a> FnCx<'a> {
                     let Some(l) = self.lookup(name) else { unreachable!("local '{name}' vanished") };
                     debug_assert!(l.slot == slot && l.ty == ty);
                     if self.moved.contains(&l.slot) {
-                        if l.ty == Type::FutureInt {
-                            return Err(Diagnostic::new(pos, "E_MOVED", format!(
-                                "Future '{name}' is affine and was already awaited")));
+                        let mut error = if l.ty == Type::FutureInt {
+                            Diagnostic::new(pos, "E_MOVED", format!("Future '{name}' is affine and was already awaited"))
+                        } else {
+                            Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'"))
+                        };
+                        if self.uncertain_move_depth == 0 {
+                            error.checked_move_origin = self.move_origins.get(&slot).copied();
                         }
-                        return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")));
+                        return Err(error);
                     }
                     if l.ty == Type::FutureInt && !self.consuming_future {
                         return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
@@ -5768,6 +5846,7 @@ impl<'a> FnCx<'a> {
                                 "a Future declared outside a loop cannot be awaited inside it (it could be awaited twice)"));
                         }
                         self.moved.insert(slot);
+                    if self.uncertain_move_depth == 0 { self.move_origins.insert(slot, op.pos); } else { self.move_origins.remove(&slot); }
                     }
                     Ok((TSuspend::Await(v), Type::Int))
                 }

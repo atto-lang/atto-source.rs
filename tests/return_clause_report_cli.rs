@@ -48,6 +48,19 @@ fn report_cli_matches_checked_library_and_rejects_without_output() {
         assert!(!output.status.success(), "{source}");
         assert!(output.stdout.is_empty());
     }
+    #[cfg(unix)]
+    {
+        // The report must not follow a symlink to unrelated source.
+        fs::remove_file(&path).unwrap();
+        let target = fixture.0.join("target.atto");
+        fs::write(&target, source).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let output = invoke("main.atto", &sha);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&target).unwrap();
+    }
     fs::write(&path, [0xff, 0xfe]).unwrap();
     assert!(!invoke("main.atto", &sha).status.success());
     fs::write(&path, vec![b' '; 65537]).unwrap();

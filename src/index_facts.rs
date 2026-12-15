@@ -67,11 +67,11 @@ fn expr(e:&TE,site:&str,root:&str,env:&BTreeMap<u32,(String,String)>,funcs:&[(St
 /// Returns one JSON Unit, not a complete delta. Workspace/target/compiler
 /// identity belongs to the caller's configuration fingerprint.
 pub fn emit(source:&str,key:&str)->R<String>{
-    if source.len()>crate::SOURCE_CAP || key.trim().is_empty() || key.encode_utf16().count()>512 || key.contains('\0'){
+    if source.len()>crate::SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || key.trim().is_empty() || key.encode_utf16().count()>512 || key.contains('\0'){
         return Err(unsupported("source or unit key limit"));
     }
     let parsed=crate::parser::Parser::new(crate::lexer::lex(source)?).parse_program()?;
-    if !parsed.classes.is_empty()||!parsed.enums.is_empty()||!parsed.actors.is_empty()||
+    if !parsed.classes.is_empty()||!parsed.contracts.is_empty()||!parsed.enums.is_empty()||!parsed.actors.is_empty()||
         parsed.actor_interface.is_some()||!parsed.type_names.is_empty()||!parsed.array_types.is_empty(){
         return Err(unsupported("closed scalar root functions required"));
     }
@@ -161,6 +161,9 @@ pub fn emit_return_clause_report(
     // Retain the original closed scalar exporter admission checks; this
     // rejects unsupported typed IR even if the parser captured a span.
     let _ = emit(source, unit)?;
+    // Also require ordinary production admission; direct checked-IR extraction
+    // is a restricted host projection, not a substitute for compiler admission.
+    let _ = crate::compile(source)?;
     let mut parser = crate::parser::Parser::new(crate::lexer::lex(source)?);
     parser.collect_return_clause_sites();
     let parsed = parser.parse_program()?;
