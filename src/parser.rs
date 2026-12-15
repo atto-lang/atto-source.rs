@@ -235,8 +235,9 @@ pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 
 // Shared with Tuple preprocessing: the token boundary rule must never
 // disagree about which commas belong to a grouped bare invocation.
-// An attached unary sign on a numeric literal is an explicit operand;
-// a spaced sign continues the ordinary member expression instead.
+// A sign is a candidate operand starter, not a decision that the receiver
+// is callable. Ordinary member arithmetic is retained as a separate AST.
+pub(crate) const SIGNED_BARE_CALL: &str = "$atto_signed_bare_call";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     if first.pos.line != member.pos.line
@@ -245,10 +246,7 @@ pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     }
     match &first.tok {
         Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) => true,
-        Tok::Minus | Tok::Plus => tokens.get(2).is_some_and(|next|
-            next.pos.line == first.pos.line
-            && next.pos.col == first.pos.col.saturating_add(1)
-            && matches!(next.tok, Tok::Int(_) | Tok::Float(_))),
+        Tok::Minus | Tok::Plus => true,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
             "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
             || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
@@ -3853,6 +3851,8 @@ impl Parser {
             return self.parse_expr();
         }
         let line = member.pos.line;
+        let root = self.i;
+        let signed = matches!(self.peek_at(3), Tok::Plus | Tok::Minus);
         for _ in 0..3 { self.advance(); }
         let mut args = Vec::new();
         loop {
@@ -3879,9 +3879,53 @@ impl Parser {
             args.push(arg);
             if !self.eat(&Tok::Comma) { break; }
         }
+        // Keep both syntactic interpretations for a single signed item;
+        // select exactly one only after lexical receiver resolution. A comma
+        // list is still a callable candidate; the legacy Tuple prepass needs
+        // separate deferred-boundary integration for ordinary tuple elements.
+        let mut marker = "$atto_bare_call";
+        if signed && args.len() == 1 {
+            if let Some(ordinary) = self.signed_member_alternative(root, self.i) {
+                args.insert(0, ordinary);
+                marker = SIGNED_BARE_CALL;
+            }
+        }
         Ok(Expr { kind: ExprKind::MethodCall(
             Box::new(Expr { kind: ExprKind::Var(receiver), pos }),
-            "$atto_bare_call".into(), args), pos })
+            marker.into(), args), pos })
+    }
+
+    // Reuse the ordinary expression parser, not a hand-reassociated tree:
+    // parentheses, unary precedence and infix precedence are distinct. The
+    // bounded alternate parse cannot recursively fork on another signed
+    // candidate; nested ambiguous member alternatives remain unsupported.
+    fn signed_member_alternative(&self, start: usize, end: usize) -> Option<Expr> {
+        let span = self.toks.get(start..end)?;
+        if span.len() > 256 || self.struct_value_bindings.is_some()
+            || span.get(1..)?.windows(4).any(|w|
+                matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok),
+                    (Tok::Ident(_), Tok::Dot, Tok::Ident(name), Tok::Plus | Tok::Minus) if name == "call")) {
+            return None;
+        }
+        let mut tokens = span.to_vec();
+        tokens.push(Token { tok: Tok::Eof, pos: self.toks.get(end)?.pos });
+        let mut p = Self::new(tokens);
+        p.depth = self.depth;
+        p.height = self.height;
+        p.ascription_colon = self.ascription_colon;
+        p.lambda_nesting = self.lambda_nesting;
+        p.type_names = self.type_names.clone();
+        p.array_types = self.array_types.clone();
+        p.in_generator = self.in_generator;
+        p.in_suspending = self.in_suspending;
+        p.erlang_body = self.erlang_body;
+        p.state_method = self.state_method;
+        p.state_binder = self.state_binder.clone();
+        p.implicit_local_loan_profile = self.implicit_local_loan_profile;
+        let e = p.parse_expr().ok()?;
+        if *p.peek() != Tok::Eof || p.type_names.len() != self.type_names.len()
+            || p.array_types.len() != self.array_types.len() { return None; }
+        Some(e)
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {

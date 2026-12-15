@@ -108,11 +108,11 @@ fn numeric_call_field_retains_arithmetic_and_lexical_shadowing() {
 
 #[test]
 fn ordinary_numeric_member_in_known_tuple_shape_keeps_outer_comma() {
-    let prefix = "define class CallCounter as pub let int call = 50; end fnc pair(): Tuple<int,int> { let obj = new CallCounter(); return ";
+    let prefix = "define class CallCounter as pub let int call = 50; end fnc pair(): Tuple<int,int> { let counter = new CallCounter(); return ";
     let suffix = "; } pub fnc main(): int { let (a,b) = pair(); return a+b; }";
     let source = |expr: &str| format!("{prefix}{expr}{suffix}");
-    let expected = compile(&source("((obj.call) - 8,0)")).unwrap();
-    for expr in ["(obj.call -8,0)", "(obj.call - 8,0)", "(obj.call -/*gap*/8,0)"] {
+    let expected = compile(&source("((counter.call) - 8,0)")).unwrap();
+    for expr in ["(counter.call -8,0)", "(counter.call - 8,0)", "(counter.call -/*gap*/8,0)"] {
         assert_eq!(compile(&source(expr)).unwrap(), expected, "{expr}");
     }
 }
