@@ -99,10 +99,18 @@ fn explicit_contract_scalar_profile_and_ordinary_helper_controls() {
         BASE.replace("receives int sends never", "sends never"),
         BASE.replace("sends never", "sends int"),
         format!("fnc helper(): int {{ return 42; }}\n{}",
-            BASE.replace("mail): void { return; }", "mail): void { val value = helper(); return; }")),
+            BASE.replace("return 0; }", "return helper(); }")),
     ] {
         assert!(compile(&source).unwrap().starts_with(b"\0asm"), "{source}");
     }
+    // Explicit outbound effects do not grant ambient access to file-level
+    // functions. Preserve current actor isolation, including pure helpers.
+    let ambient = format!("fnc helper(): int {{ return 42; }}\n{}",
+        BASE.replace("mail): void { return; }", "mail): void { val value = helper(); return; }"));
+    assert_eq!(compile(&ambient).unwrap_err().code, "E_ISOLATION");
+    let legacy_missing = BASE.replace(" receives int sends never", "")
+        .replace("receive(ActorMail<int> mail): void { return; }", "");
+    assert_eq!(compile(&legacy_missing).unwrap_err().code, "E_TYPE");
     for (source, code) in [
         (BASE.replace("receives int", "receives void"), "E_ACTOR_RECEIVES"),
         (BASE.replace("sends never", "sends string"), "E_ACTOR_SEND_CONTRACT"),

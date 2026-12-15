@@ -1341,7 +1341,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     "isolated/shared/untrusted scheduling and TenantVM confinement are not yet proven")),
         }
         if a.receive.is_none() {
-            return Err(Diagnostic::new(a.pos, "E_TYPE",
+            // A declared ingress contract without its required handler is a
+            // contract mismatch; retain the legacy diagnostic for bare actors.
+            let code = if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" };
+            return Err(Diagnostic::new(a.pos, code,
                 format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
