@@ -310,8 +310,24 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
 /// Compile a suspending Wasm entry point with checked per-turn wake epochs.
 /// The ordinary browser compiler keeps the original export surface.
 pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    let source = library::expand(source)?;
-    compile_inner_mode_with_direct_declarations(&source, None, false, WasmOutput::CheckedWakes, None, None)
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "closed scalar root timer task required");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
+        || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s, check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
+        return Err(deny());
+    }
+    let bounds = task_turn_bound::from_checked(&p)?;
+    if bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000) { return Err(deny()); }
+    let bytes = wasm::emit_checked_task_wakes(&p);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
 }
 
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
