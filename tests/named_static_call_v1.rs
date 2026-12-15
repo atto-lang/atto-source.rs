@@ -137,3 +137,17 @@ fn invalid_bare_line_boundary_preserves_ordinary_member_arithmetic() {
     let bad = "fnc negate(a: int): int { return -a; } pub fnc main():int { return negate.call -\n42; }";
     assert!(compile(bad).is_err());
 }
+
+#[test]
+fn nested_signed_groups_preserve_resolved_receiver_semantics() {
+    let prefix = "fnc negate(a: int): int { return -a; } define class CallCounter as pub let int call = 50; end pub fnc main():int { let first = new CallCounter(); let second = new CallCounter(); ";
+    let source = |e: &str| format!("{prefix} return {e}; }}");
+    for (direct, candidate) in [
+        ("(first.call) - ((second.call) - 42)", "first.call - (second.call - 42)"),
+        ("(first.call) - negate(-8)", "first.call - (negate.call - 8)"),
+        ("negate(-((first.call) - 8))", "negate.call - (first.call - 8)"),
+        ("negate(-negate(-42))", "negate.call - (negate.call - 42)"),
+    ] {
+        assert_eq!(compile(&source(candidate)).unwrap(), compile(&source(direct)).unwrap(), "{candidate}");
+    }
+}

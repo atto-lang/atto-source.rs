@@ -515,3 +515,26 @@ fn ready_void_select_rejects_unlowered_control_capture_and_events() {
         "pub susp fnc main(): int { select<void> { default: -> {} }; return 42; }",
     ] { assert!(compile(source).is_err(),"unsupported void select emitted guest: {source}"); }
 }
+
+
+#[test]
+fn ready_select_delimiters_produce_identical_guests() {
+    for (braces,words) in [
+        ("pub susp fnc main(): int { return await select<int> { default: -> 40+2 }; }",
+         "pub susp fnc main(): int { return await select<int> over default: -> 40+2 end; }"),
+        ("pub susp fnc main(): int { await select<bool> { default: -> true }; return 42; }",
+         "pub susp fnc main(): int { await select<bool> over default: -> true end; return 42; }"),
+        ("pub susp fnc main(): int { await select<void> { default: -> { stdio.println(42); } }; return 42; }",
+         "pub susp fnc main(): int { await select<void> over default: -> { stdio.println(42); } end; return 42; }"),
+    ] {
+        assert_eq!(compile(braces).unwrap(),compile(words).unwrap(),"{words}");
+        assert_eq!(run(braces),run(words));
+    }
+    for source in [
+        "pub susp fnc main(): int { return await select<int> over default: -> 42 };",
+        "pub susp fnc main(): int { return await select<int> { default: -> 42 end; }",
+        "pub susp fnc main(): int { await select<void> over default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { return await select<int> over default: -> 1 default: -> 42 end; }",
+        "pub susp fnc main(): int { select<int> over default: -> 42 end; return 42; }",
+    ] { assert!(compile(source).is_err(),"{source}"); }
+}

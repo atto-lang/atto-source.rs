@@ -291,6 +291,9 @@ pub struct Parser {
     named_stage_allowed: bool,
     named_stage_helpers: Vec<Func>,
     implicit_local_loan_profile: bool,
+    // Shared remaining work carried into and returned from alternate parses.
+    signed_alternative_budget: usize,
+    signed_alternative_depth: u8,
 }
 
 struct TypeFirstField {
@@ -429,6 +432,8 @@ impl Parser {
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
             implicit_local_loan_profile: false,
+            signed_alternative_budget: 65536,
+            signed_alternative_depth: 0,
         }
     }
 
@@ -2721,7 +2726,8 @@ impl Parser {
                 self.expect(Tok::Lt, "'<' after select")?;
                 self.expect_word("void")?;
                 self.expect(Tok::Gt, "'>' after void")?;
-                self.expect(Tok::LBrace, "'{' after select")?;
+                let braced = self.eat(&Tok::LBrace);
+                if !braced { self.expect_word("over")?; }
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default body")?;
@@ -2748,7 +2754,8 @@ impl Parser {
                         return Err(unsupported(e.pos, "ready void select requires closed scalar or stdio effects"));
                     }
                 }
-                self.expect(Tok::RBrace, "'}' after sole default arm")?;
+                if braced { self.expect(Tok::RBrace, "'}' after sole default arm")?; }
+                else { self.expect_word("end")?; }
                 self.terminator()?;
                 Ok(Stmt::Block(body))
             }
@@ -3954,16 +3961,16 @@ impl Parser {
 
     // Reuse the ordinary expression parser, not a hand-reassociated tree:
     // parentheses, unary precedence and infix precedence are distinct. The
-    // bounded alternate parse cannot recursively fork on another signed
-    // candidate; nested ambiguous member alternatives remain unsupported.
-    fn signed_member_alternative(&self, start: usize, end: usize, tuple: Option<(&str, Pos)>) -> Option<Expr> {
+    // Bounded alternative work permits nested signed groups without
+    // unbounded binary parsing. Charge all descendants, including failures.
+    fn signed_member_alternative(&mut self, start: usize, end: usize, tuple: Option<(&str, Pos)>) -> Option<Expr> {
         let span = self.toks.get(start..end)?;
-        if span.len() > 256 || self.struct_value_bindings.is_some()
-            || span.get(1..)?.windows(4).any(|w|
-                matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok),
-                    (Tok::Ident(_), Tok::Dot, Tok::Ident(name), Tok::Plus | Tok::Minus) if name == "call")) {
+        let cost = span.len();
+        if cost > 256 || self.struct_value_bindings.is_some()
+            || self.signed_alternative_depth >= 4 || cost > self.signed_alternative_budget {
             return None;
         }
+        self.signed_alternative_budget -= cost;
         let mut tokens = span.to_vec();
         tokens.push(Token { tok: Tok::Eof, pos: self.toks.get(end)?.pos });
         let mut p = Self::new(tokens);
@@ -3979,6 +3986,9 @@ impl Parser {
         p.state_method = self.state_method;
         p.state_binder = self.state_binder.clone();
         p.implicit_local_loan_profile = self.implicit_local_loan_profile;
+        p.signed_alternative_budget = self.signed_alternative_budget;
+        p.signed_alternative_depth = self.signed_alternative_depth + 1;
+        let result = (|| {
         let first = p.parse_expr().ok()?;
         let e = if let Some((shape, pos)) = tuple {
             let mut items = vec![first];
@@ -3992,6 +4002,9 @@ impl Parser {
         if *p.peek() != Tok::Eof || p.type_names.len() != self.type_names.len()
             || p.array_types.len() != self.array_types.len() { return None; }
         Some(e)
+        })();
+        self.signed_alternative_budget = p.signed_alternative_budget;
+        result
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
@@ -4570,7 +4583,8 @@ impl Parser {
                     return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "ready select supports only int or bool"));
                 }
                 self.expect(Tok::Gt, "'>' after select result type")?;
-                self.expect(Tok::LBrace, "'{' after select")?;
+                let braced = self.eat(&Tok::LBrace);
+                if !braced { self.expect_word("over")?; }
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default value")?;
@@ -4590,7 +4604,8 @@ impl Parser {
                 if !closed(&value, 0) {
                     return Err(Diagnostic::new(value.pos, "E_UNSUPPORTED", "ready select requires a closed scalar expression"));
                 }
-                self.expect(Tok::RBrace, "'}' after sole default value")?;
+                if braced { self.expect(Tok::RBrace, "'}' after sole default value")?; }
+                else { self.expect_word("end")?; }
                 // Static ascription is not a conversion. The ordinary checker
                 // enforces the arm result even when the caller discards it.
                 if matches!((&value.kind, ty), (ExprKind::Int(Some(_)), Type::Int) | (ExprKind::Bool(_), Type::Bool)) {
