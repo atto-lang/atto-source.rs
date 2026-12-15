@@ -2799,6 +2799,23 @@ impl Parser {
                 // Existing checker owns mutability, exact type and scope.
                 Ok(Stmt::Assign { name, value, pos })
             }
+            Some("fnc") if matches!(self.peek_at(1), Tok::Ident(_))
+                && *self.peek_at(2) == Tok::Assign => {
+                self.advance();
+                let (name, _) = self.ident("a local callable binding name")?;
+                self.expect(Tok::Assign, "'=' after callable binding name")?;
+                let lambda_pos = self.pos();
+                let kind = if *self.peek() == Tok::LParen {
+                    self.parse_explicit_fnc_lambda()?
+                } else if *self.peek() == Tok::Pipe {
+                    self.parse_lambda()?
+                } else {
+                    return Err(self.expected("a parenthesized or pipe lambda head after fnc name ="));
+                };
+                self.expect(Tok::Semi, "';' after explicit fnc binding")?;
+                Ok(Stmt::Bind { kind: BindKind::Const, name, ty: None,
+                    init: Expr { kind, pos: lambda_pos }, pos })
+            }
             Some("val" | "const" | "let") => {
                 let s = self.parse_binding()?;
                 self.terminator()?;
@@ -4943,6 +4960,54 @@ impl Parser {
         Ok(ExprKind::SuspLambda { params, ret, body })
     }
 
+    // Parenthesized parameter heads are only entered after an explicit
+    // fnc expression token or a local 'fnc name =' declaration. Keep the
+    // ordinary grouped-expression parser unchanged. This initial executable
+    // lane deliberately admits fully typed int/bool formals and results only.
+    fn parse_explicit_fnc_lambda(&mut self) -> R<ExprKind> {
+        if self.lambda_nesting >= MAX_LAMBDA_NESTING {
+            return Err(Diagnostic::new(self.pos(), "E_NESTING",
+                "nested lambda expressions exceed the safe compiler stack budget"));
+        }
+        self.lambda_nesting += 1;
+        let parsed = (|| -> R<ExprKind> {
+            self.expect(Tok::LParen, "'(' after explicit fnc marker")?;
+            let mut params = Vec::new();
+            let mut parameter_types = Vec::new();
+            if !self.eat(&Tok::RParen) {
+                loop {
+                    if params.len() >= MAX_PARAMS {
+                        return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
+                    }
+                    let type_pos = self.pos();
+                    let ty = self.parse_lambda_type()?;
+                    if !matches!(ty.as_str(), "int" | "bool") {
+                        return Err(unsupported(type_pos, "explicit fnc expressions currently require int/bool parameters"));
+                    }
+                    let (name, pos) = self.ident("a lambda parameter")?;
+                    if params.contains(&name) {
+                        return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate lambda parameter '{name}'")));
+                    }
+                    params.push(name);
+                    parameter_types.push(Some(ty));
+                    if self.eat(&Tok::RParen) { break; }
+                    self.expect(Tok::Comma, "',' or ')' after explicit fnc parameter")?;
+                }
+            }
+            self.expect(Tok::Colon, "':' before explicit fnc result type")?;
+            let type_pos = self.pos();
+            let ret = self.parse_lambda_type()?;
+            if !matches!(ret.as_str(), "int" | "bool") {
+                return Err(unsupported(type_pos, "explicit fnc expressions currently require int/bool results"));
+            }
+            self.expect(Tok::Arrow, "'->' before explicit fnc expression body")?;
+            let body = LambdaBody::Expression(Box::new(self.parse_expr()?));
+            Ok(ExprKind::Lambda { params, parameter_types, return_type: Some(ret), body })
+        })();
+        self.lambda_nesting -= 1;
+        parsed
+    }
+
     fn parse_lambda(&mut self) -> R<ExprKind> {
         if self.lambda_nesting >= MAX_LAMBDA_NESTING {
             return Err(Diagnostic::new(self.pos(), "E_NESTING",
@@ -5105,6 +5170,10 @@ impl Parser {
                 return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
+                "fnc" if *self.peek_at(1) == Tok::LParen => {
+                    self.advance();
+                    self.parse_explicit_fnc_lambda()?
+                }
                 "borrow_mut" if *self.peek_at(1) == Tok::Bang => {
                     return Err(Diagnostic::new(pos, "E_SYNTAX", "use 'borrow! mut owner', not 'borrow_mut! owner'"));
                 }
