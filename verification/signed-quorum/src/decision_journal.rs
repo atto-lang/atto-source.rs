@@ -108,6 +108,23 @@ impl Journal{
         // All reads share one snapshot, even with a concurrent publication.
         let tx=self.db.transaction()?;let result=Self::read(&tx,&self.roster,self.scope)?;tx.commit()?;Ok(result)
     }
+    /// Transaction-specific host admission path. Generic publish remains for
+    /// non-transaction users; production callers must not bypass this gate.
+    pub fn publish_transaction(
+        &mut self, plan:&crate::transaction_binding::Plan, ballot:u64,
+        decision:crate::transaction_binding::Decision,
+        enrollment:&crate::transaction_binding::signed_prepare::Enrollment,
+        receipts:&[crate::transaction_binding::signed_prepare::SignedPrepare],
+        votes:&[AcceptVote],
+    )->Result<Publication>{
+        use crate::transaction_binding::Decision;
+        let evidence=if decision==Decision::Commit {
+            enrollment.verify(plan,receipts)?
+        }else{Vec::new()};
+        plan.certify(&self.roster,ballot,decision,&evidence,votes)
+            .map_err(|e|format!("transaction admission: {e:?}"))?;
+        self.publish(ballot,plan.decision_value(decision),votes)
+    }
     pub fn publish(&mut self,ballot:u64,value:Value,votes:&[AcceptVote])->Result<Publication>{
         if self.scope.is_some(){return Err("bound transaction requires authenticated evidence".into())}
         self.publish_impl(ballot,value,votes,None)
@@ -227,5 +244,43 @@ mod tests{
             let mut j=Journal::open(&p,roster(9).0).unwrap();assert!(j.recover().unwrap().is_some());
         }}
         println!("decision journal: 32 two-worker contention trials");
+    }
+    #[test]
+    fn transaction_admission_does_not_publish_unprepared_commit(){
+        use crate::transaction_binding::{Plan,Participant,Decision,signed_prepare::{Enrollment,PrepareStore}};
+        let tmp=tempfile::tempdir().unwrap();
+        let parts:Vec<_>=(1..=3u8).map(|i|Participant{id:[i;16],epoch:1,intent:[i+10;32]}).collect();
+        let plan=Plan::new([9;16],[2;16],[3;16],parts.clone()).unwrap();
+        let foreign=Plan::new([9;16],[2;16],[4;16],parts.clone()).unwrap();
+        let wrong_domain=Plan::new([8;16],[2;16],[3;16],parts.clone()).unwrap();
+        let keys:Vec<_>=(1..=3u8).map(|i|SigningKey::from_bytes(&[i+20;32])).collect();
+        let enrollment=Enrollment::new(&parts.iter().zip(&keys).map(|(p,k)|(p.id,p.epoch,k.verifying_key().to_bytes())).collect::<Vec<_>>()).unwrap();
+        let rs:Vec<_>=parts.iter().zip(&keys).enumerate().map(|(i,(p,k))|{
+            let mut s=PrepareStore::provision(&tmp.path().join(format!("p{i}")),p.id,p.epoch,k.clone()).unwrap();
+            s.prepare(&plan).unwrap()
+        }).collect();
+        let v=plan.decision_value(Decision::Commit);let av=votes(1,v);
+        let path=tmp.path().join("tx-journal");let mut j=Journal::provision(&path,roster(9).0).unwrap();
+        for mask in 0..7 {
+            let subset:Vec<_>=rs.iter().enumerate().filter(|(i,_)|mask&(1<<i)!=0).map(|(_,r)|*r).collect();
+            assert!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&subset,&av).is_err());
+            assert!(j.recover().unwrap().is_none());
+        }
+        let mut bad=rs.clone();bad[0].signature[0]^=1;
+        assert!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&bad,&av).is_err());
+        assert!(j.publish_transaction(&foreign,1,Decision::Commit,&enrollment,&rs,&av).is_err());
+        assert!(j.publish_transaction(&wrong_domain,1,Decision::Abort,&enrollment,&[],&votes(1,wrong_domain.decision_value(Decision::Abort))).is_err());
+        assert!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&rs,&av[..1]).is_err());
+        assert!(j.recover().unwrap().is_none());
+        assert!(matches!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&rs,&av).unwrap(),Publication::New(_)));
+        drop(j);let mut j=Journal::open(&path,roster(9).0).unwrap();
+        assert_eq!(j.recover().unwrap().unwrap().value(),v);
+        assert!(matches!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&rs,&av).unwrap(),Publication::Replay(_)));
+        let abort=votes(2,plan.decision_value(Decision::Abort));
+        assert_eq!(j.publish_transaction(&plan,2,Decision::Abort,&enrollment,&[],&abort).unwrap(),Publication::Conflict);
+        let mut j=Journal::provision(&tmp.path().join("abort-journal"),roster(9).0).unwrap();
+        assert!(matches!(j.publish_transaction(&plan,2,Decision::Abort,&enrollment,&[],&abort).unwrap(),Publication::New(_)));
+        assert_eq!(j.publish_transaction(&plan,1,Decision::Commit,&enrollment,&rs,&av).unwrap(),Publication::Conflict);
+        println!("TX_JOURNAL_ADMISSION_PASS incomplete=7 replay=1 conflict=2 guest_atto=0");
     }
 }
