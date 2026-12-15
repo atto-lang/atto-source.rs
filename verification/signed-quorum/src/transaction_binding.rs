@@ -193,3 +193,5 @@ mod tests {
 
 #[cfg(test)]
 mod durable_composition;
+
+pub mod signed_prepare;
