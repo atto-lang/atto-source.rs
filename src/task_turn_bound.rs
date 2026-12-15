@@ -201,3 +201,157 @@ pub(crate) fn wait_sites_from_checked(p: &TProgram) -> Result<Vec<TaskWaitSite>,
     }
     Ok(sites)
 }
+
+/// Static declaration-level rank witness for the direct scalar call slice.
+/// Not a runtime task identity, capacity certificate or liveness guarantee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCallRank {
+    pub function: u32,
+    pub rank: u32,
+}
+
+type CallGraph = std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>>;
+
+fn direct_call_graph(sites: &[TaskWaitSite]) -> Result<CallGraph, Diagnostic> {
+    use TaskWaitSiteKind::*;
+    const MAX_FUNCTIONS: usize = 64;
+    const MAX_SITES: usize = 16_384;
+    if sites.is_empty() || sites.len() > MAX_SITES {
+        return Err(deny("direct task call site budget"));
+    }
+    let mut pcs = std::collections::BTreeMap::<u32, std::collections::BTreeSet<u32>>::new();
+    let mut graph = CallGraph::new();
+    for site in sites {
+        if !pcs.entry(site.function).or_default().insert(site.pc) {
+            return Err(deny("duplicate direct task call site"));
+        }
+        let outgoing = graph.entry(site.function).or_default();
+        match &site.kind {
+            AwaitTaskCall { function } => { outgoing.insert(*function); }
+            ScalarSegment | ForwardJump | CooperativeReadyValue | ResumeDelivery | Return | Unreachable => {}
+            CooperativeBackEdge | AwaitFuture | SpawnRegistration { .. } | Timer =>
+                return Err(deny("direct call profile excludes loops, unresolved futures, spawn and timers")),
+        }
+    }
+    if graph.len() > MAX_FUNCTIONS {
+        return Err(deny("direct task function budget"));
+    }
+    for (function, sites) in &pcs {
+        if sites.iter().copied().ne(0..sites.len() as u32)
+            || graph[function].iter().any(|f| !graph.contains_key(f)) {
+            return Err(deny("incomplete direct task call inventory"));
+        }
+    }
+    Ok(graph)
+}
+
+/// Validate a rank certificate against supplied wait sites, without trusting
+/// the rank generator. The caller must obtain complete sites independently
+/// from the checked compiler plan; arbitrary supplied sites cannot prove that.
+pub fn verify_direct_task_call_order_v1(sites: &[TaskWaitSite], ranks: &[TaskCallRank]) -> Result<(), Diagnostic> {
+    let graph = direct_call_graph(sites)?;
+    if ranks.len() != graph.len() { return Err(deny("incomplete direct task rank domain")); }
+    let mut checked = std::collections::BTreeMap::new();
+    for r in ranks {
+        if !graph.contains_key(&r.function) || r.rank >= graph.len() as u32
+            || checked.insert(r.function, r.rank).is_some() {
+            return Err(deny("invalid direct task rank domain"));
+        }
+    }
+    for (caller, callees) in graph {
+        if callees.iter().any(|callee| checked[callee] >= checked[&caller]) {
+            return Err(deny("direct task call rank does not decrease"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn direct_task_call_order(sites: &[TaskWaitSite]) -> Result<Vec<TaskCallRank>, Diagnostic> {
+    let mut remaining = direct_call_graph(sites)?;
+    let mut ranks = Vec::with_capacity(remaining.len());
+    // Remove leaf declarations first; a cyclic residual cannot be certified.
+    while !remaining.is_empty() {
+        let ready: Vec<_> = remaining.iter().filter(|(_, edges)| edges.is_empty()).map(|(&f,_)| f).collect();
+        if ready.is_empty() { return Err(deny("cyclic direct task call graph")); }
+        for f in ready {
+            remaining.remove(&f);
+            for edges in remaining.values_mut() { edges.remove(&f); }
+            ranks.push(TaskCallRank { function: f, rank: ranks.len() as u32 });
+        }
+    }
+    verify_direct_task_call_order_v1(sites, &ranks)?;
+    Ok(ranks)
+}
+
+#[cfg(test)]
+mod direct_call_order_tests {
+    use super::*;
+    #[test]
+    fn all_three_declaration_graphs_agree_with_closure() {
+        let edges: Vec<_> = (0u32..3).flat_map(|a| (0u32..3).filter(move |b| *b != a).map(move |b| (a,b))).collect();
+        let (mut dags, mut assignments, mut accepted) = (0,0,0);
+        for mask in 0..64 {
+            let mut sites = Vec::new();
+            let mut reach = [[false;3];3];
+            for a in 0u32..3 {
+                let mut pc = 0;
+                for (k,&(from,to)) in edges.iter().enumerate() {
+                    if from == a && mask & (1 << k) != 0 {
+                        sites.push(TaskWaitSite { function:a, pc, kind:TaskWaitSiteKind::AwaitTaskCall { function:to } });
+                        reach[a as usize][to as usize] = true;
+                        pc += 1;
+                    }
+                }
+                sites.push(TaskWaitSite { function:a, pc, kind:TaskWaitSiteKind::Return });
+            }
+            for k in 0..3 { for i in 0..3 { for j in 0..3 {
+                reach[i][j] |= reach[i][k] && reach[k][j];
+            }}}
+            let dag = (0..3).all(|i| !reach[i][i]);
+            let result = direct_task_call_order(&sites);
+            assert_eq!(result.is_ok(),dag);
+            if let Ok(ranks) = result {
+                verify_direct_task_call_order_v1(&sites,&ranks).unwrap();
+                dags += 1;
+            }
+            for a in 0..3 { for b in 0..3 { for c in 0..3 {
+                let ranks: Vec<_> = [a,b,c].into_iter().enumerate().map(|(f,rank)| TaskCallRank{function:f as u32,rank}).collect();
+                let valid = verify_direct_task_call_order_v1(&sites,&ranks).is_ok();
+                let values = [a,b,c];
+                let expected = edges.iter().enumerate().all(|(k,&(from,to))|
+                    mask & (1 << k) == 0 || values[to as usize] < values[from as usize]);
+                assert_eq!(valid,expected);
+                assignments += 1;
+                accepted += usize::from(valid);
+            }}}
+        }
+        assert_eq!((dags,assignments,accepted),(25,1728,123));
+        println!("DIRECT_TASK_RANK_MODEL_PASS graphs=64 assignments=1728 dags=25 accepted=123");
+    }
+    #[test]
+    fn malformed_sites_and_rank_controls_are_rejected() {
+        use TaskWaitSiteKind::*;
+        let sites = vec![
+            TaskWaitSite {function:0,pc:0,kind:AwaitTaskCall{function:1}},
+            TaskWaitSite {function:0,pc:1,kind:Return},
+            TaskWaitSite {function:1,pc:0,kind:Return},
+        ];
+        let proof = direct_task_call_order(&sites).unwrap();
+        for k in [AwaitFuture,Timer,CooperativeBackEdge,SpawnRegistration{function:1,detached:false},
+            AwaitTaskCall{function:0},AwaitTaskCall{function:2}] {
+            let mut mutated=sites.clone();mutated[0].kind=k;
+            assert!(direct_task_call_order(&mutated).is_err());
+        }
+        let mut gap=sites.clone();gap[1].pc=2;
+        assert!(direct_task_call_order(&gap).is_err());
+        let mut duplicate=sites.clone();duplicate.push(duplicate[0].clone());
+        assert!(direct_task_call_order(&duplicate).is_err());
+        assert!(verify_direct_task_call_order_v1(&sites,&proof[..1]).is_err());
+        let mut tied=proof.clone();tied[1].rank=tied[0].rank;
+        assert!(verify_direct_task_call_order_v1(&sites,&tied).is_err());
+        let mut bad=proof.clone();bad[1].function=bad[0].function;
+        assert!(verify_direct_task_call_order_v1(&sites,&bad).is_err());
+        let mut bad=proof.clone();bad[0].rank=2;
+        assert!(verify_direct_task_call_order_v1(&sites,&bad).is_err());
+    }
+}
