@@ -1337,6 +1337,10 @@ pub(crate) fn complete_file_classes_v2(toks: &[Token]) -> R<Option<Vec<Token>>> 
         return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
             "v2 file completion supports only declared fieldless classes and local functions; no mixed or shared owners"));
     }
+    if let Some(receiver) = headers.receivers.iter().find(|receiver| receiver.mutable) {
+        return Err(Diagnostic::new(receiver.pos, "E_UNSUPPORTED",
+            "mutable receivers require a concrete class definition"));
+    }
     // A concrete constructor or method is an explicit completion witness.
     // Check every owner, including unused declarations, before lowering.
     for owner in &headers.class_forwards {
