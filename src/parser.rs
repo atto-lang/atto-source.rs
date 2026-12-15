@@ -3454,7 +3454,16 @@ impl Parser {
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default body")?;
+                let arm_start = self.i;
                 let body = self.parse_block()?;
+                // Check original tokens before the closed-expression walk:
+                // a nested immediate select can already have been erased to
+                // a literal by its own parser lane. Do not mistake that for
+                // a source arm with no nested suspension/effect.
+                if self.toks[arm_start..self.i].iter().any(|t|
+                    matches!(&t.tok, Tok::Ident(name) if name == "await" || name == "select" || name == "task")) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "closed ready select does not admit nested selection or suspension"));
+                }
                 fn closed(e: &Expr, depth: usize) -> bool {
                     if depth > 64 { return false; }
                     match &e.kind {
@@ -6619,7 +6628,16 @@ impl Parser {
                 self.expect_word("default")?;
                 self.expect(Tok::Colon, "':' after default")?;
                 self.expect(Tok::Arrow, "'->' before default value")?;
+                let arm_start = self.i;
                 let value = self.parse_expr()?;
+                // Check original tokens before the closed-expression walk:
+                // a nested immediate select can already have been erased to
+                // a literal by its own parser lane. Do not mistake that for
+                // a source arm with no nested suspension/effect.
+                if self.toks[arm_start..self.i].iter().any(|t|
+                    matches!(&t.tok, Tok::Ident(name) if name == "await" || name == "select" || name == "task")) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "closed ready select does not admit nested selection or suspension"));
+                }
                 // Limit this profile to closed scalar expressions with no calls,
                 // ownership operations, suspension, or captures. Bound the
                 // independent structural walk as well as the parser itself.
