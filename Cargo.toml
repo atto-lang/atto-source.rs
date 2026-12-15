@@ -1404,3 +1404,7 @@ path = "tests/zero_arity_lambda_direct.rs"
 [[test]]
 name = "incremental_refresh_refinement"
 path = "tests/incremental_refresh_refinement.rs"
+
+[[test]]
+name = "return_clause_report_cli"
+path = "tests/return_clause_report_cli.rs"
