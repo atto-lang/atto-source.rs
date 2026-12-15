@@ -260,21 +260,41 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner(&source, None)
 }
 
-/// Opt-in checked wake epochs, using the ordinary checked compiler capture.
-/// Specialized paths without checked IR fail closed.
+/// Opt-in checked wake epoch ABI for a closed bounded scalar root timer task.
+/// Keep ordinary admission and visibility metadata; specialized paths fail closed.
 pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    let deny = || Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
-        "checked wake epochs require a suspending Wasm main in the ordinary task compiler");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(checked_wake_profile_denied());
+    }
     let expanded = library::expand(source)?;
-    if expanded.len() > SOURCE_CAP { return Err(deny()); }
+    if expanded != source { return Err(checked_wake_profile_denied()); }
     let mut typed = None;
     let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
-    let p = typed.ok_or_else(deny)?;
-    if !p.task_main { return Err(deny()); }
-    // Use the ordinary output path for visibility metadata, never bypass its
-    // checks or regenerate guest bytes with a different admission result.
+    let p = typed.ok_or_else(checked_wake_profile_denied)?;
+    validate_checked_wake_profile(&p)?;
+    // Preserve the ordinary output path and its visibility metadata.
+    // Revalidate the final typed program immediately before checked emission.
     let tokens = lexer::lex(&expanded)?;
     compile_prelexed_mode_with_wakes(tokens, None, false, false, None, None, true)
+}
+
+fn checked_wake_profile_denied() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "closed scalar root timer task required")
+}
+
+fn validate_checked_wake_profile(p: &check::TProgram) -> Result<(), Diagnostic> {
+    if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
+        || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s,
+            check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
+        return Err(checked_wake_profile_denied());
+    }
+    let bounds = task_turn_bound::from_checked(p)?;
+    if bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000) {
+        return Err(checked_wake_profile_denied());
+    }
+    Ok(())
 }
 
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
@@ -1228,8 +1248,7 @@ fn compile_prelexed_mode_with_wakes(mut tokens: Vec<lexer::Token>, logical_path:
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
     let mut bytes = if checked_wakes {
-        if !typed.task_main { return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_TASK_WAKE_PROFILE",
-            "checked wake epochs require a suspending Wasm main in the ordinary task compiler")); }
+        validate_checked_wake_profile(&typed)?;
         wasm::emit_checked_task_wakes(&typed)
     } else if coverage {
         wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
