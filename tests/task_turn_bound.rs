@@ -69,3 +69,30 @@ fn advisory_wait_sites_refuse_opaque_and_recursive_work() {
         assert_eq!(compile_with_task_wait_sites_v1(source).unwrap_err().code, "E_TASK_WORK_UNPROVEN");
     }
 }
+
+#[test]
+fn actual_compiler_direct_task_rank_certificate_preserves_guest() {
+    use atto_compiler::{compile_with_direct_task_call_order_v1, task_turn_bound::{TaskWaitSiteKind as K, verify_direct_task_call_order_v1}};
+    let source = "susp fnc leaf(int x): int { return x+1; } susp fnc mid(int x): int { return await leaf(x); } pub susp fnc main(): int { return await mid(41); }";
+    let (wasm,sites,ranks)=compile_with_direct_task_call_order_v1(source).unwrap();
+    assert_eq!(wasm,compile(source).unwrap());
+    assert_eq!(ranks.len(),3);
+    assert_eq!(sites.iter().filter(|s|matches!(s.kind,K::AwaitTaskCall{..})).count(),2);
+    verify_direct_task_call_order_v1(&sites,&ranks).unwrap();
+    let mut bad=ranks.clone(); for r in &mut bad { r.rank=0; }
+    assert!(verify_direct_task_call_order_v1(&sites,&bad).is_err());
+    let again=compile_with_direct_task_call_order_v1(source).unwrap();
+    assert_eq!((sites,ranks),(again.1,again.2));
+}
+
+#[test]
+fn compiler_certificate_refuses_external_timer_and_cooperative_loop() {
+    use atto_compiler::compile_with_direct_task_call_order_v1;
+    for source in [
+        "pub susp fnc main(): int { await sleeper(1ms); return 42; }",
+        "pub susp fnc main(): int { let n = 0; while n < 42 do n = n+1; done return n; }",
+    ] {
+        assert!(compile(source).is_ok());
+        assert_eq!(compile_with_direct_task_call_order_v1(source).unwrap_err().code,"E_TASK_WORK_UNPROVEN");
+    }
+}
