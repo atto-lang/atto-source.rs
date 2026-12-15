@@ -23,7 +23,9 @@ For relative-file function imports through `attoc <entry.atto>` or
 SHA-256 of the exact loaded bytes and a report-local source unit ID. Aliases
 and private helpers retain the same provider identity. Entry-local functions
 use source unit 1. The package resolver's CLI and complete dependency-snapshot
-attestation are separate coverage gaps.
+attestation are separate coverage gaps. Source transformations without an original
+body map (including constant substitution) suppress unmapped MIR rather than
+assigning evidence to the entry's source hash.
 
 ## What is exported
 

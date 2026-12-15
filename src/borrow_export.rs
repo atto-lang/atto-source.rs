@@ -726,18 +726,18 @@ pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
-    static IMPORT_ORIGINS: RefCell<ImportOrigins> = const { RefCell::new(BTreeMap::new()) };
+    static IMPORT_ORIGINS: RefCell<(ImportOrigins, bool)> = const { RefCell::new((BTreeMap::new(), false)) };
 }
 
-pub(crate) fn with_import_origins<T>(origins: ImportOrigins, compile: impl FnOnce() -> T) -> T {
-    struct Restore(ImportOrigins);
+pub(crate) fn with_import_origins<T>(origins: ImportOrigins, suppress_unmapped: bool, compile: impl FnOnce() -> T) -> T {
+    struct Restore((ImportOrigins, bool));
     impl Drop for Restore {
         fn drop(&mut self) {
             IMPORT_ORIGINS.with(|map| map.replace(std::mem::take(&mut self.0)));
         }
     }
 
-    let _restore = Restore(IMPORT_ORIGINS.with(|map| map.replace(origins)));
+    let _restore = Restore(IMPORT_ORIGINS.with(|map| map.replace((origins, suppress_unmapped))));
     compile()
 }
 
@@ -761,7 +761,14 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     if !enabled() {
         return;
     }
+    let (origin, suppress) = IMPORT_ORIGINS.with(|scope| {
+        let scope = scope.borrow();
+        (scope.0.get(function).cloned(), scope.1)
+    });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
+    let (trace, why_untraced) = if suppress && origin.is_none() {
+        (None, "rewritten source has no verified borrow evidence origin")
+    } else { (trace, why_untraced) };
     let (mir, prefix_at_error) = match trace {
         None => (Err(why_untraced.to_string()), false),
         Some(mut t) => {
@@ -785,7 +792,6 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     };
     SINK.with(|s| {
         if let Some(records) = s.borrow_mut().as_mut() {
-            let origin = IMPORT_ORIGINS.with(|map| map.borrow().get(function).cloned());
             records.push(Record { function: function.to_string(), local, mir, prefix_at_error, origin });
         }
     });
@@ -886,6 +892,23 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
 #[cfg(test)]
 mod trace_budget_tests {
     use super::*;
+
+    #[test]
+    fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
+        let pos = Pos::default();
+        begin();
+        let collect = || {
+            let mut trace = FnTrace::new();
+            trace.init(0, true, pos);
+            record("body", Some(trace), "", None, pos);
+        };
+        with_import_origins(Default::default(), true, collect);
+        collect();
+        let rows = finish();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].mir.is_err());
+        assert!(rows[1].mir.is_ok());
+    }
 
     #[test]
     fn exact_single_block_budget_includes_return() {
