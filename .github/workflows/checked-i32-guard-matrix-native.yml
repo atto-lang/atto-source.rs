@@ -1,0 +1,39 @@
+name: Shared checked i32 native matrix
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/checked-i32-guard-matrix-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Execute exact native matrix and square regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object native/tests/fixtures/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          ulimit -c 0
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path native/Cargo.toml --test checked_i32_guard_boundary_matrix --test checked_i32_square_boundary -- --nocapture | tee "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'RUST_I32_GUARD_MATRIX_PASS values=327 traps=3 static_denials=2' "$RUNNER_TEMP/matrix.log"
+          grep -Fx 'CHECKED_I32_SQUARE_BOUNDARY_PASS values=37 traps=2 static_denials=1' "$RUNNER_TEMP/matrix.log"
+          cargo test --locked --manifest-path native/Cargo.toml --lib shared_interval_composition -- --nocapture | tee "$RUNNER_TEMP/interval.log"
+          grep -Fx 'RUST_I32_INTERVAL_COMPOSITION_PASS configurations=196020 points=718740 selected=179685 bottom=121735 conservative=5152' "$RUNNER_TEMP/interval.log"
+          grep -Fx 'RUST_I32_CARTESIAN_FEASIBILITY_PASS configurations=24300' "$RUNNER_TEMP/interval.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

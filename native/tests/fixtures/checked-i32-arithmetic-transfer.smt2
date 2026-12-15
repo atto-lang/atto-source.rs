@@ -1,0 +1,35 @@
+; Interval transfer and fixed-width result equivalence. Abstract model only.
+(set-logic QF_LIA)
+(declare-const al Int)
+(declare-const ah Int)
+(declare-const bl Int)
+(declare-const bh Int)
+(declare-const x Int)
+(declare-const y Int)
+(define-fun fits ((v Int)) Bool (and (<= (- 2147483648) v) (<= v 2147483647)))
+(define-fun within ((v Int) (l Int) (h Int)) Bool (and (<= l v) (<= v h)))
+(assert (and (fits al) (fits ah) (fits bl) (fits bh) (within x al ah) (within y bl bh)))
+; Widened interval endpoints cover concrete results.
+(push)(assert (not (within (+ x y) (+ al bl) (+ ah bh))))(check-sat)(pop)
+(push)(assert (not (within (- x y) (- al bh) (- ah bl))))(check-sat)(pop)
+(push)(assert (not (within (- x) (- ah) (- al))))(check-sat)(pop)
+; Representable endpoints imply representable result.
+(push)(assert (fits (+ al bl)))(assert (fits (+ ah bh)))(assert (not (fits (+ x y))))(check-sat)(pop)
+(push)(assert (fits (- al bh)))(assert (fits (- ah bl)))(assert (not (fits (- x y))))(check-sat)(pop)
+(push)(assert (fits (- ah)))(assert (fits (- al)))(assert (not (fits (- x))))(check-sat)(pop)
+; Incorrect subtraction uses matching endpoints rather than opposite endpoints.
+(push)(assert (= al 0))(assert (= ah 1))(assert (= bl 0))(assert (= bh 1))(assert (= x 0))(assert (= y 1))(assert (not (within (- x y) (- al bl) (- ah bh))))(check-sat)(pop)
+(reset)
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(define-fun aw () (_ BitVec 64) ((_ sign_extend 32) a))
+(define-fun bw () (_ BitVec 64) ((_ sign_extend 32) b))
+(define-fun fits32 ((v (_ BitVec 64))) Bool (and (bvsle #xffffffff80000000 v) (bvsle v #x000000007fffffff)))
+; A proved-representable wide result equals the sign-extended narrow result.
+(push)(assert (fits32 (bvadd aw bw)))(assert (distinct (bvadd aw bw) ((_ sign_extend 32) (bvadd a b))))(check-sat)(pop)
+(push)(assert (fits32 (bvsub aw bw)))(assert (distinct (bvsub aw bw) ((_ sign_extend 32) (bvsub a b))))(check-sat)(pop)
+(push)(assert (fits32 (bvneg aw)))(assert (distinct (bvneg aw) ((_ sign_extend 32) (bvneg a))))(check-sat)(pop)
+; Missing representability guards must permit a counterexample.
+(push)(assert (= a #x7fffffff))(assert (= b #x00000001))(assert (distinct (bvadd aw bw) ((_ sign_extend 32) (bvadd a b))))(check-sat)(pop)
+(push)(assert (= a #x80000000))(assert (distinct (bvneg aw) ((_ sign_extend 32) (bvneg a))))(check-sat)(pop)

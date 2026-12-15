@@ -45,6 +45,15 @@ pub fn compile_static_checked_i32(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_guarded_i32_object(&module)
 }
 
+/// Experimental strength reduction for the statically admitted guarded i32
+/// subset. The original static profile is unchanged. Both endpoint traps
+/// retain the existing native integer-overflow disposition before shifting.
+pub fn compile_static_checked_i32_scale(source: &str) -> Result<Vec<u8>, String> {
+    let module = mir::lower_guarded_i32(source)?;
+    checked_i32_admission::admit(&module)?;
+    codegen::emit_guarded_i32_scale_object(&module)
+}
+
 /// Compile the current scalar grammar with opt-in signed i64 overflow traps.
 /// No safety/effect certificate is emitted: those IR schemas cannot yet
 /// express the new conditional integer-overflow failure edges.
