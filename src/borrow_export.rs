@@ -44,12 +44,15 @@ const MAX_BLOCKS: usize = 1024;
 pub enum Ev {
     Init { owner: u32, copy: bool },
     Read { owner: u32 },
+    Write { owner: u32 },
     Borrow { owner: u32, loan: u32, mutable: bool },
     WriteThrough { owner: u32, loan: u32 },
     EndBorrow { loan: u32 },
     Move { from: u32, into: u32 },
     DeepCopy { from: u32, into: u32 },
     Drop { owner: u32 },
+    /// Release only if still owned (canonical `DropIfOwned`: a runtime drop flag).
+    DropIfOwned { owner: u32 },
     Return,
 }
 
@@ -59,6 +62,7 @@ impl Ev {
         match self {
             Ev::Init { owner, copy } => format!("Init({owner}{})", if *copy { ",copy" } else { "" }),
             Ev::Read { owner } => format!("Read({owner})"),
+            Ev::Write { owner } => format!("Write({owner})"),
             Ev::Borrow { owner, loan, mutable } =>
                 format!("Borrow({owner},{loan},{})", if *mutable { "mut" } else { "shared" }),
             Ev::WriteThrough { owner, loan } => format!("WriteThrough({owner},{loan})"),
@@ -66,6 +70,7 @@ impl Ev {
             Ev::Move { from, into } => format!("Move({from}->{into})"),
             Ev::DeepCopy { from, into } => format!("DeepCopy({from}->{into})"),
             Ev::Drop { owner } => format!("Drop({owner})"),
+            Ev::DropIfOwned { owner } => format!("DropIfOwned({owner})"),
             Ev::Return => "Return".to_string(),
         }
     }
@@ -75,6 +80,7 @@ impl Ev {
             Ev::Init { owner, copy } =>
                 format!(r#"{{"op":"Init","owner":{owner},"copy":{copy},"send":false}}"#),
             Ev::Read { owner } => format!(r#"{{"op":"Read","owner":{owner}}}"#),
+            Ev::Write { owner } => format!(r#"{{"op":"Write","owner":{owner}}}"#),
             Ev::Borrow { owner, loan, mutable } => format!(
                 r#"{{"op":"Borrow","owner":{owner},"loan":{loan},"kind":"{}"}}"#,
                 if *mutable { "Mutable" } else { "Shared" }),
@@ -87,6 +93,7 @@ impl Ev {
             Ev::DeepCopy { from, into } =>
                 format!(r#"{{"op":"DeepCopy","from":{from},"into":{into},"graphProven":true}}"#),
             Ev::Drop { owner } => format!(r#"{{"op":"Drop","owner":{owner}}}"#),
+            Ev::DropIfOwned { owner } => format!(r#"{{"op":"DropIfOwned","owner":{owner}}}"#),
             Ev::Return => r#"{"op":"Return"}"#.to_string(),
         }
     }
@@ -243,7 +250,7 @@ impl FnTrace {
                 self.must_moved.remove(&owner);
             }
             Ev::Move { from, .. } => { self.must_moved.insert(from); }
-            Ev::Drop { owner } => { self.must_moved.insert(owner); }
+            Ev::Drop { owner } | Ev::DropIfOwned { owner } => { self.must_moved.insert(owner); }
             _ => {}
         }
         self.blocks[block].events.push((ev, pos));
@@ -282,6 +289,15 @@ impl FnTrace {
             Some(Loan { owner, loan, mutable: true, .. }) => self.push(Ev::WriteThrough { owner, loan }, pos),
             None => self.push(Ev::Read { owner: id }, pos),
         }
+    }
+
+    pub fn field_write(&mut self, slot: u32, loan_root: Option<u32>, pos: Pos) {
+        let id = owner_id(slot);
+        let event = match loan_root {
+            Some(root) => Ev::WriteThrough { owner: owner_id(root), loan: id },
+            None => Ev::Write { owner: id },
+        };
+        self.push(event, pos);
     }
 
     fn temp(&mut self) -> u32 {
@@ -411,10 +427,10 @@ impl FnTrace {
                     continue; // already consumed on every path: nothing to release
                 }
                 if possibly_moved {
-                    // MAY-moved is not MUST-moved: canonical has no
-                    // drop-if-owned operation to release it exactly.
-                    self.unavailable("conditionally consumed loop-local owner (needs drop-if-owned)");
-                    return;
+                    // MAY-moved is not MUST-moved: release exactly with a
+                    // drop flag (canonical DropIfOwned, borrow-checker #118).
+                    self.push(Ev::DropIfOwned { owner: id }, pos);
+                    continue;
                 }
                 self.push(Ev::Drop { owner: id }, pos);
             }

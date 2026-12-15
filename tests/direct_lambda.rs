@@ -395,3 +395,64 @@ fn named_stage_cannot_bypass_ensemble_publication_preflight() {
     let source = "pub fnc main(): int { return 1 |> fnc f(int v): int { return topic.try_publish(share! v); }; }";
     assert_eq!(atto_compiler::compile(source).unwrap_err().code, "E_ACTOR_PUBSUB_UNSUPPORTED");
 }
+
+#[test]
+fn typed_constant_lambda_both_spellings_preserve_arity_and_run_exact_showcase() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let template = r#"
+fnc doubled(): int {
+  val factor = 2;
+  val multiply = |n| : int -> n * factor;
+  return multiply(21);
+}
+fnc constant_answer(): int {
+  val answer = FORMAL -> 42;
+  return answer(5);
+}
+pub fnc main(): int {
+  val offset = 1;
+  val add_offset = |n| : int -> n + offset;
+  val first = add_offset(41);
+  val second = doubled();
+  val third = constant_answer();
+  stdio.println(first);
+  stdio.println(second);
+  stdio.println(third);
+  return first + second + third;
+}
+"#;
+    let mut outputs = Vec::new();
+    for formal in ["|v: int|", "|int v|"] {
+        let source = template.replace("FORMAL", formal);
+        let checked = checked(&source);
+        let helper = checked.funcs.iter().find(|f| f.name == "$lambda_1").expect("constant lambda helper");
+        assert_eq!(helper.params, [Type::Int]);
+        assert_eq!(helper.ret, Type::Int);
+        let wasm = atto_compiler::compile(&source).expect("typed formal guest");
+        let script = r#"
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+let out = '';
+const module = new WebAssembly.Module(readFileSync(0));
+const instance = new WebAssembly.Instance(module, {atto: {
+  print_i64(v) { out += String(v); },
+  print_newline() { out += '\n'; }
+}});
+assert.equal(instance.exports.main(), 126n);
+assert.equal(out, '42\n42\n42\n');
+"#;
+        let mut child = Command::new("node").args(["--input-type=module","-e",script])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("Node required for real guest execution");
+        child.stdin.take().unwrap().write_all(&wasm).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{formal}: {}", String::from_utf8_lossy(&result.stderr));
+        outputs.push(wasm);
+        for call in ["answer(true)", "answer()", "answer(1, 2)"] {
+            let invalid = source.replace("answer(5)", call);
+            assert!(atto_compiler::compile(&invalid).is_err(), "wrong type/arity emitted Wasm: {invalid}");
+        }
+    }
+    assert_eq!(outputs[0], outputs[1], "equivalent formal spellings must lower identically");
+}

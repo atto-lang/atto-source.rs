@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const bytes=readFileSync(process.argv[2]);
+assert.ok(WebAssembly.validate(bytes));
+const mod=new WebAssembly.Module(bytes);
+const allowed=new Set(['print_i64','print_bool','print_str','print_newline','print_f64','actor_spawn','actor_send','state_register','state_enter','state_leave']);
+for(const i of WebAssembly.Module.imports(mod))assert.ok(i.module==='atto'&&i.kind==='function'&&allowed.has(i.name));
+const deny=()=>{throw Error('unexpected host effect')};
+const inst=new WebAssembly.Instance(mod,{atto:Object.fromEntries([...allowed].map(k=>[k,deny]))});
+assert.equal(typeof inst.exports.main,'function');
+assert.ok(inst.exports.panic_code instanceof WebAssembly.Global);
+assert.equal(inst.exports.panic_code.value,0);
+assert.equal(inst.exports.main(),42n);
+assert.equal(inst.exports.panic_code.value,0);
+console.log('RNG_LITERAL_DIVISOR_GUEST_PASS '+process.argv[2]);
