@@ -607,6 +607,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
+    reject_unlowered_protocol(&lexical)?;
     *origin = None;
     // Named stage lowering is closed-file only; bypass the cross-file linker.
     if parser::Parser::has_named_stage(&lexical) {
