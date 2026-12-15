@@ -1279,6 +1279,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
+        // Protected state has its own initialization and publication
+        // protocol. A synthesized AST must not acquire ordinary-class
+        // deferred-final authority simply by changing a field's mode.
+        if c.state_container {
+            if let Some(field) = c.fields.iter().find(|f| f.init.is_none()) {
+                return Err(Diagnostic::new(field.pos, "E_INIT",
+                    format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
+            }
+        }
         let fields = fields_of(&c.name, &c.fields, false, 0)?;
         if fields.iter().any(|f| matches!(f.ty, Type::Class(_))) &&
             (c.state_container || c.ctor.is_some() || !c.methods.is_empty() ||
@@ -2081,8 +2090,13 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
 
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
     let Some(init) = f.init.as_ref() else {
-        // Incomplete final storage is never read before a proven constructor
-        // assignment. No synthetic initializer or implicit default is emitted.
+        // Defense in depth: a missing value may only represent the checked
+        // ordinary-class final initialization obligation. Actor/state/other
+        // field modes cannot silently turn absent values into allocator bytes.
+        if actor || f.binding != FieldBinding::Final || f.mode != FieldMode::Final {
+            return Err(Diagnostic::new(f.pos, "E_INIT",
+                format!("field '{owner}.{}' has no valid deferred initialization authority", f.name)));
+        }
         return Ok(None);
     };
     if let Type::Class(child) = ty {
