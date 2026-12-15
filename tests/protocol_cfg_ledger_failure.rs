@@ -144,8 +144,8 @@ fn replay(source: &str, target: usize, outcome: Failure, phases: &[usize], rever
     for (&site, entry) in &live {
         if let Live::Pending(_, t, _) = entry {
             let phase = *phase_iter.next().unwrap();
-            if phase >= 1 { assert!(ledger.admit(t)); }
-            if phase == 2 { assert!(ledger.commit(t)); }
+            if phase >= 1 { assert!(ledger.admit(&t)); }
+            if phase == 2 { assert!(ledger.commit(&t)); }
             selected.insert(site, [Cancellation::NotAdmitted, Cancellation::OutcomeUnknown, Cancellation::Committed][phase]);
         }
     }

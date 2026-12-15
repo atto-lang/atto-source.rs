@@ -56,6 +56,7 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    UnicodeNot,
     Question,
     Pipe,
     PipeGt,
@@ -145,6 +146,14 @@ pub(crate) fn reject_unsafe_guest_tokens(tokens: &[Token]) -> Result<(), Diagnos
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    for c in source.chars() {
+        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
+                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
+        }
+        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
+    }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
@@ -513,6 +522,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('!', _) => (Tok::Bang, 1),
+            ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
             // '='. This also protects unspaced triple generic closers
             // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
@@ -671,7 +681,10 @@ mod pipe_template_admission_tests {
         }
         assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
         assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
-        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
+        // Whole-source bidi rejection precedes token-specific checks.
+        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_SOURCE_BIDI");
+        assert_eq!(lex("@|\u{2028}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
+        assert_eq!(lex("@|\u{001b}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
         assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
         assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
         assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));

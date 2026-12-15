@@ -59,6 +59,10 @@ pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
+pub mod error_path_census;
+pub mod error_census_wire_v1;
+mod direct_census_identity;
+pub mod error_root_arena_v1;
 pub mod loan_binding_census;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -145,6 +149,11 @@ pub mod nominal_lower;
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
+/// Static protocol analysis only; no runtime admission.
+pub mod actor_protocol_typestate;
+pub mod protocol_unary_plan_v1;
+pub mod protocol_unary_cfg_v1;
+pub mod protocol_settlement_ir_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -268,6 +277,49 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
     let receipt = index_scalar_cfg::emit(&program, source, unit)?;
     Ok((bytes, receipt))
+}
+
+
+/// Compile normally and project the actual checked main IR. Specialized
+/// paths without a capture are unsupported; no admission or lowering changes.
+/// This is not an AttoIndex lexical path wire: the IR ordinal must not be
+/// mistaken for a checked source declaration identity.
+pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
+    let (bytes,program)=capture_error_census(source)?;
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
+}
+/// Opt-in batch of 1..=64 distinct checked-function ordinals from one capture.
+/// Output order follows selection. No source declaration correspondence,
+/// interprocedural reachability, runtime occurrence or proof is asserted.
+pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<error_path_census::Census>),Diagnostic>{
+    error_path_census::validate_selection(selected)?;
+    let (bytes,program)=capture_error_census(source)?;
+    let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
+    Ok((bytes,censuses))
+}
+fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec<direct_census_identity::DirectDecl>),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;let mut declarations=None;
+    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,false,Some(&mut typed),Some(&mut declarations))?;
+    Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
+}
+fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
+    Ok((bytes,program))
 }
 
 
@@ -407,6 +459,7 @@ pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return compile_prelexed_target(completed, None, false);
     }
@@ -418,6 +471,7 @@ pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> 
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return String::from_utf8(compile_prelexed_target(completed, None, true)?)
             .map_err(|_| js_scalar::unsupported());
@@ -434,6 +488,7 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
     }
@@ -478,6 +533,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
+    reject_unlowered_protocol(&lexical)?;
     *origin = None;
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
@@ -602,6 +658,14 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
 // call in this compiler. Match real lexer tokens (not comments or strings).
 // Do not reserve the ordinary method name try_publish: this narrow candidate
 // gate is limited to the share-bang publication shape.
+fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
+        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
+            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
+    }
+    Ok(())
+}
+
 fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
     use lexer::Tok;
     for w in tokens.windows(5) {
@@ -633,6 +697,11 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,coverage,capture,None)
+}
+fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool,
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -642,6 +711,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -678,7 +748,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -791,7 +861,14 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,coverage,capture,return_origin,None)
+}
+fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,coverage:bool,
+    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    -> Result<Vec<u8>,Diagnostic>{
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -1171,6 +1248,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     } else {
         parse_selected(toks)?
     };
+    let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
@@ -1178,7 +1256,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = if let Some((bodies, origin)) = return_origin {
+    let typed = if let Some(expected)=&direct_expected {
+        check::check_with_direct_declarations(&program,expected)?
+    } else if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?
     } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
@@ -1200,6 +1280,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             "generated module exceeds 1 MiB",
         ));
     }
+    if let Some((_,slot))=direct { *slot=direct_expected; }
     if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
@@ -1485,3 +1566,9 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
     Ok(bytes)
 }
 
+// Restore historically registered closed host/opt-in profiles. Ordinary guest admission is unchanged.
+pub mod nominal_enum_local_dispatch_v1;
+pub mod task_actor_scheduling_policy_v1;
+pub mod actor_bounded_checkpoint_v2;
+pub mod callable_metadata_plan_v1;
+pub mod callable_metadata_syntax_v1;

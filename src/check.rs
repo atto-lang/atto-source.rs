@@ -19,9 +19,11 @@ use crate::diag::{Diagnostic, Pos};
 mod generator_lower;
 mod loan_liveness;
 pub mod typed_cfg_census;
+pub mod inline_factory_certificate;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+mod inline_factory;
 mod task_desugar;
 mod inheritance;
 mod task_plan;
@@ -940,11 +942,34 @@ pub fn check(p: &Program) -> R<TProgram> {
 
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    check_with_return_origin_impl(p,bodies,origin,None)
+}
+pub(crate) fn check_with_direct_declarations(p:&Program,expected:&[crate::direct_census_identity::DirectDecl])->R<TProgram>{
+    check_with_return_origin_impl(p,&BTreeMap::new(),&mut None,Some(expected))
+}
+fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
+    origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
     let inherited = inheritance::lower(p)?;
+    // Recover the previously merged, bounded scalar factory optimization.
+    // Do not bypass newer interface/trait or inheritance admission. On any
+    // unknown source shape or typed certificate failure, retain the ordinary
+    // checker and its project return-origin diagnostics.
+    if p.contracts.is_empty() {
+        if let Some(inline) = inline_factory::inline_scalar_returns(p) {
+            if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
+                if inline_factory_certificate::derive(&candidate).is_some() {
+                    if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&inline,&candidate)?;}
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
     let desugared = task_desugar::desugar(&inherited)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered, bodies, origin)
+    let checked=check_lowered(&lowered,bodies,origin)?;
+    if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
+    Ok(checked)
 }
 
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
