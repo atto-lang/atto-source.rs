@@ -93,4 +93,64 @@ try {
  assert.equal(existsSync(unmarkedOut),false);
  console.log('SUSP_MAY_READY_INT PASS result=42 cooperative_turns=1 external_request=0 unmarked_rejected=1');
 
+ // A braced inner statement must not steal the enclosing keyword conditional's fi.
+ const nested=join(work,'nested-braces.atto'), nestedOut=join(work,'nested-braces.wasm');
+ writeFileSync(nested,'pub susp fnc main(): int { if true do if false { return await 41; } fi return 42; }\n');
+ const nestedBuild=spawnSync(attoc,[nested,'-o',nestedOut],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+ assert.ifError(nestedBuild.error);assert.equal(nestedBuild.signal,null);assert.equal(nestedBuild.status,0,nestedBuild.stderr);
+ const nestedModule=new WebAssembly.Module(readFileSync(nestedOut));
+ assert.deepEqual(WebAssembly.Module.imports(nestedModule),[]);
+ const nestedApi=new WebAssembly.Instance(nestedModule,{}).exports;
+ const nestedHandle=nestedApi.atto_task_main();
+ assert.equal(nestedApi.atto_task_resume(nestedHandle,0n),0);
+ assert.equal(nestedApi.atto_task_result(nestedHandle),42n);
+ nestedApi.atto_task_close(nestedHandle);
+ assert.equal(nestedApi.panic_code.value,0);
+ // Missing fi remains an error for a keyword-delimited conditional.
+ const missing=join(work,'missing-fi.atto'), missingOut=join(work,'missing-fi.wasm');
+ writeFileSync(missing,'pub susp fnc main(): int { if false do return await 41; return 42; }\n');
+ const missingBuild=spawnSync(attoc,[missing,'-o',missingOut],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+ assert.ifError(missingBuild.error);assert.equal(missingBuild.signal,null);assert.equal(missingBuild.status,1,missingBuild.stderr);
+ assert.match(missingBuild.stderr,/\bE_(?:FI|SYNTAX|EOF)\b/);
+ assert.equal(existsSync(missingOut),false);
+ console.log('SUSP_MAY_BRACE_DELIMITERS PASS nested=1 missing_fi=1');
+
+ // Paired witnesses for the pipeline form and normalized prefix aliases.
+ for(const [i,marker] of ['susp','suspends','⧖','∂'].entries()){
+  const source=join(work,'pipe-'+i+'.atto'), out=join(work,'pipe-'+i+'.wasm');
+  writeFileSync(source,'pub '+marker+' fnc main(): int { return (40 + 2) |> await; }\n');
+  const run=spawnSync(attoc,[source,'-o',out],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+  assert.ifError(run.error);assert.equal(run.signal,null);assert.equal(run.status,0,run.stderr);
+  const bytes=readFileSync(out);
+  assert.ok(WebAssembly.validate(bytes));
+  const module=new WebAssembly.Module(bytes);
+  const sections=WebAssembly.Module.customSections(module,'atto.task.v1');
+  assert.equal(sections.length,1);
+  assert.deepEqual([...new Uint8Array(sections[0])],[1]);
+  assert.deepEqual(WebAssembly.Module.imports(module),[]);
+  const api=new WebAssembly.Instance(module,{}).exports;
+  assert.equal(api.main,undefined);
+  const handle=api.atto_task_main();
+  assert.equal(typeof handle,'bigint');
+  assert.notEqual(handle,0n);
+  assert.equal(api.atto_task_resume(handle,0n),6,'ready pipeline await cooperates exactly once');
+  assert.equal(api.atto_task_resume(handle,0n),0,'ready pipeline await then finishes');
+  assert.equal(api.atto_task_result(handle),42n);
+  api.atto_task_close(handle);
+  assert.equal(api.panic_code.value,0);
+ }
+ for(const [i,sourceText] of [
+  'pub fnc main(): int { return 42 |> await; }',
+  'pub fnc main(): int { return (await 42) + 0; }'
+ ].entries()){
+  const source=join(work,'uncolored-'+i+'.atto'), out=join(work,'uncolored-'+i+'.wasm');
+  writeFileSync(source,sourceText+'\n');
+  const run=spawnSync(attoc,[source,'-o',out],{encoding:'utf8',timeout:30000,maxBuffer:1<<20});
+  assert.ifError(run.error);assert.equal(run.signal,null);assert.equal(run.status,1,run.stderr);
+  assert.match(run.stderr,/\bE_(?:SUSPEND|EFFECT)\b/);
+  assert.equal(existsSync(out),false);
+  assert.equal(run.stdout,'');
+ }
+ console.log('SUSP_MAY_PIPELINE PASS alias_controls=4 uncolored_controls=2');
+
 }finally{rmSync(work,{recursive:true,force:true});}

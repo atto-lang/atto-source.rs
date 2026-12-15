@@ -2099,7 +2099,23 @@ impl Parser {
         let start = self.pos();
         self.eat_word("pub");
         let is_pure = self.eat_word("pure");
-        let is_suspending = self.eat_word("susp") || self.eat_word("suspends");
+        // Restore contextual negative color from merged #1917. Only a named
+        // fnc/routine header (or a conflicting color sequence) consumes nos/nosusp.
+        // The lexer and return-first named types remain unchanged.
+        let positive = |w: Option<&str>| matches!(w, Some("susp" | "suspends"));
+        let negative = |w: Option<&str>| matches!(w, Some("nos" | "nosusp"));
+        let first = self.word_at(0);
+        let is_suspending = positive(first);
+        let explicit_negative = negative(first) &&
+            (matches!(self.word_at(1), Some("fnc" | "routine")) ||
+             positive(self.word_at(1)) || negative(self.word_at(1)));
+        if is_suspending || explicit_negative {
+            self.advance();
+            if positive(self.word_at(0)) || negative(self.word_at(0)) {
+                return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_EFFECT",
+                    "suspension color must occur once; positive and negative markers cannot be combined"));
+            }
+        }
         if self.is_word("private") {
             return Err(unsupported(self.pos(), "'private' visibility"));
         }
@@ -3507,7 +3523,8 @@ impl Parser {
         let cond = self.parse_cond_head()?;
         let mut arms = Vec::new();
         let mut otherwise = None;
-        if *self.peek() == Tok::LBrace {
+        let braced = *self.peek() == Tok::LBrace;
+        if braced {
             arms.push((cond, self.parse_block()?));
             loop {
                 if self.eat_word("elif")
@@ -3559,7 +3576,8 @@ impl Parser {
                 }
             }
         }
-        if !self.eat_word("fi") {
+        // Braced statements own their closing brace, not an enclosing `fi`.
+        if !braced && !self.eat_word("fi") {
             return Err(Diagnostic::new(
                 self.pos(),
                 if *self.peek() == Tok::Eof { "E_EOF" } else { "E_FI" },
