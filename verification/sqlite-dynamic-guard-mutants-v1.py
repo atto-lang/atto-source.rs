@@ -1,7 +1,6 @@
 """Compile actual emitter mutants and execute their WASM against an independent i64 oracle."""
-import json
 from pathlib import Path
-import shutil
+import tarfile
 import subprocess
 import sys
 import tempfile
@@ -11,17 +10,6 @@ source = (root / 'src/sqlite_mutation_guest_v1.rs').read_text()
 fixture = (root / 'tests/fixtures/sqlite-mutation-guest-v1.atto').read_text()
 fixture = fixture.replace('main()', 'main(int revision)').replace('0, "hello"', 'revision, "hello"')
 assert 'main(int revision)' in fixture and 'revision, "hello"' in fixture
-driver = """#![allow(dead_code)]
-#[path="diag.rs"] mod diag;
-#[path="lexer.rs"] mod lexer;
-#[path="sqlite_mutation_guest_v1.rs"] mod sqlite_mutation_guest_v1;
-fn main() {
- let a:Vec<String>=std::env::args().collect();
- let source=std::fs::read_to_string(&a[1]).unwrap();
- let result=sqlite_mutation_guest_v1::compile(&source,true,true).unwrap();
- std::fs::write(&a[2],result).unwrap();
-}
-"""
 observer = """import {readFileSync} from 'node:fs';
 const bytes=readFileSync(process.argv[2]),memory=new WebAssembly.Memory({initial:1,maximum:2});
 let calls=0,seen;
@@ -53,15 +41,28 @@ mutants = [
 ]
 with tempfile.TemporaryDirectory(prefix='atto-sqlite-emitter-') as tmp:
     d=Path(tmp)
-    for name in ('lexer.rs','diag.rs'):
-        shutil.copyfile(root/'src'/name,d/name)
-    (d/'driver.rs').write_text(driver)
+    archive = d / 'source.tar'
+    checkout = d / 'checkout'
+    checkout.mkdir()
+    subprocess.run(['git', '-C', str(root), 'archive', '--format=tar',
+                    '-o', str(archive), 'HEAD'], check=True, timeout=60)
+    with tarfile.open(archive) as tar:
+        tar.extractall(checkout, filter='data')
+    module = checkout / 'src/sqlite_mutation_guest_v1.rs'
+    assert module.read_text() == source, 'working source differs from archived HEAD'
     (d/'fixture.atto').write_text(fixture)
     (d/'observe.mjs').write_text(observer)
     def run(code):
-        (d/'sqlite_mutation_guest_v1.rs').write_text(code)
-        subprocess.run(['rustc','--edition=2021','-D','warnings',str(d/'driver.rs'),'-o',str(d/'compile')],check=True,timeout=60)
-        subprocess.run([str(d/'compile'),str(d/'fixture.atto'),str(d/'guest.wasm')],check=True,timeout=10)
+        module.write_text(code)
+        # Build and execute the real CLI; compilation failure is not a kill.
+        subprocess.run(['cargo','build','--bin','attoc'], cwd=checkout,
+                       check=True, timeout=180)
+        output = d / 'guest.wasm'
+        output.unlink(missing_ok=True)
+        subprocess.run([str(checkout/'target/debug/attoc'),
+                        '--sqlite-mutation-guest-v1','--grant=SQLITE_DISK',
+                        '--grant=FILESYSTEM_WRITE',str(d/'fixture.atto'),
+                        '-o',str(output)],check=True,timeout=10)
         return subprocess.run(['node',str(d/'observe.mjs'),str(d/'guest.wasm')],capture_output=True,text=True,timeout=20)
     control=run(source)
     assert control.returncode==0 and 'GUARD_CASES 8204 failures 0' in control.stdout,(control.stdout,control.stderr)
