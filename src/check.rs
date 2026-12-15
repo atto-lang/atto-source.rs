@@ -4958,7 +4958,7 @@ impl<'a> FnCx<'a> {
             if signed || matches!(member.as_str(), "call" | "$atto_bare_call") {
                 // The alternate AST is syntax only, never an evaluated call
                 // operand. Reject malformed internal marker before indexing.
-                if signed && args.len() != 2 {
+                if signed && args.len() < 2 {
                     return Err(Diagnostic::new(e.pos, "E_SYNTAX", "invalid signed call candidate"));
                 }
                 if let ExprKind::Var(target) = &base.kind {

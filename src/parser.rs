@@ -238,6 +238,8 @@ pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 // A sign is a candidate operand starter, not a decision that the receiver
 // is callable. Ordinary member arithmetic is retained as a separate AST.
 pub(crate) const SIGNED_BARE_CALL: &str = "$atto_signed_bare_call";
+// Unspellable marker carrying an admitted private scalar Tuple shape.
+pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     if first.pos.line != member.pos.line
@@ -3885,7 +3887,7 @@ impl Parser {
         // separate deferred-boundary integration for ordinary tuple elements.
         let mut marker = "$atto_bare_call";
         if signed && args.len() == 1 {
-            if let Some(ordinary) = self.signed_member_alternative(root, self.i) {
+            if let Some(ordinary) = self.signed_member_alternative(root, self.i, None) {
                 args.insert(0, ordinary);
                 marker = SIGNED_BARE_CALL;
             }
@@ -3899,7 +3901,7 @@ impl Parser {
     // parentheses, unary precedence and infix precedence are distinct. The
     // bounded alternate parse cannot recursively fork on another signed
     // candidate; nested ambiguous member alternatives remain unsupported.
-    fn signed_member_alternative(&self, start: usize, end: usize) -> Option<Expr> {
+    fn signed_member_alternative(&self, start: usize, end: usize, tuple: Option<(&str, Pos)>) -> Option<Expr> {
         let span = self.toks.get(start..end)?;
         if span.len() > 256 || self.struct_value_bindings.is_some()
             || span.get(1..)?.windows(4).any(|w|
@@ -3922,7 +3924,16 @@ impl Parser {
         p.state_method = self.state_method;
         p.state_binder = self.state_binder.clone();
         p.implicit_local_loan_profile = self.implicit_local_loan_profile;
-        let e = p.parse_expr().ok()?;
+        let first = p.parse_expr().ok()?;
+        let e = if let Some((shape, pos)) = tuple {
+            let mut items = vec![first];
+            while p.eat(&Tok::Comma) {
+                if *p.peek() == Tok::Eof { break; }
+                if items.len() >= 16 { return None; }
+                items.push(p.parse_expr().ok()?);
+            }
+            Expr { kind: ExprKind::New(shape.to_owned(), items), pos }
+        } else { first };
         if *p.peek() != Tok::Eof || p.type_names.len() != self.type_names.len()
             || p.array_types.len() != self.array_types.len() { return None; }
         Some(e)
@@ -4903,6 +4914,31 @@ impl Parser {
                 return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
+                w if w.starts_with(SIGNED_TUPLE_CANDIDATE) => {
+                    let shape = &w[SIGNED_TUPLE_CANDIDATE.len()..];
+                    self.advance();
+                    self.expect(Tok::LParen, "signed Tuple candidate")?;
+                    let start = self.i;
+                    let old = self.ascription_colon;
+                    self.ascription_colon = true;
+                    let candidate = self.parse_bare_root(true);
+                    self.ascription_colon = old;
+                    let candidate = candidate?;
+                    let end = self.i;
+                    self.expect(Tok::RParen, "closing signed Tuple candidate")?;
+                    let ExprKind::MethodCall(receiver, member, mut args) = candidate.kind else {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid signed Tuple candidate"));
+                    };
+                    if member != "$atto_bare_call" {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid signed Tuple candidate marker"));
+                    }
+                    if let Some(ordinary) = self.signed_member_alternative(start, end, Some((shape, pos))) {
+                        args.insert(0, ordinary);
+                        ExprKind::MethodCall(receiver, SIGNED_BARE_CALL.into(), args)
+                    } else {
+                        ExprKind::MethodCall(receiver, member, args)
+                    }
+                }
                 "borrow_mut" if *self.peek_at(1) == Tok::Bang => {
                     return Err(Diagnostic::new(pos, "E_SYNTAX", "use 'borrow! mut owner', not 'borrow_mut! owner'"));
                 }

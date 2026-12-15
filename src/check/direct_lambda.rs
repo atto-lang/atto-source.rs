@@ -496,7 +496,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         if matches!(&receiver.kind, ExprKind::Var(name) if *name == d.source) {
             if member == "call" || member == "$atto_bare_call" || member == crate::parser::SIGNED_BARE_CALL {
                 if member == crate::parser::SIGNED_BARE_CALL {
-                    if args.len() != 2 {
+                    if args.len() < 2 {
                         return Err(error(e.pos, "E_SYNTAX", "invalid signed call candidate"));
                     }
                     // Resolve lexical callable before rewriting any argument;
