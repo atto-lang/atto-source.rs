@@ -63,6 +63,9 @@ pub struct TargetHeaders {
     pub namespace: Option<String>,
     /// Local names of static imports. Export paths are not resolved or linked here.
     pub imports: Vec<String>,
+    pub mixed_imports: Vec<crate::import_v2::MixedImport>,
+    pub const_imports: Vec<String>,
+    pub constants: Vec<String>,
     pub actors: Vec<String>,
     /// Non-instantiating class forward declarations.
     pub class_forwards: Vec<String>,
@@ -534,11 +537,53 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                !out.constructors.is_empty() || !out.receivers.is_empty() {
                 return Err(c.err("E_SYNTAX", "module imports must precede actor declarations"));
             }
+            if crate::import_v2::is_mixed(toks, c.i) {
+                let (mixed, end) = crate::import_v2::parse_mixed(toks, c.i)?;
+                // Cap the aggregate file import set, not merely each list.
+                if out.imports.len().saturating_add(mixed.selectors.len()) > crate::import_v2::MAX_ITEMS {
+                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+                }
+                for item in &mixed.selectors {
+                    if out.mixed_imports.iter().flat_map(|m| m.selectors.iter())
+                        .any(|prior| crate::import_v2::obstructs(prior, item)) {
+                        return Err(c.err("E_DUPLICATE", "non-namespace import obstructs qualified binding"));
+                    }
+                    let alias = &item.binding;
+                    if out.imports.contains(alias) {
+                        return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
+                    }
+                    import_sites.push((alias.clone(), pos));
+                    if item.kind == crate::import_v2::Kind::Const { out.const_imports.push(alias.clone()); }
+                    out.imports.push(alias.clone());
+                }
+                out.mixed_imports.push(mixed);
+                c.i = end;
+                decls += 1;
+                continue;
+            }
+            if let Some((bindings, end)) = crate::library::builtin_bindings(toks, c.i - 1)? {
+                if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
+                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+                }
+                for alias in bindings {
+                    if out.imports.iter().any(|prior| prior == &alias
+                        || crate::import_v2::strict_prefix(prior, &alias)
+                        || crate::import_v2::strict_prefix(&alias, prior)) {
+                        return Err(c.err("E_DUPLICATE", format!("overlapping builtin import binding '{alias}'")));
+                    }
+                    import_sites.push((alias.clone(), pos));
+                    out.imports.push(alias);
+                }
+                c.i = end;
+                decls += 1;
+                continue;
+            }
             let mut bindings = Vec::new();
+            let const_only = c.take_word("const");
             // Canonical shorthand is a compile-time package namespace binding.
             // Parse-only headers have no authority to resolve the package or
             // allow guest I/O. The executable import linker rejects packages.
-            let package_shorthand = c.word() == Some("pkg")
+            let package_shorthand = !const_only && c.word() == Some("pkg")
                 && c.toks.get(c.i + 1)
                     .is_some_and(|t| matches!(&t.tok, Tok::Str(_)));
             if package_shorthand {
@@ -570,7 +615,10 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 bindings.push(binding);
                 c.expect(&Tok::Semi, "expected ';' after package import")?;
             } else {
-                let legacy_pkg = if c.take_word("module") {
+                let legacy_pkg = if const_only {
+                    c.import_names(&mut bindings)?;
+                    false
+                } else if c.take_word("module") {
                     // Explicit module namespace import: canonical `import module name from pkg "x"`;
                     // no class instance or runtime object is created by this header.
                     bindings.push(c.ident()?);
@@ -621,16 +669,52 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 }
                 c.expect(&Tok::Semi, "expected ';' after import")?;
             }
+            if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
+                return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+            }
             for alias in bindings {
                 if out.imports.contains(&alias) {
                     return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
                 }
                 import_sites.push((alias.clone(), pos));
+                if const_only { out.const_imports.push(alias.clone()); }
                 out.imports.push(alias);
             }
         } else if c.take_word("define") {
             saw_declaration = true;
-            if c.take_word("state") {
+            if c.take_word("const") {
+                let _ty = c.type_name()?;
+                let name = c.ident()?;
+                if !c.take(&Tok::Assign) && !c.take_word("as") {
+                    return Err(c.err("E_SYNTAX", "define const requires = or as initializer"));
+                }
+                let start = c.i;
+                let mut depth = 0usize;
+                while *c.tok() != Tok::Semi || depth != 0 {
+                    match c.tok() {
+                        Tok::LParen => {
+                            depth += 1;
+                            if depth > 32 { return Err(c.err("E_SOURCE_LIMIT", "const initializer nesting exceeds 32")); }
+                        }
+                        Tok::RParen if depth > 0 => depth -= 1,
+                        Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::LBracket | Tok::RBracket => {
+                            return Err(c.err("E_SYNTAX", "malformed top-level const initializer"));
+                        }
+                        Tok::Eof => return Err(c.err("E_EOF", "unterminated const initializer")),
+                        _ => {}
+                    }
+                    if c.i - start >= 256 {
+                        return Err(c.err("E_SOURCE_LIMIT", "const initializer exceeds 256 tokens"));
+                    }
+                    c.next();
+                }
+                if c.i == start { return Err(c.err("E_SYNTAX", "empty const initializer")); }
+                c.expect(&Tok::Semi, "expected ';' after const declaration")?;
+                if out.constants.contains(&name) {
+                    return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate file constant '{name}'")));
+                }
+                out.constants.push(name);
+            } else if c.take_word("state") {
                 let owner = c.state_attachment()?;
                 if out.state_owners.contains(&owner) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE",
@@ -754,12 +838,18 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
     // shadow a declared nominal owner or a file-level callable. Detect
     // collisions independent of declaration order, before any lowering.
     for (import_name, import_pos) in &import_sites {
+        let blocked_prefix = import_name.contains('.')
+            && function_names.iter().chain(out.constants.iter())
+                .chain(out.actors.iter()).chain(out.classes.iter())
+                .chain(out.class_forwards.iter()).chain(out.struct_forwards.iter())
+                .chain(out.definitions.iter().map(|d| &d.name))
+                .any(|n| crate::import_v2::strict_prefix(n, import_name));
         let nominal_collision = out.actors.contains(import_name)
             || out.classes.contains(import_name)
             || out.class_forwards.contains(import_name)
             || out.struct_forwards.contains(import_name)
             || out.definitions.iter().any(|decl| &decl.name == import_name);
-        if nominal_collision || function_names.contains(import_name) {
+        if blocked_prefix || nominal_collision || function_names.contains(import_name) || out.constants.contains(import_name) {
             return Err(Diagnostic::new(*import_pos, "E_DUPLICATE",
                 format!("import binding '{import_name}' conflicts with a local declaration")));
         }

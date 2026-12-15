@@ -98,3 +98,16 @@ fn checked_wakes_do_not_fall_back_to_plain_scalar_output() {
     assert_eq!(compile_checked_task_wakes(source).unwrap_err().code, "E_TASK_WAKE_PROFILE");
 }
 
+#[test]
+fn checked_wakes_reject_invalid_source_envelopes_before_lexing() {
+    let good = "pub susp fnc main(): int { await sleeper(1ms); return 42; }";
+    for source in [
+        format!("\u{feff}{good}"),
+        format!("{good}\0"),
+        " ".repeat(atto_compiler::SOURCE_CAP + 1),
+    ] {
+        assert_eq!(compile_checked_task_wakes(&source).unwrap_err().code,
+            "E_TASK_WAKE_PROFILE");
+    }
+    assert!(compile_checked_task_wakes(good).is_ok());
+}
