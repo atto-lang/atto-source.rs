@@ -494,7 +494,15 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
     // argument order, arity, signature, captures and the private target.
     if let ExprKind::MethodCall(receiver, member, args) = &mut e.kind {
         if matches!(&receiver.kind, ExprKind::Var(name) if *name == d.source) {
-            if member == "call" || member == "$atto_bare_call" {
+            if member == "call" || member == "$atto_bare_call" || member == crate::parser::SIGNED_BARE_CALL {
+                if member == crate::parser::SIGNED_BARE_CALL {
+                    if args.len() < 2 {
+                        return Err(error(e.pos, "E_SYNTAX", "invalid signed call candidate"));
+                    }
+                    // Resolve lexical callable before rewriting any argument;
+                    // the ordinary member interpretation is discarded.
+                    args.remove(0);
+                }
                 e.kind = ExprKind::Call(d.source.clone(), std::mem::take(args));
             } else if member == "apply" {
                 if d.declared.is_none() {

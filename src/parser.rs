@@ -235,8 +235,11 @@ pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 
 // Shared with Tuple preprocessing: the token boundary rule must never
 // disagree about which commas belong to a grouped bare invocation.
-// Signed operands are handled by the separate receiver-aware follow-up.
-// Do not intercept ordinary numeric member arithmetic in this slice.
+// A sign is a candidate operand starter, not a decision that the receiver
+// is callable. Ordinary member arithmetic is retained as a separate AST.
+pub(crate) const SIGNED_BARE_CALL: &str = "$atto_signed_bare_call";
+// Unspellable marker carrying an admitted private scalar Tuple shape.
+pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     if first.pos.line != member.pos.line
@@ -245,6 +248,7 @@ pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     }
     match &first.tok {
         Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) => true,
+        Tok::Minus | Tok::Plus => true,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
             "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
             || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
@@ -287,6 +291,9 @@ pub struct Parser {
     named_stage_allowed: bool,
     named_stage_helpers: Vec<Func>,
     implicit_local_loan_profile: bool,
+    // Shared remaining work carried into and returned from alternate parses.
+    signed_alternative_budget: usize,
+    signed_alternative_depth: u8,
 }
 
 struct TypeFirstField {
@@ -425,6 +432,8 @@ impl Parser {
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
             implicit_local_loan_profile: false,
+            signed_alternative_budget: 65536,
+            signed_alternative_depth: 0,
         }
     }
 
@@ -3910,6 +3919,8 @@ impl Parser {
             return self.parse_expr();
         }
         let line = member.pos.line;
+        let root = self.i;
+        let signed = matches!(self.peek_at(3), Tok::Plus | Tok::Minus);
         for _ in 0..3 { self.advance(); }
         let mut args = Vec::new();
         loop {
@@ -3922,23 +3933,94 @@ impl Parser {
             let start = self.i;
             let arg = self.parse_expr()?;
             let mut groups = 0usize;
+            let mut boundary_error = None;
             for token in &self.toks[start..self.i] {
                 match token.tok {
                     Tok::LParen | Tok::LBracket | Tok::LBrace => groups += 1,
                     Tok::RParen | Tok::RBracket | Tok::RBrace => groups = groups.saturating_sub(1),
-                    Tok::PipeGt | Tok::PipeLt if groups == 0 => return Err(Diagnostic::new(
-                        token.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")),
-                    _ if groups == 0 && token.pos.line != line => return Err(Diagnostic::new(
-                        token.pos, "E_SYNTAX", "bare call arguments must stay on the logical line")),
+                    Tok::PipeGt | Tok::PipeLt if groups == 0 => { boundary_error = Some(Diagnostic::new(
+                        token.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")); break; }
+                    _ if groups == 0 && token.pos.line != line => { boundary_error = Some(Diagnostic::new(
+                        token.pos, "E_SYNTAX", "bare call arguments must stay on the logical line")); break; }
                     _ => {}
                 }
+            }
+            if let Some(err) = boundary_error {
+                // If the bare grammar itself is unavailable, preserve an
+                // ordinary single member expression. A function reference
+                // still cannot be used as a numeric value by the checker.
+                if signed && args.is_empty() && *self.peek() != Tok::Comma {
+                    if let Some(ordinary) = self.signed_member_alternative(root, self.i, None) {
+                        return Ok(ordinary);
+                    }
+                }
+                return Err(err);
             }
             args.push(arg);
             if !self.eat(&Tok::Comma) { break; }
         }
+        // Keep both syntactic interpretations for a single signed item;
+        // select exactly one only after lexical receiver resolution. A comma
+        // list is still a callable candidate; the legacy Tuple prepass needs
+        // separate deferred-boundary integration for ordinary tuple elements.
+        let mut marker = "$atto_bare_call";
+        if signed && args.len() == 1 {
+            if let Some(ordinary) = self.signed_member_alternative(root, self.i, None) {
+                args.insert(0, ordinary);
+                marker = SIGNED_BARE_CALL;
+            }
+        }
         Ok(Expr { kind: ExprKind::MethodCall(
             Box::new(Expr { kind: ExprKind::Var(receiver), pos }),
-            "$atto_bare_call".into(), args), pos })
+            marker.into(), args), pos })
+    }
+
+    // Reuse the ordinary expression parser, not a hand-reassociated tree:
+    // parentheses, unary precedence and infix precedence are distinct. The
+    // Bounded alternative work permits nested signed groups without
+    // unbounded binary parsing. Charge all descendants, including failures.
+    fn signed_member_alternative(&mut self, start: usize, end: usize, tuple: Option<(&str, Pos)>) -> Option<Expr> {
+        let span = self.toks.get(start..end)?;
+        let cost = span.len();
+        if cost > 256 || self.struct_value_bindings.is_some()
+            || self.signed_alternative_depth >= 4 || cost > self.signed_alternative_budget {
+            return None;
+        }
+        self.signed_alternative_budget -= cost;
+        let mut tokens = span.to_vec();
+        tokens.push(Token { tok: Tok::Eof, pos: self.toks.get(end)?.pos });
+        let mut p = Self::new(tokens);
+        p.depth = self.depth;
+        p.height = self.height;
+        p.ascription_colon = self.ascription_colon;
+        p.lambda_nesting = self.lambda_nesting;
+        p.type_names = self.type_names.clone();
+        p.array_types = self.array_types.clone();
+        p.in_generator = self.in_generator;
+        p.in_suspending = self.in_suspending;
+        p.erlang_body = self.erlang_body;
+        p.state_method = self.state_method;
+        p.state_binder = self.state_binder.clone();
+        p.implicit_local_loan_profile = self.implicit_local_loan_profile;
+        p.signed_alternative_budget = self.signed_alternative_budget;
+        p.signed_alternative_depth = self.signed_alternative_depth + 1;
+        let result = (|| {
+        let first = p.parse_expr().ok()?;
+        let e = if let Some((shape, pos)) = tuple {
+            let mut items = vec![first];
+            while p.eat(&Tok::Comma) {
+                if *p.peek() == Tok::Eof { break; }
+                if items.len() >= 16 { return None; }
+                items.push(p.parse_expr().ok()?);
+            }
+            Expr { kind: ExprKind::New(shape.to_owned(), items), pos }
+        } else { first };
+        if *p.peek() != Tok::Eof || p.type_names.len() != self.type_names.len()
+            || p.array_types.len() != self.array_types.len() { return None; }
+        Some(e)
+        })();
+        self.signed_alternative_budget = p.signed_alternative_budget;
+        result
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
@@ -5105,6 +5187,31 @@ impl Parser {
                 return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
+                w if w.starts_with(SIGNED_TUPLE_CANDIDATE) => {
+                    let shape = &w[SIGNED_TUPLE_CANDIDATE.len()..];
+                    self.advance();
+                    self.expect(Tok::LParen, "signed Tuple candidate")?;
+                    let start = self.i;
+                    let old = self.ascription_colon;
+                    self.ascription_colon = true;
+                    let candidate = self.parse_bare_root(true);
+                    self.ascription_colon = old;
+                    let candidate = candidate?;
+                    let end = self.i;
+                    self.expect(Tok::RParen, "closing signed Tuple candidate")?;
+                    let ExprKind::MethodCall(receiver, member, mut args) = candidate.kind else {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid signed Tuple candidate"));
+                    };
+                    if member != "$atto_bare_call" {
+                        return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid signed Tuple candidate marker"));
+                    }
+                    if let Some(ordinary) = self.signed_member_alternative(start, end, Some((shape, pos))) {
+                        args.insert(0, ordinary);
+                        ExprKind::MethodCall(receiver, SIGNED_BARE_CALL.into(), args)
+                    } else {
+                        ExprKind::MethodCall(receiver, member, args)
+                    }
+                }
                 "borrow_mut" if *self.peek_at(1) == Tok::Bang => {
                     return Err(Diagnostic::new(pos, "E_SYNTAX", "use 'borrow! mut owner', not 'borrow_mut! owner'"));
                 }
