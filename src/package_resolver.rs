@@ -412,6 +412,27 @@ pub(crate) fn compile_local_snapshot(
 ) -> R<Vec<u8>> {
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
+    let tokens = crate::lexer::lex(&source)?;
+    if crate::const_import_link::has_selections(&tokens) {
+        // Reuse the checked one-hop literal and function linker. The editable
+        // manifest still authorizes each canonical source path and provider.
+        metadata.check_provider(entry, &source)?;
+        let mut provider_error = None;
+        let result = crate::compile_with_imports(&source, Path::new(entry), |path| {
+            let source = (|| {
+                let relative = path.to_str().ok_or_else(|| error("E_IMPORT_PATH", "invalid relative file path"))?;
+                metadata.check_project_source(relative)?;
+                let provider = load(relative)?;
+                metadata.check_provider(relative, &provider)?;
+                Ok(provider)
+            })();
+            source.map_err(|diagnostic| {
+                provider_error = Some(diagnostic);
+                std::io::Error::from(std::io::ErrorKind::InvalidData)
+            })
+        });
+        return provider_error.map_or(result, Err);
+    }
     // Resolve the entry's compiler-owned imports against the registry.
     // Provider source must not gain access to the entry's builtin modules
     // after the linker combines the graph.

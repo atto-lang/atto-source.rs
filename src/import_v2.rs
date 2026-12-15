@@ -274,6 +274,13 @@ pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
                         && !s.path.contains('.') && !s.binding.contains('.'))))
 }
 
+pub(crate) fn local_constant_group(import: &MixedImport) -> bool {
+    matches!(&import.source, Source::Local(_))
+        && import.selectors.iter().any(|s| s.kind == Kind::Const)
+        && import.selectors.iter().all(|s| matches!(s.kind, Kind::Fnc | Kind::Const)
+            && !s.path.contains('.') && !s.binding.contains('.'))
+}
+
 pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
     if !source.contains("import") { return Ok(()); }
     if source.len() > crate::SOURCE_CAP {
@@ -286,7 +293,10 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
         let start = i + 1;
         if is_mixed(&tokens, start) {
             let (import, end) = parse_mixed(&tokens, start)?;
-            if allow_local && local_file_view_group(&import) { i = end; continue; }
+            if allow_local && (local_file_view_group(&import) || local_constant_group(&import)) {
+                i = end;
+                continue;
+            }
             return Err(Diagnostic::new(tokens[i].pos, "E_UNSUPPORTED", "mixed import syntax parsed; typed linking is not implemented"));
         }
         // Leave legacy forms to their existing linkers. The builtin
