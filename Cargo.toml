@@ -554,3 +554,7 @@ path = "tests/bare_callable_root_v1.rs"
 [[test]]
 name = "named_static_call_v1"
 path = "tests/named_static_call_v1.rs"
+
+[[test]]
+name = "actor_spawn_reservation"
+path = "tests/actor_spawn_reservation.rs"
