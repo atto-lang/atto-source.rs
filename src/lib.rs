@@ -1420,3 +1420,23 @@ pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
     Ok(bytes)
 }
 
+
+mod implicit_local_loan_profile;
+/// Opt-in closed readonly class-local loan profile. Actual checked Wasm,
+/// not a host evaluator. Ordinary compile/CLI behavior remains unchanged.
+pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP || source.contains('\0') || source.starts_with('\u{feff}') {
+        return Err(Diagnostic::new(Pos::default(), "E_LOCAL_LOAN_PROFILE", "invalid bounded source"));
+    }
+    let tokens = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    let program = implicit_local_loan_profile::elaborate(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    let bytes = wasm::emit(&typed);
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
