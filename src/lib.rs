@@ -132,6 +132,11 @@ pub mod compiler_cache_key;
 #[cfg(not(target_arch = "wasm32"))]
 mod left_right_metadata;
 pub mod incremental;
+// Existing explicitly selected compiler CLI profiles. These modules emit
+// Wasm; declaring them does not enable them in ordinary source lowering.
+pub mod hosted_stdin_match_v1;
+pub mod hosted_dual_stdio_v1;
+pub mod typed_overflow_wasm_v1;
 /// Fail-closed monomorphic scalar Any specialization; no dynamic Any ABI.
 pub mod any_type_lower;
 /// Source-local scalar products use the checked class/constructor guest ABI.
