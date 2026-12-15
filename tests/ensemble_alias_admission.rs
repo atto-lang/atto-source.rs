@@ -44,11 +44,16 @@ fn lexical_trivia_and_alias_spelling_do_not_bypass_gate() {
     for body in [
         "local_topic.try_publish(share! event)?",
         "local_topic /* trivia */ . try_publish (share! event)?",
-        "local_topic.try_publish(share !event)?",
     ] {
         let src = format!("pub fnc main(): void {{ val receipt = {body}; return; }}");
         assert_eq!(compile(&src).unwrap_err().code, CODE, "{body}");
     }
+}
+
+#[test]
+fn malformed_share_keyword_is_rejected_before_ensemble_gate() {
+    let src = "pub fnc main(): void { val receipt = local_topic.try_publish(share !event)?; return; }";
+    assert_eq!(compile(src).unwrap_err().code, "E_BANG_KEYWORD_WHITESPACE");
 }
 
 #[test]
