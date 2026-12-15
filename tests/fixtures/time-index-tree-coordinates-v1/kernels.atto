@@ -18,13 +18,17 @@ fnc time_segment_base_valid(int leaf_base) -> bool {
   if leaf_base <= 0 || leaf_base > 4611686018427387904 then return false; fi
   return (leaf_base & (leaf_base - 1)) eq 0;
 }
-pub fnc time_segment_leaf_base(int length) -> Option<int> {
-  if length < 0 || length > 4611686018427387904 then return None; fi
+// Internal: caller checks the length bound before entering the loop.
+fnc time_segment_leaf_base_checked(int length) -> int {
   let mut int leaf_base = 1;
   while leaf_base < length do
     set leaf_base <- leaf_base + leaf_base;
   done
-  return Some(leaf_base);
+  return leaf_base;
+}
+pub fnc time_segment_leaf_base(int length) -> Option<int> {
+  if length < 0 || length > 4611686018427387904 then return None; fi
+  return Some(time_segment_leaf_base_checked(length));
 }
 pub fnc time_segment_leaf_position(int leaf_base, int length, int offset) -> Option<int> {
   if !time_segment_base_valid(leaf_base) then return None; fi
