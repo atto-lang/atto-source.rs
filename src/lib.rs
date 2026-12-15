@@ -127,6 +127,9 @@ mod secure_fs;
 pub mod sha256;
 /// Canonical cache-key envelope only; no artifact reuse authority.
 pub mod compiler_cache_key;
+// Existing compiler-host metadata module; no guest API or algorithm change.
+#[cfg(not(target_arch = "wasm32"))]
+mod left_right_metadata;
 pub mod incremental;
 /// Fail-closed monomorphic scalar Any specialization; no dynamic Any ABI.
 pub mod any_type_lower;
