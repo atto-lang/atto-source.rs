@@ -53,7 +53,7 @@ fn compatible(a: &Method, b: &Method, program: &Program) -> bool {
 
 fn merge_pick<T: Clone, K: Ord>(
     into: &mut BTreeMap<K, Vec<Pick<T>>>, key: K, picked: Pick<T>,
-) where K: Ord {
+) {
     into.entry(key).or_default().push(picked);
 }
 
