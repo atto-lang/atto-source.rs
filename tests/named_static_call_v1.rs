@@ -64,9 +64,12 @@ fn receiver_resolves_signed_operand_before_arity() {
                        "negate.call -/*gap*/42"] {
         assert_eq!(compile(&source(&format!("return {expression};"))).unwrap(), expected, "{expression}");
     }
+    let direct_error = compile(&source("return negate(-42,1);")).unwrap_err();
+    assert_eq!(direct_error.code, "E_ARITY");
     for expression in ["negate.call -42,1", "negate.call - 42,1",
                        "negate.call -/*gap*/42,1"] {
-        assert!(compile(&source(&format!("return {expression};"))).is_err(), "{expression}");
+        let err = compile(&source(&format!("return {expression};"))).unwrap_err();
+        assert_eq!(err.code, direct_error.code, "{expression}: {err}");
     }
 }
 
@@ -101,4 +104,24 @@ fn numeric_call_field_retains_arithmetic_and_lexical_shadowing() {
         }
     }
     assert!(compile(&source("return foo.call 8;")).is_err());
+}
+
+#[test]
+fn ordinary_numeric_member_in_known_tuple_shape_keeps_outer_comma() {
+    let prefix = "define class Box as pub let int call = 50; end fnc pair(): Tuple<int,int> { let obj = new Box(); return ";
+    let suffix = "; } pub fnc main(): int { let (a,b) = pair(); return a+b; }";
+    let source = |expr: &str| format!("{prefix}{expr}{suffix}");
+    let expected = compile(&source("((obj.call) - 8,0)")).unwrap();
+    for expr in ["(obj.call -8,0)", "(obj.call - 8,0)", "(obj.call -/*gap*/8,0)"] {
+        assert_eq!(compile(&source(expr)).unwrap(), expected, "{expr}");
+    }
+}
+
+#[test]
+fn callable_infix_argument_boundary_is_not_reassociated() {
+    let expected = compile(&body("return combine(-5*2+3,2);")).unwrap();
+    for expr in ["combine.call -5*2+3,2", "combine.call - 5*2+3,2",
+                 "combine.call -/*gap*/5*2+3,2"] {
+        assert_eq!(compile(&body(&format!("return {expr};"))).unwrap(), expected, "{expr}");
+    }
 }

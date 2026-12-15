@@ -45,7 +45,7 @@ fn signed_first_literal_preserves_grouping_and_wasm() {
             assert_eq!(compile(&body(&format!("return {expression};"))).unwrap(), expected);
         }
     }
-    for expression in ["f.call +\n5,4"] {
+    for expression in ["f.call +\n5,4", "f.call --5,4", "f.call ++5,4"] {
         assert!(compile(&body(&format!("return {expression};"))).is_err(), "{expression}");
     }
 }
