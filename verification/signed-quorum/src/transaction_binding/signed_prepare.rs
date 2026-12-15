@@ -70,7 +70,7 @@ impl PrepareStore {
         tx.commit()?;Ok(s)
     }
     fn check_owner(db:&Connection,id:Id,epoch:u64,key:[u8;32])->R<()>{
-        let (a,b,c):(Vec<u8>,Vec<u8>,Vec<u8>)=db.query_row("SELECT id,epoch,key FROM owner WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let (a,b,c):(Vec<u8>,Vec<u8>,Vec<u8>)=db.query_row("SELECT CASE WHEN typeof(id)='blob' AND length(id)=16 THEN id END, CASE WHEN typeof(epoch)='blob' AND length(epoch)=8 THEN epoch END, CASE WHEN typeof(key)='blob' AND length(key)=32 THEN key END FROM owner WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         if a.as_slice()!=id||b.as_slice()!=epoch.to_be_bytes()||c.as_slice()!=key{return Err("owner mismatch".into())}
         Ok(())
     }
@@ -82,18 +82,98 @@ impl PrepareStore {
         let p=*plan.participants.iter().find(|p|p.id==self.id&&p.epoch==self.epoch).ok_or("not enrolled participant")?;
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check_owner(&tx,self.id,self.epoch,self.key.verifying_key().to_bytes())?;
-        let prior:Option<(Vec<u8>,Vec<u8>)>=tx.query_row("SELECT plan,intent FROM prepared WHERE domain=?1",[&plan.domain[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let read=|db:&Connection| -> R<Option<(Vec<u8>,Vec<u8>)>> {Ok(db.query_row("SELECT CASE WHEN typeof(plan)='blob' AND length(plan)=32 THEN plan END, CASE WHEN typeof(intent)='blob' AND length(intent)=32 THEN intent END FROM prepared WHERE domain=?1",[&plan.domain[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)};
+        let prior=read(&tx)?;
         match prior{
             Some((h,i)) if h.as_slice()==plan.digest()&&i.as_slice()==p.intent=>{},
             Some(_)=>return Err("decision domain reused".into()),
-            None=>{tx.execute("INSERT INTO prepared VALUES(?1,?2,?3)",params![&plan.domain[..],&plan.digest()[..],&p.intent[..]])?;}
+            None=>{if tx.execute("INSERT INTO prepared VALUES(?1,?2,?3)",params![&plan.domain[..],&plan.digest()[..],&p.intent[..]])?!=1{return Err("preparation not persisted".into())}}
         }
+        Self::check_owner(&tx,self.id,self.epoch,self.key.verifying_key().to_bytes())?;
+        if !read(&tx)?.is_some_and(|(h,i)|h.as_slice()==plan.digest()&&i.as_slice()==p.intent){return Err("preparation readback mismatch".into())}
         // A failed durable commit cannot return a signed receipt.
         tx.commit()?;
         let evidence=Prepared{plan_digest:plan.digest(),participant:p};
         Ok(SignedPrepare{evidence,signature:self.key.sign(&message(&evidence)).to_bytes()})
     }
 }
+
+/// Host-only transaction-facing journal. Owns the generic journal; a bound
+/// database cannot be opened by the generic API. Trusted enrollment is fixed.
+/// No live consensus, external anti-rollback anchor, or resource mutation authority.
+pub struct TransactionJournal {
+    journal: crate::decision_journal::Journal,
+    plan: Plan,
+    enrollment: Enrollment,
+}
+impl TransactionJournal {
+    fn scope(plan:&Plan,enrollment:&Enrollment,roster:&crate::Roster)->R<Value>{
+        use sha2::{Digest,Sha256};
+        if roster.domain!=plan.domain || enrollment.0.len()!=plan.participants.len(){
+            return Err("transaction enrollment mismatch".into())
+        }
+        let mut h=Sha256::new();h.update(b"atto-tx-journal-scope-v1\0");h.update(plan.digest());
+        for p in &plan.participants{
+            let k=enrollment.0.get(&(p.id,p.epoch)).ok_or("missing enrolled incarnation")?;
+            h.update(p.id);h.update(p.epoch.to_be_bytes());h.update(k.as_bytes());
+        }
+        Ok(h.finalize().into())
+    }
+    pub fn provision(path:&Path,roster:crate::Roster,plan:Plan,enrollment:Enrollment)->R<Self>{
+        let scope=Self::scope(&plan,&enrollment,&roster)?;
+        let journal=crate::decision_journal::Journal::provision_bound(path,roster,scope)?;
+        Ok(Self{journal,plan,enrollment})
+    }
+    pub fn open(path:&Path,roster:crate::Roster,plan:Plan,enrollment:Enrollment)->R<Self>{
+        let scope=Self::scope(&plan,&enrollment,&roster)?;
+        let journal=crate::decision_journal::Journal::open_bound(path,roster,scope)?;
+        let mut s=Self{journal,plan,enrollment};s.recover()?;Ok(s)
+    }
+    fn encode(receipts:&[SignedPrepare])->Vec<u8>{
+        let mut sorted=receipts.to_vec();sorted.sort_by_key(|r|r.evidence.participant.id);
+        let mut out=Vec::with_capacity(1+152*sorted.len());out.push(sorted.len() as u8);
+        for r in sorted{
+            let e=r.evidence;out.extend(e.plan_digest);out.extend(e.participant.id);
+            out.extend(e.participant.epoch.to_be_bytes());out.extend(e.participant.intent);
+            out.extend(r.signature);
+        }
+        out
+    }
+    fn decode(bytes:&[u8])->R<Vec<SignedPrepare>>{
+        if bytes.is_empty()||bytes[0]>32||bytes.len()!=1+152*usize::from(bytes[0]){
+            return Err("invalid receipt encoding".into())
+        }
+        let mut out=Vec::<SignedPrepare>::new();
+        for row in bytes[1..].chunks_exact(152){
+            let participant=Participant{id:row[32..48].try_into()?,epoch:u64::from_be_bytes(row[48..56].try_into()?),intent:row[56..88].try_into()?};
+            if out.last().is_some_and(|r|r.evidence.participant.id>=participant.id){return Err("noncanonical receipt order".into())}
+            out.push(SignedPrepare{evidence:Prepared{plan_digest:row[..32].try_into()?,participant},signature:row[88..].try_into()?});
+        }
+        Ok(out)
+    }
+    fn check(&self,decision:super::Decision,receipts:&[SignedPrepare])->R<()>{
+        match decision{
+            super::Decision::Commit=>{self.enrollment.verify(&self.plan,receipts)?;},
+            super::Decision::Abort=>if !receipts.is_empty(){return Err("abort must not carry prepare receipts".into())},
+        }
+        Ok(())
+    }
+    pub fn publish(&mut self,ballot:u64,decision:super::Decision,receipts:&[SignedPrepare],votes:&[crate::AcceptVote])->R<crate::decision_journal::Publication>{
+        self.check(decision,receipts)?;
+        // Also reauthenticate any prior decision before reporting replay/conflict.
+        self.recover()?;
+        self.journal.publish_bound(ballot,self.plan.decision_value(decision),votes,&Self::encode(receipts))
+    }
+    pub fn recover(&mut self)->R<Option<super::Decision>>{
+        let Some((cert,bytes))=self.journal.recover_bound()? else{return Ok(None)};
+        let decision=if cert.value()==self.plan.decision_value(super::Decision::Commit){super::Decision::Commit}
+            else if cert.value()==self.plan.decision_value(super::Decision::Abort){super::Decision::Abort}
+            else{return Err("foreign transaction decision".into())};
+        self.check(decision,&Self::decode(&bytes)?)?;
+        Ok(Some(decision))
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -143,5 +223,76 @@ mod tests{
         assert!(Enrollment::new(&[(p[0].id,p[0].epoch,a),(p[1].id,p[1].epoch,a)]).is_err());
         assert!(Enrollment::new(&[(p[0].id,1,a),(p[0].id,2,b)]).is_err());
         assert!(Enrollment::new(&[(p[0].id,0,a)]).is_err());
+    }
+
+    #[test]
+    fn bound_journal_persists_authenticated_receipts_and_blocks_raw_access(){
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("bound");
+        let entries:Vec<_>=(1..=5).map(|i|([i;16],key(i+10).verifying_key().to_bytes())).collect();
+        let roster=||Roster::new([1;16],&entries).unwrap();
+        let p=plan(3);let mut receipts=Vec::new();
+        for part in parts(){
+            let mut store=PrepareStore::provision(&tmp.path().join(format!("p{}",part.id[0])),part.id,part.epoch,key(part.id[0])).unwrap();
+            receipts.push(store.prepare(&p).unwrap());
+        }
+        let sign=|decision|{let r=roster();let v=p.decision_value(decision);
+            (1..=3).map(|i|{let signer=[i;16];AcceptVote{signer,ballot:1,value:v,signature:key(i+10).sign(&r.accept_message(signer,1,v)).to_bytes()}}).collect::<Vec<_>>()};
+        let cv=sign(Decision::Commit);let av=sign(Decision::Abort);
+        let mut j=TransactionJournal::provision(&path,roster(),plan(3),enrollment()).unwrap();
+        assert!(Journal::open(&path,roster()).is_err());
+        assert!(TransactionJournal::open(&path,roster(),plan(4),enrollment()).is_err());
+        let wrong=Enrollment::new(&parts().iter().map(|p|(p.id,p.epoch,key(p.id[0]+20).verifying_key().to_bytes())).collect::<Vec<_>>()).unwrap();
+        assert!(TransactionJournal::open(&path,roster(),plan(3),wrong).is_err());
+        assert!(j.publish(1,Decision::Commit,&receipts[..2],&cv).is_err());
+        let mut forged=receipts.clone();forged[0].signature[0]^=1;
+        assert!(j.publish(1,Decision::Commit,&forged,&cv).is_err());
+        assert!(j.publish(1,Decision::Commit,&receipts,&cv[..2]).is_err());
+        assert!(j.publish(1,Decision::Abort,&receipts,&av).is_err());
+        assert_eq!(j.recover().unwrap(),None);
+        let db=Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_bound BEFORE INSERT ON decision BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(j.publish(1,Decision::Commit,&receipts,&cv).is_err());
+        assert_eq!(j.recover().unwrap(),None);
+        db.execute_batch("DROP TRIGGER fail_bound;").unwrap();
+        assert!(matches!(j.publish(1,Decision::Commit,&receipts,&cv).unwrap(),Publication::New(_)));
+        drop(j);
+        // Recover from the journal alone: no reads of participant DBs or caller-supplied receipts.
+        for part in parts(){std::fs::remove_file(tmp.path().join(format!("p{}",part.id[0]))).unwrap();}
+        let mut j=TransactionJournal::open(&path,roster(),plan(3),enrollment()).unwrap();
+        assert_eq!(j.recover().unwrap(),Some(Decision::Commit));
+        receipts.reverse();
+        assert!(matches!(j.publish(1,Decision::Commit,&receipts,&cv).unwrap(),Publication::Replay(_)));
+        assert_eq!(j.publish(1,Decision::Abort,&[],&av).unwrap(),Publication::Conflict);
+        assert!(Journal::open(&path,roster()).is_err());
+        let mut bytes:Vec<u8>=db.query_row("SELECT evidence FROM decision",[],|r|r.get(0)).unwrap();
+        bytes[100]^=1;db.execute("UPDATE decision SET evidence=?1",[bytes]).unwrap();
+        assert!(j.recover().is_err());
+        drop(j);
+        assert!(TransactionJournal::open(&path,roster(),plan(3),enrollment()).is_err());
+        let abort_path=tmp.path().join("abort");
+        let mut a=TransactionJournal::provision(&abort_path,roster(),plan(3),enrollment()).unwrap();
+        assert!(matches!(a.publish(1,Decision::Abort,&[],&av).unwrap(),Publication::New(_)));drop(a);
+        assert_eq!(TransactionJournal::open(&abort_path,roster(),plan(3),enrollment()).unwrap().recover().unwrap(),Some(Decision::Abort));
+    }
+
+    #[test]
+    fn suppressed_and_rewritten_prepare_inserts_never_issue_receipts(){
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("p1");
+        let part=parts()[0];let p=plan(3);
+        let mut store=PrepareStore::provision(&path,part.id,part.epoch,key(1)).unwrap();
+        store.db.execute_batch("CREATE TRIGGER ignore_insert BEFORE INSERT ON prepared BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        assert!(store.prepare(&p).is_err());
+        assert_eq!(store.db.query_row("SELECT count(*) FROM prepared",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        store.db.execute_batch("DROP TRIGGER ignore_insert; CREATE TRIGGER rewrite AFTER INSERT ON prepared BEGIN UPDATE prepared SET intent=zeroblob(32); END;").unwrap();
+        assert!(store.prepare(&p).is_err());
+        assert_eq!(store.db.query_row("SELECT count(*) FROM prepared",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        store.db.execute_batch("DROP TRIGGER rewrite;").unwrap();
+        let receipt=store.prepare(&p).unwrap();
+        assert_eq!(store.prepare(&p).unwrap().signature,receipt.signature);
+        store.db.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE prepared SET plan=zeroblob(1048576);").unwrap();
+        assert!(store.prepare(&p).is_err());
+        store.db.execute_batch("UPDATE owner SET key=zeroblob(1048576);").unwrap();
+        assert!(store.prepare(&p).is_err());drop(store);
+        assert!(PrepareStore::open(&path,part.id,part.epoch,key(1)).is_err());
     }
 }
