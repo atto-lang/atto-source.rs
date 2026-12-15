@@ -1557,3 +1557,14 @@ pub fn compile_with_task_wait_sites_v1(
     let sites = task_turn_bound::wait_sites_from_checked(&program)?;
     Ok((bytes, sites))
 }
+
+/// Opt-in static call-order certificate over the actual checked task plan.
+/// This preserves ordinary emitted bytes. It is neither a runtime task
+/// incarnation graph nor a general deadlock/livelock or resource proof.
+pub fn compile_with_direct_task_call_order_v1(
+    source: &str,
+) -> Result<(Vec<u8>, Vec<task_turn_bound::TaskWaitSite>, Vec<task_turn_bound::TaskCallRank>), Diagnostic> {
+    let (bytes, sites) = compile_with_task_wait_sites_v1(source)?;
+    let ranks = task_turn_bound::direct_task_call_order(&sites)?;
+    Ok((bytes, sites, ranks))
+}
