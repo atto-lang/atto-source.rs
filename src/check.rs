@@ -621,6 +621,9 @@ struct FnCx<'a> {
     /// Non-escaping error-view binder; only explicitly admitted read-only
     /// properties may be lowered from the compiler-owned unwind slots.
     recover_error: Option<String>,
+    // Lexical catch names are not ordinary local values in this profile.
+    catch_names: Vec<String>,
+    project_return_mismatch: Option<Pos>,
     /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
     trace: Option<crate::borrow_export::FnTrace>,
     loan_census: Option<crate::loan_binding_census::Record>,
@@ -676,6 +679,7 @@ impl Globals<'_> {
 /// Resolve parser type names against the declaration tables.
 fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[EnumDecl], actors: &[String]) -> R<Type> {
     Ok(match t {
+        Type::Error => return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED_TYPE", "first-class Error values require checked ownership and escape analysis")),
         Type::Named(i) => {
             let (n, pos) = &type_names[i as usize];
             if let Some(c) = classes.iter().position(|c| c == n) {
@@ -950,12 +954,19 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
 }
 
 pub fn check(p: &Program) -> R<TProgram> {
-    let desugared = task_desugar::desugar(p)?;
-    let lowered = direct_lambda::lower(&desugared)?;
-    check_lowered(&lowered)
+    check_with_return_origin(p, &BTreeMap::new(), &mut None)
 }
 
-fn check_lowered(p: &Program) -> R<TProgram> {
+pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    *origin = None;
+    let desugared = task_desugar::desugar(p)?;
+    let lowered = direct_lambda::lower(&desugared)?;
+    check_lowered(&lowered, bodies, origin)
+}
+
+fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
+    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1484,14 +1495,22 @@ fn check_lowered(p: &Program) -> R<TProgram> {
         let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
             .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
         named.extend(hidden_names.iter().map(|n| (n.as_str(), Type::Bool, false)));
-        let mut body = body_check(
+        let mut return_origin = None;
+        let mut body = body_check_with_return_origin(
             &g,
             BodyCheckInput {
                 owner: Owner::TopLevel, index: i as u32, named: &named, mail: None,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
-            &mut imports, &mut data,
-        )?;
+            &mut imports, &mut data, &mut return_origin,
+        ).inspect_err(|d| {
+            if bodies.get(&f.name).is_some_and(|(_, original, calls)|
+                crate::project_body_origin::proves_body_error(original, f, d, calls)) {
+                *origin = Some((f.name.clone(), d.pos, true));
+            } else if let Some(pos) = return_origin {
+                *origin = Some((f.name.clone(), pos, false));
+            }
+        })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.
         let mut prelude = Vec::new();
@@ -2508,6 +2527,17 @@ fn body_check(
     imports: &mut Vec<Import>,
     data: &mut Vec<u8>,
 ) -> R<(Vec<TStmt>, Vec<Type>)> {
+    body_check_with_return_origin(g, input, imports, data, &mut None)
+}
+
+fn body_check_with_return_origin(
+    g: &Globals,
+    input: BodyCheckInput<'_>,
+    imports: &mut Vec<Import>,
+    data: &mut Vec<u8>,
+    return_origin: &mut Option<Pos>,
+) -> R<(Vec<TStmt>, Vec<Type>)> {
+    *return_origin = None;
     let BodyCheckInput { owner, index, named, mail, ret, body, label, pos } = input;
     // This is shared by inline class constructors and out-of-line headers
     // after they are lowered to the same production ClassDecl AST.
@@ -2560,6 +2590,9 @@ fn body_check(
     }
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
+    if let (Some(p), Err(d)) = (cx.project_return_mismatch, &checked) {
+        if d.code == "E_TYPE" && d.pos == p { *return_origin = Some(p); }
+    }
     let unwind = cx.unwind;
     let checked = checked.and_then(|mut tbody| {
         if let Some((ret, saved, msg, kind, pending)) = unwind {
@@ -2837,6 +2870,8 @@ impl<'a> FnCx<'a> {
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
+            catch_names: Vec::new(),
+            project_return_mismatch: None,
             trace: None,
             loan_census: None,
             ix: None,
@@ -3308,7 +3343,12 @@ impl<'a> FnCx<'a> {
                     // Conservative ownership: the handler and finally see
                     // every move the body might have made before failing.
                     let catch = match catch {
-                        Some((_binder, handler)) => Some(self.scoped(handler)?),
+                        Some((binder, handler)) => {
+                            self.catch_names.push(binder.clone());
+                            let result = self.scoped(handler);
+                            self.catch_names.pop();
+                            Some(result?)
+                        },
                         None => None,
                     };
                     let finally = match finally {
@@ -3445,6 +3485,9 @@ impl<'a> FnCx<'a> {
                 (Some(e), t) => {
                     let v = self.consume_expected(e, t)?;
                     if v.ty != t {
+                        if matches!(&e.kind, ExprKind::Bool(_) | ExprKind::Int(Some(_)) | ExprKind::Float(_) | ExprKind::Str(_)) {
+                            self.project_return_mismatch = Some(e.pos);
+                        }
                         return Err(type_err(
                             e.pos,
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
@@ -4716,6 +4759,13 @@ impl<'a> FnCx<'a> {
                 Err(Diagnostic::new(pos, "E_PIN_UNSUPPORTED",
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
+            OwnershipOp::BindingTransfer => {
+                let value = self.value(inner)?;
+                if !matches!(value.ty, Type::Int | Type::Bool) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "binding transfer requires an intrinsic int/bool value in this profile"));
+                }
+                Ok(value)
+            }
             OwnershipOp::Take => {
                 let ExprKind::Var(name) = &inner.kind else {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a named owned local"));
@@ -5848,7 +5898,8 @@ impl<'a> FnCx<'a> {
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
         if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
             if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
-                || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                || self.catch_names.iter().any(|binder| binder == "Integer")
+                || self.recover_cursor.as_deref() == Some("Integer") || self.recover_error.as_deref() == Some("Integer")
                 || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
                 || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
                 || self.g.type_names.iter().any(|(n, _)| n == "Integer")
