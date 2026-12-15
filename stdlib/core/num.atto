@@ -1,4 +1,4 @@
-// core/num (atto-source.rs): freestanding checked/saturating i64 arithmetic.
+// core/num: freestanding checked/saturating i64 arithmetic.
 // Plain `+`/`-`/`*` are checked and trap; these helpers return values.
 define module num as
   pub fnc max_value(): int { return 9223372036854775807; }

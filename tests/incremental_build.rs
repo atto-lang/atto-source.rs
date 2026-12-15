@@ -92,6 +92,35 @@ fn cache_hit_returns_byte_identical_artifact_without_recompiling() {
 }
 
 #[test]
+fn incremental_borrow_reports_recheck_current_cross_package_sources() {
+    use atto_compiler::borrow_export::{self, ReportContext};
+    use atto_compiler::sha256::hex_digest;
+
+    let entry = "src/main.atto";
+    let mut compiler = IncrementalCompiler::default();
+    for (current, changed) in [(MATH, false), (MATH_TRIPLE, true)] {
+        let mut units = graph3(current);
+        units[2].package = "provider@1.0.0";
+        let clean = compiler.compile(entry, &units).unwrap();
+        assert_eq!(compiler.compile(entry, &units).unwrap(), clean);
+        units.reverse();
+
+        borrow_export::begin();
+        let compiled = compiler.compile(entry, &units);
+        let records = borrow_export::finish();
+        assert_eq!(compiled.unwrap(), clean);
+        assert_eq!(records.len(), 3);
+        let report = borrow_export::report_lines(&records, &ReportContext {
+            compiler_git_sha: &"a".repeat(40), source_sha256: "", source_path: "", case: None,
+        });
+        let math = report.lines().find(|line| line.contains("\"sourcePath\":\"lib/math.atto\"")).unwrap();
+        assert!(math.contains(&format!("\"sourceSha256\":\"{}\",\"sourceUnitId\":2,", hex_digest(current.as_bytes()))));
+        assert_eq!(math.contains(&hex_digest(MATH_TRIPLE.as_bytes())), changed);
+    }
+    assert_eq!((compiler.stats().hits, compiler.stats().misses), (2, 2));
+}
+
+#[test]
 fn reachable_byte_change_always_invalidates() {
     let mut c = IncrementalCompiler::default();
     let a = c.compile("src/main.atto", &graph3(MATH)).unwrap();
@@ -211,21 +240,89 @@ fn package_rebind_is_reported_as_edit_even_when_source_is_unchanged() {
 }
 
 #[test]
+fn cross_package_rebind_rechecks_package_private_namespace_access() {
+    let package_private_math = MATH.replace("export pub module", "export pub[pkg] module");
+    let entry = "src/main.atto";
+    let mut units = graph3(&package_private_math);
+    let mut compiler = IncrementalCompiler::default();
+    let original = compiler.compile(entry, &units).unwrap();
+
+    // Only the provider's package changes. No source bytes or paths change.
+    units[2].package = "external@1.0.0";
+    let clean = compile_linked(entry, &units).unwrap_err();
+    assert_eq!(clean.code, "E_VISIBILITY");
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+    assert_eq!(compiler.compile(entry, &units).unwrap_err(), clean);
+
+    units[2].package = units[1].package;
+    assert_eq!(compiler.compile(entry, &units).unwrap(), original);
+    assert_eq!(compiler.stats().misses, 2);
+    assert_eq!(compiler.stats().hits, 2);
+}
+
+#[test]
 fn cached_compile_does_not_suppress_borrow_export() {
-    let u = graph3(MATH);
+    use atto_compiler::borrow_export::{self, Ev};
+
+    let mut u = graph3(MATH);
+    u[0].source = r#"
+use namespace web;
+import module Orders from "+lib/orders.atto";
+define class Invoice as pub let int total = 0; end
+pub fnc main(): int {
+    let invoice = new Invoice();
+    invoice.total = Orders.total(21);
+    return invoice.total;
+}
+"#;
+    u[2].package = "math@1.0.0";
     let mut c = IncrementalCompiler::default();
     let expected = c.compile("src/main.atto", &u).unwrap();
-    atto_compiler::borrow_export::begin();
+    borrow_export::begin();
     let direct = compile_linked("src/main.atto", &u);
-    let direct_records = atto_compiler::borrow_export::finish();
+    let direct_records = borrow_export::finish();
     assert_eq!(direct.unwrap(), expected);
-    assert!(!direct_records.is_empty());
-    atto_compiler::borrow_export::begin();
+    let direct_main = direct_records.iter().find(|record| record.function == "main").unwrap();
+    assert!(direct_main.mir.as_ref().unwrap().iter().any(|(event, _)| {
+        matches!(event, Ev::Write { .. })
+    }));
+
+    borrow_export::begin();
     let warm = c.compile("src/main.atto", &u);
-    let warm_records = atto_compiler::borrow_export::finish();
+    let warm_records = borrow_export::finish();
     assert_eq!(warm.unwrap(), expected);
     assert_eq!(warm_records.len(), direct_records.len());
+    let warm_main = warm_records.iter().find(|record| record.function == "main").unwrap();
+    assert_eq!(warm_main.mir, direct_main.mir);
     assert_eq!(c.stats().hits, 0);
+}
+
+#[test]
+fn same_leaf_providers_keep_distinct_bindings_across_incremental_builds() {
+    let entry = "src/main.atto";
+    let mut units = [
+        LinkUnit { path: entry, package: "app@1", source: concat!(
+            "use namespace app;\n",
+            "import namespace math as billing from \"+billing/math.atto\";\n",
+            "import namespace math as metrics from \"+metrics/math.atto\";\n",
+            "pub fnc main(): int { return billing.answer() + metrics.answer(); }",
+        ) },
+        LinkUnit { path: "billing/math.atto", package: "billing@1",
+            source: "use namespace billing.math; pub fnc answer(): int { return 20; }" },
+        LinkUnit { path: "metrics/math.atto", package: "metrics@1",
+            source: "use namespace metrics.math; pub fnc answer(): int { return 22; }" },
+    ];
+    let mut compiler = IncrementalCompiler::default();
+    let cold = compiler.compile(entry, &units).unwrap();
+    units.swap(1, 2);
+    assert_eq!(compiler.compile(entry, &units).unwrap(), cold);
+    assert_eq!(compiler.stats().hits, 1);
+
+    units[2].source = "use namespace billing.math; pub fnc answer(): int { return 21; }";
+    let edited = compiler.compile(entry, &units).unwrap();
+    assert_ne!(edited, cold);
+    assert_eq!(edited, compile_linked(entry, &units).unwrap());
+    assert_eq!(compiler.stats().misses, 2);
 }
 
 #[test]
@@ -282,7 +379,7 @@ fn exact_hits_skip_import_graph_validation_but_edits_and_invalid_inputs_do_not()
 
     let mut duplicate = graph3(MATH);
     duplicate[2].path = duplicate[1].path;
-    let want = compile_linked("src/main.atto", &duplicate).unwrap_err();
+    let want = build_key("src/main.atto", &duplicate).unwrap_err();
     assert_eq!(c.compile("src/main.atto", &duplicate).unwrap_err(), want);
     assert_eq!(c.graph_validations(), 3);
     assert_eq!(c.compile("src/main.atto", &u).unwrap(), clean);
@@ -336,7 +433,6 @@ end"#;
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
 }
-
 
 #[test]
 fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
@@ -593,9 +689,9 @@ fn refresh_inventory_insert_remove_matches_independent_cone_oracle() {
                 if !units.is_empty() {
                     let actual = ImportGraph::build(units).unwrap();
                     assert_eq!(actual.edges.len(), present.count_ones() as usize);
-                    for i in 0..3 {
+                    for (i, path) in PATHS.iter().enumerate() {
                         if has(present, i) {
-                            let got: BTreeSet<_> = actual.edges[PATHS[i]].iter().cloned().collect();
+                            let got: BTreeSet<_> = actual.edges[*path].iter().cloned().collect();
                             assert_eq!(got, names(row(edges, i)));
                         }
                     }
