@@ -109,8 +109,14 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             if *newline { format!("({call},host_print_newline())") } else { call }
         }
         TExpr::PrintStr { offset, len, newline } => {
-            let call = format!("host_print_str({offset},{len})");
-            if *newline { format!("({call},host_print_newline())") } else { call }
+            // Match the Wasm host-record contract: a static zero-length
+            // write has no sink event, but println still emits its LF.
+            if *len == 0 {
+                if *newline { "host_print_newline()".into() } else { "void 0".into() }
+            } else {
+                let call = format!("host_print_str({offset},{len})");
+                if *newline { format!("({call},host_print_newline())") } else { call }
+            }
         }
         _ => return Err(unsupported()),
     })
@@ -178,7 +184,7 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    if p.task_main || !p.tasks.is_empty() || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());

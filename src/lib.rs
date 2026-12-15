@@ -6,114 +6,85 @@
 //! This is a subset compiler: every construct outside the admitted subset is
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod left_right_metadata;
 pub mod ast;
-/// Fixed AOT numeric performance probe registry and no-allocation counter reference.
-pub mod perf_probe_registry;
-/// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
-pub mod browser_http_abi_v1;
+pub mod nominal_enum_local_dispatch_v1;
+pub mod escape_new_site_seed;
+mod index_scalar_cfg;
+mod gradual_scalar_audit;
+pub mod allocation_census;
+mod js_scalar;
+pub mod sequence_index_plan;
+mod sequence_index_guest;
+pub mod collection_storage_placement;
+pub mod task_turn_bound;
+pub mod call_presence_v2;
+pub mod index_export;
+pub mod loan_binding_census;
+mod implicit_local_loan_profile;
+mod project_body_origin;
+pub mod incremental_declaration_id;
+pub mod channel_width;
+pub mod browser_project_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
-/// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
-pub mod actor_slab_heap;
-/// Trusted synchronized host temporal slab adapter; not guest lowering.
-pub mod actor_slab_temporal_heap;
-/// Restricted compiler-host identity-aware temporal CFG analysis.
-pub mod temporal_identity_plan_v2;
-/// Restricted compiler-host temporal CFG analysis, not guest lowering.
-pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
-/// Opt-in checked scalar task work bounds, not physical execution time.
-pub mod task_turn_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
 pub mod collection_layout_plan;
 /// Executable Rust storage kernel only; source-compiled guest admission remains gated.
 pub mod collection_layout_storage;
-pub mod collection_storage_placement;
-pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
-/// Bounded source-compiled immutable List<int> pattern guest.
-pub mod list_pattern_guest;
-/// Compile-time typed pattern fragment reference; not general guest lowering.
-pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
-pub mod channel_width;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
-/// Upstream candidate commit 8b4d90f6b31b6c11483b9025a5055d91079ce220.
-/// Source Git blob c167fe483abed0d38d5c8a25777e529d705ba48c.
+/// Source Git blob 3008a139cfba41131839de3567a263163152cf00.
 // The canonical verifier is imported byte-identically from the independent
 // checker. Do not edit its SHA-pinned body for Clippy-only style changes.
 #[allow(clippy::needless_return)]
 pub mod copy_graph_v1;
 pub mod borrow_export;
-pub mod index_export;
-pub mod escape_new_site_seed;
-mod index_scalar_cfg;
-mod gradual_scalar_audit;
-pub mod allocation_census;
-pub mod loan_binding_census;
-/// Bounded compiler-host lifetime region solver; not guest admission.
-pub mod lifetime_regions_v1;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
-/// Staged typed V2 call planning; not yet connected to executable lowering.
-pub mod call_presence_v2;
 pub mod diag;
-pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
-mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
-mod raw_pointer_slot;
-mod struct_value_guest;
-mod bounded_set_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
-mod contextual_ir;
-mod contextual_specialization;
-/// Closed-world, nonescaping Pointer<int> lexical read loan; general pointers remain gated.
-pub mod pointer_local;
 /// Checked single-source module functions; external imports remain unlinked.
 pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
 pub mod const_import_link;
 pub mod import_link;
-/// Bounded in-memory project compiler transport; no filesystem or network access.
-pub mod browser_project_v1;
-mod project_body_origin;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
-/// Canonical bounded declaration identity v1 for incremental compiler metadata.
-/// This identity is not itself cache admission or artifact reuse authority.
-pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
-/// Four-byte CONTROL-plane generation12/slot20 codec; not an actor reference or guest heap.
-pub mod control_ref32;
 // Host-only substrates; no guest ownership or physical layout certification.
 pub mod owner_arena;
 pub mod actor_arena;
-/// Host-only serialized task polling meter; no guest checkpoint lowering.
-pub mod host_cooperation_gate;
-pub mod actor_placement;
+/// Bounded host-only select policy and advisory deadlines; no guest support.
+pub mod ready_policy_state_v1;
 pub mod layout_trace;
 pub mod layout_plan;
 /// Verified source-graph imports and canonical module identities.
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
+pub mod dependency_lock;
 mod verified_quantities;
 mod allocation_guarantees;
 pub mod verified_bounds;
@@ -144,11 +115,6 @@ pub mod visibility_lower;
 pub mod routine_lower;
 /// Bounded reference scheduler gate; not yet wired to guest Wasm execution.
 pub mod state_admission;
-/// Owner-thread-only bounded stdio admission; not a guest transport.
-pub mod buffered_stdio;
-mod static_stdio_display;
-/// Internal resolved-call effect closure; not guest continuation lowering.
-pub mod runtime_parking_effects;
 pub mod target_syntax;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
@@ -156,17 +122,55 @@ pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
-/// Bounded scalar slot admission; not yet wired to executable indexing.
-pub mod sequence_index_plan;
-mod sequence_index_guest;
 pub mod target_typed;
-/// Restricted lexer-backed actor contract header witness; no execution authority.
-pub mod actor_scalar_signature;
-/// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
-pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
+/// Restricted checked-i64 scalar status/output-slot recovery profile.
+pub mod typed_overflow_wasm_v1;
+
+// Re-register existing source modules retained in the recovery tree.
+// Registration alone is not executable guest admission.
+pub mod perf_probe_registry;
+pub mod browser_http_abi_v1;
+pub mod actor_slab_heap;
+pub mod actor_slab_temporal_heap;
+pub mod temporal_identity_plan_v2;
+pub mod temporal_check_plan_v1;
+pub mod collection_owner_arena;
+pub mod list_pattern_guest;
+pub mod sequence_pattern_fragments;
+pub mod lifetime_regions_v1;
+pub mod lsp_diagnostics;
+mod raw_pointer_slot;
+mod struct_value_guest;
+mod bounded_set_guest;
+mod contextual_ir;
+mod contextual_specialization;
+pub mod pointer_local;
+pub mod control_ref32;
+pub mod host_cooperation_gate;
+pub mod actor_placement;
+pub mod actor_protocol_typestate;
+pub mod protocol_unary_plan_v1;
+pub mod protocol_unary_cfg_v1;
+pub mod buffered_stdio;
+/// Owner-lane stdio continuation adapter; not a guest transport.
+pub mod stdio_scheduler;
+/// Owner-lane stdin descriptor lease; not guest lowering.
+pub mod stdin_lease_host;
+/// Owner-lane bounded byte framing; not guest lowering.
+pub mod stdin_byte_framer;
+mod static_stdio_display;
+pub mod hosted_dual_stdio_v1;
+pub mod hosted_stdin_match_v1;
+pub mod runtime_parking_effects;
+pub mod actor_scalar_signature;
+pub mod v2;
+pub mod phase_locked_release;
+pub mod phase_locked_interval;
+pub mod virtual_timer_host;
+pub mod owner_lease_runtime_v1;
 
 pub use diag::{Diagnostic, Pos};
 
@@ -174,13 +178,11 @@ pub const SOURCE_CAP: usize = 64 * 1024;
 pub const ABI_VERSION: u32 = 2;
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Compile the opt-in owned Future cleanup/recovery continuation profile.
 pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    lexer::reject_unsafe_guest_tokens(&lexer::lex(source)?)?;
     wasm::owned_unwind_v1::compile(source)
 }
 
-/// Experimental bounded, synchronous sequence profile with one private Wasm
-/// linear-memory slot. No library expansion, generic MIR or exported memory.
 pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
         return Err(Diagnostic::new(Pos::default(), "E_SEQUENCE_SOURCE", "invalid bounded sequence source"));
@@ -189,8 +191,6 @@ pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     sequence_index_guest::emit_heap32(&tokens)
 }
 
-/// Opt-in bounded growable Array guest using private bump storage within one page.
-/// Returns status 0, 10 (index), or 12 (budget/reentry). No default ABI change.
 pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
         return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
@@ -198,7 +198,6 @@ pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
 }
 
-/// Opt-in bounded guest with one imported fixed page; trusted host owns backing.
 pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
     if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
         return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
@@ -206,50 +205,6 @@ pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnos
     sequence_index_guest::emit_growing_heap32_with_backing(&lexer::lex(source)?,true)
 }
 
-/// Compile a closed scalar task and return an opt-in typed-node work bound.
-// Rejects unproven synchronous work; ordinary compile remains unchanged.
-pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
-    let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
-    let mut typed=None;
-    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
-    let bounds=task_turn_bound::from_checked(&p)?;
-    Ok((bytes,bounds))
-}
-
-/// Opt-in checked scalar root task with one imported fixed 16-page memory.
-pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
-    let deny=||Diagnostic::new(Pos::default(),"E_TASK_BACKING_PROFILE","closed bounded scalar root timer task only");
-    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return Err(deny());}
-    let expanded=library::expand(source)?;
-    if expanded!=source{return Err(deny());}
-    let mut typed=None;
-    let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let p=typed.ok_or_else(deny)?;
-    let bounds=task_turn_bound::from_checked(&p)?;
-    if p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth
-        ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
-        ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
-        return Err(deny());
-    }
-    let bytes=wasm::emit_host_backed_task(&p);
-    if bytes.len()>wasm::MAX_OUTPUT{return Err(deny());}
-    Ok(bytes)
-}
-
-/// Compile one `.atto` source file to a guest WebAssembly module.
-pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    let source = library::expand(source)?;
-    compile_inner(&source, None)
-}
-
-/// Canonical lossless logical unit identity shared by CLI facts, browser facts,
-/// and scalar CFG receipts. Transport limits are enforced separately.
-pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
-
-/// Ordinary closed guest compile plus a bounded projection of its final checked IR.
-/// Specialized emission paths that do not reach the capture hook fail closed.
 pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, String), Diagnostic> {
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
@@ -263,10 +218,6 @@ pub fn compile_with_scalar_cfg(source: &str, unit: &str) -> Result<(Vec<u8>, Str
     Ok((bytes, receipt))
 }
 
-
-/// Opt-in diagnostic only. Uses the same checked guest capture and SSA
-/// projection as the existing scalar CFG exporter. Guest bytes are unchanged;
-/// neither the returned model results nor this API enable strict admission.
 pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &str) -> Result<(Vec<u8>, String), Diagnostic> {
     if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') || !valid_index_unit(unit) {
         return Err(index_scalar_cfg::denied("invalid source or logical unit"));
@@ -280,8 +231,6 @@ pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &st
     Ok((bytes, report))
 }
 
-/// Diagnostic census from the same checked program used for ordinary Wasm.
-/// Only a closed acyclic straight-line normal-completion profile is admitted.
 pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_census::Census),Diagnostic>{
     let expanded=library::expand(source)?;
     if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_ALLOC_CENSUS","closed source only"))}
@@ -292,10 +241,6 @@ pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_c
     Ok((bytes,census))
 }
 
-
-/// Diagnostic normal-flow lifetime graph for a closed, nontrapping, single-assignment
-/// scalar main, derived from the same checked IR used by ordinary emission.
-/// This is not an allocation, ownership, or physical stack certificate.
 pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
     let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
     if source.len() > SOURCE_CAP { return Err(deny()); }
@@ -307,115 +252,120 @@ pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check:
     Ok((bytes, graph))
 }
 
-/// Acyclic branching variant of the diagnostic frame graph. All reads
-/// are initialized and nontrapping; loops, repeated definitions, ownership
-/// and cleanup effects remain outside the supported profile.
-pub fn compile_with_scalar_frame_cfg(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
-    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame CFG only");
-    if source.len() > SOURCE_CAP { return Err(deny()); }
-    let expanded = library::expand(source)?;
-    if expanded != source { return Err(deny()); }
-    let mut typed = None;
-    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
-    let graph = check::scalar_frame_events::derive_cfg(&typed.ok_or_else(deny)?)?;
-    Ok((bytes, graph))
-}
-
-/// Bounded cyclic normal-flow scalar diagnostic; no physical storage change.
-pub fn compile_with_scalar_loop_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
-    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar loop CFG only");
-    if source.len() > SOURCE_CAP { return Err(deny()); }
-    let expanded = library::expand(source)?;
-    if expanded != source { return Err(deny()); }
-    let mut typed = None;
-    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
-    let graph = check::scalar_frame_events::derive_loop_cfg(&typed.ok_or_else(deny)?)?;
-    Ok((bytes, graph))
-}
-
-/// Diagnostic checked arithmetic graph with separate success and trap exits.
-pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::CheckedTrapGraph), Diagnostic> {
-    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed checked scalar trap graph only");
-    if source.len() > SOURCE_CAP { return Err(deny()); }
-    let expanded = library::expand(source)?;
-    if expanded != source { return Err(deny()); }
-    let mut typed = None;
-    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
-    let graph = check::scalar_frame_events::derive_checked_trap(&typed.ok_or_else(deny)?)?;
-    Ok((bytes, graph))
-}
-
-/// Diagnostic provenance for actual checked straight-line main loan bindings.
-/// Normal compile semantics and guest bytes are unchanged.
-pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
     let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
-    Ok((bytes,bindings))
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
 }
 
-/// Current-main diagnostic export for closed straight-line shared-class loans.
-/// This returns the same guest bytes as ordinary compilation. The manifest
-/// is not a production safety certificate or a complete program effect census.
-pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
-    let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
-    let mut typed=None;
-    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
-    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
-    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
-    Ok((bytes,wire))
-}
-
-/// Opt-in synchronous scalar function-entry coverage. Reuse the ordinary
-/// admission/lowering pipeline and select instrumentation at the final typed
-/// emission boundary. Specialized emission paths fail closed.
 pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner_mode(&source, None, false, true, None)
 }
 
-fn coverage_unsupported() -> Diagnostic {
-    Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
-        "function coverage is limited to the checked synchronous scalar Wasm profile")
-}
+pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
 
-/// Compile the checked scalar ESM profile; unsupported IR fails closed.
+fn coverage_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_COVERAGE_UNSUPPORTED", "function coverage requires checked synchronous scalar IR")
+}
+fn projection_unsupported() -> Diagnostic {
+    Diagnostic::new(Pos::default(), "E_UNSUPPORTED", "specialized path has no checked projection in this profile")
+}
 pub fn compile_js(source: &str) -> Result<String, Diagnostic> {
     let source = library::expand(source)?;
-    let bytes = compile_inner_target(&source, None, true)?;
-    String::from_utf8(bytes).map_err(|_| js_scalar::unsupported())
+    String::from_utf8(compile_inner_mode(&source, None, true, false, None)?)
+        .map_err(|_| js_scalar::unsupported())
 }
-
-/// Explicit single-file namespace-v2 entrypoint. File/default/omitted
-/// are identical; named/folder membership remains a package-linker concern.
-/// Uses the existing checked compiler, never a second guest emitter.
 pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(projection_unsupported()); }
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
-    reject_unlowered_ensemble_publication(&tokens)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
-        return compile_prelexed_target(completed, None, false);
+        return compile_prelexed(completed, None);
     }
     compile(&prepared)
 }
-
-/// Same single-file profile for the existing checked JavaScript emitter.
 pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> {
+    if source.len() > SOURCE_CAP { return Err(projection_unsupported()); }
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
-    reject_unlowered_ensemble_publication(&tokens)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
-        return String::from_utf8(compile_prelexed_target(completed, None, true)?)
+        return String::from_utf8(compile_prelexed_mode(completed, None, true, false, None, None)?)
             .map_err(|_| js_scalar::unsupported());
     }
     compile_js(&prepared)
+}
+
+pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let deny=||Diagnostic::new(Pos::default(),"E_TASK_BACKING_PROFILE","closed bounded scalar root timer task only");
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return Err(deny());}
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny());}
+    let mut typed=None;
+    let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(deny)?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    if !p.task_main||p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth||!p.imports.is_empty()||!p.actors.is_empty()||!p.generators.is_empty()
+        ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
+        ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
+        return Err(deny());
+    }
+    let bytes=wasm::emit_host_backed_task(&p);
+    if bytes.len()>wasm::MAX_OUTPUT{return Err(deny());}
+    Ok(bytes)
+}
+
+/// Opt-in checked wake epoch ABI for a closed, bounded scalar root timer task.
+/// No actor, linked imports, host-backed memory, or specialized emission.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "closed scalar root timer task required");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    let bounds = task_turn_bound::from_checked(&p)?;
+    if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
+        || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000)
+        || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s, check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
+        return Err(deny());
+    }
+    let bytes = wasm::emit_checked_task_wakes(&p);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
+}
+
+/// Opt-in closed readonly class-local loan profile. Actual checked Wasm,
+/// not a host evaluator. Ordinary compile/CLI behavior remains unchanged.
+pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP || source.contains('\0') || source.starts_with('\u{feff}') {
+        return Err(Diagnostic::new(Pos::default(), "E_LOCAL_LOAN_PROFILE", "invalid bounded source"));
+    }
+    let tokens = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    let program = implicit_local_loan_profile::elaborate(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    let bytes = wasm::emit(&typed);
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
+/// Compile one `.atto` source file to a guest WebAssembly module.
+pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let source = library::expand(source)?;
+    compile_inner(&source, None)
 }
 
 /// Opt-in verified scalar profile. The ordinary compiler and linked-source
@@ -426,7 +376,6 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
         return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "source exceeds strict input cap"));
     }
     let tokens = lexer::lex(source)?;
-    reject_unlowered_ensemble_publication(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
     }
@@ -470,9 +419,11 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&lexical)?;
     reject_unlowered_ensemble_publication(&lexical)?;
+    parser::Parser::check_named_stage_profile(&lexical)?;
     *origin = None;
-    if raw_pointer_slot::present(&lexical) {
+    if parser::Parser::has_named_stage(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
     if allocation_guarantees::present(&lexical) {
@@ -489,11 +440,16 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // The closed scoped-resource profile is compiler-owned, not a file or
     // external package link. Use the same strict admission and lowering as
     // the browser entry; never fall back on an arbitrary linker error.
+    // Closed compiler-owned imports do not grant external loader authority.
     if is_scoped_span_guest(&lexical)? {
         return compile_with_path(source, logical_path);
     }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
+        if lexer::lex(&loaded).ok().is_some_and(|t| parser::Parser::has_named_stage(&t)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "named pipeline stages require a closed single-file source"));
+        }
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
@@ -531,10 +487,11 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     result
 }
 
-// Select the typed lane for file-leading dimension/unit declarations followed
-// by a scalar refinement alias or a standalone public main. Alias-free
-// quantities use the same checked IR emitter, never the retired closed-expression
-// evaluator. Do not scan function bodies or hijack arbitrary type declarations.
+// Only select the typed lane for a file-leading sequence of dimension/unit
+// declarations followed by a scalar refinement alias. In particular, do not
+// revive the retired closed-expression evaluator, scan inside function bodies,
+// or hijack arbitrary type declarations. This is a routing predicate, not
+// semantic admission: verified_quantities validates every declaration and body.
 fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |i: usize, s: &str| tokens.get(i)
@@ -550,13 +507,6 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         if !tokens.get(i).is_some_and(|t| t.tok == Tok::Semi) { return false; }
         i += 1;
     }
-    if i != 0 && word(i, "pub") && word(i + 1, "fnc") && word(i + 2, "main")
-        && tokens.get(i + 3).is_some_and(|t| t.tok == Tok::LParen)
-        && tokens.get(i + 4).is_some_and(|t| t.tok == Tok::RParen)
-        && tokens.get(i + 5).is_some_and(|t| t.tok == Tok::Arrow)
-        && word(i + 6, "int") {
-        return true;
-    }
     word(i, "type") &&
         tokens.get(i + 1).is_some_and(|t| matches!(&t.tok, Tok::Ident(_))) &&
         tokens.get(i + 2).is_some_and(|t| t.tok == Tok::Assign) &&
@@ -564,10 +514,6 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         word(i + 4, "where")
 }
 
-// The canonical Ensemble publication fixture is not yet a lowered typed Topic
-// call in this compiler. Match real lexer tokens (not comments or strings).
-// Do not reserve the ordinary method name try_publish: this narrow candidate
-// gate is limited to the share-bang publication shape.
 fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
     use lexer::Tok;
     for w in tokens.windows(5) {
@@ -587,18 +533,12 @@ fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), 
     Ok(())
 }
 
-fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
-    -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_target(source, logical_path, false)
+fn compile_inner(source: &str, logical_path: Option<&std::path::Path>) -> Result<Vec<u8>, Diagnostic> {
+    compile_inner_mode(source, logical_path, false, false, None)
 }
 
-fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, javascript: bool)
-    -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode(source, logical_path, javascript, false, None)
-}
-
-fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
-    -> Result<Vec<u8>, Diagnostic> {
+fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>,
+    javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>) -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -608,30 +548,16 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    if coverage && (contextual_specialization::present(&tokens)
-        || raw_pointer_slot::present(&tokens)
-        || allocation_guarantees::present(&tokens)
-        || verified_quantities::scalar_contract_header(&tokens)
-        || typed_quantity_header(&tokens)) {
-        return Err(coverage_unsupported());
-    }
-    if contextual_specialization::present(&tokens) {
-        return compile_prelexed_target(tokens, logical_path, javascript);
-    }
-    if raw_pointer_slot::present(&tokens) {
-        if javascript { return Err(js_scalar::unsupported()); }
-        let lowered = raw_pointer_slot::lower_slot(tokens, source)?;
-        return compile_prelexed_target(lowered, logical_path, false);
-    }
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if allocation_guarantees::present(&tokens) {
-        if javascript { return Err(js_scalar::unsupported()); }
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
     // Admit bounded typed quantity/refinement sources and explicitly
     // contracted private scalar headers. The typed lowerer checks the entire
     // file; errors never fall back to the ordinary parser or host evaluation.
     if verified_quantities::scalar_contract_header(&tokens) || typed_quantity_header(&tokens) {
-        if javascript { return Err(js_scalar::unsupported()); }
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         let pos = tokens[0].pos;
         match verified_quantities::lower(source, &tokens)? {
             Some(verified_quantities::Lowered::Typed(program)) => {
@@ -667,7 +593,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         "Future", "AsyncGenerator", "ActorRef", "define", "declare", "class",
         "struct", "interface", "trait", "module", "namespace", "new", "yield",
         "try", "catch", "throw", "raise", "panic", "trap", "defer", "recover",
-        "select", "readch", "writech", "nb", "cb", "critical", "pipe",
+        "readch", "writech", "nb", "cb", "critical", "pipe",
         "export", "external", "internal", "protected",
     ];
 
@@ -677,6 +603,19 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         || tokens.iter().filter(|t| word(t,"fnc")).count()!=1
         || tokens.iter().any(|t| matches!(&t.tok,Tok::Ident(s) if BANNED.contains(&s.as_str())))
     { return Ok(false); }
+    // Only procedural sole-default select is admitted to the scoped lane.
+    // The v2 parser independently requires exactly one braced default body.
+    for (index, token) in tokens.iter().enumerate() {
+        if word(token, "select") {
+            if index == 0 || !at(index - 1, "do") { return Ok(false); }
+            let mut j = index + 1;
+            if ["first", "fair", "random"].iter().any(|p| at(j, p)) { j += 1; }
+            if !at(j, "over") && !matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LBrace)) {
+                return Ok(false);
+            }
+            if !at(j + 1, "default") { return Ok(false); }
+        }
+    }
     // Closed, compiler-owned imports only. Validate the entire leading
     // header before allowing either the library expander or the v2 emitter
     // to select this lane. Optional simple aliases cannot grant any extra
@@ -743,101 +682,60 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
         && !body.iter().any(|t|word(t,"import")||word(t,"use")))
 }
 
-fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
-    -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_target(tokens, logical_path, false)
-}
-
-fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
-    -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
-}
-
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode(tokens, logical_path, false, false, None, None)
+}
+
+fn compile_prelexed_mode(mut tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>,
+    javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>,
+    return_origin: Option<ReturnOrigin<'_>>) -> Result<Vec<u8>, Diagnostic> {
+    if javascript && coverage { return Err(projection_unsupported()); }
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
+    // Preserve the existing preflight/lowering grammar for public classes.
+    // Do not normalize actor/enum declarations or duplicate visibility.
+    let is_word = |token: &lexer::Token, word: &str| {
+        matches!(&token.tok, lexer::Tok::Ident(value) if value == word)
+    };
+    for i in 0..tokens.len().saturating_sub(2) {
+        if is_word(&tokens[i], "define") && is_word(&tokens[i + 1], "pub")
+            && is_word(&tokens[i + 2], "class")
+        {
+            if i > 0 && is_word(&tokens[i - 1], "pub") {
+                return Err(Diagnostic::new(tokens[i].pos, "E_SYNTAX", "duplicate public class visibility"));
+            }
+            tokens[i].tok = lexer::Tok::Ident("pub".into());
+            tokens[i + 1].tok = lexer::Tok::Ident("define".into());
+        }
+    }
+    // Restore the existing closed scalar specialization without publishing a
+    // receipt for a specialized or project-origin program.
     if contextual_specialization::present(&tokens) {
+        if coverage || capture.is_some() || return_origin.is_some() {
+            return Err(projection_unsupported());
+        }
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
         if javascript { return js_scalar::emit(&typed).map(String::into_bytes); }
         let bytes = wasm::emit(&typed);
         if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
+                "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
         }
         return Ok(bytes);
     }
-    if raw_pointer_slot::present(&tokens) {
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_POINTER_SLOT_PROFILE", "reusable slots require the original closed source"));
-    }
     if allocation_guarantees::present(&tokens) {
-        if javascript { return Err(js_scalar::unsupported()); }
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
-
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
-    // Attached nominal struct syntax has its own target AST. Never route it
-    // through identity-bearing class or structural shape lowering. Locate
-    // top-level declaration headers using lexer tokens, not source text.
-    let mut depth = 0usize;
-    let mut pending_struct = None;
-    for (i, token) in original_tokens.iter().enumerate() {
-        if depth == 0 && (matches!(original_tokens.get(i..i.saturating_add(5)),
-            Some([lexer::Token { tok: lexer::Tok::Ident(a), .. },
-                  lexer::Token { tok: lexer::Tok::Ident(_), .. },
-                  lexer::Token { tok: lexer::Tok::Assign, .. },
-                  lexer::Token { tok: lexer::Tok::Ident(b), .. },
-                  lexer::Token { tok: lexer::Tok::LBrace, .. }])
-                if a == "type" && b == "struct")
-            || matches!(original_tokens.get(i..i.saturating_add(4)),
-                Some([lexer::Token { tok: lexer::Tok::Ident(a), .. },
-                      lexer::Token { tok: lexer::Tok::Ident(b), .. },
-                      lexer::Token { tok: lexer::Tok::Ident(_), .. },
-                      lexer::Token { tok: lexer::Tok::LBrace, .. }])
-                    if a == "define" && b == "struct")) {
-            pending_struct = Some(i);
-        }
-        match &token.tok {
-            lexer::Tok::LBrace => depth += 1,
-            lexer::Tok::RBrace => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    if let Some(start) = pending_struct.take() {
-                        if matches!(original_tokens.get(i+1).map(|t| &t.tok),
-                            Some(lexer::Tok::Ident(w)) if w == "with") {
-                            if start != 0 || !matches!(tokens.first().map(|t| &t.tok),
-                                Some(lexer::Tok::Ident(w)) if w == "type" || w == "define") {
-                                return Err(Diagnostic::new(original_tokens[start].pos, "E_UNSUPPORTED",
-                                    "attached struct execution requires leading file-local declarations"));
-                            }
-                            let program = struct_value_guest::lower(original_tokens.clone())?;
-                            let typed = check::check(&program)?;
-                            actor_stack_bound::verify(&typed)?;
-                            if typed.heap || typed.strings || !typed.actors.is_empty() {
-                                return Err(Diagnostic::new(original_tokens[start].pos, "E_UNSUPPORTED",
-                                    "scalar struct lowering must not allocate a class, heap, string or actor"));
-                            }
-                            if javascript {
-                                return js_scalar::emit(&typed).map(String::into_bytes);
-                            }
-                            if coverage { return Err(coverage_unsupported()); }
-                            let bytes = wasm::emit(&typed);
-                            if bytes.len() > wasm::MAX_OUTPUT {
-                                return Err(Diagnostic::new(original_tokens[start].pos, "E_OUTPUT_LIMIT",
-                                    "generated module exceeds 1 MiB"));
-                            }
-                            return Ok(bytes);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
@@ -853,38 +751,10 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_contract_admission::preflight(&original_tokens)?;
         original_tokens
     };
-    // Closed scalar sequence source profile; no aggregate identity or escape.
-    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
-        if capture.is_some() {
-            return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
-                "bounded sequence compiler facts are not enabled"));
-        }
-        actor_stack_bound::verify(&program)?;
-        let bytes = wasm::emit_checked_range_program(&program);
-        if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(source_tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
-        }
-        return Ok(bytes);
-    }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
-        actor_stack_bound::verify(&program)?;
-        let bytes = wasm::emit(&program);
-        if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-                "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
-        }
-        return Ok(bytes);
-    }
-    // Bounded List matching uses checked typed heap IR, not an alternate emitter.
-    if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
-        if coverage { return Err(coverage_unsupported()); }
-        if javascript { return Err(js_scalar::unsupported()); }
+        if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
@@ -999,7 +869,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         nominal_lower::lower(lowered_modules.tokens)?)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
-    let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
+    let toks = tuple_binding_lower::lower(toks)?;
     // Detached tasks require ownership, completion callbacks and supervisor
     // error routing. Parse-check early; NEVER execute them as synchronous I/O.
     if let Some(detached) = detached_io::inspect(&toks)?.first() {
@@ -1022,16 +892,15 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         return Err(Diagnostic::new(io.pos, "E_UNSUPPORTED",
             "I/O direction shorthand recognized, but this capability is not supported by the browser compiler; only standalone stdio.out writes are executable"));
     }
-    // Forward-port admission: the public compiler's current lexer, safety
-    // checks, nominal and collection lowerings have already run. Do not
-    // reinterpret unrelated legacy errors as executable async code.
+    // Restore the bounded, authenticated scoped coroutine lane after current
+    // safety and lowering checks; never use it as a fallback for errors.
     if is_scoped_span_guest(&toks)? {
-        if javascript { return Err(js_scalar::unsupported()); }
-        if coverage || capture.is_some() { return Err(coverage_unsupported()); }
+        if javascript || coverage || capture.is_some() || return_origin.is_some() {
+            return Err(projection_unsupported());
+        }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-                "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
         }
         return Ok(bytes);
     }
@@ -1041,37 +910,28 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // cannot accidentally switch the compiler into the target grammar.
     let mut braces = 0usize;
     let mut target = false;
-    let mut explicit_target = false;
     for i in 0..toks.len() {
         match &toks[i].tok {
             lexer::Tok::LBrace => braces = braces.saturating_add(1),
             lexer::Tok::RBrace => braces = braces.saturating_sub(1),
             lexer::Tok::Ident(word) if braces == 0 => {
                 let next = toks.get(i + 1).map(|token| &token.tok);
-                if word == "declare" ||
+                // Inline mtd receive occurs at brace depth zero in an
+                // end-delimited actor, but is not an attached receiver.
+                // The production actor member parser authenticates its owner.
+                let attached_mtd = word == "mtd" && !matches!(next,
+                    Some(lexer::Tok::Ident(name)) if name == "receive");
+                if word == "declare" || attached_mtd ||
                     (word == "use" && matches!(next,
                         Some(lexer::Tok::Ident(name)) if name == "namespace")) {
-                    explicit_target = true;
                     target = true;
                     break;
-                }
-                // Inline mtd name(...) is not an external receiver. A bare
-                // callable named mtd() can still be ambiguous to this scan.
-                if word == "mtd" && matches!(next, Some(lexer::Tok::LParen)) {
-                    target = true;
                 }
             }
             _ => {}
         }
     }
-    // Only ambiguous mtd tokens may use the ordinary parser first.
-    // Explicit target declarations retain every existing admission gate.
-    let ordinary = if target && !explicit_target {
-        parser::Parser::new(toks.clone()).parse_program().ok()
-    } else { None };
-    let mut program = if let Some(program) = ordinary {
-        program
-    } else if target {
+    let mut program = if target {
         let headers = target_syntax::parse_target_declarations(&toks)?;
         if !headers.classes.is_empty() {
             // Out-of-line *immutable class* mtd is executable: translate the
@@ -1117,24 +977,22 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
-    if visibility.exports.is_empty() {
+    // Only the existing closed collection profile may rewrite the checked AST.
+    // Do not alter source-origin or export-bearing programs.
+    if visibility.exports.is_empty() && return_origin.is_none() && !coverage && capture.is_none() {
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = if let Some((bodies, origin)) = return_origin {
-        check::check_with_return_origin(&program, bodies, origin)?
-    } else { check::check(&program)? };
-    actor_stack_bound::verify(&typed)?;
-    if javascript {
-        if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
-        return js_scalar::emit(&typed).map(String::into_bytes);
-    }
-    let mut bytes = if coverage {
-        wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
-            Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?
-    } else {
-        wasm::emit(&typed)
+    let typed = match return_origin {
+        Some((bodies, origin)) => check::check_with_return_origin(&program, bodies, origin)?,
+        None => check::check(&program)?,
     };
+    actor_stack_bound::verify(&typed)?;
+    if javascript { return js_scalar::emit(&typed).map(String::into_bytes); }
+    let mut bytes = if coverage {
+        wasm::emit_function_coverage(&typed).map_err(|_| coverage_unsupported())?
+    } else { wasm::emit(&typed) };
+    if let Some(out) = capture { *out = Some(typed); }
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
         return Err(Diagnostic::new(
@@ -1143,7 +1001,6 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             "generated module exceeds 1 MiB",
         ));
     }
-    if let Some(slot) = capture { *slot = Some(typed); }
     Ok(bytes)
 }
 
@@ -1161,11 +1018,11 @@ mod abi {
         error: [u8; ERROR_CAP],
         line: u32,
         col: u32,
-        project_error_file: u32,
+        project_file: u32,
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -1202,49 +1059,52 @@ mod abi {
         STATE.with(|s| s.borrow().col)
     }
 
+    /// One-based request-local ATP1 record ordinal, zero if unattributed.
+    #[no_mangle]
+    pub extern "C" fn project_error_file_v1() -> u32 {
+        STATE.with(|s| s.borrow().project_file)
+    }
+
+    #[derive(Clone, Copy)]
+    enum ProjectMode { OneHop, Transitive, Package }
+
+    #[no_mangle]
+    pub extern "C" fn compile_project_v1(length: i32) -> i32 {
+        compile_mode(length, false, false, None, Some(ProjectMode::OneHop))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
+        compile_mode(length, false, false, None, Some(ProjectMode::Transitive))
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_project_package_v1(length: i32) -> i32 {
+        compile_mode(length, false, false, None, Some(ProjectMode::Package))
+    }
+
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
-        compile_mode(length, 0, 0)
+        compile_mode(length, false, false, None, None)
     }
 
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
-        compile_mode(length, 1, 0)
+        compile_mode(length, true, false, None, None)
     }
 
+    /// Restore the existing ABI v2 checked ESM target. No source rewriting or JS fallback.
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
-        compile_mode(length, 2, 0)
+        compile_mode(length, false, true, None, None)
     }
 
-    /// Optional additive compiler-host ABI: source bytes followed by logical
-    /// unit bytes in INPUT. The combined length is bounded by input_capacity().
-    /// Status 0 => accepted JSONL; status 1 => diagnostic and empty result.
-    /// No guest ABI change.
+    /// Optional checked source-index ABI. Input is source bytes followed by
+    /// logical-unit bytes, both bounded by the existing shared input capacity.
     #[no_mangle]
     pub extern "C" fn compile_index_facts_v1(length: i32, unit_length: i32) -> i32 {
-        compile_mode(length, 3, unit_length)
-    }
-
-    /// Additive optional ABI: compile one length-framed project request in INPUT.
-    /// Existing single-source ABI and guest imports are unchanged.
-    #[no_mangle]
-    pub extern "C" fn compile_project_v1(length: i32) -> i32 {
-        compile_mode(length, 4, 0)
-    }
-
-    /// Optional opt-in transitive direct-function project profile.
-    #[no_mangle]
-    pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
-        compile_mode(length, 5, 0)
-    }
-
-    /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
-    /// zero for unknown/unattributed. Reset by every compilation mode.
-    #[no_mangle]
-    pub extern "C" fn project_error_file_v1() -> u32 {
-        STATE.with(|s| s.borrow().project_error_file)
+        compile_mode(length, false, false, Some(unit_length), None)
     }
 
     fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
@@ -1253,13 +1113,12 @@ mod abi {
         if !super::valid_index_unit(unit) {
             return Err(Diagnostic::new(pos, "E_INDEX_UNIT_ID", "invalid logical unit path"));
         }
-        // Root-only source identity: builtin library expansion may append
-        // declarations whose spans do not belong to this source unit.
+        if source.starts_with('\u{feff}') || source.contains('\0') {
+            return Err(Diagnostic::new(pos, "E_INDEX_SOURCE", "malformed source identity"));
+        }
         if super::library::expand(source)? != source {
             return Err(Diagnostic::new(pos, "E_INDEX_PROFILE", "library-expanded units require dependency manifests"));
         }
-        // Same checked compiler path as the ordinary browser export, with
-        // the already-validated unchanged expansion and no external loader.
         index_export::begin();
         let result = super::compile_inner(source, None);
         let records = index_export::finish();
@@ -1271,17 +1130,21 @@ mod abi {
         let ctx = FactsContext { unit, source, source_sha256: &digest,
             compiler: "atto-source.rs", compiler_version: super::COMPILER_VERSION,
             compiler_git_sha: None, rejected: None };
-        Ok(index_export::facts_lines(&records, &ctx).into_bytes())
+        let bytes = index_export::facts_lines(&records, &ctx).into_bytes();
+        if bytes.len() > 1 << 20 {
+            return Err(Diagnostic::new(pos, "E_INDEX_OUTPUT_LIMIT", "index receipt exceeds 1 MiB"));
+        }
+        Ok(bytes)
     }
 
-    fn compile_mode(length: i32, mode: u8, unit_length: i32) -> i32 {
+    fn compile_mode(length: i32, strict: bool, javascript: bool, index_unit_length: Option<i32>, project_mode: Option<ProjectMode>) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.bytes = Vec::new();
             st.error = [0; ERROR_CAP];
             st.line = 0;
             st.col = 0;
-            st.project_error_file = 0;
+            st.project_file = 0;
             let fail = |st: &mut State, d: Diagnostic| {
                 let msg = d.render();
                 let mut n = msg.len().min(ERROR_CAP - 1);
@@ -1293,6 +1156,7 @@ mod abi {
                 st.col = d.pos.col;
                 1
             };
+            let unit_length = index_unit_length.unwrap_or(0);
             if length < 0 || unit_length < 0 || length as usize > SOURCE_CAP
                 || unit_length as usize > SOURCE_CAP - length as usize {
                 return fail(
@@ -1308,16 +1172,20 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if mode == 4 || mode == 5 {
-                let result = if mode == 5 {
-                    super::browser_project_v1::compile_request_transitive_located(input)
-                } else { super::browser_project_v1::compile_request_located(input) };
+            // Project transport is binary; do not pass it to the single-source decoder.
+            if let Some(mode) = project_mode {
+                let result = match mode {
+                    ProjectMode::OneHop => super::browser_project_v1::compile_request_located(input),
+                    ProjectMode::Transitive => super::browser_project_v1::compile_request_transitive_located(input),
+                    ProjectMode::Package => super::browser_project_v1::compile_package_request(input).map_err(
+                        super::browser_project_v1::ProjectDiagnostic::from),
+                };
                 return match result {
                     Ok(bytes) => { st.bytes = bytes; 0 }
                     Err(d) => {
-                        st.project_error_file = d.file_index.map_or(0, |i| u32::from(i) + 1);
+                        st.project_file = d.file_index.map_or(0, |i| u32::from(i) + 1);
                         fail(&mut st, d.diagnostic)
-                    },
+                    }
                 };
             }
             let source = match std::str::from_utf8(input) {
@@ -1329,23 +1197,21 @@ mod abi {
                     )
                 }
             };
-            let unit = if mode == 3 {
-                // SAFETY: length + unit_length was bounded above; synchronous host call.
+            let result = if index_unit_length.is_some() {
+                // SAFETY: the combined input lengths were checked before reading.
                 let raw = unsafe { std::slice::from_raw_parts(
                     std::ptr::addr_of!(INPUT).cast::<u8>().add(length as usize), unit_length as usize) };
                 match std::str::from_utf8(raw) {
-                    Ok(value) => value,
-                    Err(_) => return fail(&mut st, Diagnostic::new(Pos {line:1,col:1}, "E_INDEX_UNIT_ID", "logical unit is not UTF-8")),
+                    Ok(unit) => index_facts(source, unit),
+                    Err(_) => Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_INDEX_UNIT_ID", "logical unit is not UTF-8")),
                 }
-            } else { "" };
-            let result = match mode {
-                3 => index_facts(source, unit),
-                1 => super::compile_verified_strict(source),
-                2 => super::compile_js(source).map(String::into_bytes),
-                _ => super::compile(source),
-            };
+            } else if javascript { super::compile_js(source).map(String::into_bytes) }
+              else if strict { super::compile_verified_strict(source) } else { super::compile(source) };
             match result {
                 Ok(bytes) => {
+                    if javascript && (bytes.is_empty() || bytes.len() > wasm::MAX_OUTPUT) {
+                        return fail(&mut st, Diagnostic::new(Pos {line:1,col:1}, "E_OUTPUT_LIMIT", "generated ESM exceeds output budget or is empty"));
+                    }
                     st.bytes = bytes;
                     0
                 }
@@ -1355,14 +1221,13 @@ mod abi {
     }
 }
 
-/// Pure phase-locked release arithmetic; not guest scheduler admission.
-pub mod phase_locked_release;
+/// Advisory carrier locality ranking; not guest placement.
+pub mod carrier_topology;
 
-/// Serialized host periodic cursor; no guest admission.
-pub mod phase_locked_interval;
+/// Trusted host-only CPU execution credit prototype.
+pub mod execution_credit_broker;
 
-/// Trusted serialized virtual timer queue; not guest scheduling.
-pub mod virtual_timer_host;
-
-/// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
-pub mod owner_lease_runtime_v1;
+#[cfg(test)]
+mod stdin_lease_trace_tests;
+/// Serialized descriptor-local stdin broker, not guest lowering.
+pub mod stdin_descriptor_broker;

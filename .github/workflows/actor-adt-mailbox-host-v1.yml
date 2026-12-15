@@ -3,7 +3,9 @@ on:
   pull_request:
     paths:
       - 'src/actor_adt_mailbox_v1.rs'
+      - 'formal/mailbox-replay-dequeue.mjs'
       - 'src/actor_adt_data_wire_v1.rs'
+      - 'tests/actor_adt_mailbox_host_v1.rs'
       - 'src/lib.rs'
       - '.github/workflows/actor-adt-mailbox-host-v1.yml'
   workflow_dispatch:
@@ -17,7 +19,19 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: |
+      - name: Exact-head mailbox qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
           git rev-parse HEAD HEAD^{tree}
-          cargo test --locked --lib actor_adt_mailbox_v1::
+          node formal/mailbox-replay-dequeue.mjs | tee "$RUNNER_TEMP/model.json"
+          node -e 'const a=require(process.argv[1]);if(a.states!==128||a.edges!==1024||a.checks!==1280||a.matched!==128||a.denied!==1152||Object.keys(a.mutations).length!==4||Object.values(a.mutations).some(x=>x<=0))process.exit(1)' "$RUNNER_TEMP/model.json"
+          for opt in 0 2; do
+            rustc --edition=2021 --test -C opt-level=$opt -C overflow-checks=yes tests/actor_adt_mailbox_host_v1.rs -o "$RUNNER_TEMP/mailbox-$opt"
+            "$RUNNER_TEMP/mailbox-$opt" --nocapture | tee "$RUNNER_TEMP/mailbox-$opt.log"
+            grep -Fq 'test actor_adt_mailbox_v1::replay_tests::replay_retains_commit_order_and_distinguishes_equal_values ... ok' "$RUNNER_TEMP/mailbox-$opt.log"
+            grep -Fq 'test actor_adt_mailbox_v1::replay_tests::abort_never_replays_discarded_message ... ok' "$RUNNER_TEMP/mailbox-$opt.log"
+          done
