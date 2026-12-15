@@ -1,6 +1,6 @@
 """Compiled negative controls for the exact restricted SQLite compiler profile."""
 from pathlib import Path
-import shutil
+import tarfile
 import subprocess
 import sys
 import tempfile
@@ -13,23 +13,27 @@ mutants = [
     ("empty-required-string", "(!nonempty||!s.is_empty())", "(nonempty||!s.is_empty())", "fail_closed"),
     ("revision-overflow-boundary", "*n<i64::MAX as u64", "*n<=i64::MAX as u64", "immutable_bindings"),
 ]
-driver = """#![allow(dead_code)]
-#[path="diag.rs"] mod diag;
-#[path="lexer.rs"] mod lexer;
-#[path="sqlite_mutation_guest_v1.rs"] mod sqlite_mutation_guest_v1;
-"""
 with tempfile.TemporaryDirectory(prefix="atto-sqlite-compiler-mutants-") as tmp:
     directory = Path(tmp)
-    for name in ("lexer.rs", "diag.rs"):
-        shutil.copyfile(root / "src" / name, directory / name)
-    (directory / "driver.rs").write_text(driver)
+    # Exercise the production crate, not a synthetic crate root: diag.rs now
+    # depends on library, sha256, LSP and other crate-level interfaces.
+    archive = directory / "source.tar"
+    checkout = directory / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "-C", str(root), "archive", "--format=tar",
+                    "-o", str(archive), "HEAD"], check=True, timeout=60)
+    with tarfile.open(archive) as tar:
+        tar.extractall(checkout, filter="data")
+    module = checkout / "src/sqlite_mutation_guest_v1.rs"
+    assert module.read_text() == source, "working source differs from archived HEAD"
+
     def run(code, target):
-        (directory / "sqlite_mutation_guest_v1.rs").write_text(code)
-        exe = directory / "check"
-        subprocess.run(["rustc", "--edition=2021", "-D", "warnings", "--test",
-                        str(directory / "driver.rs"), "-o", str(exe)], check=True, timeout=60)
-        return subprocess.run([str(exe), target, "--nocapture"], text=True,
-                              capture_output=True, timeout=15)
+        module.write_text(code)
+        # A compiler error is NOT a successful mutant kill. The caller also
+        # requires the selected Rust test to run and fail by assertion.
+        return subprocess.run(
+            ["cargo", "test", "--lib", target, "--", "--nocapture"],
+            cwd=checkout, text=True, capture_output=True, timeout=180)
     control = run(source, "sqlite_mutation_guest_v1::tests::")
     assert control.returncode == 0 and "4 passed" in control.stdout, (control.stdout, control.stderr)
     print("PASS unmodified compiler-profile control")
