@@ -17,6 +17,9 @@ const cases = [
   ['return identity(41) + 1 |> await |> identity;', null],
   ['return 42 |> await |> await;', null],
   ['val x = 42; return await x;', 42n],
+  // Preserve the former negative fixture as a positive execution oracle.
+  ['val x = 3; return await x;', 3n],
+  ['val x = true; return await x;', null],
   ['return await (40 + 2);', 42n],
   ['return await identity(42);', 42n],
   ['return await (await 42);', 42n],

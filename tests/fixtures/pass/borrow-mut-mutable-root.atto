@@ -1,0 +1,13 @@
+// expect-exit: 42
+// java: rejects
+define class Parcel as
+  pub let int value = 40;
+end
+pub fnc main(): int {
+  let parcel = new Parcel();
+  block {
+    val writer = borrow! mut parcel;
+    writer.value = 42;
+  }
+  return parcel.value;
+}
