@@ -69,6 +69,10 @@ jobs:
       - name: Verify pinned library sources and run Wasm library guests
         run: |
           node tests/atto_libraries.mjs target/release/attoc
+      - name: Execute exact shared canonical typed identity fixtures
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/canonical_identity_v2.mjs
       - name: Execute constant import guests and fail-closed import checks
         env:
           ATTOC: target/release/attoc

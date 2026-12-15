@@ -18,6 +18,13 @@
       "output_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379"
     },
     {
+      "source": "stdlib/core/identity.atto",
+      "output": "stdlib/core/identity.atto",
+      "module_wrap": true,
+      "source_sha256": "bed9da0b8cc8c9bee0e6e7fe302df1a1b2734699fd220f59af8a52ac67c18688",
+      "output_sha256": "e41b418d0bbd3ddcf7b1b72fbe0681eb9b04a95aeaac0d9a5dccd29c2074677c"
+    },
+    {
       "source": "stdlib/core/mem.atto",
       "output": "stdlib/core/mem.atto",
       "source_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1",
