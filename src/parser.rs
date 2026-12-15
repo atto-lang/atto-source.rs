@@ -844,8 +844,11 @@ impl Parser {
         Ok(ActorDecl {
             name,
             pos,
+            kind: ActorKind::Default,
             persistence,
             persistence_hooks: m.persistence_hooks,
+            receives: None,
+            sends: None,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -1408,7 +1411,7 @@ impl Parser {
             ));
         }
         let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, body })
+        Ok(Receive { pos, mail, payload, envelope: true, body })
     }
 
     /// Named callables MUST spell their return, including void. The second
@@ -1645,6 +1648,7 @@ impl Parser {
             name,
             pos,
             is_generator,
+            is_suspending: false,
             is_pure,
             declared_effects,
             params,
@@ -1901,7 +1905,7 @@ impl Parser {
         if *self.peek() == Tok::Assign {
             return Err(unsupported(self.pos(), "default parameter values"));
         }
-        Ok(Param { name, ty, mutable, pos })
+        Ok(Param { name, ty, mutable, omittable: false, none_default: None, omission_default: None, pos })
     }
 
     // ----------------------------------------------------------- statements
@@ -3896,7 +3900,7 @@ impl Parser {
         } else {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
-        Ok(ExprKind::Lambda { params, return_type, body })
+        Ok(ExprKind::Lambda { parameter_types: vec![None; params.len()], params, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
