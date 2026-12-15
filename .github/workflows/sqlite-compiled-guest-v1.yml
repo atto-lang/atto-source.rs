@@ -8,8 +8,8 @@ on:
       - 'tests/fixtures/sqlite-mutation-guest-v1.atto'
       - 'verification/sqlite-compiled-guest-v1.mjs'
       - 'verification/sqlite-compiled-guest-recovery-v1.mjs'
-      - 'verification/sqlite-dynamic-guard-mutants-v1.py'
-      - 'verification/sqlite-compiler-mutants-v1.py'
+      - 'verification/sqlite-guest-mutants-v1.rs'
+      - 'verification/sqlite-dynamic-guard-observer-v1.mjs'
       - 'formal/sqlite-revision-guard-v1.smt2'
       - '.github/workflows/sqlite-compiled-guest-v1.yml'
 permissions:
@@ -41,7 +41,13 @@ jobs:
           node verification/sqlite-compiled-guest-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto
           node verification/sqlite-compiled-guest-recovery-v1.mjs target/debug/attoc .sqlite-provider tests/fixtures/sqlite-mutation-guest-v1.atto
       - name: Compile and reject SQLite checker negative controls
-        run: python3 verification/sqlite-compiler-mutants-v1.py .
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          mkdir "$d/cases"
+          rustc --edition=2021 -D warnings -O verification/sqlite-guest-mutants-v1.rs -o "$d/driver"
+          "$d/driver" checker . "$d/cases"
       - name: Prove signed revision guard and overflow safety
         run: |
           set -euo pipefail
@@ -49,4 +55,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3
           test "$(z3 formal/sqlite-revision-guard-v1.smt2)" = "$(printf 'unsat\nunsat\nsat\nsat\nsat\nsat')"
       - name: Execute actual generated WASM guard and four emitter mutants
-        run: python3 verification/sqlite-dynamic-guard-mutants-v1.py .
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          mkdir "$d/cases"
+          rustc --edition=2021 -D warnings -O verification/sqlite-guest-mutants-v1.rs -o "$d/driver"
+          "$d/driver" emitter . "$d/cases"
