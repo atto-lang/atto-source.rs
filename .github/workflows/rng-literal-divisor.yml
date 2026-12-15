@@ -1,0 +1,35 @@
+name: Literal-divisor RNG guest candidates
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/fixtures/*literal-divisor.atto'
+      - 'tests/run-rng-literal-divisor.mjs'
+      - '.github/workflows/rng-literal-divisor.yml'
+  push:
+    branches: [test/rng-literal-divisor-guest-v1]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual Rust compiler to Wasm execution
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/random-u32-map-literal-divisor.atto)" = 23d79613b3a8d8358bf7327d849d9c7195bac1ff
+          test "$(git hash-object tests/fixtures/philox-word-at-literal-divisor.atto)" = a9b13dba458d45359a6ae7de6d7afa3882317d7b
+          cargo build --locked --bin attoc
+          for name in random-u32-map-literal-divisor philox-word-at-literal-divisor; do
+            target/debug/attoc "tests/fixtures/$name.atto" > "$RUNNER_TEMP/$name.wasm"
+            timeout 30s node tests/run-rng-literal-divisor.mjs "$RUNNER_TEMP/$name.wasm"
+          done
+          git diff --exit-code HEAD --
