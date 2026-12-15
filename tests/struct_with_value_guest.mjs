@@ -227,6 +227,10 @@ const expansionSource = largeMutator + '\npub fnc main():int { let mut p = Point
 negatives.push(['mut-expansion-budget', expansionSource, /E_SOURCE_LIMIT: attached struct expansion node budget exceeded/]);
 positives.push(['mut-expansion-below-budget', largeMutator +
     '\npub fnc main():int { let mut p = Point(0, 0); p.bump(); p.bump(); stdio.println(p.sum()); return 0; }', '256\n']);
+// Shared exact LLVM browser-frontend constructor initialization regressions.
+positives.push(['constructor-equal-join-after-prefix', decl.replace('self.x = x; self.y = y;', 'self.x = x; if y > 0 { self.y = y; } else { self.y = 0 - y; }') + '\n' + main, '30\n200\nfalse\n']);
+negatives.push(['constructor-disjoint-branch-init-then-fill', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } else { self.y = y; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
+negatives.push(['constructor-missing-else-then-repeat', decl.replace('self.x = x; self.y = y;', 'if x > 0 { self.x = x; } self.x = x; self.y = y;') + '\n' + main, /E_STRUCT_INIT/]);
 const fixtureIds = [...positives, ...negatives].map(([id]) => id);
 assert.equal(new Set(fixtureIds).size, fixtureIds.length, 'duplicate guest fixture ID');
 const attoc = process.env.ATTOC || './target/debug/attoc';

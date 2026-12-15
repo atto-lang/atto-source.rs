@@ -11,7 +11,9 @@ struct Workspace {
 impl Workspace {
     fn new() -> Self {
         let i = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-cli-{}-{i}", std::process::id()));
+        // Package discovery rejects symlink components, including macOS's /var alias.
+        let temp_root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_root.join(format!("atto-cli-{}-{i}", std::process::id()));
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("lib")).unwrap();
         fs::write(
@@ -133,6 +135,7 @@ fn discovered_cli_never_falls_back_to_untrusted_single_file_mode() {
     let output = w.root.join("unexpected.wasm");
     let result = cli(&["--package", entry.to_str().unwrap(), "-o", output.to_str().unwrap()]);
     assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
     assert!(!output.exists());
 }
 
@@ -245,4 +248,78 @@ fn package_reports_bind_original_manifest_sources_in_every_build_mode() {
     let denied_report = fs::read_to_string(out).unwrap();
     assert!(denied_report.contains("\"mirUnavailable\":"));
     assert!(!denied_report.contains("\"mir\":"));
+}
+
+
+const PROJECT_V1: &str = r#"schema_version = "1"
+[project]
+name = "synthetic-parity-probe"
+version = "0.1.0"
+root = "."
+[source]
+roots = ["src"]
+import_paths = []
+[entrypoints]
+main = "src/main.atto"
+[build]
+library_profile = "std"
+"#;
+
+#[test]
+fn bounded_project_v1_package_matches_legacy_and_discovery() {
+    let w = Workspace::new();
+    let entry = w.root.join("src/main.atto");
+    fs::write(&entry, "pub fnc main(): int { return 42; }").unwrap();
+    let legacy = w.root.join("legacy.wasm");
+    let explicit = w.root.join("project.wasm");
+    let discovered = w.root.join("discovered.wasm");
+    let args = |out: &std::path::Path| cli(&[
+        "--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(args(&legacy).status.success());
+    fs::write(w.root.join(".atto.pkg.toml"), PROJECT_V1.replace("synthetic-parity-probe", "cli_fixture").replace("0.1.0", "1.0.0")).unwrap();
+    let result = args(&explicit);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result = cli(&["--package", entry.to_str().unwrap(), "-o", discovered.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let bytes = fs::read(legacy).unwrap();
+    assert_eq!(bytes, fs::read(explicit).unwrap());
+    assert_eq!(bytes, fs::read(discovered).unwrap());
+}
+
+#[test]
+fn bounded_project_v1_rejects_unsupported_metadata_and_source_authority() {
+    let w = Workspace::new();
+    let out = w.root.join("rejected.wasm");
+    for bad in [
+        PROJECT_V1.replace("schema_version = \"1\"", "schema_version = \"2\""),
+        PROJECT_V1.replace("root = \".\"", "root = \"..\""),
+        PROJECT_V1.replace("roots = [\"src\"]", "roots = [\"src\", \"lib\"]"),
+        PROJECT_V1.replace("import_paths = []", "import_paths = [\"../other\"]"),
+        PROJECT_V1.replace("main = \"src/main.atto\"", "main = \"lib/math.atto\""),
+        PROJECT_V1.replace("library_profile = \"std\"", "library_profile = \"custom\""),
+        PROJECT_V1.replace("root = \".\"", ""),
+        format!("{PROJECT_V1}\n[package]\nname = \"other\"\n"),
+        PROJECT_V1.replace("root = \".\"", "root = \".\"\nroot = \".\""),
+        PROJECT_V1.replace("name = \"synthetic-parity-probe\"", "name = \"../probe\""),
+    ] {
+        fs::write(w.root.join(".atto.pkg.toml"), &bad).unwrap();
+        let result = cli(&["--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o", out.to_str().unwrap()]);
+        assert_eq!(result.status.code(), Some(1), "{bad}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"), "{bad}");
+        assert!(!out.exists());
+    }
+    fs::write(w.root.join(".atto.pkg.toml"), PROJECT_V1).unwrap();
+    // Existing Workspace entry imports +lib/math.atto: the project profile
+    // must not widen the declared src/ source authority.
+    let result = cli(&["--package-root", w.root.to_str().unwrap(), "--entry", "src/main.atto", "-o", out.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_IMPORT_PATH"));
+    assert!(!out.exists());
+    fs::write(w.root.join("src/alternate.atto"), "pub fnc main(): int { return 42; }").unwrap();
+    let result = cli(&["--package", w.root.join("src/alternate.atto").to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_MANIFEST"));
+    assert!(!out.exists());
 }

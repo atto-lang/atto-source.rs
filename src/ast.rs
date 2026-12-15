@@ -46,6 +46,8 @@ pub enum Type {
     /// `Future<int>`: an opaque host-issued task token (atto.task.v1). It is
     /// only produced by `task { }` and only consumed by `await`.
     FutureInt,
+    /// Compiler-internal immutable Error identity; source value admission is gated.
+    Error,
 }
 
 impl Type {
@@ -64,6 +66,7 @@ impl Type {
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
+            Type::Error => "Error",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
             _ => "object",
@@ -84,6 +87,8 @@ pub struct ArrayType {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub classes: Vec<ClassDecl>,
+    /// Interface requirements and trait default methods; lowered before codegen.
+    pub contracts: Vec<ContractDecl>,
     pub enums: Vec<EnumDecl>,
     pub actors: Vec<ActorDecl>,
     /// Optional non-executable out-of-line actor interface in the production AST.
@@ -179,6 +184,8 @@ pub struct Method {
     pub pos: Pos,
     pub public: bool,
     pub is_static: bool,
+    /// True only for a source-declared explicit instance override.
+    pub override_member: bool,
     pub params: Vec<Param>,
     pub ret: Type,
     pub body: Vec<Stmt>,
@@ -191,7 +198,17 @@ pub struct Constructor {
     pub body: Vec<Stmt>,
 }
 
-/// `[pub] define class Name as { member } end` (grammar.ebnf `class_decl`).
+/// Interface requirements and reusable trait method defaults.
+#[derive(Clone, Debug)]
+pub struct ContractDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub public: bool,
+    pub interface: bool,
+    pub methods: Vec<Method>,
+}
+
+/// `define class Name [extends Bases] [implements Contracts] as ... end`.
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub name: String,
@@ -200,6 +217,9 @@ pub struct ClassDecl {
     /// Distinct nominal protected-state declaration, never an ordinary class.
     /// Only a restricted Worker-local scalar backend has executable lowering.
     pub state_container: bool,
+    /// Named superclasses and interface/trait contracts, checked and flattened.
+    pub bases: Vec<(String, Pos)>,
+    pub implements: Vec<(String, Pos)>,
     pub fields: Vec<Field>,
     pub ctor: Option<Constructor>,
     pub methods: Vec<Method>,
@@ -259,6 +279,13 @@ pub struct ActorPersistenceHook {
     pub body_provided: bool,
 }
 
+/// Explicit application DATA effect; absence is legacy, not Never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorSendEffect {
+    Never,
+    Payload(Type),
+}
+
 /// `define actor Name as ... end` or `actor Name ... end` (Java Parser).
 #[derive(Clone, Debug)]
 pub struct ActorDecl {
@@ -267,6 +294,8 @@ pub struct ActorDecl {
     pub kind: ActorKind,
     pub persistence: ActorPersistenceMode,
     pub persistence_hooks: Vec<ActorPersistenceHook>,
+    pub receives: Option<Type>,
+    pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
@@ -541,7 +570,11 @@ pub enum LambdaBody {
 
 /// Explicit Atto ownership operators, not pointer address syntax.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnershipOp { Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop }
+pub enum OwnershipOp {
+    Borrow, Copy, DeepCopy, Take, Share, Freeze, Weak, Pin, Drop,
+    /// Contextual `<-` in a let/set binding. Distinct from legacy take semantics.
+    BindingTransfer,
+}
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
@@ -591,6 +624,9 @@ pub enum ExprKind {
     /// callable values until closure capture and runtime types are implemented.
     Lambda {
         params: Vec<String>,
+        /// One source type spelling (or inference marker) per parameter.
+        /// The checker rejects malformed lengths rather than truncating zip.
+        parameter_types: Vec<Option<String>>,
         return_type: Option<String>,
         body: LambdaBody,
     },

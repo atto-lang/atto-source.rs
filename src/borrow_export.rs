@@ -46,12 +46,15 @@ const MAX_BLOCKS: usize = 1024;
 pub enum Ev {
     Init { owner: u32, copy: bool },
     Read { owner: u32 },
+    Write { owner: u32 },
     Borrow { owner: u32, loan: u32, mutable: bool },
     WriteThrough { owner: u32, loan: u32 },
     EndBorrow { loan: u32 },
     Move { from: u32, into: u32 },
     DeepCopy { from: u32, into: u32 },
     Drop { owner: u32 },
+    /// Release only if still owned (canonical `DropIfOwned`: a runtime drop flag).
+    DropIfOwned { owner: u32 },
     Return,
 }
 
@@ -61,6 +64,7 @@ impl Ev {
         match self {
             Ev::Init { owner, copy } => format!("Init({owner}{})", if *copy { ",copy" } else { "" }),
             Ev::Read { owner } => format!("Read({owner})"),
+            Ev::Write { owner } => format!("Write({owner})"),
             Ev::Borrow { owner, loan, mutable } =>
                 format!("Borrow({owner},{loan},{})", if *mutable { "mut" } else { "shared" }),
             Ev::WriteThrough { owner, loan } => format!("WriteThrough({owner},{loan})"),
@@ -68,6 +72,7 @@ impl Ev {
             Ev::Move { from, into } => format!("Move({from}->{into})"),
             Ev::DeepCopy { from, into } => format!("DeepCopy({from}->{into})"),
             Ev::Drop { owner } => format!("Drop({owner})"),
+            Ev::DropIfOwned { owner } => format!("DropIfOwned({owner})"),
             Ev::Return => "Return".to_string(),
         }
     }
@@ -77,6 +82,7 @@ impl Ev {
             Ev::Init { owner, copy } =>
                 format!(r#"{{"op":"Init","owner":{owner},"copy":{copy},"send":false}}"#),
             Ev::Read { owner } => format!(r#"{{"op":"Read","owner":{owner}}}"#),
+            Ev::Write { owner } => format!(r#"{{"op":"Write","owner":{owner}}}"#),
             Ev::Borrow { owner, loan, mutable } => format!(
                 r#"{{"op":"Borrow","owner":{owner},"loan":{loan},"kind":"{}"}}"#,
                 if *mutable { "Mutable" } else { "Shared" }),
@@ -89,6 +95,7 @@ impl Ev {
             Ev::DeepCopy { from, into } =>
                 format!(r#"{{"op":"DeepCopy","from":{from},"into":{into},"graphProven":true}}"#),
             Ev::Drop { owner } => format!(r#"{{"op":"Drop","owner":{owner}}}"#),
+            Ev::DropIfOwned { owner } => format!(r#"{{"op":"DropIfOwned","owner":{owner}}}"#),
             Ev::Return => r#"{"op":"Return"}"#.to_string(),
         }
     }
@@ -245,7 +252,7 @@ impl FnTrace {
                 self.must_moved.remove(&owner);
             }
             Ev::Move { from, .. } => { self.must_moved.insert(from); }
-            Ev::Drop { owner } => { self.must_moved.insert(owner); }
+            Ev::Drop { owner } | Ev::DropIfOwned { owner } => { self.must_moved.insert(owner); }
             _ => {}
         }
         self.blocks[block].events.push((ev, pos));
@@ -284,6 +291,15 @@ impl FnTrace {
             Some(Loan { owner, loan, mutable: true, .. }) => self.push(Ev::WriteThrough { owner, loan }, pos),
             None => self.push(Ev::Read { owner: id }, pos),
         }
+    }
+
+    pub fn field_write(&mut self, slot: u32, loan_root: Option<u32>, pos: Pos) {
+        let id = owner_id(slot);
+        let event = match loan_root {
+            Some(root) => Ev::WriteThrough { owner: owner_id(root), loan: id },
+            None => Ev::Write { owner: id },
+        };
+        self.push(event, pos);
     }
 
     fn temp(&mut self) -> u32 {
@@ -413,10 +429,10 @@ impl FnTrace {
                     continue; // already consumed on every path: nothing to release
                 }
                 if possibly_moved {
-                    // MAY-moved is not MUST-moved: canonical has no
-                    // drop-if-owned operation to release it exactly.
-                    self.unavailable("conditionally consumed loop-local owner (needs drop-if-owned)");
-                    return;
+                    // MAY-moved is not MUST-moved: release exactly with a
+                    // drop flag (canonical DropIfOwned, borrow-checker #118).
+                    self.push(Ev::DropIfOwned { owner: id }, pos);
+                    continue;
                 }
                 self.push(Ev::Drop { owner: id }, pos);
             }
@@ -695,7 +711,7 @@ pub struct Record {
     /// Ok(graph) or Err(reason the graph is unavailable).
     pub mir: Result<ExportGraph, String>,
     pub prefix_at_error: bool,
-    /// Original file of a function lowered by a source linker.
+    /// Original file identity of a function lowered by a source linker.
     pub origin: Option<Arc<SourceOrigin>>,
 }
 
@@ -707,36 +723,35 @@ pub struct SourceOrigin {
 }
 
 pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
-/// Inclusive end lines of consecutive pieces in the linker's flattened source.
+/// Inclusive line ends of consecutive linker-owned source pieces.
 pub(crate) type LinkedOrigins = Vec<(u32, Arc<SourceOrigin>)>;
 
-enum Origins {
-    Imports(ImportOrigins),
+enum OriginScope {
+    Imports(ImportOrigins, bool),
     Linked(LinkedOrigins),
 }
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
-    static ORIGINS: RefCell<Option<Origins>> = const { RefCell::new(None) };
+    static ORIGINS: RefCell<Option<OriginScope>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn with_import_origins<T>(origins: ImportOrigins, compile: impl FnOnce() -> T) -> T {
-    with_origins(Origins::Imports(origins), compile)
+pub(crate) fn with_import_origins<T>(origins: ImportOrigins, suppress_unmapped: bool, compile: impl FnOnce() -> T) -> T {
+    with_origins(OriginScope::Imports(origins, suppress_unmapped), compile)
 }
 
 pub(crate) fn with_linked_origins<T>(origins: LinkedOrigins, compile: impl FnOnce() -> T) -> T {
-    with_origins(Origins::Linked(origins), compile)
+    with_origins(OriginScope::Linked(origins), compile)
 }
 
-fn with_origins<T>(origins: Origins, compile: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Origins>);
+fn with_origins<T>(scope: OriginScope, compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<OriginScope>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            ORIGINS.with(|scope| scope.replace(self.0.take()));
+            ORIGINS.with(|map| map.replace(self.0.take()));
         }
     }
-
-    let _restore = Restore(ORIGINS.with(|scope| scope.replace(Some(origins))));
+    let _restore = Restore(ORIGINS.with(|map| map.replace(Some(scope))));
     compile()
 }
 
@@ -756,27 +771,23 @@ pub fn enabled() -> bool {
 
 /// Called by the checker once per checked body.
 pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
-                     outcome: Option<&Diagnostic>, pos: Pos) {
+                     outcome: Option<&Diagnostic>, end: Pos) {
     if !enabled() {
         return;
     }
-    let (origin, missing_linked_origin) = ORIGINS.with(|scope| match scope.borrow().as_ref() {
-        Some(Origins::Imports(map)) => (map.get(function).cloned(), false),
-        Some(Origins::Linked(lines)) => {
-            let origin = lines.iter()
-                .find(|(end, _)| pos.line > 0 && pos.line <= *end)
+    let (origin, suppress) = ORIGINS.with(|scope| match scope.borrow().as_ref() {
+        Some(OriginScope::Imports(map, deny)) => (map.get(function).cloned(), *deny),
+        Some(OriginScope::Linked(pieces)) => {
+            let origin = pieces.iter().find(|(end_line, _)| end.line > 0 && end.line <= *end_line)
                 .map(|(_, origin)| origin.clone());
-            let missing = origin.is_none();
-            (origin, missing)
+            (origin, true)
         }
         None => (None, false),
     });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
-    let (trace, why_untraced) = if missing_linked_origin {
-        (None, "linked function has no verified source origin")
-    } else {
-        (trace, why_untraced)
-    };
+    let (trace, why_untraced) = if suppress && origin.is_none() {
+        (None, "rewritten source has no verified borrow evidence origin")
+    } else { (trace, why_untraced) };
     let (mir, prefix_at_error) = match trace {
         None => (Err(why_untraced.to_string()), false),
         Some(mut t) => {
@@ -790,7 +801,7 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
                 t.close_open_loops_for_prefix();
             }
             if t.active() {
-                t.returned(pos);
+                t.returned(end);
             }
             match t.unavailable {
                 Some(reason) => (Err(reason), false),
@@ -900,6 +911,23 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
 #[cfg(test)]
 mod trace_budget_tests {
     use super::*;
+
+    #[test]
+    fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
+        let pos = Pos::default();
+        begin();
+        let collect = || {
+            let mut trace = FnTrace::new();
+            trace.init(0, true, pos);
+            record("body", Some(trace), "", None, pos);
+        };
+        with_import_origins(Default::default(), true, collect);
+        collect();
+        let rows = finish();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].mir.is_err());
+        assert!(rows[1].mir.is_ok());
+    }
 
     #[test]
     fn exact_single_block_budget_includes_return() {
