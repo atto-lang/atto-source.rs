@@ -41,3 +41,58 @@ fn exponential_shared_callee_multiplicity_cannot_bypass_cap(){
     assert!(compile(&src).is_ok());
     assert_eq!(compile_with_task_turn_bound(&src).unwrap_err().code,"E_TASK_WORK_UNPROVEN");
 }
+
+#[test]
+fn actual_checked_task_wait_sites_distinguish_call_timer_and_cooperation() {
+    use atto_compiler::{compile_with_task_wait_sites_v1, task_turn_bound::TaskWaitSiteKind as K};
+    let src = "susp fnc child(int x): int { await sleeper(1ms); return x+1; } pub susp fnc main(): int { let n = 0; while n < 10000 do n = n+1; done return await child(n); }";
+    let (wasm, sites) = compile_with_task_wait_sites_v1(src).unwrap();
+    assert_eq!(wasm, compile(src).unwrap());
+    let timer = sites.iter().find(|s| s.kind == K::Timer).expect("actual typed timer site");
+    assert!(sites.iter().any(|s| s.kind == (K::AwaitTaskCall { function: timer.function })));
+    assert!(sites.iter().any(|s| s.kind == K::CooperativeBackEdge));
+    assert!(sites.iter().any(|s| s.kind == K::ResumeDelivery));
+    let ids: std::collections::BTreeSet<_> =
+        sites.iter().map(|s| (s.function, s.pc)).collect();
+    assert_eq!(ids.len(), sites.len());
+    assert_eq!(sites, compile_with_task_wait_sites_v1(src).unwrap().1);
+}
+
+#[test]
+fn advisory_wait_sites_refuse_opaque_and_recursive_work() {
+    use atto_compiler::compile_with_task_wait_sites_v1;
+    for source in [
+        "fnc leaf(int x): int { return leaf(x); } pub susp fnc main(): int { return leaf(42); }",
+        "fnc leaf(int x): int { stdio.println(x); return x; } pub susp fnc main(): int { return leaf(42); }",
+    ] {
+        assert!(compile(source).is_ok());
+        assert_eq!(compile_with_task_wait_sites_v1(source).unwrap_err().code, "E_TASK_WORK_UNPROVEN");
+    }
+}
+
+#[test]
+fn actual_compiler_direct_task_rank_certificate_preserves_guest() {
+    use atto_compiler::{compile_with_direct_task_call_order_v1, task_turn_bound::{TaskWaitSiteKind as K, verify_direct_task_call_order_v1}};
+    let source = "susp fnc leaf(int x): int { return x+1; } susp fnc mid(int x): int { return await leaf(x); } pub susp fnc main(): int { return await mid(41); }";
+    let (wasm,sites,ranks)=compile_with_direct_task_call_order_v1(source).unwrap();
+    assert_eq!(wasm,compile(source).unwrap());
+    assert_eq!(ranks.len(),3);
+    assert_eq!(sites.iter().filter(|s|matches!(s.kind,K::AwaitTaskCall{..})).count(),2);
+    verify_direct_task_call_order_v1(&sites,&ranks).unwrap();
+    let mut bad=ranks.clone(); for r in &mut bad { r.rank=0; }
+    assert!(verify_direct_task_call_order_v1(&sites,&bad).is_err());
+    let again=compile_with_direct_task_call_order_v1(source).unwrap();
+    assert_eq!((sites,ranks),(again.1,again.2));
+}
+
+#[test]
+fn compiler_certificate_refuses_external_timer_and_cooperative_loop() {
+    use atto_compiler::compile_with_direct_task_call_order_v1;
+    for source in [
+        "pub susp fnc main(): int { await sleeper(1ms); return 42; }",
+        "pub susp fnc main(): int { let n = 0; while n < 42 do n = n+1; done return n; }",
+    ] {
+        assert!(compile(source).is_ok());
+        assert_eq!(compile_with_direct_task_call_order_v1(source).unwrap_err().code,"E_TASK_WORK_UNPROVEN");
+    }
+}
