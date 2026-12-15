@@ -18,7 +18,7 @@ pub const MAX_ITEMS: usize = 1024;
 const KEYWORDS: &[&str] = &[
     "define", "fnc", "routine", "suspends", "return", "self", "pub", "const", "val", "let", "mut", "if", "then", "else",
     "elif", "elseif", "fi", "do", "done", "end", "while", "for", "loop", "block", "break", "continue", "match", "over",
-    "on", "default", "when", "spawn", "await", "nb", "try", "readch", "writech", "eq", "neq", "is", "new", "true",
+    "on", "default", "when", "select", "spawn", "await", "nb", "try", "readch", "writech", "eq", "neq", "is", "new", "true",
     "false", "task", "using", "with", "use", "yield", "pipe", "as", "in",
 ];
 
@@ -521,6 +521,12 @@ impl Parser {
                 let value = self.parse_expr()?;
                 self.terminator()?;
                 Ok(Stmt::WriteCh { ch, value, pos })
+            }
+            // Future-first do select is supervised and detached. Inlining the
+            // arm as a lexical block permits caller control transfer and
+            // synchronous effects; this scoped lane cannot implement that contract.
+            Some("do") if self.word_at(1) == Some("select") => {
+                Err(unsupported(pos, "supervised detached 'do select' in scoped profile"))
             }
             Some("do") if self.word_at(1) == Some("task") => {
                 self.advance();
@@ -1108,6 +1114,10 @@ impl Parser {
             Tok::Int(v) => {
                 self.advance();
                 Ex::Int(v)
+            }
+            Tok::Duration(ms) => {
+                self.advance();
+                Ex::Duration(ms)
             }
             Tok::Str(s) => {
                 self.advance();
