@@ -125,10 +125,15 @@ impl Journal{
         }
         let encoded=encode(votes);
         let audit=fingerprint(&self.roster,ballot,value,&encoded,self.scope,evidence);
-        tx.execute("INSERT INTO decision VALUES(1,?1,?2,?3,?4)",params![&ballot.to_be_bytes()[..],&value[..],encoded,evidence])?;
-        tx.execute("INSERT INTO audit VALUES(1,?1)",params![&audit[..]])?;
+        if tx.execute("INSERT INTO decision VALUES(1,?1,?2,?3,?4)",params![&ballot.to_be_bytes()[..],&value[..],encoded,evidence])?!=1{return Err("decision not persisted".into())}
+        if tx.execute("INSERT INTO audit VALUES(1,?1)",params![&audit[..]])?!=1{return Err("audit not persisted".into())}
         let changed=tx.execute("UPDATE enrollment SET publication=?1 WHERE slot=1 AND publication IS NULL",params![&audit[..]])?;
         if changed!=1{return Err("publication marker changed or missing".into())}
+        // Detect ignored writes and trigger rewrites before exposing a successful
+        // publication. Validate the certificate, fingerprint and exact evidence
+        // from the same transaction which will commit them.
+        let Some((stored,stored_evidence))=Self::read(&tx,&self.roster,self.scope)? else{return Err("publication missing after write".into())};
+        if stored!=cert||stored_evidence.as_deref()!=evidence{return Err("publication readback mismatch".into())}
         tx.commit()?;Ok(Publication::New(cert))
     }
 }
@@ -268,5 +273,33 @@ mod tests{
         assert!(matches!(j.publish(2,Decision::Abort,&[],&abort).unwrap(),Publication::New(_)));
         assert_eq!(j.publish(1,Decision::Commit,&rs,&av).unwrap(),Publication::Conflict);
         println!("TX_JOURNAL_ADMISSION_PASS incomplete=7 replay=1 conflict=2 guest_atto=0");
+    }
+
+    #[test]
+    fn suppressed_or_rewritten_publication_is_rolled_back(){
+        let cases=[
+            "CREATE TRIGGER fault BEFORE INSERT ON decision BEGIN SELECT RAISE(IGNORE); END;",
+            "CREATE TRIGGER fault BEFORE INSERT ON audit BEGIN SELECT RAISE(IGNORE); END;",
+            "CREATE TRIGGER fault BEFORE UPDATE OF publication ON enrollment BEGIN SELECT RAISE(IGNORE); END;",
+            "CREATE TRIGGER fault AFTER INSERT ON decision BEGIN UPDATE decision SET value=zeroblob(32); END;",
+            "CREATE TRIGGER fault AFTER INSERT ON audit BEGIN UPDATE audit SET digest=zeroblob(32); END;",
+            "CREATE TRIGGER fault AFTER UPDATE OF publication ON enrollment BEGIN UPDATE enrollment SET publication=zeroblob(32); END;",
+            "CREATE TRIGGER fault AFTER UPDATE OF publication ON enrollment BEGIN DELETE FROM decision; END;",
+        ];
+        for ddl in cases{
+            let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("journal");
+            let v=[7;32];let av=votes(1,v);
+            let mut j=Journal::provision(&path,roster(9).0).unwrap();
+            j.db.execute_batch(ddl).unwrap();
+            assert!(j.publish(1,v,&av).is_err(),"{ddl}");
+            assert_eq!(j.recover().unwrap(),None,"{ddl}");
+            drop(j);
+            let mut j=Journal::open(&path,roster(9).0).unwrap();
+            assert_eq!(j.recover().unwrap(),None);
+            j.db.execute_batch("DROP TRIGGER fault;").unwrap();
+            assert!(matches!(j.publish(1,v,&av).unwrap(),Publication::New(_)));
+            assert!(matches!(j.publish(1,v,&av).unwrap(),Publication::Replay(_)));
+        }
+        println!("JOURNAL_WRITE_READBACK_PASS suppressed_or_rewritten=7 guest_atto=0");
     }
 }
