@@ -1,0 +1,39 @@
+name: Checked task call order (STATIC_FACTS_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/task_turn_bound.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/checked-task-call-order-v1.yml'
+permissions:
+  contents: read
+jobs:
+  checked-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require original source repository
+        env:
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: test -n "$HEAD_REPO_ID" && test "$HEAD_REPO_ID" = "$REPO_ID"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check actual compiler and rank witness tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          cargo check --locked --lib
+          cargo test --locked --lib task_turn_bound::direct_call_order_tests -- --nocapture | tee "$RUNNER_TEMP/rank.log"
+          grep -Fx 'DIRECT_TASK_RANK_MODEL_PASS graphs=64 assignments=1728 dags=25 accepted=123' "$RUNNER_TEMP/rank.log"
+          cargo test --locked --test task_turn_bound
+          cargo test --locked --release --test task_turn_bound
+          test -z "$(git status --porcelain --untracked-files=all)"
