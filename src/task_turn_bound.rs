@@ -135,3 +135,69 @@ pub(crate) fn from_checked(p:&TProgram)->Result<Vec<TurnBound>,Diagnostic>{
     }
     Ok(bounds)
 }
+
+/// Advisory inventory of the actual checked scalar task plan. A function
+/// index is a static declaration identity, NOT a runtime task incarnation.
+/// These rows do not authenticate a source/MIR census, prove a wait target
+/// settles, or prove that emitted guest code preserves every effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskWaitSiteKind {
+    ScalarSegment,
+    ForwardJump,
+    CooperativeBackEdge,
+    CooperativeReadyValue,
+    AwaitTaskCall { function: u32 },
+    AwaitFuture,
+    SpawnRegistration { function: u32, detached: bool },
+    Timer,
+    ResumeDelivery,
+    Return,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskWaitSite {
+    pub function: u32,
+    pub pc: u32,
+    pub kind: TaskWaitSiteKind,
+}
+
+pub(crate) fn wait_sites_from_checked(p: &TProgram) -> Result<Vec<TaskWaitSite>, Diagnostic> {
+    const MAX_SITES: usize = 16_384;
+    let mut total = 0usize;
+    let mut functions = std::collections::BTreeSet::new();
+    for task in &p.tasks {
+        total = total.checked_add(task.steps.len()).filter(|n| *n <= MAX_SITES)
+            .ok_or_else(|| deny("task wait site budget exceeded"))?;
+        if !functions.insert(task.function) {
+            return Err(deny("duplicate task function identity"));
+        }
+    }
+    // Reuse the existing closed scalar proof gate: reject opaque operations,
+    // non-scalar storage, imports, actor/generator effects and recursive work.
+    // A successful work bound alone does not establish settlement.
+    from_checked(p)?;
+    let mut sites = Vec::with_capacity(total);
+    for task in &p.tasks {
+        for (pc, step) in task.steps.iter().enumerate() {
+            let kind = match step {
+                TTaskStep::Run(_) | TTaskStep::Guard { .. } => TaskWaitSiteKind::ScalarSegment,
+                TTaskStep::Jump { back: true, .. } => TaskWaitSiteKind::CooperativeBackEdge,
+                TTaskStep::Jump { back: false, .. } => TaskWaitSiteKind::ForwardJump,
+                TTaskStep::ReadyInt { .. } | TTaskStep::Suspend(TSuspend::ReadyInt(_)) =>
+                    TaskWaitSiteKind::CooperativeReadyValue,
+                TTaskStep::Suspend(TSuspend::Call { function, .. }) =>
+                    TaskWaitSiteKind::AwaitTaskCall { function: *function },
+                TTaskStep::Suspend(TSuspend::Await(_)) => TaskWaitSiteKind::AwaitFuture,
+                TTaskStep::Suspend(TSuspend::Spawn { function, detached, .. }) =>
+                    TaskWaitSiteKind::SpawnRegistration { function: *function, detached: *detached },
+                TTaskStep::Suspend(TSuspend::Sleep(_)) => TaskWaitSiteKind::Timer,
+                TTaskStep::Receive { .. } => TaskWaitSiteKind::ResumeDelivery,
+                TTaskStep::Return(_) => TaskWaitSiteKind::Return,
+                TTaskStep::Unreachable => TaskWaitSiteKind::Unreachable,
+            };
+            sites.push(TaskWaitSite { function: task.function, pc: pc as u32, kind });
+        }
+    }
+    Ok(sites)
+}

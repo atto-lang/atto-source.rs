@@ -1496,3 +1496,24 @@ pub mod pending_index_host;
 /// Trusted native wake admission; not guest lowering or scheduler integration.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wake_lanes_host;
+
+/// Compile using the ordinary checked scalar task path and return an
+/// advisory per-resume-PC effect projection. This is intentionally NOT
+/// a canonical wait census, wait graph, or a proof of eventual settlement.
+pub fn compile_with_task_wait_sites_v1(
+    source: &str,
+) -> Result<(Vec<u8>, Vec<task_turn_bound::TaskWaitSite>), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WORK_UNPROVEN", "closed scalar task only");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(deny());
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source {
+        return Err(deny());
+    }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(deny)?;
+    let sites = task_turn_bound::wait_sites_from_checked(&program)?;
+    Ok((bytes, sites))
+}
