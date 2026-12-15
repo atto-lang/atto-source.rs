@@ -7,6 +7,8 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
+pub mod typed_overflow_wasm_v1;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.

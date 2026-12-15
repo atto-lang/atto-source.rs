@@ -1,0 +1,39 @@
+name: Canonical trap bang admission (exact-head parser)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/canonical_trap_bang_admission.rs'
+      - '.github/workflows/canonical-trap-bang-admission.yml'
+permissions:
+  contents: read
+jobs:
+  admission:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact parser and execute admission tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/parser.rs)" = 10d4921baea304187e441293c4595449c39792e4
+          test "$(git hash-object src/lexer.rs)" = 8f7c7d4db08c0aa40c19a14cc454b197ea169426
+          test "$(git hash-object tests/canonical_trap_bang_admission.rs)" = d7ef819cb0285456c5772bf90b1683fc6f7a6861
+          rustup toolchain install 1.85.1 --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/trap-admission-build" cargo +1.85.1 test --locked --offline --test canonical_trap_bang_admission -- --nocapture | tee "$RUNNER_TEMP/trap-admission.log"
+          grep -E 'test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/trap-admission.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'CANONICAL_TRAP_BANG_ADMISSION_GUARD_EXECUTED canonical_Result=NOT_IMPLEMENTED'
