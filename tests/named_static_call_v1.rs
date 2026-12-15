@@ -91,7 +91,7 @@ fn signed_variable_and_grouped_argument_match_direct_call() {
 
 #[test]
 fn numeric_call_field_retains_arithmetic_and_lexical_shadowing() {
-    let prefix = "fnc foo(a: int): int { return a; } define class Box as pub let int call = 50; end pub fnc main():int { let foo = new Box(); ";
+    let prefix = "fnc foo(a: int): int { return a; } define class CallCounter as pub let int call = 50; end pub fnc main():int { let foo = new CallCounter(); ";
     let source = |t: &str| format!("{prefix}{t} }}");
     for (control, variants) in [
         ("(foo.call) - 8", ["foo.call -8", "foo.call - 8", "foo.call -/*gap*/8"]),
@@ -108,7 +108,7 @@ fn numeric_call_field_retains_arithmetic_and_lexical_shadowing() {
 
 #[test]
 fn ordinary_numeric_member_in_known_tuple_shape_keeps_outer_comma() {
-    let prefix = "define class Box as pub let int call = 50; end fnc pair(): Tuple<int,int> { let obj = new Box(); return ";
+    let prefix = "define class CallCounter as pub let int call = 50; end fnc pair(): Tuple<int,int> { let obj = new CallCounter(); return ";
     let suffix = "; } pub fnc main(): int { let (a,b) = pair(); return a+b; }";
     let source = |expr: &str| format!("{prefix}{expr}{suffix}");
     let expected = compile(&source("((obj.call) - 8,0)")).unwrap();
