@@ -420,7 +420,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     lexer::reject_unsafe_guest_tokens(&lexical)?;
+    reject_unlowered_ensemble_publication(&lexical)?;
+    parser::Parser::check_named_stage_profile(&lexical)?;
     *origin = None;
+    if parser::Parser::has_named_stage(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
     if allocation_guarantees::present(&lexical) {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
             "annotated linked-source compilation requires a verified cross-file effect contract"));
@@ -441,6 +446,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
+        if lexer::lex(&loaded).ok().is_some_and(|t| parser::Parser::has_named_stage(&t)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "named pipeline stages require a closed single-file source"));
+        }
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
@@ -505,6 +514,25 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         word(i + 4, "where")
 }
 
+fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    use lexer::Tok;
+    for w in tokens.windows(5) {
+        if w[0].tok == Tok::Dot
+            && matches!(&w[1].tok, Tok::Ident(name) if name == "try_publish")
+            && w[2].tok == Tok::LParen
+            && matches!(&w[3].tok, Tok::Ident(name) if name == "share")
+            && w[4].tok == Tok::Bang
+        {
+            return Err(Diagnostic::new(
+                w[1].pos,
+                "E_ACTOR_PUBSUB_UNSUPPORTED",
+                "typed Ensemble Topic.try_publish(share! ...) requires verified guest lowering",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn compile_inner(source: &str, logical_path: Option<&std::path::Path>) -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(source, logical_path, false, false, None)
 }
@@ -519,6 +547,8 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>,
         ));
     }
     let tokens = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         if javascript || coverage || capture.is_some() { return Err(projection_unsupported()); }
         return allocation_guarantees::compile(tokens);
@@ -664,6 +694,8 @@ fn compile_prelexed_mode(mut tokens: Vec<lexer::Token>, logical_path: Option<&st
     return_origin: Option<ReturnOrigin<'_>>) -> Result<Vec<u8>, Diagnostic> {
     if javascript && coverage { return Err(projection_unsupported()); }
     lexer::reject_unsafe_guest_tokens(&tokens)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     // Preserve the existing preflight/lowering grammar for public classes.
     // Do not normalize actor/enum declarations or duplicate visibility.
     let is_word = |token: &lexer::Token, word: &str| {
