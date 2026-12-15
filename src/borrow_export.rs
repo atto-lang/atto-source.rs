@@ -699,7 +699,7 @@ pub struct Record {
     /// Ok(graph) or Err(reason the graph is unavailable).
     pub mir: Result<ExportGraph, String>,
     pub prefix_at_error: bool,
-    /// Original provider of a function lowered by the relative-file linker.
+    /// Original file identity of a function lowered by a source linker.
     pub origin: Option<Arc<SourceOrigin>>,
 }
 
@@ -711,21 +711,35 @@ pub struct SourceOrigin {
 }
 
 pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
+/// Inclusive line ends of consecutive linker-owned source pieces.
+pub(crate) type LinkedOrigins = Vec<(u32, Arc<SourceOrigin>)>;
+
+enum OriginScope {
+    Imports(ImportOrigins, bool),
+    Linked(LinkedOrigins),
+}
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
-    static IMPORT_ORIGINS: RefCell<(ImportOrigins, bool)> = const { RefCell::new((BTreeMap::new(), false)) };
+    static ORIGINS: RefCell<Option<OriginScope>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn with_import_origins<T>(origins: ImportOrigins, suppress_unmapped: bool, compile: impl FnOnce() -> T) -> T {
-    struct Restore((ImportOrigins, bool));
+    with_origins(OriginScope::Imports(origins, suppress_unmapped), compile)
+}
+
+pub(crate) fn with_linked_origins<T>(origins: LinkedOrigins, compile: impl FnOnce() -> T) -> T {
+    with_origins(OriginScope::Linked(origins), compile)
+}
+
+fn with_origins<T>(scope: OriginScope, compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<OriginScope>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            IMPORT_ORIGINS.with(|map| map.replace(std::mem::take(&mut self.0)));
+            ORIGINS.with(|map| map.replace(self.0.take()));
         }
     }
-
-    let _restore = Restore(IMPORT_ORIGINS.with(|map| map.replace((origins, suppress_unmapped))));
+    let _restore = Restore(ORIGINS.with(|map| map.replace(Some(scope))));
     compile()
 }
 
@@ -749,9 +763,14 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     if !enabled() {
         return;
     }
-    let (origin, suppress) = IMPORT_ORIGINS.with(|scope| {
-        let scope = scope.borrow();
-        (scope.0.get(function).cloned(), scope.1)
+    let (origin, suppress) = ORIGINS.with(|scope| match scope.borrow().as_ref() {
+        Some(OriginScope::Imports(map, deny)) => (map.get(function).cloned(), *deny),
+        Some(OriginScope::Linked(pieces)) => {
+            let origin = pieces.iter().find(|(end_line, _)| end.line > 0 && end.line <= *end_line)
+                .map(|(_, origin)| origin.clone());
+            (origin, true)
+        }
+        None => (None, false),
     });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
     let (trace, why_untraced) = if suppress && origin.is_none() {
@@ -880,6 +899,51 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
 #[cfg(test)]
 mod trace_budget_tests {
     use super::*;
+
+    #[test]
+    fn linked_source_partition_matches_independent_line_oracle() {
+        // Exhaust all three nonempty piece lengths through five lines,
+        // including every boundary and positions outside the linked file.
+        // This tests actual report admission, not only a model of it.
+        let mut cases = 0;
+        for a in 1u32..=5 {
+            for b in 1u32..=5 {
+                for c in 1u32..=5 {
+                    let lengths = [a, b, c];
+                    let mut total = 0;
+                    let pieces: LinkedOrigins = lengths.iter().enumerate().map(|(i, n)| {
+                        total += *n;
+                        (total, Arc::new(SourceOrigin {
+                            path: format!("unit{i}.atto"),
+                            sha256: format!("{:064x}", i + 1),
+                            unit_id: i + 1,
+                        }))
+                    }).collect();
+                    let oracle: Vec<_> = lengths.iter().enumerate()
+                        .flat_map(|(i, n)| std::iter::repeat(i + 1).take(*n as usize)).collect();
+                    begin();
+                    with_linked_origins(pieces, || {
+                        for line in 0..=total + 1 {
+                            let pos = Pos { line, col: 1 };
+                            let mut trace = FnTrace::new();
+                            trace.init(0, true, pos);
+                            record("body", Some(trace), "", None, pos);
+                        }
+                    });
+                    let rows = finish();
+                    assert_eq!(rows.len(), (total + 2) as usize);
+                    for (line, row) in rows.iter().enumerate() {
+                        let expected = line.checked_sub(1).and_then(|i| oracle.get(i)).copied();
+                        assert_eq!(row.origin.as_ref().map(|o| o.unit_id), expected);
+                        assert_eq!(row.mir.is_ok(), expected.is_some());
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 1375);
+        println!("BORROW_LINKED_ORIGIN_CASES={cases}");
+    }
 
     #[test]
     fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
