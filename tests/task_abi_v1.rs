@@ -538,3 +538,18 @@ fn ready_select_delimiters_produce_identical_guests() {
         "pub susp fnc main(): int { select<int> over default: -> 42 end; return 42; }",
     ] { assert!(compile(source).is_err(),"{source}"); }
 }
+
+
+#[test]
+fn ready_select_nested_effect_cannot_disappear_into_closed_literal() {
+    for source in [
+        "pub susp fnc main(): int { return await select<int> { default: -> await select<int> { default: -> 42 } }; }",
+        "pub susp fnc main(): int { return await select<int> over default: -> (await select<int> over default: -> 40 end) + 2 end; }",
+        "pub susp fnc main(): int { await select<void> { default: -> { stdio.println(await select<int> { default: -> 42 }); } }; return 42; }",
+        "pub susp fnc main(): int { await select<void> over default: -> { await select<int> over default: -> 42 end; } end; return 42; }",
+    ] {
+        assert!(compile(source).is_err(),"nested effect bypass: {source}");
+    }
+    let control="pub susp fnc main(): int { await select<void> { default: -> { stdio.println(\"await select task\"); } }; return 42; }";
+    assert_eq!(run(control),r#"{"value":"42","stdout":"await select task\n","now":0}"#);
+}
