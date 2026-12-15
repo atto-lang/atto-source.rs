@@ -1379,6 +1379,19 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
             None => Type::Void,
         };
+        if let Some(declared) = a.receives {
+            let expected = res(declared)?;
+            if a.receive.is_none() || expected != payload || expected == Type::Void {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    format!("actor '{}' declared receives must match its concrete receive handler", a.name)));
+            }
+        }
+        if let Some(ActorSendEffect::Payload(declared)) = a.sends {
+            if !matches!(res(declared)?, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                    "this guest profile admits only int/bool DATA send bounds or sends never"));
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -1802,6 +1815,59 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         if f.is_generator || !pure_stmts(&funcs[idx].body, &pure_indices) {
             return Err(Diagnostic::new(f.pos, "E_PURE",
                 format!("pure fnc '{}' cannot perform I/O, use shared state, or call an impure function", f.name)));
+        }
+    }
+    // Explicit actor DATA bounds must be checked on typed call targets.
+    // Tasks/generators have separate execution plans, and actor spawn can
+    // trigger a different initializer context. Until those effects are
+    // composed, reject only reachable opaque edges in explicit contracts.
+    if p.actors.iter().any(|actor| actor.sends.is_some()) {
+        use crate::actor_send_effect_graph::{audit_effect, EffectNode};
+        let opaque: BTreeSet<u32> = tasks.iter().map(|t| t.function)
+            .chain(generators.iter().map(|g| g.function)).collect();
+        let graph: Vec<EffectNode<Type>> = funcs.iter().enumerate().map(|(index, f)| {
+            let sends = std::cell::RefCell::new(Vec::new());
+            let calls = std::cell::RefCell::new(Vec::new());
+            if opaque.contains(&(index as u32)) {
+                calls.borrow_mut().push(u32::MAX);
+            }
+            let _ = any_in_stmts(&f.body, &|node| {
+                match &node.e {
+                    TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                    TExpr::Call(target, _) => calls.borrow_mut().push(*target),
+                    TExpr::Spawn(_) => calls.borrow_mut().push(u32::MAX),
+                    _ => {}
+                }
+                false
+            });
+            EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+        }).collect();
+        for (ai, actor) in p.actors.iter().enumerate() {
+            let Some(clause) = actor.sends else { continue };
+            let allowed = match clause {
+                ActorSendEffect::Never => None,
+                ActorSendEffect::Payload(ty) => Some(res(ty)?),
+            };
+            let info = &g.actors[ai];
+            let roots: Vec<u32> = info.receive_idx.into_iter()
+                .chain(info.methods.iter().map(|m| m.idx)).collect();
+            let initializers: Vec<EffectNode<Type>> = tactors[ai].inits.iter().map(|(_, init)| {
+                let sends = std::cell::RefCell::new(Vec::new());
+                let calls = std::cell::RefCell::new(Vec::new());
+                let _ = any_in(init, &|node| {
+                    match &node.e {
+                        TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                        TExpr::Call(target, _) => calls.borrow_mut().push(*target),
+                        TExpr::Spawn(_) => calls.borrow_mut().push(u32::MAX),
+                        _ => {}
+                    }
+                    false
+                });
+                EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+            }).collect();
+            audit_effect(allowed, &graph, &roots, &initializers).map_err(|err|
+                Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                    format!("actor '{}' has a disallowed or unverified transitive DATA effect: {err:?}", actor.name)))?;
         }
     }
     let strings = funcs
