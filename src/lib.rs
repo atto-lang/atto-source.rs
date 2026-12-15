@@ -11,6 +11,8 @@ pub mod ast;
 pub mod actor_adt_data_wire_v1;
 /// Bounded typed-IR application DATA effect closure.
 pub mod actor_send_effect_graph;
+// Bounded host-only reservation model, not guest spawn lowering.
+pub mod actor_spawn_reservation;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
