@@ -508,11 +508,22 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if is_scoped_span_guest(&lexical)? {
         return compile_with_path(source, logical_path);
     }
+    let capture_borrow = borrow_export::enabled();
+    let mut provider_sources = std::collections::BTreeMap::new();
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
+        }
+        if capture_borrow && !provider_sources.contains_key(path) {
+            let canonical = path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
+                    "borrow reports require UTF-8 dependency paths"))?.join("/");
+            let unit_id = provider_sources.len() + 2;
+            provider_sources.insert(path.to_owned(), std::sync::Arc::new(borrow_export::SourceOrigin {
+                path: canonical, sha256: sha256::hex_digest(loaded.as_bytes()), unit_id,
+            }));
         }
         Ok(loaded)
     };
@@ -523,7 +534,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // verified literal values, before the existing checker and guest emitter.
     // Full package and environment-backed initialization still fail closed.
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        return compile_prelexed(tokens, Some(logical_path));
+        // Const substitution changes the evidence source; no original body
+        // mapping is available in this lane.
+        return if capture_borrow {
+            borrow_export::with_import_origins(Default::default(), true,
+                || compile_prelexed(tokens, Some(logical_path)))
+        } else { compile_prelexed(tokens, Some(logical_path)) };
     }
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
@@ -532,7 +548,18 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     let tokens = lowered?;
     *origin = None;
     let mut checked_origin = None;
-    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let mut evidence_origins = borrow_export::ImportOrigins::new();
+    if capture_borrow {
+        for (symbol, (path, _, _)) in &body_origins {
+            if let Some(provider) = provider_sources.get(path) {
+                evidence_origins.insert(symbol.clone(), provider.clone());
+            }
+        }
+    }
+    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let result = if capture_borrow {
+        borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
+    } else { compile() };
     if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
         if d.pos == pos {
             if verified_body {

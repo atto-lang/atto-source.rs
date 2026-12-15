@@ -1400,3 +1400,7 @@ path = "tests/vrtl_timeline_actor.rs"
 [[test]]
 name = "zero_arity_lambda_direct"
 path = "tests/zero_arity_lambda_direct.rs"
+
+[[test]]
+name = "incremental_refresh_refinement"
+path = "tests/incremental_refresh_refinement.rs"

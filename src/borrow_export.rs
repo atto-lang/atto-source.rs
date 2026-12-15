@@ -28,6 +28,8 @@
 //! Disabled by default: no cost unless `begin()` was called on this thread.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::diag::{Diagnostic, Pos};
 
@@ -709,10 +711,34 @@ pub struct Record {
     /// Ok(graph) or Err(reason the graph is unavailable).
     pub mir: Result<ExportGraph, String>,
     pub prefix_at_error: bool,
+    /// Original provider of a function lowered by the relative-file linker.
+    pub origin: Option<Arc<SourceOrigin>>,
 }
+
+#[derive(Debug)]
+pub struct SourceOrigin {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) unit_id: usize,
+}
+
+pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
+    static IMPORT_ORIGINS: RefCell<(ImportOrigins, bool)> = const { RefCell::new((BTreeMap::new(), false)) };
+}
+
+pub(crate) fn with_import_origins<T>(origins: ImportOrigins, suppress_unmapped: bool, compile: impl FnOnce() -> T) -> T {
+    struct Restore((ImportOrigins, bool));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IMPORT_ORIGINS.with(|map| map.replace(std::mem::take(&mut self.0)));
+        }
+    }
+
+    let _restore = Restore(IMPORT_ORIGINS.with(|map| map.replace((origins, suppress_unmapped))));
+    compile()
 }
 
 /// Start collecting records on this thread.
@@ -735,7 +761,14 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     if !enabled() {
         return;
     }
+    let (origin, suppress) = IMPORT_ORIGINS.with(|scope| {
+        let scope = scope.borrow();
+        (scope.0.get(function).cloned(), scope.1)
+    });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
+    let (trace, why_untraced) = if suppress && origin.is_none() {
+        (None, "rewritten source has no verified borrow evidence origin")
+    } else { (trace, why_untraced) };
     let (mir, prefix_at_error) = match trace {
         None => (Err(why_untraced.to_string()), false),
         Some(mut t) => {
@@ -759,7 +792,7 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     };
     SINK.with(|s| {
         if let Some(records) = s.borrow_mut().as_mut() {
-            records.push(Record { function: function.to_string(), local, mir, prefix_at_error });
+            records.push(Record { function: function.to_string(), local, mir, prefix_at_error, origin });
         }
     });
 }
@@ -798,7 +831,8 @@ fn esc(s: &str) -> String {
     out
 }
 
-fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) -> String {
+fn mir_json(graph: &ExportGraph, compiler_git_sha: &str, source_sha256: &str,
+            source_unit_id: usize, function_id: usize) -> String {
     // Instruction ids are 1.. in block order across the whole function.
     let mut next = 0usize;
     let mut blocks = Vec::with_capacity(graph.blocks.len());
@@ -820,9 +854,9 @@ fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) ->
     let ids: Vec<String> = (1..=next).map(|i| i.to_string()).collect();
     format!(
         concat!(r#"{{"version":"atto-borrow-mir-v1","producer":{{"compilerGitSha":{},"sourceSha256":{},"#,
-                r#""sourceUnitId":1,"functionId":{}}},"entry":0,"expectedInstructionIds":[{}],"#,
+                r#""sourceUnitId":{},"functionId":{}}},"entry":0,"expectedInstructionIds":[{}],"#,
                 r#""blocks":[{}]}}"#),
-        esc(ctx.compiler_git_sha), esc(ctx.source_sha256), function_id,
+        esc(compiler_git_sha), esc(source_sha256), source_unit_id, function_id,
         ids.join(","), blocks.join(","))
 }
 
@@ -830,13 +864,18 @@ fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) ->
 pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
     let mut out = String::new();
     for (index, r) in records.iter().enumerate() {
+        let (path, sha256, unit_id) = r.origin.as_deref().map_or(
+            (ctx.source_path, ctx.source_sha256, 1),
+            |origin| (origin.path.as_str(), origin.sha256.as_str(), origin.unit_id),
+        );
         let local = match &r.local {
             None => r#"{"verdict":"accept","code":null}"#.to_string(),
             Some((code, message)) =>
                 format!(r#"{{"verdict":"reject","code":{},"message":{}}}"#, esc(code), esc(message)),
         };
         let mir = match &r.mir {
-            Ok(graph) => format!(r#""mir":{}"#, mir_json(graph, ctx, index + 1)),
+            Ok(graph) => format!(r#""mir":{}"#,
+                mir_json(graph, ctx.compiler_git_sha, sha256, unit_id, index + 1)),
             Err(reason) => format!(r#""mirUnavailable":{}"#, esc(reason)),
         };
         let note = format!("atto-source.rs borrow_export {PROFILE}; census = event stream (not independent){}",
@@ -844,7 +883,7 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
         out.push_str(&format!(
             concat!(r#"{{"schema":"atto-borrow-backend-report-v1","backend":"rs","compilerGitSha":{},"#,
                     r#""sourcePath":{},"case":{},"function":{},"local":{},{},"note":{}}}"#, "\n"),
-            esc(ctx.compiler_git_sha), esc(ctx.source_path),
+            esc(ctx.compiler_git_sha), esc(path),
             ctx.case.map_or("null".to_string(), esc), esc(&r.function), local, mir, esc(&note)));
     }
     out
@@ -853,6 +892,23 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
 #[cfg(test)]
 mod trace_budget_tests {
     use super::*;
+
+    #[test]
+    fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
+        let pos = Pos::default();
+        begin();
+        let collect = || {
+            let mut trace = FnTrace::new();
+            trace.init(0, true, pos);
+            record("body", Some(trace), "", None, pos);
+        };
+        with_import_origins(Default::default(), true, collect);
+        collect();
+        let rows = finish();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].mir.is_err());
+        assert!(rows[1].mir.is_ok());
+    }
 
     #[test]
     fn exact_single_block_budget_includes_return() {
