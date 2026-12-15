@@ -1458,3 +1458,9 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
     Ok(bytes)
 }
 
+// Restore historically registered closed host/opt-in profiles. Ordinary guest admission is unchanged.
+pub mod nominal_enum_local_dispatch_v1;
+pub mod task_actor_scheduling_policy_v1;
+pub mod actor_bounded_checkpoint_v2;
+pub mod callable_metadata_plan_v1;
+pub mod callable_metadata_syntax_v1;
