@@ -639,6 +639,9 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
             if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
                 return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
             }
+            if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
+                return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+            }
             for alias in bindings {
                 if out.imports.contains(&alias) {
                     return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
