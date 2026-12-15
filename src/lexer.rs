@@ -280,6 +280,15 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 s.push('!');
                 bump!();
             }
+            // Match complete adjacent identifier tokens across lexical trivia.
+            if s == "fail" {
+                if let Some(previous) = out.last() {
+                    if matches!(&previous.tok, Tok::Ident(name) if name == "rt") {
+                        return Err(Diagnostic::new(previous.pos, "E_REMOVED_RT_FAIL",
+                            "use typed throw! or raise!"));
+                    }
+                }
+            }
             // Generator delegation is a single contiguous lexical spelling.
             // Do not consume a separated star: `yield *value` is not `yield*`.
             let tok = if s == "yield" && chars.get(i) == Some(&'*') {
@@ -668,5 +677,25 @@ mod pipe_template_admission_tests {
         assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
         assert!(lex("/* @@bad tag| */ 7").is_ok());
         assert!(matches!(&lex("\"@@EOF| @|\"").unwrap()[0].tok, Tok::Str(s) if s == "@@EOF| @|"));
+    }
+}
+
+#[cfg(test)]
+mod removed_rt_fail_v1_tests {
+    use super::*;
+    #[test]
+    fn rejects_removed_operation_across_trivia_and_unreachable_source() {
+        for source in ["rt fail", "rt\tfail", "rt\nfail", "rt /* outer /* nested */ */ fail",
+                       "rt // comment\n fail", "return 42; rt fail"] {
+            let diagnostic = lex(source).expect_err(source);
+            assert_eq!(diagnostic.code, "E_REMOVED_RT_FAIL", "{source}");
+        }
+    }
+    #[test]
+    fn preserves_comments_literals_identifiers_and_punctuation() {
+        for source in ["// rt fail\n42", "/* rt fail /* nested */ */ 42", "\"rt fail\"",
+                       "rt_failure", "fail", "rt + fail", "rt /* fail */ other"] {
+            assert!(lex(source).is_ok(), "{source}");
+        }
     }
 }
