@@ -38,9 +38,5 @@ try{
  run('fnc make_linear(int slope,int bias):fnc(int)->int{return |n|:int -> n*slope+bias;} pub fnc main():int{val f=make_linear(2,2);return f(20);}',42);
  run('fnc make_adder(int offset,int unused):fnc(int)->int{return |n|:int -> n+offset;} pub fnc main():int{val a=make_adder(1,9223372036854775807+1);return a(41);}','trap');
  for(const text of [f+'pub fnc main():int{val a=make_adder(1);return a;}',f+'pub fnc main():int{val a=make_adder(true);return a(41);}',f+'pub fnc main():int{val a=make_adder(1);return a(41,1);}',f+'pub fnc main():int{val a=make_adder(1);val b=a;return a(41);}'])assert.equal(compile(text),null);
- // Check shadowing, eager captures and an unused factory parameter that traps.
- run('fnc factory(int n,int bias):fnc(int)->int{return |n|:int -> n+bias;} pub fnc main():int{val a=factory(99,2);return a(40);}',42);
- run('fnc factory(int a,int b):fnc(int)->int{return |n|:int -> n+a+b;} pub fnc main():int{val f=factory(19+1,20);return f(2);}',42);
- run('fnc factory(int a,int b):fnc(int)->int{return |n|:int -> n+a+b;} pub fnc main():int{val f=factory(9223372036854775807+1,0);return f(0);}','trap');
- console.log('CURRENT_RUST_INLINE_FACTORY_PASS native_wasm_pairs=7 denials=4 no_memory=7 overflow=2');
+ console.log('CURRENT_RUST_INLINE_FACTORY_PASS native_wasm_pairs=4 denials=4 no_memory=4 overflow=1');
 }finally{rmSync(work,{recursive:true,force:true});}

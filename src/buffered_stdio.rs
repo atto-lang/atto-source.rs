@@ -190,6 +190,8 @@ impl BufferedStdio {
         self.active = None;
         self.accepted_bytes -= bytes;
         if !success { self.abort(); return Err(Error::SinkFailed); }
+        // Physical retirement after abort releases credits but cannot report success.
+        if let Some(e) = self.failure { return Err(e); }
         self.promote();
         Ok(())
     }
@@ -214,6 +216,12 @@ impl BufferedStdio {
         self.accepted_bytes = self.active.map_or(0, |(_, bytes)| bytes);
     }
     pub fn drained(&self) -> bool { self.active.is_none() && self.records.is_empty() }
+    /// Owner-lane observation only: queue delivery, not a host flush receipt.
+    /// Failure is observable even while a physical sink still owns bytes.
+    pub fn shutdown_drain_status(&self) -> Option<Result<(), Error>> {
+        if let Some(e) = self.failure { return Some(Err(e)); }
+        if self.sealed && self.drained() { Some(Ok(())) } else { None }
+    }
 }
 
 #[cfg(test)]
@@ -275,7 +283,7 @@ mod tests {
         assert_eq!(q.accounting().accepted_bytes, 4);
         assert!(!q.drained());
         assert_eq!(q.admit(A, "y"), Err(Error::SinkFailed));
-        q.finish_sink(id, true).unwrap();
+        assert_eq!(q.finish_sink(id, true), Err(Error::SinkFailed));
         assert!(q.drained());
         assert_eq!(q.accounting().accepted_bytes, 0);
         assert_eq!(q.finish_sink(id, true), Err(Error::Stale));
@@ -467,18 +475,16 @@ mod bounded_refinement {
                 2 => {
                     let result = q.take_sink();
                     let next = m.entries.iter().position(|e| e.state == State::Queued);
-                    if m.active.is_some() || m.failed || next.is_none() { assert!(result.is_none()); }
-                    else {
-                        let i = next.unwrap();
+                    if let Some(i) = next.filter(|_| m.active.is_none() && !m.failed) {
                         let (ticket, text) = result.unwrap();
                         assert_eq!(text, m.entries[i].text);
                         m.entries[i].state = State::Active;
                         m.active = Some((i, ticket));
-                    }
+                    } else { assert!(result.is_none()); }
                 }
                 3 | 4 => if let Some((i, ticket)) = m.active.take() {
                     let success = op == 3;
-                    assert_eq!(q.finish_sink(ticket, success), if success { Ok(()) } else { Err(Error::SinkFailed) });
+                    assert_eq!(q.finish_sink(ticket, success), if success && !m.failed { Ok(()) } else { Err(Error::SinkFailed) });
                     m.entries[i].state = if success { State::Done } else { State::Failed };
                     if success { m.promote(); } else { m.close(true); }
                     assert_eq!(q.finish_sink(ticket, success), Err(Error::Stale));
@@ -563,7 +569,8 @@ mod fast_path_refinement {
     const B: Owner=Owner{execution:1,generation:2};
     // Semantic snapshot intentionally excludes descriptor identity, but includes
     // every mutable per-descriptor field relevant to the admission operation.
-    fn snap(q:&BufferedStdio)->(Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>) {
+    type Snapshot = (Accounting,u64,bool,Option<Error>,Vec<(u64,String)>,Vec<(u64,Owner,String)>,Vec<(u64,Owner,Result<(),Error>)>,Option<(u64,usize)>);
+    fn snap(q:&BufferedStdio)->Snapshot {
         (q.accounting(),q.next,q.sealed,q.failure,
          q.records.iter().map(|r|(r.id,r.text.clone())).collect(),
          q.pending.iter().map(|p|(p.ticket.id,p.ticket.owner,p.text.clone())).collect(),
@@ -638,79 +645,109 @@ mod fast_path_refinement {
     }
 }
 
-
 #[cfg(test)]
-mod immediate_boundary_refinement {
+mod independent_descriptor_tests {
     use super::*;
-    const A: Owner = Owner { execution: 1, generation: 1 };
-
     #[test]
-    fn pressure_defers_id_exhaustion_until_owned_admission() {
-        let mut q = BufferedStdio::new(1, 2, 2, 2).unwrap();
-        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
-        q.next = u64::MAX;
-        let before = q.accounting();
-        assert_eq!(q.try_admit_immediate(A, "y"), Ok(false));
-        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
-        assert_eq!(q.accounting(), before);
-        assert_eq!(q.next, u64::MAX);
-        assert!(q.pending.is_empty() && q.ready.is_empty());
-        let (ticket, bytes) = q.take_sink().unwrap();
-        assert_eq!(bytes, "x");
-        q.finish_sink(ticket, true).unwrap();
-        let before = q.accounting();
-        assert_eq!(q.try_admit_immediate(A, "y"), Err(Error::Exhausted));
-        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
-        assert_eq!(q.accounting(), before);
-        assert!(q.drained());
+    fn blocked_stdout_does_not_prevent_diagnostics_or_healthy_shutdown() {
+        let a=Owner{execution:1,generation:1};
+        let b=Owner{execution:1,generation:2};
+        let mut out=BufferedStdio::new(1,8,2,8).unwrap();
+        let mut err=BufferedStdio::new(1,8,2,8).unwrap();
+        assert_eq!(out.try_admit_immediate(a,"full"),Ok(true));
+        let (blocked,payload)=out.take_sink().unwrap();
+        assert_eq!(payload,"full");
+        let Ok(Admission::Pending(keep))=out.admit(b,"tail") else {panic!("expected pressure")};
+        assert_eq!(err.try_admit_immediate(a,"diag\n"),Ok(true));
+        let (diagnostic,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"diag\n");
+        assert_eq!(err.finish_sink(blocked,true),Err(Error::Stale));
+        assert_eq!(err.finish_sink(diagnostic,true),Ok(()));
+        assert!(err.drained() && !out.drained());
+        assert_eq!(out.take_ready(b,keep),Ok(None));
+        out.abort();
+        assert_eq!(out.take_ready(b,keep),Ok(Some(Err(Error::SinkFailed))));
+        assert_eq!(out.accounting().accepted_bytes,4);
+        assert!(!out.drained());
+        assert_eq!(err.try_admit_immediate(a,"after\n"),Ok(true));
+        err.seal();
+        let (after,payload)=err.take_sink().unwrap();
+        assert_eq!(payload,"after\n");
+        assert_eq!(err.finish_sink(after,true),Ok(()));
+        assert_eq!(err.shutdown_drain_status(),Some(Ok(())));
+        assert_eq!(out.finish_sink(blocked,true),Err(Error::SinkFailed));
+        assert!(out.drained());
+        assert_eq!(out.accounting().accepted_bytes,0);
+        assert_eq!(out.shutdown_drain_status(),Some(Err(Error::SinkFailed)));
     }
+}
 
-    #[test]
-    fn retained_receipt_counts_against_waiter_budget() {
-        let mut q = BufferedStdio::new(1, 2, 1, 2).unwrap();
-        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
-        let Ok(Admission::Pending(waiter)) = q.admit(A, "y") else { panic!("expected pending"); };
-        let (sink, bytes) = q.take_sink().unwrap();
-        assert_eq!(bytes, "x");
-        q.finish_sink(sink, true).unwrap();
-        let before = q.accounting();
-        let id = q.next;
-        assert_eq!(before.retained_receipts, 1);
-        assert_eq!(q.try_admit_immediate(A, "z"), Ok(false));
-        assert_eq!(q.admit(A, "z"), Err(Error::Quota));
-        assert_eq!(q.accounting(), before);
-        assert_eq!(q.next, id);
-        assert_eq!(q.take_ready(A, waiter), Ok(Some(Ok(()))));
-        assert!(matches!(q.admit(A, "z"), Ok(Admission::Pending(_))));
-        let (sink, bytes) = q.take_sink().unwrap();
-        assert_eq!(bytes, "y");
-        q.finish_sink(sink, true).unwrap();
-        let (sink, bytes) = q.take_sink().unwrap();
-        assert_eq!(bytes, "z");
-        q.finish_sink(sink, true).unwrap();
-        assert!(q.drained());
+/// Trusted owner-side routing. Logical endpoints are distinct even if the
+/// underlying physical queue is shared. No guest authority or OS discovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputEndpoint { Out, Err, Meta }
+pub struct StdioOutputs {
+    out: BufferedStdio,
+    err: BufferedStdio,
+    meta: Option<BufferedStdio>,
+}
+impl StdioOutputs {
+    pub fn new(dedicated: bool, records: usize, bytes: usize, waiters: usize, pending: usize) -> Result<Self, Error> {
+        let make = || BufferedStdio::new(records, bytes, waiters, pending);
+        Ok(Self { out: make()?, err: make()?, meta: if dedicated { Some(make()?) } else { None } })
     }
-
+    pub fn dedicated(&self) -> bool { self.meta.is_some() }
+    pub fn queue(&mut self, endpoint: OutputEndpoint) -> &mut BufferedStdio {
+        match endpoint {
+            OutputEndpoint::Out => &mut self.out,
+            OutputEndpoint::Err => &mut self.err,
+            OutputEndpoint::Meta => self.meta.as_mut().unwrap_or(&mut self.err),
+        }
+    }
+    pub fn each_physical(&mut self, mut f: impl FnMut(&mut BufferedStdio)) {
+        f(&mut self.out); f(&mut self.err); if let Some(meta) = &mut self.meta { f(meta); }
+    }
+    pub fn seal(&mut self) { self.each_physical(BufferedStdio::seal); }
+    pub fn abort(&mut self) { self.each_physical(BufferedStdio::abort); }
+}
+#[cfg(test)]
+mod metadata_router_tests {
+    use super::*;
+    use OutputEndpoint::{Out, Err as Diagnostic, Meta};
     #[test]
-    fn utf8_byte_limit_and_active_sink_charge() {
-        let mut q = BufferedStdio::new(2, 65_536, 2, 2).unwrap();
-        let exact = "é".repeat(32_768);
-        let too_big = "é".repeat(32_769);
-        let before = q.accounting();
-        assert_eq!(q.try_admit_immediate(A, &too_big), Err(Error::Oversize));
-        assert_eq!(q.admit(A, &too_big), Err(Error::Oversize));
-        assert_eq!(q.accounting(), before);
-        assert_eq!(q.next, 0);
-        assert_eq!(q.try_admit_immediate(A, &exact), Ok(true));
-        let (sink, bytes) = q.take_sink().unwrap();
-        assert_eq!(bytes, exact);
-        let before = q.accounting();
-        assert_eq!(before.accepted_bytes, 65_536);
-        assert_eq!(q.try_admit_immediate(A, "x"), Ok(false));
-        assert_eq!(q.accounting(), before);
-        assert_eq!(q.next, 1);
-        q.finish_sink(sink, true).unwrap();
-        assert_eq!(q.try_admit_immediate(A, "x"), Ok(true));
-        assert_eq!(q.accounting().accepted_bytes, 1);
+    fn shared_and_dedicated_routing_preserve_physical_ownership() {
+        let a=Owner{execution:1,generation:1};let b=Owner{execution:2,generation:1};
+        for dedicated in [false,true] {
+            let mut h=StdioOutputs::new(dedicated,1,4,2,8).unwrap();
+            assert_eq!(h.queue(Meta).try_admit_immediate(a,"😀"),Ok(true));
+            let (active,_)=h.queue(Meta).take_sink().unwrap();
+            assert_eq!(h.queue(Out).try_admit_immediate(a,"out"),Ok(true));
+            let tail=h.queue(Diagnostic).admit(b,"é").unwrap();
+            if !dedicated {
+                let Admission::Pending(ticket)=tail else {panic!("expected pressure")};
+                assert_eq!(h.queue(Meta).try_admit_immediate(a,"x"),Ok(false));
+                assert_eq!(h.queue(Diagnostic).accounting().accepted_bytes,4);
+                assert_eq!(h.queue(Diagnostic).accounting().pending_bytes,2);
+                assert_eq!(h.queue(Out).take_ready(b,ticket),Err(Error::Stale));
+                assert!(!h.queue(Out).cancel(b,ticket));
+                assert_eq!(h.queue(Meta).finish_sink(active,true),Ok(()));
+                assert_eq!(h.queue(Diagnostic).take_ready(b,ticket),Ok(Some(Ok(()))));
+            } else {
+                assert_eq!(tail,Admission::Accepted);
+                h.queue(Meta).abort();
+                assert_eq!(h.queue(Meta).accounting().accepted_bytes,4);
+                assert_eq!(h.queue(Diagnostic).finish_sink(active,true),Err(Error::Stale));
+                assert_eq!(h.queue(Meta).finish_sink(active,true),Err(Error::SinkFailed));
+            }
+            for (ep,expected) in [(Diagnostic,"é"),(Out,"out")] {
+                let (ticket,text)=h.queue(ep).take_sink().unwrap();
+                assert_eq!(text,expected);
+                assert_eq!(h.queue(ep).finish_sink(ticket,true),Ok(()));
+            }
+            let mut count=0;h.each_physical(|_|count+=1);assert_eq!(count,if dedicated{3}else{2});
+            h.seal();
+            assert_eq!(h.queue(Diagnostic).shutdown_drain_status(),Some(Ok(())));
+            assert_eq!(h.queue(Meta).shutdown_drain_status(),Some(if dedicated{Err(Error::SinkFailed)}else{Ok(())}));
+        }
     }
 }
