@@ -206,14 +206,15 @@ fn cycle_point(points:&mut Vec<Point>,p:Point)->Result<usize,Diagnostic>{
     let id=points.len();points.push(p);Ok(id)
 }
 fn cycle_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type,
-              points:&mut Vec<Point>,fuel:&mut usize,depth:usize,loops:Option<(usize,usize)>)->Result<Option<usize>,Diagnostic>{
+              points:&mut Vec<Point>,fuel:&mut usize,scope:(usize,Option<(usize,usize)>))->Result<Option<usize>,Diagnostic>{
+    let (depth, loops) = scope;
     if depth>=64{return Err(deny());}
     let mut next=continuation;
     for s in body.iter().rev(){
         *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
         let mut r=Vec::new();
         next=match s{
-            TStmt::Block(inner)=>cycle_points(inner,next,locals,ret,points,fuel,depth+1,loops)?,
+            TStmt::Block(inner)=>cycle_points(inner,next,locals,ret,points,fuel,(depth+1,loops))?,
             TStmt::Set(slot,v) if locals.get(*slot as usize)==Some(&v.ty)=>{
                 reads(v,locals,&mut r,fuel,0)?;
                 Some(cycle_point(points,Point{writes:Some(*slot as usize),reads:r,next:vec![next.ok_or_else(deny)?]})?)
@@ -224,13 +225,13 @@ fn cycle_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type
             },
             TStmt::If(arms,otherwise) if !arms.is_empty()&&arms.len()<=128=>{
                 let mut other=match otherwise{
-                    Some(inner)=>cycle_points(inner,next,locals,ret,points,fuel,depth+1,loops)?,
+                    Some(inner)=>cycle_points(inner,next,locals,ret,points,fuel,(depth+1,loops))?,
                     None=>next,
                 };
                 for (cond,inner) in arms.iter().rev(){
                     *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
                     if cond.ty!=Type::Bool{return Err(deny());}
-                    let yes=cycle_points(inner,next,locals,ret,points,fuel,depth+1,loops)?.ok_or_else(deny)?;
+                    let yes=cycle_points(inner,next,locals,ret,points,fuel,(depth+1,loops))?.ok_or_else(deny)?;
                     let no=other.ok_or_else(deny)?;
                     let mut read=Vec::new();reads(cond,locals,&mut read,fuel,0)?;
                     other=Some(cycle_point(points,Point{writes:None,reads:read,next:if yes==no{vec![yes]}else{vec![yes,no]}})?);
@@ -240,8 +241,8 @@ fn cycle_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type
             TStmt::Loop{cond,body,update}=>{
                 let exit=next.ok_or_else(deny)?;
                 let head=cycle_point(points,Point{writes:None,reads:vec![],next:vec![]})?;
-                let step=cycle_points(update,Some(head),locals,ret,points,fuel,depth+1,None)?.ok_or_else(deny)?;
-                let body_entry=cycle_points(body,Some(step),locals,ret,points,fuel,depth+1,Some((exit,step)))?.ok_or_else(deny)?;
+                let step=cycle_points(update,Some(head),locals,ret,points,fuel,(depth+1,None))?.ok_or_else(deny)?;
+                let body_entry=cycle_points(body,Some(step),locals,ret,points,fuel,(depth+1,Some((exit,step))))?.ok_or_else(deny)?;
                 let mut read=Vec::new();
                 let mut successors=vec![body_entry];
                 if let Some(c)=cond{
@@ -266,7 +267,7 @@ fn cycle_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type
 pub fn derive_loop_cfg(p:&TProgram)->Result<FrameGraph,Diagnostic>{
     let (f,cells)=main_cells(p)?;
     let mut points=Vec::new();
-    let entry=cycle_points(&f.body,None,&f.locals,f.ret,&mut points,&mut 10000,0,None)?.ok_or_else(deny)?;
+    let entry=cycle_points(&f.body,None,&f.locals,f.ret,&mut points,&mut 10000,(0,None))?.ok_or_else(deny)?;
     finish_points(cells,&points,entry,None).map(|r|r.graph)
 }
 
@@ -278,7 +279,10 @@ pub struct CheckedTrapGraph { pub graph:FrameGraph,pub trap_exit:Option<usize> }
 fn finish_points(cells:Vec<Cell>,points:&[Point],entry:usize,trap:Option<usize>)->Result<CheckedTrapGraph,Diagnostic>{
     let n=cells.len();
     let count=points.len();let mut reachable=vec![false;count];let mut todo=vec![entry];
-    while let Some(i)=todo.pop(){if i>=count{return Err(deny());}if !reachable[i]{reachable[i]=true;todo.extend(&points[i].next);}}
+    while let Some(i)=todo.pop(){
+        if i>=count{return Err(deny());}
+        if !reachable[i]{reachable[i]=true;todo.extend(&points[i].next);}
+    }
     if reachable.iter().any(|v|!*v){return Err(deny());}
     let bit=|i:usize|1u32<<i;
     let mut defined=0u32;
@@ -351,13 +355,14 @@ fn checked_reads(e:&TE,locals:&[Type],out:&mut Vec<usize>,fuel:&mut usize,depth:
     }
 }
 fn checked_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Type,
-    points:&mut Vec<Point>,trap:&mut Option<usize>,fuel:&mut usize,depth:usize)->Result<Option<usize>,Diagnostic>{
+    points:&mut Vec<Point>,trap:&mut Option<usize>,budget:(&mut usize,usize))->Result<Option<usize>,Diagnostic>{
+    let (fuel, depth) = budget;
     if depth>=64{return Err(deny());}
     let mut next=continuation;
     for stmt in body.iter().rev(){
         *fuel=fuel.checked_sub(1).ok_or_else(deny)?;
         let (value,writes,successors)=match stmt{
-            TStmt::Block(inner)=>{next=checked_points(inner,next,locals,ret,points,trap,fuel,depth+1)?;continue;},
+            TStmt::Block(inner)=>{next=checked_points(inner,next,locals,ret,points,trap,(&mut *fuel,depth+1))?;continue;},
             TStmt::Set(slot,v) if locals.get(*slot as usize)==Some(&v.ty)=>(v,Some(*slot as usize),vec![next.ok_or_else(deny)?]),
             TStmt::Return(Some(v)) if v.ty==ret=>(v,None,vec![]),
             _=>return Err(deny()),
@@ -380,6 +385,6 @@ fn checked_points(body:&[TStmt],continuation:Option<usize>,locals:&[Type],ret:Ty
 pub fn derive_checked_trap(p:&TProgram)->Result<CheckedTrapGraph,Diagnostic>{
     let (f,cells)=main_cells(p)?;
     let mut points=Vec::new();let mut trap=None;
-    let entry=checked_points(&f.body,None,&f.locals,f.ret,&mut points,&mut trap,&mut 10000,0)?.ok_or_else(deny)?;
+    let entry=checked_points(&f.body,None,&f.locals,f.ret,&mut points,&mut trap,(&mut 10000,0))?.ok_or_else(deny)?;
     finish_points(cells,&points,entry,trap)
 }

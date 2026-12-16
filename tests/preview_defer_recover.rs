@@ -688,41 +688,53 @@ fn cleanup_pipeline_chain_preserves_scalar_call_checks() {
 }
 
 #[test]
-fn prefix_cleanup_factory_spellings_share_checked_registration_lowering() {
+fn canonical_bang_exception_pipeline_keeps_typed_unwind_boundary() {
+    pass(r#"pub fnc main(): int {
+        recover 42 |> (|int x| -> |err, ctx| -> { return x; });
+        raise! new Error("original");
+    }"#);
+    pass(r#"pub fnc main(): int {
+        try { throw! Error("ordinary"); }
+        catch (Error err) { return 42; }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int { raise! "not Error"; }"#);
+    reject("E_BANG_KEYWORD_WHITESPACE", r#"pub fnc main(): int { raise!new Error("bad"); }"#);
+    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"pub fnc main(): int { trap! 7; return 42; }"#);
+    for src in [
+        r#"pub fnc main(): int { raise!! new Error("bad"); }"#,
+        r#"pub fnc main(): int { raise !new Error("bad"); }"#,
+        r#"pub fnc main(): int { panic! Error("bad"); }"#,
+    ] {
+        assert!(compile(src).is_err(), "unsupported exception form emitted Wasm: {src}");
+    }
+}
+
+#[test]
+fn cleanup_factory_orientations_share_checked_registration_lowering() {
     for registration in [
         "defer seed() |> (|int x| -> || -> { stdio.println(x); });",
         "defer seed() |> |int x| -> || -> { stdio.println(x); };",
+        "seed() |> defer |int x| -> || -> { stdio.println(x); };",
     ] {
         pass(&format!("fnc seed(): int {{ return 5; }} pub fnc main(): int {{ {registration} return 42; }}"));
     }
     for registration in [
         "recover 42 |> (|int x| -> |err, context| -> { return x; });",
         "recover 42 |> |int x| -> |err, context| -> { return x; };",
+        "42 |> recover |int x| -> |ErrorView err, RecoveryCursor context| -> { return x; };",
     ] {
         pass(&format!("pub fnc main(): int {{ {registration} raise Error(\"original\"); }}"));
     }
 }
 
 #[test]
-fn postfix_registration_is_rejected_and_prefix_keeps_checker_gates() {
+fn input_first_cleanup_is_terminal_and_keeps_checker_gates() {
     reject("E_TYPE", r#"pub fnc main(): int {
-        defer "bad" |> |int x| -> || -> {}; return 0;
+        "bad" |> defer |int x| -> || -> {}; return 0;
     }"#);
     reject("E_DUPLICATE", r#"pub fnc main(): int {
-        recover 5 |> |int x| -> |x, context| -> { return 1; }; return 0;
+        5 |> recover |int x| -> |x, context| -> { return 1; }; return 0;
     }"#);
-    for src in [
-        r#"pub fnc main(): int { 5 |> defer |int x| -> || -> {}; return 0; }"#,
-        r#"pub fnc main(): int { 5 |> recover |int x| -> |e,c| -> { return x; }; return 0; }"#,
-        r#"pub fnc main(): int { const v = 5 |> defer |int x| -> || -> {}; return 0; }"#,
-        r#"pub fnc main(): int { return 5 |> recover |int x| -> |e,c| -> { return x; }; }"#,
-        r#"fnc id(int x): int { return x; } pub fnc main(): int { 5 |> id |> defer |int x| -> || -> {}; return 0; }"#,
-        r#"fnc id(int x): int { return x; } pub fnc main(): int { id(5 |> recover |int x| -> |e,c| -> { return x; }); return 0; }"#,
-        r#"pub fnc main(): int { 5 |> defer; return 0; }"#,
-        r#"pub fnc main(): int { 5 |> recover; return 0; }"#,
-    ] {
-        reject("E_SYNTAX", src);
-    }
     for s in [
         r#"pub fnc main(): int { 5 |> defer |int x| -> |int y| -> {}; return 0; }"#,
         r#"pub fnc main(): int { 5 |> recover |int x| -> || -> {}; return 0; }"#,

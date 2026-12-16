@@ -1,0 +1,20 @@
+; MODEL ONLY: one event charge on a bounded scalar flow export.
+; No allocator, JSON serializer or Rust implementation refinement proof.
+(set-logic QF_LIA)
+(declare-const cap Int)
+(declare-const used Int)
+(declare-const cost Int)
+(declare-const failed Bool)
+(assert (and (>= cap 0) (>= used 0) (<= used cap) (<= 1 cost) (<= cost 2)))
+(define-fun allowed () Bool (and (not failed) (<= (+ used cost) cap)))
+(define-fun next () Int (ite allowed (+ used cost) used))
+(define-fun nextfailed () Bool (or failed (not allowed)))
+(push)(assert (or (< next 0) (> next cap)))(check-sat)(pop)
+(push)(assert allowed)(assert (<= next used))(check-sat)(pop)
+(push)(assert (not allowed))(assert (distinct next used))(check-sat)(pop)
+(push)(assert failed)(assert (not nextfailed))(check-sat)(pop)
+(push)(assert (= used cap))(assert allowed)(check-sat)(pop)
+; Positive and mutation witnesses.
+(push)(assert allowed)(assert (= next cap))(check-sat)(pop)
+(push)(assert (not failed))(assert (> (+ used cost) cap))(check-sat)(pop)
+(push)(assert (not failed))(assert (= used cap))(assert (> (+ used cost) cap))(check-sat)(pop)

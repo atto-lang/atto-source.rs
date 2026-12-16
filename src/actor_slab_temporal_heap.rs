@@ -37,6 +37,17 @@ impl State {
         Ok(())
     }
 }
+/// Logical payload accounting, sampled atomically under the temporal heap lock.
+/// Backing capacity is distinct: it can exceed payload bytes after reclamation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUsage {
+    pub open: bool,
+    pub live_payload_bytes: usize,
+    pub retiring_payload_bytes: usize,
+    pub charged_payload_bytes: usize,
+    pub slab_backing_capacity_bytes: usize,
+    pub active_loans: usize,
+}
 pub struct TemporalHeap { state:Arc<Mutex<State>> }
 pub struct Lease { state:Arc<Mutex<State>>, index:usize, handle:ScopedHandle32, mode:Mode }
 fn lock(s:&Mutex<State>)->Result<MutexGuard<'_,State>,Error>{s.lock().map_err(|_|Error::Poisoned)}
@@ -124,6 +135,20 @@ impl TemporalHeap {
     pub fn stop(&self)->Result<(),Error>{lock(&self.state)?.stop()}
     pub fn slab_backing_capacity_bytes(&self)->Result<usize,Error>{
         lock(&self.state)?.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))
+    }
+    /// Includes draining slots until their last loan settles and slab free succeeds.
+    /// This is not RSS, allocator overhead, or a new admission budget.
+    pub fn memory_usage(&self)->Result<MemoryUsage,Error>{
+        let s=lock(&self.state)?;
+        let (mut live,mut retiring)=(0usize,0usize);
+        for slot in s.slots.iter().flatten(){
+            let counter=if slot.draining{&mut retiring}else{&mut live};
+            *counter=counter.checked_add(slot.extent).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        }
+        let charged=live.checked_add(retiring).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        let backing=s.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        Ok(MemoryUsage{open:s.open,live_payload_bytes:live,retiring_payload_bytes:retiring,
+            charged_payload_bytes:charged,slab_backing_capacity_bytes:backing,active_loans:s.active})
     }
     pub fn counts(&self)->Result<(bool,usize,usize),Error>{let s=lock(&self.state)?;Ok((s.open,s.slab.stats().live_objects,s.active))}
 }
@@ -395,6 +420,30 @@ mod tests {
         }
         println!("PROMOTION_ROLLBACK_PASS post_copy=64 retry=64");
     }
+    #[test] fn memory_usage_tracks_pinned_retirement_and_stale_identity(){
+        for n in 1..=64usize {
+            let h=heap();
+            let a=h.allocate(n).unwrap();
+            let b=h.allocate(n+1).unwrap();
+            let loan=h.acquire(&a,Mode::Read).unwrap();
+            let before=h.memory_usage().unwrap();
+            assert_eq!((before.live_payload_bytes,before.retiring_payload_bytes,before.charged_payload_bytes,before.active_loans),(2*n+1,0,2*n+1,1));
+            h.destroy(&a).unwrap();
+            let draining=h.memory_usage().unwrap();
+            assert_eq!((draining.live_payload_bytes,draining.retiring_payload_bytes,draining.charged_payload_bytes),(n+1,n,2*n+1));
+            assert!(h.destroy(&a).is_err());
+            assert_eq!(h.memory_usage().unwrap(),draining);
+            h.stop().unwrap();
+            let stopped=h.memory_usage().unwrap();
+            assert!(!stopped.open);
+            assert_eq!((stopped.live_payload_bytes,stopped.retiring_payload_bytes,stopped.charged_payload_bytes,stopped.active_loans),(0,n,n,1));
+            assert!(h.acquire(&b,Mode::Read).is_err());
+            assert_eq!(h.memory_usage().unwrap(),stopped);
+            drop(loan);
+            let end=h.memory_usage().unwrap();
+            assert_eq!((end.live_payload_bytes,end.retiring_payload_bytes,end.charged_payload_bytes,end.active_loans),(0,0,0,0));
+        }
+    }
     #[test] fn concurrent_stop(){
         for _ in 0..100 {
             let h=heap();let x=h.allocate(1).unwrap();let _y=h.allocate(1).unwrap();
@@ -411,4 +460,53 @@ mod tests {
         }
         println!("RUST_TEMPORAL_PASS dual_reader_stop=100");
     }
+    #[test]
+    fn pinned_payload_charge_peer_release_order() {
+        for n in 1..=64usize {
+            for reverse in [false, true] {
+                let mut c = Config::new(65536, 65536);
+                c.commit_granule = 4096;
+                c.handle_capacity = 3;
+                let h = TemporalHeap::new(c, 3, 3).unwrap();
+                let a = h.allocate(n).unwrap();
+                let b = h.allocate(n + 1).unwrap();
+                let _peer = h.allocate(n + 2).unwrap();
+                let r1 = h.acquire(&a, Mode::Read).unwrap();
+                let r2 = h.acquire(&a, Mode::Read).unwrap();
+                let mut w = h.acquire(&b, Mode::Write).unwrap();
+                w.write(0, 42).unwrap();
+                let snapshot = || {
+                    let m = h.memory_usage().unwrap();
+                    (m.open, m.live_payload_bytes, m.retiring_payload_bytes,
+                     m.charged_payload_bytes, m.active_loans)
+                };
+                assert_eq!(snapshot(), (true, 3*n+3, 0, 3*n+3, 3));
+                h.destroy(&a).unwrap();
+                assert_eq!(snapshot(), (true, 2*n+3, n, 3*n+3, 3));
+                h.stop().unwrap();
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                assert!(h.acquire(&b, Mode::Read).is_err());
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                if reverse {
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                    assert_eq!(snapshot(), (false, 0, n, n, 2));
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n, n, 1));
+                    drop(r1);
+                } else {
+                    drop(r1);
+                    assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 2));
+                    assert_eq!(r2.read(0).unwrap(), 0);
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n+1, n+1, 1));
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                }
+                assert_eq!(snapshot(), (false, 0, 0, 0, 0));
+            }
+        }
+        println!("PINNED_PAYLOAD_CHARGE_PASS cases=128");
+    }
+
 }

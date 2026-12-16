@@ -41,8 +41,58 @@ fn controls(){let mut h=[EMPTY;6];for(i,e)in h.iter_mut().enumerate(){e.start=2*
  for(i,e)in h.iter_mut().enumerate(){*e=Event{q:LOAD,start:2*i,end:2*i+1,r:Receipt(Status::Ok,i64::MAX)}}
  h[0].q=Req{op:4,a:1,..LOAD};h[0].r=Receipt(Status::Overflow,0);assert!(linear(&h,i64::MAX,i64::MAX));h[0].r=Receipt(Status::Ok,i64::MAX);assert!(!linear(&h,i64::MAX,i64::MIN));
  println!("ORACLE_CONTROLS_PASS valid=3 mutations=4");}
+// Enumerate every length-three history over a fixed boundary/invalid request alphabet.
+// Check both the receipt and the actual cell state after EACH operation.
+fn exhaustive_sequences() {
+    let starts = [i64::MIN, i64::MIN+1, -1, 0, 1, i64::MAX-1, i64::MAX];
+    let requests = [
+        LOAD, Req{o:-1,..LOAD}, Req{o:2,..LOAD}, Req{op:1,a:0,..LOAD},
+        Req{op:1,a:i64::MIN,..LOAD}, Req{op:1,a:i64::MAX,..LOAD},
+        Req{op:1,a:17,o:1,..LOAD}, Req{op:2,a:0,..LOAD},
+        Req{op:2,a:i64::MAX,..LOAD}, Req{op:2,a:17,o:5,..LOAD},
+        Req{op:3,a:0,b:1,..LOAD}, Req{op:3,a:i64::MAX,b:i64::MIN,..LOAD},
+        Req{op:3,a:i64::MIN,b:i64::MAX,..LOAD},
+        Req{op:3,a:0,b:17,o:0,f:4,..LOAD},
+        Req{op:4,a:1,..LOAD}, Req{op:4,a:-1,..LOAD},
+        Req{op:4,a:i64::MIN,..LOAD}, Req{op:4,a:i64::MAX,..LOAD},
+        Req{op:4,a:1,o:-1,..LOAD}, Req{op:5,a:1,..LOAD},
+        Req{op:5,a:-1,..LOAD}, Req{op:5,a:i64::MIN,..LOAD},
+        Req{op:5,a:i64::MAX,..LOAD}, Req{op:5,a:1,o:5,..LOAD},
+        Req{op:6,a:i64::MIN,..LOAD}, Req{op:6,a:0,..LOAD},
+        Req{op:7,a:i64::MAX,..LOAD}, Req{op:7,a:-1,..LOAD},
+        Req{op:8,a:-1,..LOAD}, Req{op:8,a:i64::MIN,..LOAD},
+        Req{op:6,a:17,o:5,..LOAD}, Req{op:8,a:17,o:-1,..LOAD},
+    ];
+    let mut histories = 0usize;
+    let mut transitions = 0usize;
+    let mut statuses = [0usize;4];
+    for initial in starts {
+        for a in requests {
+            for b in requests {
+                for c in requests {
+                    let cell=CheckedAtomicI64Cell::new(initial);
+                    let mut state=initial;
+                    for q in [a,b,c] {
+                        let (expected,next)=oracle(state,q);
+                        let observed=call(&cell,q);
+                        assert_eq!(observed,expected,"initial={initial}, prior={state}, request={q:?}");
+                        assert_eq!(cell.load(4),Ok(next),"initial={initial}, prior={state}, request={q:?}");
+                        statuses[observed.0 as usize]+=1;
+                        state=next;
+                        transitions+=1;
+                    }
+                    histories+=1;
+                }
+            }
+        }
+    }
+    assert_eq!(histories,229376);
+    assert_eq!(transitions,688128);
+    assert!(statuses.iter().all(|&n| n>0));
+    println!("RUST_EXHAUSTIVE_SEQUENCE_PASS histories={histories} transitions={transitions} statuses={statuses:?}");
+}
 fn main(){
- controls();let vals=[i64::MIN,i64::MIN+1,-1,0,1,i64::MAX-1,i64::MAX];let mut seed=0x9e3779b97f4a7c15u64;
+ controls();exhaustive_sequences();let vals=[i64::MIN,i64::MIN+1,-1,0,1,i64::MAX-1,i64::MAX];let mut seed=0x9e3779b97f4a7c15u64;
  let mut rand=||{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;seed};
  let mut ops=[0usize;9];let mut statuses=[0usize;4];let mut overlaps=0;let mut forced_pairs=0;let mut natural_pairs=0;
  for round in 0..420 {let initial=vals[round%7];let cell=CheckedAtomicI64Cell::new(initial);let mut h=[EMPTY;6];
