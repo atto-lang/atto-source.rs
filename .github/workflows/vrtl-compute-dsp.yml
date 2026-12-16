@@ -1,0 +1,33 @@
+name: Exact Atto virtual compute and DSP scalar guests
+on:
+  pull_request:
+    paths:
+      - tests/fixtures/vrtl-compute.atto
+      - tests/fixtures/vrtl-dsp.atto
+      - tests/vrtl_scalar_compute_guest.rs
+      - .github/workflows/vrtl-compute-dsp.yml
+permissions:
+  contents: read
+jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and Atto source blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/vrtl-compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
+          test "$(git hash-object tests/fixtures/vrtl-dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+      - name: Execute real compiled Atto Wasm guests
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+          RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_scalar_compute_guest -- --nocapture
