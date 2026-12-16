@@ -1,5 +1,5 @@
-//! Exact shared guarded corpus, actual native checked runtime (not static admission).
-use oreslang_source_rs::compile_guarded_i32;
+//! Exact shared guarded corpus: actual native runtime and static admission profiles.
+use oreslang_source_rs::{compile_guarded_i32, compile_static_checked_i32};
 #[test]
 fn reject_outside_guarded_profile() {
     for s in [
@@ -14,6 +14,15 @@ fn reject_outside_guarded_profile() {
 #[cfg(target_os = "linux")]
 #[test]
 fn shared_runtime_checked_i32_native() {
+    run_shared(false);
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_static_checked_i32_native() {
+    run_shared(true);
+}
+#[cfg(target_os = "linux")]
+fn run_shared(static_profile: bool) {
     use serde_json::Value;
     use std::{fs, os::unix::process::ExitStatusExt, process::Command};
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +39,7 @@ fn shared_runtime_checked_i32_native() {
     );
     let m: Value =
         serde_json::from_str(include_str!("fixtures/checked-i32-guarded-guest-v1.json")).unwrap();
-    let dir = std::env::temp_dir().join(format!("atto-guarded-i32-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("atto-guarded-i32-{}-{static_profile}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let observer = dir.join("observer.c");
     fs::write(
@@ -50,11 +59,22 @@ int main(int argc,char **argv) {
     .unwrap();
     let mut values = 0;
     let mut traps = 0;
+    let mut denials = 0;
     for group in ["positive", "negative"] {
         for c in m[group].as_array().unwrap() {
             let id = c["id"].as_str().unwrap();
-            let object = compile_guarded_i32(c["source"].as_str().unwrap())
-                .unwrap_or_else(|e| panic!("{id}: {e}"));
+            let source = c["source"].as_str().unwrap();
+            if static_profile && group == "negative" {
+                let error = compile_static_checked_i32(source).expect_err(id);
+                assert!(error.contains("E_CHECKED_I32_UNPROVEN"), "{id}: {error}");
+                denials += 1;
+                continue;
+            }
+            let object = if static_profile {
+                compile_static_checked_i32(source)
+            } else {
+                compile_guarded_i32(source)
+            }.unwrap_or_else(|e| panic!("{id}: {e}"));
             let obj = dir.join("guest.o");
             let exe = dir.join("guest");
             fs::write(&obj, object).unwrap();
@@ -100,6 +120,11 @@ int main(int argc,char **argv) {
         }
     }
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!((values, traps), (90, 8));
-    println!("GUARDED_I32_NATIVE_RUNTIME_PASS values={values} traps={traps} static_profile=false");
+    if static_profile {
+        assert_eq!((values, traps, denials), (90, 0, 8));
+        println!("GUARDED_I32_NATIVE_STATIC_PASS values={values} static_denials={denials}");
+    } else {
+        assert_eq!((values, traps, denials), (90, 8, 0));
+        println!("GUARDED_I32_NATIVE_RUNTIME_PASS values={values} traps={traps} static_profile=false");
+    }
 }

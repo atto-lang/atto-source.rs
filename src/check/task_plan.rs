@@ -114,6 +114,11 @@ impl Planner<'_> {
     }
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
+        // Empty lexical blocks have no typed statements or cleanup obligations.
+        // Do not allocate a dispatcher PC for an already complete void select.
+        if matches!(s, TStmt::Block(body) if body.is_empty()) {
+            return Ok(());
+        }
         // A plain scalar task loop must consume dispatcher back-edge fuel
         // even when its body contains no explicit await. Keep opaque scopes
         // (critical state, iterators, cleanup) and non-scalar frames on the

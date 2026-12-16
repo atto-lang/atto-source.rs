@@ -106,6 +106,16 @@ pub suspends fnc main(): int {{
   }}
   return 0;
 }}"#);
+    let selected = source.replace("using span(\"outer\") as outer {", "do select fair over default: -> { using span(\"outer\") as outer {")
+        .replace("stdio.println(\"outer_closed\");", "stdio.println(\"outer_closed\"); } end;");
+    let selected_timeout = timed_out.replace("using span(\"timeout\") as scope {", "do select { default: -> { using span(\"timeout\") as scope {")
+        .replace("return 0;", "} }; return 0;");
+    // These two historical select forms were synchronous lexical blocks.
+    // They must not emit guest code under the supervised detached contract.
+    for text in [&selected, &selected_timeout] {
+        let error=atto_compiler::compile(text).expect_err("legacy select must not emit Wasm");
+        assert!(error.to_string().contains("supervised detached"), "{error}");
+    }
     for (text, mode) in [(&source, "normal"), (&timed_out, "timeout")] {
         let bytes = atto_compiler::compile(text).expect("actual coroutine guest");
         let script = r#"
@@ -154,5 +164,52 @@ if(mode === 'normal') {
         child.stdin.take().unwrap().write_all(&bytes).unwrap();
         let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{mode}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
+
+
+// This checks Duration typing/lowering only. The scoped v2 guest still has
+// a virtual clock; successful compilation is not evidence of wall-clock sleep.
+#[test]
+fn scoped_timers_accept_duration_literals_and_typed_local_values() {
+    let literal = EXACT.replace("timeout(2000)", "timeout(2s)")
+        .replace("sleep(1)", "sleep(1000ms)");
+    let typed = literal.replace("with timeout(2s)", "val budget: Duration = 2s; val delay: Duration = 1000ms; with timeout(budget)")
+        .replace("sleep(1000ms)", "sleep(delay)");
+    for source in [&literal, &typed] {
+        let bytes = atto_compiler::compile(source).expect("Duration timer operand");
+        assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+    }
+    for source in [
+        literal.replace("timeout(2s)", "timeout(true)"),
+        literal.replace("sleep(1000ms)", "sleep(false)"),
+        literal.replace("sleep(1000ms)", "sleep(9223372036854775807s)"),
+        typed.replace("val delay: Duration = 1000ms", "val delay: Duration = 1000"),
+        typed.replace("val delay: Duration = 1000ms", "val delay: int = 1000ms"),
+    ] {
+        assert!(atto_compiler::compile(&source).is_err(), "invalid timer or unit erasure emitted Wasm: {source}");
+    }
+}
+
+#[test]
+fn scoped_select_does_not_inline_detached_or_unlowered_arms() {
+    assert!(atto_compiler::compile(EXACT).is_ok(), "ordinary scoped profile remains executable");
+    let valid = EXACT.replace("await sleep(1);", "do select first { default: -> { await sleep(1); } };");
+    let error=atto_compiler::compile(&valid).expect_err("obsolete inline select");
+    assert!(error.to_string().contains("supervised detached"), "{error}");
+    for body in ["return 7;", "return;", "break;", "continue;"] {
+        let source=EXACT.replace("await sleep(1);", &format!("do select {{ default: -> {{ {body} }} }}; await sleep(1);"));
+        assert!(atto_compiler::compile(&source).is_err(), "cross-boundary control: {source}");
+    }
+    for (from, to) in [
+        ("do select first", "select first"),
+        ("do select first", "do nb select first"),
+        ("do select first", "do select<int> first"),
+        ("default: -> { await sleep(1); }", "default: -> { await sleep(1); } default: -> { }"),
+        ("default: -> { await sleep(1); }", "when await sleep(1): int v -> { } default: -> { await sleep(1); }"),
+        ("default: -> { await sleep(1); }", "default: -> { await sleep(1); } when await sleep(1): int v -> { }"),
+    ] {
+        let bad = valid.replace(from, to);
+        assert!(atto_compiler::compile(&bad).is_err(), "unexpected select admission: {bad}");
     }
 }
