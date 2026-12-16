@@ -2777,7 +2777,7 @@ impl Parser {
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
         if self.lifecycle_start() {
-            self.parse_lifecycle_preview()?;
+            self.lifecycle_statement()?;
             return Err(unsupported(pos, "actor lifecycle execution"));
         }
         // The lexer retains single-character carets and questions for XOR
@@ -5471,8 +5471,14 @@ impl Parser {
             && !(self.word_at(n + 2) == Some("eq") && self.joined_at(n + 1))
     }
 
-    /// Parse one complete statement in the actor lifecycle preview.
+    /// Exactly one statement. Reject trailing tokens even on direct API use.
     pub fn parse_lifecycle_preview(&mut self) -> R<LifecycleSyntax> {
+        let syntax = self.lifecycle_statement()?;
+        self.expect(Tok::Eof, "end of lifecycle preview")?;
+        Ok(syntax)
+    }
+
+    fn lifecycle_statement(&mut self) -> R<LifecycleSyntax> {
         if !self.lifecycle_start() {
             return Err(self.expected("an actor lifecycle operation"));
         }
@@ -5484,7 +5490,7 @@ impl Parser {
             None
         };
         let pos = self.pos();
-        let op = self.word_at(0).unwrap().to_owned();
+        let op = self.word_at(0).ok_or_else(|| self.expected("operation"))?.to_owned();
         self.advance();
         if self.pos().line != pos.line
             || Some(self.pos().col) != pos.col.checked_add(op.len() as u32)
@@ -5530,9 +5536,7 @@ mod lifecycle_tests {
     use crate::lexer::lex;
     fn preview(source: &str) -> R<LifecycleSyntax> {
         let mut p = Parser::new(lex(source)?);
-        let syntax = p.parse_lifecycle_preview()?;
-        p.expect(Tok::Eof, "end of input")?;
-        Ok(syntax)
+        p.parse_lifecycle_preview()
     }
     #[test]
     fn lifecycle_forms() {
@@ -5588,6 +5592,20 @@ mod lifecycle_tests {
             }
         }
     }
+    #[test]
+    fn lifecycle_exact_input() {
+        for bad in ["migrate! a, b; resume! a;", "resume! actor; 0", "terminate! actor;;",
+            "const actor = checkpoint! a;", "restore! actor;", "migrate! actor, actor;",
+            "const x = fork! return;", "resume! a.b;", "resume! a();"] {
+            assert!(preview(bad).is_err(), "{bad}");
+        }
+        for gap in [" ", "\t", "\r", "\n", "\r\n", "\u{b}", "\u{c}", " /*gap*/ "] {
+            assert!(preview(&format!("resume!{gap}a;")).is_ok());
+        }
+        let mut p = Parser::new(lex("pub fnc main(): int { resume! actor; return 0; }").unwrap());
+        assert_eq!(p.parse_program().err().unwrap().code, "E_UNSUPPORTED");
+    }
+
     #[test]
     fn lifecycle_arity() {
         for s in [
