@@ -76,7 +76,19 @@ fn comments_strings_and_plain_headers_do_not_forge_actors() {
     let p = parse("// declare actor Shadow;\ndeclare actor Real;\
         fnc f(): void { val s = \"declare actor Fake;\"; }");
     assert_eq!(p.actors, vec!["Real"]);
-    assert_eq!(atto_compiler::compile("use namespace workers; pub fnc main(): int {return 42;}")
+    // Verified file namespace identity is now executable; a plain header
+    // does not grant actor or receiver authority. Execute the real guest.
+    let wasm = atto_compiler::compile("use namespace workers; pub fnc main(): int {return 42;}").unwrap();
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("node").arg("-e").arg(
+        "const fs=require('node:fs');WebAssembly.instantiate(fs.readFileSync(0),{}).then(({instance})=>{if(instance.exports.main()!==42n)throw Error('guest mismatch');}).catch(e=>{console.error(e);process.exitCode=1;});"
+    ).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for namespace guest");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(atto_compiler::compile("use namespace workers; declare actor Real; pub fnc main(): int {return 42;}")
         .unwrap_err().code, "E_UNSUPPORTED");
 }
 
@@ -245,4 +257,44 @@ fn lexical_tokens_prevent_fake_state_reads_from_comments_or_strings() {
             val text = \"self.count; s.count++; handle_state(critical-write)\";
             self.handle_state(critical-write |s| -> {s.count = 1;});
         }");
+}
+
+#[test]
+fn recovered_import_headers_preserve_function_spans() {
+    use atto_compiler::lexer::Tok;
+    let source = r#"import pkg "example.math" as math_pkg;
+import module vecs from pkg "example.vecs";
+import * as core_math from "core.math";
+fnc helper(): int { return 41; }
+pub fnc main(): int { return helper()+1; }"#;
+    let tokens = lex(source).unwrap();
+    let headers = parse_target_declarations(&tokens).unwrap();
+    assert_eq!(headers.imports, vec!["math_pkg", "vecs", "core_math"]);
+    assert_eq!(headers.function_sites.len(), 2);
+    let helper = &headers.function_sites[0];
+    let main = &headers.function_sites[1];
+    assert_eq!(helper.name, "helper");
+    assert!(!helper.public);
+    assert_eq!(main.name, "main");
+    assert!(main.public);
+    for site in [&helper, &main] {
+        assert!(site.declaration_start < site.body_start);
+        assert!(site.body_start < site.end);
+        assert!(site.end <= tokens.len());
+        assert_eq!(tokens[site.body_start].tok, Tok::LBrace);
+        assert_eq!(tokens[site.end-1].tok, Tok::RBrace);
+    }
+    assert!(helper.end <= main.declaration_start);
+}
+
+#[test]
+fn recovered_import_header_guards_remain_fail_closed() {
+    for identity in ["", "../escape", "example..math", "/absolute", "example."] {
+        reject(&format!("import pkg \"{identity}\" as pkg_alias;"), "E_SYNTAX");
+    }
+    for identity in ["core..math", "alloc.9bad", "std."] {
+        reject(&format!("import * as lib_alias from \"{identity}\";"), "E_SYNTAX");
+    }
+    reject("import pkg \"example.math\" as helper; fnc helper(): int { return 42; }", "E_DUPLICATE");
+    reject("import pkg \"example.math\" as lib_alias; import * as lib_alias from \"core.math\";", "E_DUPLICATE");
 }
