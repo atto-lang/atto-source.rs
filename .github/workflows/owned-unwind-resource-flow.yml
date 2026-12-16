@@ -30,3 +30,41 @@ jobs:
           cargo test --locked --lib wasm::owned_unwind_v1:: | tee "$RUNNER_TEMP/results"
           grep -F 'compiled_cleanup_and_optional_recovery ... ok' "$RUNNER_TEMP/results"
           grep -F 'reject_corrupt_plans_before_emission ... ok' "$RUNNER_TEMP/results"
+      - name: Execute success, recovery and cancellation in generated Wasm
+        run: |
+          set -euo pipefail
+          cargo build --locked --lib
+          cat > "$RUNNER_TEMP/guest.rs" <<'RS'
+          fn main() {
+              let source = "pub suspends fnc run(take! Future<int> body, take! Future<int> clean, take! Future<int> rescue): int { defer await clean; recover |err, cursor| -> { return await rescue; }; return await body; }";
+              let compile = atto_compiler::compile_owned_unwind_v1;
+              assert_eq!(compile(&source.replace("await clean", "await rescue")).unwrap_err().code, "E_MOVED");
+              assert_eq!(compile(&source.replace("defer await clean;", "")).unwrap_err().code, "E_PENDING_UNWIND_PROFILE");
+              std::fs::write(std::env::args().nth(1).unwrap(), compile(source).unwrap()).unwrap();
+          }
+          RS
+          rustc --edition 2021 "$RUNNER_TEMP/guest.rs" --extern atto_compiler=target/debug/libatto_compiler.rlib -L dependency=target/debug/deps -o "$RUNNER_TEMP/guest"
+          "$RUNNER_TEMP/guest" "$RUNNER_TEMP/owned.wasm"
+          sha256sum "$RUNNER_TEMP/owned.wasm"
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const bytes = require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/owned.wasm');
+          const mod = new WebAssembly.Module(bytes);
+          assert.deepEqual(WebAssembly.Module.imports(mod), []);
+          for (const status of [0, 1, 2]) {
+            const e = new WebAssembly.Instance(mod).exports;
+            assert.equal(e.unwind_start_v1(1, 7), 1);
+            const slots = status === 1 ? [1, 2, 3] : [1, 2];
+            for (const slot of slots) {
+              assert.equal(e.unwind_pending_v1(1, 7), slot);
+              assert.equal(e.unwind_complete_v1(1, 6, slot, 0, 1n), -1);
+              assert.equal(e.unwind_complete_v1(1, 7, slot, slot === 1 ? status : 0, BigInt(slot * 10)), 0);
+              assert.equal(e.unwind_complete_v1(1, 7, slot, 0, 1n), -1);
+              assert.equal(e.unwind_resume_v1(1, 7), slot === slots.at(-1) ? 2 : 1);
+            }
+            assert.equal(e.unwind_outcome_v1(1, 7), [1, 2, 5][status]);
+            if (status !== 2) assert.equal(e.unwind_result_v1(1, 7), status === 1 ? 30n : 10n);
+            assert.equal(e.unwind_retire_v1(1, 7), 0);
+            assert.equal(e.unwind_retire_v1(1, 7), -1);
+          }
+          JS
