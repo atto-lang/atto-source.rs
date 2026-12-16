@@ -1,0 +1,62 @@
+
+// Actual compiler guest; 100 is success, 1..45 identify the failing case.
+fnc part_some(Option<int> value, int expected) -> bool {
+  return match value over
+    on Some(item) -> { return item eq expected; }
+    on None -> { return false; }
+  end;
+}
+fnc part_none(Option<int> value) -> bool {
+  return match value over
+    on Some(item) -> { return false; }
+    on None -> { return true; }
+  end;
+}
+pub fnc main() -> int {
+  if time_partition_advance_right((0 - 9223372036854775807 - 1), (0 - 9223372036854775807 - 1), false) eq true then return 1; fi
+  if time_partition_advance_right((0 - 9223372036854775807 - 1), (0 - 9223372036854775807 - 1), true) eq false then return 2; fi
+  if time_partition_advance_right(9223372036854775807, 9223372036854775807, false) eq true then return 3; fi
+  if time_partition_advance_right(9223372036854775807, 9223372036854775807, true) eq false then return 4; fi
+  if time_partition_advance_right(0, 0, false) eq true then return 5; fi
+  if time_partition_advance_right(0, 0, true) eq false then return 6; fi
+  if time_partition_advance_right((0 - 9223372036854775807 - 1), 9223372036854775807, false) eq false then return 7; fi
+  if time_partition_advance_right((0 - 9223372036854775807 - 1), 9223372036854775807, true) eq false then return 8; fi
+  if time_partition_advance_right(9223372036854775807, (0 - 9223372036854775807 - 1), false) eq true then return 9; fi
+  if time_partition_advance_right(9223372036854775807, (0 - 9223372036854775807 - 1), true) eq true then return 10; fi
+  if time_partition_advance_right(-1, 0, false) eq false then return 11; fi
+  if time_partition_advance_right(-1, 0, true) eq false then return 12; fi
+  if time_partition_advance_right(0, -1, false) eq true then return 13; fi
+  if time_partition_advance_right(0, -1, true) eq true then return 14; fi
+  if time_partition_advance_right(1, 9223372036854775807, false) eq false then return 15; fi
+  if time_partition_advance_right(1, 9223372036854775807, true) eq false then return 16; fi
+  if time_partition_advance_right(9223372036854775807, 1, false) eq true then return 17; fi
+  if time_partition_advance_right(9223372036854775807, 1, true) eq true then return 18; fi
+  if part_none(time_partition_next_lo(0, 0, 0, false)) eq false then return 19; fi
+  if part_none(time_partition_next_hi(0, 0, 0, false)) eq false then return 20; fi
+  if part_some(time_partition_next_lo(1, 0, 1, false), 0) eq false then return 21; fi
+  if part_some(time_partition_next_hi(1, 0, 1, false), 0) eq false then return 22; fi
+  if part_some(time_partition_next_lo(1, 0, 1, true), 1) eq false then return 23; fi
+  if part_some(time_partition_next_hi(1, 0, 1, true), 1) eq false then return 24; fi
+  if part_some(time_partition_next_lo(4, 0, 4, false), 0) eq false then return 25; fi
+  if part_some(time_partition_next_hi(4, 0, 4, false), 2) eq false then return 26; fi
+  if part_some(time_partition_next_lo(4, 0, 4, true), 3) eq false then return 27; fi
+  if part_some(time_partition_next_hi(4, 0, 4, true), 4) eq false then return 28; fi
+  if part_some(time_partition_next_lo(7, 2, 7, true), 5) eq false then return 29; fi
+  if part_some(time_partition_next_hi(7, 2, 7, true), 7) eq false then return 30; fi
+  if part_some(time_partition_next_lo(7, 2, 7, false), 2) eq false then return 31; fi
+  if part_some(time_partition_next_hi(7, 2, 7, false), 4) eq false then return 32; fi
+  if part_some(time_partition_next_lo(9223372036854775807, 0, 9223372036854775807, true), 4611686018427387904) eq false then return 33; fi
+  if part_some(time_partition_next_hi(9223372036854775807, 0, 9223372036854775807, true), 9223372036854775807) eq false then return 34; fi
+  if part_some(time_partition_next_lo(9223372036854775807, 9223372036854775806, 9223372036854775807, true), 9223372036854775807) eq false then return 35; fi
+  if part_some(time_partition_next_hi(9223372036854775807, 9223372036854775806, 9223372036854775807, true), 9223372036854775807) eq false then return 36; fi
+  if part_some(time_partition_next_lo(9223372036854775807, 9223372036854775806, 9223372036854775807, false), 9223372036854775806) eq false then return 37; fi
+  if part_some(time_partition_next_hi(9223372036854775807, 9223372036854775806, 9223372036854775807, false), 9223372036854775806) eq false then return 38; fi
+  if part_none(time_partition_next_lo(9223372036854775807, -1, 9223372036854775807, true)) eq false then return 39; fi
+  if part_none(time_partition_next_hi(9223372036854775807, -1, 9223372036854775807, true)) eq false then return 40; fi
+  if part_none(time_partition_next_lo((0 - 9223372036854775807 - 1), 0, 1, false)) eq false then return 41; fi
+  if part_none(time_partition_next_hi((0 - 9223372036854775807 - 1), 0, 1, false)) eq false then return 42; fi
+  if part_none(time_partition_next_lo(4, 1, 5, false)) eq false then return 43; fi
+  if part_none(time_partition_next_hi(4, 1, 5, false)) eq false then return 44; fi
+  if part_none(time_partition_next_lo(4, 3, 2, true)) eq false then return 45; fi
+  return 100;
+}
