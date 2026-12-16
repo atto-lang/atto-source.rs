@@ -29,6 +29,58 @@ fn expr(e: &TE, proven: &[bool]) -> bool {
         _ => false,
     }
 }
+// Checked scalar CFG only. Local scalar stores and branches emit Wasm
+// local.set / if / block, not guest storage allocation or aggregate copies.
+// Unreachable emits a Wasm trap, never an allocation or host unwind.
+// Loops, arbitrary expressions as statements, and all unknown effects remain denied.
+fn block(body: &[TStmt], proven: &[bool], slots: usize) -> bool {
+    body.iter().all(|s| match s {
+        TStmt::Set(slot, value) => (*slot as usize) < slots && expr(value, proven),
+        TStmt::Return(Some(value)) => expr(value, proven),
+        TStmt::If(arms, fallback) => arms.iter().all(|(condition, body)|
+            condition.ty == Type::Bool && expr(condition, proven) && block(body, proven, slots))
+            && fallback.as_ref().is_none_or(|body| block(body, proven, slots)),
+        TStmt::Block(body) => block(body, proven, slots),
+        TStmt::Unreachable => true,
+        _ => false,
+    })
+}
+// All calls must resolve before this graph is consumed. A rank of zero
+// denotes an uncertified node; every certified edge strictly decreases rank.
+// This is a source-call depth witness, not a machine stack-byte guarantee.
+fn call_ranks(graph: &[Vec<usize>], eligible: &[bool]) -> Option<Vec<usize>> {
+    use std::collections::VecDeque;
+    let n = graph.len();
+    if eligible.len() != n {
+        return None;
+    }
+    let mut parents = vec![Vec::new(); n];
+    let mut pending: Vec<_> = graph.iter().map(Vec::len).collect();
+    let mut ranks = vec![0usize; n];
+    let mut longest = vec![0usize; n];
+    let mut queue = VecDeque::new();
+    for (i, calls) in graph.iter().enumerate() {
+        for &callee in calls {
+            parents.get_mut(callee)?.push(i);
+        }
+        if eligible[i] && pending[i] == 0 {
+            ranks[i] = 1;
+            queue.push_back(i);
+        }
+    }
+    while let Some(callee) = queue.pop_front() {
+        for &caller in &parents[callee] {
+            pending[caller] = pending[caller].checked_sub(1)?;
+            longest[caller] = longest[caller].max(ranks[callee]);
+            if eligible[caller] && pending[caller] == 0 {
+                ranks[caller] = longest[caller].checked_add(1)?;
+                queue.push_back(caller);
+            }
+        }
+    }
+    Some(ranks)
+}
+
 pub(crate) fn compile(tokens: Vec<Token>) -> Result<Vec<u8>, Diagnostic> {
     let mut plain = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -76,21 +128,22 @@ pub(crate) fn compile(tokens: Vec<Token>) -> Result<Vec<u8>, Diagnostic> {
     // Deny every helper, host import, object, string, continuation or unwind ABI.
     if typed.heap || typed.strings || typed.guest_eh || typed.raise_tag || typed.catch_depth ||
        !typed.imports.is_empty() || !typed.data.is_empty() || !typed.globals.is_empty() ||
-       !typed.actors.is_empty() || !typed.generators.is_empty() { return Err(deny()); }
-    let mut proven = vec![false; typed.funcs.len()];
-    // Monotone bounded fixed point: cycles and unknown targets never become proven.
-    for _ in 0..typed.funcs.len() {
-        let mut changed = false;
-        for (idx, func) in typed.funcs.iter().enumerate() {
-            if !proven[idx] && scalar(func.ret) && func.params.iter().copied().all(scalar) &&
-               func.locals.is_empty() && matches!(func.body.as_slice(), [TStmt::Return(Some(e))] if expr(e, &proven)) {
-                proven[idx] = true;
-                changed = true;
-            }
+       !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty() || typed.task_main { return Err(deny()); }
+    // First establish local eligibility, treating every valid typed target as
+    // provisionally eligible. Then prove the complete direct-call graph in
+    // reverse dependency order. This preserves the v1 whole-module policy.
+    let possible = vec![true; typed.funcs.len()];
+    let mut graph = Vec::with_capacity(typed.funcs.len());
+    for func in &typed.funcs {
+        if !scalar(func.ret) || !func.params.iter().copied().all(scalar)
+            || !func.locals.iter().copied().all(scalar)
+            || !block(&func.body, &possible, func.params.len() + func.locals.len()) {
+            return Err(deny());
         }
-        if !changed { break; }
+        graph.push(crate::actor_stack_bound::function_direct_calls(&func.body));
     }
-    if !proven.iter().all(|v| *v) { return Err(deny()); }
+    let ranks = call_ranks(&graph, &possible).ok_or_else(deny)?;
+    if ranks.contains(&0) { return Err(deny()); }
     crate::actor_stack_bound::verify(&typed)?;
     let bytes = crate::wasm::emit(&typed);
     if bytes.len() > crate::wasm::MAX_OUTPUT {
@@ -139,6 +192,57 @@ fn memoryless_sections(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::memoryless_sections;
+    #[test]
+    fn rank_queue_matches_synchronous_fixed_point() {
+        use super::call_ranks;
+        let mut checks = 0;
+        let mut certified = 0;
+        for edges in 0u16..512 {
+            let graph: Vec<Vec<usize>> = (0..3)
+                .map(|i| (0..3).filter(|&j| edges & (1 << (i * 3 + j)) != 0).collect())
+                .collect();
+            for mask in 0u8..8 {
+                let eligible: Vec<bool> = (0..3).map(|i| mask & (1 << i) != 0).collect();
+                let mut expected = vec![0; 3];
+                for round in 1..=3 {
+                    let mut next = expected.clone();
+                    for i in 0..3 {
+                        if expected[i] == 0 && eligible[i]
+                            && graph[i].iter().all(|&j| expected[j] != 0) {
+                            next[i] = round;
+                        }
+                    }
+                    expected = next;
+                }
+                let actual = call_ranks(&graph, &eligible).unwrap();
+                assert_eq!(actual, expected, "edges={edges} mask={mask}");
+                checks += 3;
+                certified += actual.iter().filter(|&&r| r != 0).count();
+            }
+        }
+        assert_eq!((checks, certified), (12_288, 879));
+        assert!(call_ranks(&[vec![1]], &[true]).is_none());
+        let size = 100_000;
+        let graph: Vec<Vec<usize>> = (0..size)
+            .map(|i| if i == 0 { vec![] } else { vec![i - 1] })
+            .collect();
+        let ranks = call_ranks(&graph, &vec![true; size]).unwrap();
+        assert_eq!(ranks[size - 1], size);
+    }
+
+    #[test]
+    fn signed_literal_is_not_dynamic_checked_negation() {
+        let signed = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return -130; }").unwrap();
+        assert!(memoryless_sections(&signed));
+        let minimum = crate::compile("@noalloc\npub fnc main():int { return -9223372036854775808; }").unwrap();
+        assert!(memoryless_sections(&minimum));
+        for source in [
+            "@noalloc\nfnc f(int x):int { return -x; } pub fnc main():int { return f(1); }",
+            "@noalloc\npub fnc main():int { return -(-9223372036854775808); }",
+        ] {
+            assert!(crate::compile(source).is_err(), "{source}");
+        }
+    }
     #[test]
     fn rejects_forbidden_sections_and_truncation() {
         let actual = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return 42; }").unwrap();

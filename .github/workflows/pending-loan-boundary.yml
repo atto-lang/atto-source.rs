@@ -1,0 +1,53 @@
+name: Pending lexical loan suspension guard
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/borrow_pending_suspension.rs'
+      - 'tests/borrow_export_l3.rs'
+      - 'formal/pending-loan-boundary.smt2'
+      - '.github/workflows/pending-loan-boundary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pending-loan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source identity
+        id: identity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='%H %T'
+          rustc --version
+          cargo --version
+      - name: Execute compiler regressions
+        run: cargo test --locked --test borrow_pending_suspension --test borrow_export_l3
+      - name: Check exact abstract proof outcomes
+        if: always() && steps.identity.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if ! command -v z3 >/dev/null; then
+            sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends z3
+          fi
+          z3 --version
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          timeout 30s z3 -smt2 formal/pending-loan-boundary.smt2 > "$tmp/result" 2> "$tmp/error"
+          test ! -s "$tmp/error"
+          printf '%s\n' pending_entry_shared unsat pending_entry_exclusive unsat pending_exit_shared unsat pending_exit_exclusive unsat illegal_context unsat invalid_operand unsat ready_with_loan sat pending_without_loan sat post_only_mutant sat pre_only_mutant sat > "$tmp/expected"
+          diff -u "$tmp/expected" "$tmp/result"
+          cat "$tmp/result"
+          git diff --exit-code HEAD --
