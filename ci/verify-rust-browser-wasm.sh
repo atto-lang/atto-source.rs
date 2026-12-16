@@ -35,5 +35,6 @@ fi
 export ATTO_RUST_WASM_COMPILER="$compiler"
 export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"
 node --test tests/rust_browser_compiler_e2e.mjs
+node tests/explicit-scalar-set-guest.mjs
 sha256sum "$compiler" "$ATTO_RUST_NATIVE_CLI"
 echo "PASS: exact Rust compiler source -> real wasm32 compiler -> real executed Atto guest Wasm"
