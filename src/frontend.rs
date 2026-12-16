@@ -74,6 +74,8 @@ enum Kind {
     Fnc,
     #[token("return")]
     Return,
+    #[token("begin")]
+    Begin,
     #[token("const")]
     Const,
     #[token("val")]
@@ -86,6 +88,13 @@ enum Kind {
     End,
     #[token("->")]
     Arrow,
+    // Keep return-first '<-' contextual while preserving independent tokens.
+    #[token("<")]
+    LessThan,
+    #[token("•")]
+    ReturnFirstBullet,
+    #[token(".")]
+    Dot,
     #[token("(")]
     LParen,
     #[token(")")]
@@ -169,6 +178,14 @@ fn without_block_comments(source: &str) -> Result<String, ParseError> {
             if depth == 0 {
                 open = i;
             }
+            // Reject 65th nested comment before the counter increments.
+            if depth >= 64 {
+                return Err(ParseError {
+                    offset: i,
+                    class: "resource_limit",
+                    message: "block comment nesting exceeds 64".into(),
+                });
+            }
             depth += 1;
             bytes[i] = b' ';
             bytes[i + 1] = b' ';
@@ -224,6 +241,8 @@ fn normalized_integer_digits(token: &Token) -> Result<String, ParseError> {
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_TOKENS: usize = 2048;
 pub const MAX_PAREN_NESTING: usize = 64;
+// Bounds constructed AST depth even when each individual parser chain fits its budget.
+pub const MAX_AST_DEPTH: usize = 128;
 pub const MAX_PRIMARY_DEPTH: usize = 64;
 pub const MAX_INFIX_OPERATORS: usize = 64;
 
@@ -359,6 +378,68 @@ fn reject_singleton_declarations(tokens: &[Token]) -> Result<(), ParseError> {
     Ok(())
 }
 
+// Classify the canonical ownership-bang spellings before MIR. This backend
+// has no typed Copy/Take/BorrowMut/Share operations, so reject them explicitly
+// rather than allowing a future lexer change to accidentally admit them.
+fn is_ownership_bang(source: &str, offset: usize) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.get(offset) != Some(&b'!') {
+        return false;
+    }
+    let mut start = offset;
+    while start > 0
+        && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+    {
+        start -= 1;
+    }
+    if !matches!(&source[start..offset], "copy" | "take" | "borrow" | "share") {
+        return false;
+    }
+    let suffix = &source[offset + 1..];
+    if suffix.starts_with('=') {
+        return false;
+    }
+    if let Some(tail) = suffix.strip_prefix("eq") {
+        if !tail
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reject untrusted source control characters in source order, before any
+/// comment preprocessing, with the earliest UTF-8 byte offset. A separate
+/// raw-byte pass would misreport later NUL/ESC/DEL before earlier bidi controls.
+fn reject_source_controls(source: &str) -> Result<(), ParseError> {
+    for (offset, character) in source.char_indices() {
+        let codepoint = character as u32;
+        let (class, message) = match character {
+            '\0' => ("source_admission", "source contains NUL byte".to_owned()),
+            '\u{001b}' | '\u{007f}' => {
+                ("source_admission", "source contains terminal control".to_owned())
+            }
+            _ if matches!(
+                codepoint,
+                0x0085 | 0x061c | 0x200e | 0x200f | 0x2028 | 0x2029
+            ) || (0x202a..=0x202e).contains(&codepoint)
+                || (0x2066..=0x2069).contains(&codepoint) =>
+            {
+                (
+                    "source_unicode_control",
+                    format!("forbidden source Unicode control U+{codepoint:04X}"),
+                )
+            }
+            _ => continue,
+        };
+        return Err(ParseError { offset, class, message });
+    }
+    Ok(())
+}
+
 pub fn parse(source: &str) -> Result<Program, ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
@@ -367,24 +448,29 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
             message: "Oreslang source exceeds 256 KiB prototype limit".into(),
         });
     }
-    // Reject raw NUL before preprocessing. Otherwise an ignored /* ... */
-    // or // comment could erase it and produce a valid executable AST.
-    // The source is already a valid UTF-8 &str; report its byte offset.
-    if let Some(offset) = source.bytes().position(|byte| byte == 0) {
-        return Err(ParseError {
-            offset,
-            class: "source_admission",
-            message: "source contains NUL byte".into(),
-        });
-    }
+    // All forbidden controls must be evaluated in one source-order pass,
+    // including comments; preserve the earliest offending UTF-8 byte offset.
+    reject_source_controls(source)?;
     let prepared = without_block_comments(source)?;
     let mut tokens = Vec::new();
     let mut paren_depth = 0_usize;
     for (kind, range) in Kind::lexer(&prepared).spanned() {
-        let kind = kind.map_err(|_| ParseError {
-            offset: range.start,
-            class: "syntax_error",
-            message: "unsupported token".into(),
+        let kind = kind.map_err(|_| {
+            let ownership = is_ownership_bang(&prepared, range.start);
+            ParseError {
+                offset: range.start,
+                class: if ownership {
+                    "ownership_bang_unsupported"
+                } else {
+                    "syntax_error"
+                },
+                message: if ownership {
+                    "OWNERSHIP_BANG_BACKEND_UNSUPPORTED: checked native ownership MIR required"
+                        .into()
+                } else {
+                    "unsupported token".into()
+                },
+            }
         })?;
         if tokens.len() >= MAX_TOKENS {
             return Err(ParseError {
@@ -429,6 +515,7 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
         tokens,
         cursor: 0,
         source_len: source.len(),
+        source: prepared,
         primary_depth: 0,
     };
     let mut functions = Vec::new();
@@ -471,12 +558,51 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
             message: "expected a function declaration".into(),
         });
     }
+    // Parser-local infix and primary limits can compose into an unsafe AST spine.
+    // Validate ALL initializers and returns before recursive MIR or object lowering.
+    for function in &functions {
+        for local in &function.locals {
+            check_ast_depth(&local.value, source.len())?;
+        }
+        check_ast_depth(&function.expression, source.len())?;
+    }
     Ok(Program { functions, exports })
 }
+fn check_ast_depth(root: &Expr, source_len: usize) -> Result<(), ParseError> {
+    // Keep the guard itself iterative; never recurse on untrusted source trees.
+    let mut pending: Vec<(&Expr, usize)> = vec![(root, 1)];
+    while let Some((expr, depth)) = pending.pop() {
+        if depth > MAX_AST_DEPTH {
+            return Err(ParseError {
+                offset: source_len,
+                class: "resource_limit",
+                message: "expression AST depth exceeds prototype limit".into(),
+            });
+        }
+        match expr {
+            Expr::Integer(_) | Expr::Name(_) => {}
+            Expr::Negate(inner) => pending.push((inner.as_ref(), depth + 1)),
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    pending.push((arg, depth + 1));
+                }
+            }
+            Expr::Add(left, right)
+            | Expr::Subtract(left, right)
+            | Expr::Multiply(left, right) => {
+                pending.push((left.as_ref(), depth + 1));
+                pending.push((right.as_ref(), depth + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
     source_len: usize,
+    source: String,
     primary_depth: usize,
 }
 impl Parser {
@@ -537,7 +663,44 @@ impl Parser {
         if self.peek() == Some(Kind::Static) {
             self.expect(Kind::Static)?;
         }
-        self.expect(Kind::Fnc)?;
+        let explicit_fnc = if self.peek() == Some(Kind::Fnc) {
+            self.expect(Kind::Fnc)?;
+            true
+        } else {
+            false
+        };
+        let return_first = if self.peek() == Some(Kind::Int) {
+            self.expect(Kind::Int)?;
+            match self.peek() {
+                Some(Kind::LessThan) => {
+                    let less = self.expect(Kind::LessThan)?;
+                    let minus = self.expect(Kind::Minus)?;
+                    if minus.start != less.start + less.text.len() {
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "syntax_error",
+                            message: "return-first marker '<-' must be contiguous".into(),
+                        });
+                    }
+                }
+                Some(Kind::ReturnFirstBullet) => { self.expect(Kind::ReturnFirstBullet)?; }
+                _ => return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "return-first scalar fnc requires <- or •".into(),
+                }),
+            };
+            true
+        } else {
+            if !explicit_fnc {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "expected fnc or int <-/• callable".into(),
+                });
+            }
+            false
+        };
         let name = self.expect(Kind::Identifier)?.text;
         self.expect(Kind::LParen)?;
         let mut params = Vec::new();
@@ -562,8 +725,30 @@ impl Parser {
                 }
             }
         }
-        self.expect(Kind::RParen)?;
-        let uses_end = match self.peek() {
+        let header_end = self.expect(Kind::RParen)?;
+        let uses_end = if return_first {
+            let begin = self.expect(Kind::Begin)?;
+            let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
+            if !gap.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                return Err(ParseError {
+                    offset: begin.start,
+                    class: "syntax_error",
+                    message: "begin must be on the next line after a return-first header".into(),
+                });
+            }
+            if let Some(next) = self.tokens.get(self.cursor) {
+                let after = &self.source[begin.start + begin.text.len()..next.start];
+                if !after.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                    return Err(ParseError {
+                        offset: next.start,
+                        class: "syntax_error",
+                        message: "begin must be alone on its line".into(),
+                    });
+                }
+            }
+            true
+        } else {
+            match self.peek() {
             Some(Kind::Arrow) | Some(Kind::Colon) => {
                 if self.peek() == Some(Kind::Arrow) {
                     self.expect(Kind::Arrow)?;
@@ -585,7 +770,7 @@ impl Parser {
                     message: "expected ': int {', '-> int {' or 'as'".into(),
                 })
             }
-        };
+        }};
         let mut locals = Vec::new();
         // Canonical scalar locals are immutable by default. All admitted
         // spellings lower to the same typed local; this does not admit mut/let
@@ -641,6 +826,9 @@ impl Parser {
         self.expect(Kind::Semicolon)?;
         if uses_end {
             self.expect(Kind::End)?;
+            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) {
+                self.cursor += 1;
+            }
         } else {
             self.expect(Kind::RBrace)?;
         }
@@ -792,6 +980,21 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn return_first_arrow_is_contextual_and_does_not_steal_comparison_tokens() {
+        let tokens: Vec<_> = Kind::lexer("1<-2")
+            .map(|item| item.expect("valid scalar lexer token"))
+            .collect();
+        assert_eq!(tokens, vec![
+            Kind::Number, Kind::LessThan, Kind::Minus, Kind::Number
+        ]);
+        let spaced = "int < - main()\nbegin\n  return 42;\nend";
+        let error = parse(spaced).expect_err("spaced '< -' is not a declaration marker");
+        assert_eq!(error.class, "syntax_error");
+        assert_eq!(error.message, "return-first marker '<-' must be contiguous");
+        assert!(parse("int <- main()\nbegin\n  return 42;\nend").is_ok());
+    }
+
     #[test]
     fn rejects_excessive_parenthesis_nesting_before_recursive_descent() {
         let expression = format!(
