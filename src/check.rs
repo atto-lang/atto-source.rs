@@ -1471,14 +1471,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 ret, body: &f.body, label: &f.name, pos: f.pos,
             },
             &mut imports, &mut data, &mut return_origin,
-        ).map_err(|d| {
+        ).inspect_err(|d| {
             if bodies.get(&f.name).is_some_and(|(_, original, calls)|
-                crate::project_body_origin::proves_body_error(original, f, &d, calls)) {
+                crate::project_body_origin::proves_body_error(original, f, d, calls)) {
                 *origin = Some((f.name.clone(), d.pos, true));
             } else if let Some(pos) = return_origin {
                 *origin = Some((f.name.clone(), pos, false));
             }
-            d
         })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.

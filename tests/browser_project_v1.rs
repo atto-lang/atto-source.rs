@@ -176,3 +176,150 @@ fn verified_call_bindings_attribute_argument_errors_to_callers() {
     assert_eq!(d.file_index, Some(1));
     assert_eq!(d.diagnostic.pos.col, sibling.find("true").unwrap() as u32 + 1);
 }
+
+
+#[test]
+fn graph_plan_diamond_deduplicates_units_but_preserves_each_edge() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let b = "import value from './shared.atto'; pub fnc b(): int { return value(); }";
+    let shared = "pub fnc value(): int { return 21; }";
+    let files = [("shared.atto",shared),("main.atto",root),("b.atto",b),("a.atto",a),("unused.atto","@")];
+    let plan = plan_request(&pack(&files,1)).unwrap();
+    assert_eq!(plan.entry,1);
+    assert_eq!(plan.postorder,vec![0,3,2,1]);
+    assert_eq!(plan.edges.iter().map(|e|(e.importer,e.dependency)).collect::<Vec<_>>(),vec![(1,3),(3,0),(1,2),(2,0)]);
+    let reversed = [("a.atto",a),("b.atto",b),("main.atto",root),("shared.atto",shared)];
+    let plan2 = plan_request(&pack(&reversed,2)).unwrap();
+    assert_eq!(plan2.postorder,vec![3,0,1,2]);
+    assert_eq!(plan2.edges.len(),4);
+    // Graph planning does not yet make transitive compilation executable.
+    assert!(compile_request(&pack(&files,1)).is_err());
+}
+
+#[test]
+fn graph_plan_immediate_edge_errors_and_cycles_are_located() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './a.atto'; pub fnc main(): int { return a(); }";
+    let missing = "import value from './missing.atto'; pub fnc a(): int { return value(); }";
+    let err = plan_request(&pack(&[("main.atto",root),("a.atto",missing)],0)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(1),"E_IMPORT"));
+    let cyclic = "import main from './main.atto'; pub fnc a(): int { return main(); }";
+    let err = plan_request(&pack(&[("a.atto",cyclic),("main.atto",root)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(0),"E_IMPORT_CYCLE"));
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let root = "import a from './a.atto'; import hidden from './shared.atto'; pub fnc main(): int { return a(); }";
+    let shared = "fnc hidden(): int { return 1; } pub fnc value(): int { return hidden(); }";
+    let err = plan_request(&pack(&[("a.atto",a),("shared.atto",shared),("main.atto",root)],2)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_PRIVATE"));
+    let err = plan_request(b"ATP1").unwrap_err();
+    assert_eq!(err.file_index,None);
+}
+
+#[test]
+fn graph_plan_nested_relative_paths_preserve_original_ordinals() {
+    use atto_compiler::browser_project_v1::plan_request;
+    let root = "import a from './sub/a.atto'; pub fnc main(): int { return a(); }";
+    let a = "import value from '../shared.atto'; pub fnc a(): int { return value(); }";
+    let plan = plan_request(&pack(&[("src/shared.atto","pub fnc value(): int { return 42; }"),("src/sub/a.atto",a),("src/main.atto",root)],2)).unwrap();
+    assert_eq!(plan.postorder,vec![0,1,2]);
+}
+
+
+#[test]
+fn transitive_token_linker_executes_diamond_deterministically() {
+    use atto_compiler::browser_project_v1::compile_request_transitive_located as compile;
+    let root = "import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+    let a = "import value from './shared.atto'; pub fnc a(): int { return value(); }";
+    let b = "import * as common from './shared.atto'; pub fnc b(): int { return common.value(); }";
+    let shared = "pub fnc value(): int { return 21; }";
+    let files = [("shared.atto",shared),("main.atto",root),("b.atto",b),("a.atto",a)];
+    let bytes=compile(&pack(&files,1)).unwrap();
+    assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert_eq!(bytes,compile(&pack(&[("a.atto",a),("b.atto",b),("main.atto",root),("shared.atto",shared)],2)).unwrap());
+    assert!(compile_request(&pack(&files,1)).is_err());
+}
+
+#[test]
+fn transitive_linker_attributes_caller_errors_and_denies_ambient_authority() {
+    use atto_compiler::browser_project_v1::compile_request_transitive_located as compile;
+    let root = "import a from './a.atto'; pub fnc hidden(): int { return 9; } pub fnc main(): int { return a(); }";
+    let dep = "import * as s from './shared.atto'; pub fnc a(): int { return s.value(true); }";
+    let shared = "pub fnc value(int x): int { return x; }";
+    let err=compile(&pack(&[("shared.atto",shared),("main.atto",root),("a.atto",dep)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_TYPE"));
+    let private = "fnc value(int x): int { return x; }";
+    let err=compile(&pack(&[("shared.atto",private),("main.atto",root),("a.atto",dep)],1)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(2),"E_PRIVATE"));
+    let ambient = "pub fnc a(): int { return hidden(); }";
+    let err=compile(&pack(&[("main.atto",root),("a.atto",ambient)],0)).unwrap_err();
+    assert_eq!((err.file_index,err.diagnostic.code),(Some(1),"E_UNBOUND"));
+}
+
+
+#[test]
+fn graph_rejects_reserved_import_alias_even_when_unused() {
+    use atto_compiler::browser_project_v1::{plan_request,compile_request_transitive_located};
+    for source in [
+        "import * as shared from './shared.atto'; pub fnc main(): int { return 42; }",
+        "import value as shared from './shared.atto'; pub fnc main(): int { return 42; }",
+    ] {
+        let data = pack(&[("shared.atto","pub fnc value(): int { return 21; }"),("main.atto",source)],1);
+        let planned = plan_request(&data).unwrap_err();
+        let compiled = compile_request_transitive_located(&data).unwrap_err();
+        assert_eq!(planned,compiled);
+        assert_eq!((planned.file_index,planned.diagnostic.code),(Some(1),"E_SYNTAX"));
+        assert_eq!(planned.diagnostic.pos.col,1);
+    }
+}
+
+#[test]
+fn workspace_projection_uses_actual_compiler_graph_across_record_permutations() {
+    use atto_compiler::browser_project_v1::plan_request;
+    use std::collections::BTreeSet;
+    let files = [
+        ("packages/contracts/shared.atto", "pub fnc value(): int { return 21; }"),
+        ("apps/orders/main.atto", "import a from '../../packages/domain/a.atto'; import b from '../../packages/domain/b.atto'; pub fnc main(): int { return a()+b(); }"),
+        ("packages/domain/b.atto", "import value from '../contracts/shared.atto'; pub fnc b(): int { return value(); }"),
+        ("packages/domain/a.atto", "import value from '../contracts/shared.atto'; pub fnc a(): int { return value(); }"),
+        ("apps/payments/main.atto", "pub fnc main(): int { return 7; }"),
+    ];
+    fn permutations(items: &mut [usize], offset: usize, result: &mut Vec<Vec<usize>>) {
+        if offset == items.len() {
+            result.push(items.to_vec());
+            return;
+        }
+        for i in offset..items.len() {
+            items.swap(offset, i);
+            permutations(items, offset + 1, result);
+            items.swap(offset, i);
+        }
+    }
+    let mut orders = Vec::new();
+    permutations(&mut [0, 1, 2, 3, 4], 0, &mut orders);
+    assert_eq!(orders.len(), 120);
+    let owner = |path: &str| -> &'static str {
+        if path.starts_with("apps/orders/") { "orders" }
+        else if path.starts_with("apps/payments/") { "payments" }
+        else if path.starts_with("packages/domain/") { "domain" }
+        else if path.starts_with("packages/contracts/") { "contracts" }
+        else { panic!("unexpected fixture path") }
+    };
+    let expected = BTreeSet::from([("domain", "contracts"), ("orders", "domain")]);
+    for order in orders {
+        let records: Vec<_> = order.iter().map(|&i| files[i]).collect();
+        let entry = order.iter().position(|&i| i == 1).unwrap() as u16;
+        let plan = plan_request(&pack(&records, entry)).unwrap();
+        assert_eq!(plan.entry, entry);
+        assert_eq!(plan.postorder.len(), 4);
+        assert_eq!(plan.edges.len(), 4);
+        assert!(!plan.postorder.iter().any(|&i| owner(records[i as usize].0) == "payments"));
+        let projected: BTreeSet<_> = plan.edges.iter().filter_map(|edge| {
+            let a = owner(records[edge.importer as usize].0);
+            let b = owner(records[edge.dependency as usize].0);
+            (a != b).then_some((a, b))
+        }).collect();
+        assert_eq!(projected, expected);
+    }
+}

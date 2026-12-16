@@ -109,3 +109,34 @@ test('qualified and sibling argument failures retain caller file identity',()=>{
   assert.equal(compile(pack(sibling)),null);
   assert.equal(api.project_error_file_v1(),2);
 });
+
+
+test('opt-in transitive compiler emits and executes real diamond guest',async()=>{
+  assert.equal(typeof api.compile_project_transitive_v1,'function');
+  function transitive(files,entry=0){
+    const bytes=pack(files,entry);
+    new Uint8Array(api.memory.buffer,api.input_ptr(),bytes.length).set(bytes);
+    if(api.compile_project_transitive_v1(bytes.length)!==0){
+      assert.equal(api.result_length(),0);return null;
+    }
+    return new Uint8Array(api.memory.buffer,api.result_ptr(),api.result_length()).slice();
+  }
+  const root="import a from './a.atto'; import b from './b.atto'; pub fnc main(): int { return a()+b(); }";
+  const a="import value from './shared.atto'; pub fnc a(): int { return value(); }";
+  const b="import * as common from './shared.atto'; pub fnc b(): int { return common.value(); }";
+  const shared="pub fnc value(): int { return 21; }";
+  const project=[['main.atto',root],['a.atto',a],['b.atto',b],['shared.atto',shared]];
+  const wasm=transitive(project);assert.ok(wasm);assert.ok(WebAssembly.validate(wasm));
+  assert.equal((await WebAssembly.instantiate(wasm,{})).instance.exports.main(),42n);
+  assert.deepEqual(transitive([project[3],project[1],project[2],project[0]],3),wasm);
+  assert.equal(transitive(project.slice(0,3)),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(transitive([project[0],['a.atto',"import main from './main.atto'; pub fnc a(): int { return main(); }"],project[2],project[3]]),null);
+  assert.equal(api.project_error_file_v1(),2);
+  assert.equal(transitive([project[0],project[1],project[2],['shared.atto',"pub fnc value(): int { return true; }"]]),null);
+  assert.equal(api.project_error_file_v1(),4);
+  assert.equal(transitive([['main.atto',"import * as shared from './shared.atto'; pub fnc main(): int { return 42; }"],project[3]]),null);
+  assert.equal(api.project_error_file_v1(),1);
+  assert.deepEqual(transitive(project),wasm);
+  assert.equal(api.project_error_file_v1(),0);
+});

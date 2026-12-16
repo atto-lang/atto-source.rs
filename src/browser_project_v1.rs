@@ -60,7 +60,9 @@ impl From<Diagnostic> for ProjectDiagnostic {
     }
 }
 
-pub fn compile_request_located(mut input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+type FileMap<'a> = BTreeMap<&'a str, (&'a str, u16)>;
+
+fn decode_request(mut input: &[u8]) -> Result<(&str, FileMap<'_>), ProjectDiagnostic> {
     if input.len() > SOURCE_CAP {
         return Err(error("E_SOURCE_LIMIT", "project request exceeds input capacity").into());
     }
@@ -87,6 +89,37 @@ pub fn compile_request_located(mut input: &[u8]) -> Result<Vec<u8>, ProjectDiagn
         if i == entry { entry_file = path; }
     }
     if !input.is_empty() { return Err(malformed().into()); }
+    Ok((entry_file, files))
+}
+
+/// An immediate import edge with its original caller coordinates.
+/// File indices are zero-based ATP1 record ordinals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectEdge {
+    pub importer: u16,
+    pub dependency: u16,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectGraphPlan {
+    pub entry: u16,
+    /// Reachable units in dependency-first order. Shared units appear once.
+    pub postorder: Vec<u16>,
+    /// Each immediate edge is retained, even for previously visited targets.
+    pub edges: Vec<ProjectEdge>,
+}
+
+/// Plan the reachable direct-function graph from the same bounded ATP1 frame.
+/// This is a native planning API only: it does not emit a guest or enable
+/// transitive compilation. Unused records retain existing ATP1 semantics.
+pub fn plan_request(input: &[u8]) -> Result<ProjectGraphPlan, ProjectDiagnostic> {
+    let (entry, files) = decode_request(input)?;
+    crate::import_link::plan_project_graph(entry, &files)
+}
+
+pub fn compile_request_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let (entry_file, files) = decode_request(input)?;
     let (source, _) = files.get(entry_file).ok_or_else(malformed)?;
     let mut origin = None;
     compile_with_import_origin(source, Path::new(entry_file), |path| {
@@ -96,5 +129,25 @@ pub fn compile_request_located(mut input: &[u8]) -> Result<Vec<u8>, ProjectDiagn
         let file_index = origin.as_deref().and_then(Path::to_str)
             .and_then(|p| files.get(p)).map(|(_, i)| *i);
         ProjectDiagnostic { diagnostic, file_index }
+    })
+}
+
+
+/// Opt-in transitive direct-function profile; existing compile_request keeps
+/// the one-hop contract. The same ATP1 frame and diagnostic ordinals apply.
+pub fn compile_request_transitive_located(input: &[u8]) -> Result<Vec<u8>, ProjectDiagnostic> {
+    let (entry, files) = decode_request(input)?;
+    let linked = crate::import_link::link_project_graph(entry,&files)?;
+    let mut checked_origin = None;
+    let result = crate::compile_prelexed_mode(linked.tokens,Some(Path::new(entry)),false,false,None,
+        Some((&linked.bodies,&mut checked_origin)));
+    result.map_err(|diagnostic| {
+        let file_index = match checked_origin {
+            Some((name,pos,true)) if pos == diagnostic.pos => linked.bodies.get(&name)
+                .and_then(|(path,_,_)| path.to_str())
+                .and_then(|path| files.get(path)).map(|(_,i)| *i),
+            _ => None,
+        };
+        ProjectDiagnostic { diagnostic,file_index }
     })
 }
