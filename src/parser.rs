@@ -511,30 +511,6 @@ impl Parser {
         Ok((decl, p.i))
     }
 
-    fn looks_prefixed_return_type(&self) -> bool {
-        // Bounded, side-effect-free lookahead: nested generic returns like
-        // Option<Result<int,string>> must not be mistaken for method names.
-        // The full parse_type() retains validation and error reporting.
-        if !matches!(self.peek(), Tok::Ident(_)) { return false; }
-        let mut angles = 0usize;
-        let mut parens = 0usize;
-        let callable = self.word_at(0) == Some("fnc");
-        for tok in self.toks.iter().skip(self.i + 1).take(256).map(|x| &x.tok) {
-            match tok {
-                Tok::Bullet if angles == 0 && parens == 0 => return true,
-                Tok::Lt if parens == 0 => { angles += 1; if angles > 64 { return false; } }
-                Tok::Gt if angles > 0 => angles -= 1,
-                Tok::LParen if callable && angles == 0 => { parens += 1; if parens > 64 { return false; } }
-                Tok::RParen if parens > 0 => parens -= 1,
-                Tok::Arrow if callable && angles == 0 && parens == 0 => {}
-                Tok::Comma if angles > 0 || parens > 0 => {}
-                Tok::Ident(_) if angles > 0 || parens > 0 => {}
-                _ => return false,
-            }
-        }
-        false
-    }
-
     // ------------------------------------------------------------ top level
 
     pub fn parse_program(&mut self) -> R<Program> {
@@ -734,8 +710,7 @@ impl Parser {
                     Some("static" | "fnc" | "method" | "mtd") => true,
                     Some("receive") if actor && *self.peek_at(1) == Tok::LParen => true,
                     Some("constructor" | "final" | "mut" | "let" | "val" | "const") => false,
-                    Some(_) if *self.peek_at(1) == Tok::LParen
-                        || self.looks_prefixed_return_type() => true,
+                    Some(_) if *self.peek_at(1) == Tok::LParen => true,
                     _ => false,
                 };
                 if !callable {
@@ -844,7 +819,7 @@ impl Parser {
                     let r = self.parse_receive(owner, annotations)?;
                     m.receive = Some(r);
                 }
-                Some(_) if *self.peek_at(1) == Tok::LParen || self.looks_prefixed_return_type() => {
+                Some(_) if matches!(self.peek_at(1), Tok::LParen | Tok::Bullet) => {
                     let method = self.parse_method(public, false, annotations)?;
                     m.methods.push(method);
                 }
@@ -916,7 +891,7 @@ impl Parser {
 
     /// Method head after any `fnc`/`method`/`static fnc` keyword.
     fn parse_method(&mut self, public: bool, is_static: bool, annotations: FailureEffects) -> R<Method> {
-        let prefixed_return = if self.looks_prefixed_return_type() {
+        let prefixed_return = if *self.peek_at(1) == Tok::Bullet {
             let ty = self.parse_type()?;
             self.expect(Tok::Bullet, "'•' after the prefixed return type")?;
             Some(ty)
@@ -1032,83 +1007,83 @@ impl Parser {
     /// Capitalized @Throws/@Raises/@Panics always require parentheses.
     fn parse_failure_effects(&mut self, mut effects: FailureEffects, annotation_context: bool) -> R<FailureEffects> {
         loop {
-            let (kind, at) = match self.word_at(0) {
-                Some("throws") => (0usize, self.pos()),
-                Some("raises") => (1usize, self.pos()),
-                Some("panics") => (2usize, self.pos()),
-                Some("Throws") if annotation_context => (0usize, self.pos()),
-                Some("Raises") if annotation_context => (1usize, self.pos()),
-                Some("Panics") if annotation_context => (2usize, self.pos()),
-                Some("Throws" | "Raises" | "Panics") => {
-                    return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
-                        "capitalized failure annotations require '@'"));
-                }
+            let (kind, annotation, at) = match self.word_at(0) {
+                Some("throws") => (0, false, self.pos()),
+                Some("raises") => (1, false, self.pos()),
+                Some("panics") => (2, false, self.pos()),
+                Some("Throws") => (0, true, self.pos()),
+                Some("Raises") => (1, true, self.pos()),
+                Some("Panics") => (2, true, self.pos()),
                 _ => break,
             };
+            // A PascalCase failure name is an annotation, never an inline
+            // effect clause. Both PascalCase and lowercase annotations require
+            // parentheses; only signature keywords may use Java-style lists.
+            if annotation && !annotation_context {
+                return Err(Diagnostic::new(at, "E_EFFECT_POSITION",
+                    "PascalCase @Throws/@Raises/@Panics requires '@' before a callable"));
+            }
             self.advance();
             let parens = self.eat(&Tok::LParen);
             if annotation_context && !parens {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                     "failure annotations require a parenthesized Error type list"));
             }
-            // An empty parenthesized row is an explicit zero-effect bound.
-            // Distinguish it from an absent kind via 'declared', not via a
-            // boolean that would be cleared for both states.
-            let mut types: Vec<String> = Vec::new();
-            if !(parens && self.eat(&Tok::RParen)) {
-                loop {
-                    let type_at = self.pos();
-                    let name = match self.peek().clone() {
-                        Tok::Ident(s) => s,
-                        _ => return Err(Diagnostic::new(type_at, "E_EFFECT_TYPE",
-                            "a failure effect requires an Error subtype")),
-                    };
-                    self.advance();
-                    if name != "Error" {
-                        let code = if matches!(name.as_str(),
-                            "int" | "bool" | "string" | "String" | "float" | "void") {
-                            "E_EFFECT_TYPE"
-                        } else {
-                            "E_UNSUPPORTED_TYPE"
-                        };
-                        return Err(Diagnostic::new(type_at, code,
-                            format!("failure type '{name}' requires Error ancestry and the matching nominal interface; only built-in Error is browser-admitted")));
-                    }
-                    if types.iter().any(|old| old == &name) {
-                        return Err(Diagnostic::new(type_at, "E_DUPLICATE",
-                            "duplicate Error type in a failure effect list"));
-                    }
-                    types.push(name);
-                    if self.eat(&Tok::Comma) {
-                        if parens && *self.peek() == Tok::RParen {
-                            return Err(Diagnostic::new(self.pos(), "E_EFFECT_TYPE",
-                                "trailing comma in a failure type list"));
-                        }
-                        if !parens && matches!(self.word_at(0), Some("throws" | "raises" | "panics")) {
-                            return Err(Diagnostic::new(self.pos(), "E_EFFECT_TYPE",
-                                "expected an Error type after ',' in the failure type list"));
-                        }
-                        continue;
+            let mut types = 0usize;
+            loop {
+                if parens && *self.peek() == Tok::RParen {
+                    if types == 0 {
+                        return Err(Diagnostic::new(self.pos(), "E_EFFECT_TYPE",
+                            "empty failure type lists are not admitted by this browser compiler"));
                     }
                     break;
                 }
-                if parens {
-                    self.expect(Tok::RParen, "')' after failure effects")?;
+                let type_at = self.pos();
+                let name = match self.peek().clone() {
+                    Tok::Ident(s) => s,
+                    _ => return Err(Diagnostic::new(type_at, "E_EFFECT_TYPE",
+                        "a failure effect requires an Error subtype")),
+                };
+                self.advance();
+                if name != "Error" {
+                    let code = if matches!(name.as_str(),
+                        "int" | "bool" | "string" | "String" | "float" | "void") {
+                        "E_EFFECT_TYPE"
+                    } else {
+                        "E_UNSUPPORTED_TYPE"
+                    };
+                    return Err(Diagnostic::new(type_at, code,
+                        format!("failure effect '{name}' requires Error ancestry and a matching nominal interface; only built-in Error is browser-admitted")));
+                }
+                types += 1;
+                if types > 1 {
+                    return Err(Diagnostic::new(type_at, "E_DUPLICATE",
+                        "duplicate Error type in a failure effect list"));
+                }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                if !parens && matches!(self.word_at(0), Some("throws" | "raises" | "panics")) {
+                    return Err(Diagnostic::new(self.pos(), "E_EFFECT_TYPE",
+                        "expected an Error type after ',' in the failure type list"));
                 }
             }
-            if effects.declared[kind] {
-                return Err(Diagnostic::new(at, "E_EFFECT_TYPE",
-                    "duplicate failure effect declaration"));
+            if parens {
+                self.expect(Tok::RParen, "')' after failure effects")?;
             }
-            effects.declared[kind] = true;
-            *match kind {
+            let flag = match kind {
                 0 => &mut effects.throws,
                 1 => &mut effects.raises,
                 _ => &mut effects.panics,
-            } = types;
+            };
+            if *flag {
+                return Err(Diagnostic::new(at, "E_EFFECT_TYPE",
+                    "duplicate failure effect declaration"));
+            }
+            *flag = true;
             effects.explicit = true;
-            // Each '@' owns exactly one kind. The next annotation must have
-            // a new '@'; unprefixed clauses are never consumed in its place.
+            // Each '@' attaches exactly one annotation. A second failure
+            // type/kind cannot be smuggled into the header without '@'.
             if annotation_context {
                 break;
             }
@@ -1203,7 +1178,7 @@ impl Parser {
                 return Err(unsupported(self.pos(), &format!("'{m}' callables")));
             }
         }
-        let prefixed_return = if self.looks_prefixed_return_type() {
+        let prefixed_return = if *self.peek_at(1) == Tok::Bullet {
             let ty = self.parse_type()?;
             self.expect(Tok::Bullet, "'•' after the prefixed return type")?;
             Some(ty)
@@ -1237,7 +1212,7 @@ impl Parser {
         let params = self.parse_params()?;
         let (ret, arrow_type, colon_type, trailing_return, inline_effects, failure_effects) =
             self.parse_effectful_signature(annotations, prefixed_return)?;
-        if is_pure && failure_effects.mask() != 0 {
+        if is_pure && failure_effects.explicit {
             return Err(Diagnostic::new(pos, "E_PURE",
                 "pure functions cannot declare throw, raise or panic effects"));
         }

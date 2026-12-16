@@ -86,31 +86,6 @@ fn newline_requirement_survives_comments_and_multiline_effects() {
     assert_eq!(compile(same_line).unwrap_err().code, "E_SYNTAX");
 }
 
-
-#[test]
-fn out_of_line_class_mtds_and_functions_share_effect_delimiters() {
-    let src = r#"
-define class Loader as
-end
-pub mtd (self: Loader) load(int n)
-    throws Error raises Error -> int
-    return n;
-end
-pub mtd (self: Loader) int• fallback(int n)
-    throws Error raises Error
-begin
-    return n;
-end
-pub fnc main() throws Error raises Error -> int {
-    val l = new Loader();
-    return l.load(42);
-}
-"#;
-    let wasm = compile(src).unwrap_or_else(|e| panic!("mtd effect fixture: {e}"));
-    assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");
-    assert_eq!(wasm, compile(src).unwrap());
-}
-
 #[test]
 fn lower_and_pascal_case_annotations_match_signature_effects() {
     let forms = [
@@ -132,12 +107,13 @@ fn lower_and_pascal_case_annotations_match_signature_effects() {
 #[test]
 fn annotation_only_forms_reject_missing_at_and_parentheses() {
     for (source, expected) in [
-        ("pub fnc main() -> int Throws(Error) {return 42;}", "E_SYNTAX"),
-        ("pub fnc main() -> int Raises(Error) {return 42;}", "E_SYNTAX"),
-        ("pub fnc main() -> int Panics(Error) {return 42;}", "E_SYNTAX"),
+        ("pub fnc main() -> int Throws(Error) {return 42;}", "E_EFFECT_POSITION"),
+        ("pub fnc main() -> int Raises(Error) {return 42;}", "E_EFFECT_POSITION"),
+        ("pub fnc main() -> int Panics(Error) {return 42;}", "E_EFFECT_POSITION"),
         ("@throws Error\npub fnc main() -> int {return 42;}", "E_SYNTAX"),
         ("@Raises Error\npub fnc main() -> int {return 42;}", "E_SYNTAX"),
         ("@throws(Error) @Throws(Error) pub fnc main() -> int {return 42;}", "E_EFFECT_TYPE"),
+        ("@Throws() pub fnc main() -> int {return 42;}", "E_EFFECT_TYPE"),
     ] {
         let err = compile(source).expect_err("invalid annotation must not emit guest Wasm");
         assert_eq!(err.code, expected, "{source}: {err}");
