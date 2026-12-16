@@ -65,6 +65,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/io_shorthand_guest.mjs
+      - name: Execute directional scalar declaration guests
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/directional_scalar_guest.mjs
       - name: Execute bitwise operators in native-generated Wasm guests
         env:
           ATTOC: target/release/attoc
@@ -126,6 +130,9 @@ jobs:
 
       - name: Target-only actor receiver Wasm ABI rejects unsupported code
         run: node tests/target_syntax_wasm.mjs
+
+      - name: Execute real Wasm state ticket terminal-boundary controls
+        run: node --test tests/state-runtime.test.mjs tests/state-turn.test.mjs
 
       - name: Real Chromium browser and worker E2E
         run: |

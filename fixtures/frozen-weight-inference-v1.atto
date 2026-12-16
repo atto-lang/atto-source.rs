@@ -1,0 +1,23 @@
+// Fixed-weight integer reference network; scalar subset, not general tensor support.
+fnc relu(int x):int {
+    if x < 0 then return 0; fi
+    return x;
+}
+fnc inference_first(int x,int y):int {
+    const int w11 = 3;
+    const int w12 = 4;
+    const int w21 = -2;
+    const int w22 = 1;
+    const int a = relu(w11*x+w12*y+1);
+    const int b = relu(w21*x+w22*y+2);
+    return 2*a+7*b-1;
+}
+fnc inference_second(int x,int y):int {
+    const int w11 = 3;
+    const int w12 = 4;
+    const int w21 = -2;
+    const int w22 = 1;
+    const int a = relu(w11*x+w12*y+1);
+    const int b = relu(w21*x+w22*y+2);
+    return 4-a+5*b;
+}

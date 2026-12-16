@@ -1,0 +1,1 @@
+pub fnc evaluate(int commits, int merged): int { return commits + merged; }

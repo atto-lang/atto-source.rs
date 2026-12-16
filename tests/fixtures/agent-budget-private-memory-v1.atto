@@ -1,0 +1,71 @@
+// Pure scalar grant guard, with already validated ledger prestate.
+// Checked arithmetic must not be evaluated for rejected requests.
+fnc grant(int free, int remaining, int request): int {
+    if request <= 0 then return 0; fi
+    if request > free then return 0; fi
+    if request > remaining then return 0; fi
+    return 1;
+}
+fnc free_after(int free, int remaining, int request): int {
+    if grant(free, remaining, request) == 1 then return free - request; fi
+    return free;
+}
+fnc available_after(int available, int free, int remaining, int request): int {
+    if grant(free, remaining, request) == 1 then return available + request; fi
+    return available;
+}
+pub fnc main(): int {
+    // last-unit
+    if grant(1, 9223372036854775807 - (9223372036854775806 + 0 + 0), 1) != 1 then return 1; fi
+    if free_after(1, 9223372036854775807 - (9223372036854775806 + 0 + 0), 1) != 0 then return 1; fi
+    if available_after(9223372036854775806, 1, 9223372036854775807 - (9223372036854775806 + 0 + 0), 1) != 9223372036854775807 then return 1; fi
+    // rejected-overflow
+    if grant(0, 9223372036854775807 - (9223372036854775807 + 0 + 0), 1) != 0 then return 2; fi
+    if free_after(0, 9223372036854775807 - (9223372036854775807 + 0 + 0), 1) != 0 then return 2; fi
+    if available_after(9223372036854775807, 0, 9223372036854775807 - (9223372036854775807 + 0 + 0), 1) != 9223372036854775807 then return 2; fi
+    // zero
+    if grant(10, 10 - (0 + 0 + 0), 0) != 0 then return 3; fi
+    if free_after(10, 10 - (0 + 0 + 0), 0) != 10 then return 3; fi
+    if available_after(0, 10, 10 - (0 + 0 + 0), 0) != 0 then return 3; fi
+    // negative
+    if grant(10, 10 - (0 + 0 + 0), -1) != 0 then return 4; fi
+    if free_after(10, 10 - (0 + 0 + 0), -1) != 10 then return 4; fi
+    if available_after(0, 10, 10 - (0 + 0 + 0), -1) != 0 then return 4; fi
+    // child-cap
+    if grant(50, 40 - (20 + 10 + 10), 1) != 0 then return 5; fi
+    if free_after(50, 40 - (20 + 10 + 10), 1) != 50 then return 5; fi
+    if available_after(20, 50, 40 - (20 + 10 + 10), 1) != 20 then return 5; fi
+    // other-exposure
+    if grant(30, 70 - (10 + 10 + 10), 31) != 0 then return 6; fi
+    if free_after(30, 70 - (10 + 10 + 10), 31) != 30 then return 6; fi
+    if available_after(10, 30, 70 - (10 + 10 + 10), 31) != 10 then return 6; fi
+    // exact-child-cap
+    if grant(50, 40 - (10 + 10 + 10), 10) != 1 then return 7; fi
+    if free_after(50, 40 - (10 + 10 + 10), 10) != 40 then return 7; fi
+    if available_after(10, 50, 40 - (10 + 10 + 10), 10) != 20 then return 7; fi
+    // reserved-exposure
+    if grant(20, 80 - (10 + 50 + 20), 1) != 0 then return 8; fi
+    if free_after(20, 80 - (10 + 50 + 20), 1) != 20 then return 8; fi
+    if available_after(10, 20, 80 - (10 + 50 + 20), 1) != 10 then return 8; fi
+    // stale-first
+    if grant(100, 100 - (0 + 0 + 0), 70) != 1 then return 9; fi
+    if free_after(100, 100 - (0 + 0 + 0), 70) != 30 then return 9; fi
+    if available_after(0, 100, 100 - (0 + 0 + 0), 70) != 70 then return 9; fi
+    // stale-second-recheck
+    if grant(30, 100 - (0 + 0 + 0), 60) != 0 then return 10; fi
+    if free_after(30, 100 - (0 + 0 + 0), 60) != 30 then return 10; fi
+    if available_after(0, 30, 100 - (0 + 0 + 0), 60) != 0 then return 10; fi
+    // stale-second-smaller
+    if grant(30, 100 - (0 + 0 + 0), 30) != 1 then return 11; fi
+    if free_after(30, 100 - (0 + 0 + 0), 30) != 0 then return 11; fi
+    if available_after(0, 30, 100 - (0 + 0 + 0), 30) != 30 then return 11; fi
+    // signed-max-request
+    if grant(9223372036854775807, 9223372036854775807 - (0 + 0 + 0), 9223372036854775807) != 1 then return 12; fi
+    if free_after(9223372036854775807, 9223372036854775807 - (0 + 0 + 0), 9223372036854775807) != 0 then return 12; fi
+    if available_after(0, 9223372036854775807, 9223372036854775807 - (0 + 0 + 0), 9223372036854775807) != 9223372036854775807 then return 12; fi
+    // signed-min-request
+    if grant(10, 10 - (0 + 0 + 0), (-9223372036854775807 - 1)) != 0 then return 13; fi
+    if free_after(10, 10 - (0 + 0 + 0), (-9223372036854775807 - 1)) != 10 then return 13; fi
+    if available_after(0, 10, 10 - (0 + 0 + 0), (-9223372036854775807 - 1)) != 0 then return 13; fi
+    return 42;
+}
