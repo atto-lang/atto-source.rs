@@ -137,6 +137,28 @@ impl OwnerArena {
         })
     }
 
+    /// Internal owned-buffer growth. Caller must keep the old handle private
+    /// and replace it on success. Bump storage cannot refund old capacity:
+    /// both old and replacement stay charged until quiescent arena reset.
+    /// No fallible step after successful allocation; failure leaves the old
+    /// allocation and the cursor unchanged. This is not handle revocation.
+    pub(crate) fn grow_private_buffer(
+        &mut self,
+        old: ArenaHandle,
+        new_len: usize,
+        alignment: usize,
+    ) -> Result<ArenaHandle, ArenaError> {
+        let prior = self.range(old)?;
+        if new_len <= prior.len() {
+            return Err(ArenaError::InvalidAllocation);
+        }
+        let next = self.allocate(new_len, alignment)?;
+        // allocate guarantees next starts at or after prior.end.
+        self.bytes.copy_within(prior.clone(), next.offset);
+        self.bytes[prior].fill(0);
+        Ok(next)
+    }
+
     fn range(&self, handle: ArenaHandle) -> Result<std::ops::Range<usize>, ArenaError> {
         if self.retired {
             return Err(ArenaError::Retired);
