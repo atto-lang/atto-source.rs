@@ -856,6 +856,33 @@ impl Parser {
                     self.i += at + 2;
                     prog.classes.push(self.parse_state_container(public)?);
                 }
+                (Some("define"), Some(w @ ("serial" | "isolated" | "shared" | "untrusted")))
+                    if self.word_at(at + 2) == Some("actor") =>
+                {
+                    if public {
+                        return Err(unsupported(start, "'pub' actors"));
+                    }
+                    let kind = match w {
+                        "serial" => ActorKind::Serial,
+                        "isolated" => ActorKind::Isolated,
+                        "shared" => ActorKind::Shared,
+                        "untrusted" => ActorKind::Untrusted,
+                        _ => unreachable!(),
+                    };
+                    self.i += at + 3;
+                    let mut decl = self.parse_actor(true, ActorPersistenceMode::Volatile)?;
+                    decl.kind = kind;
+                    prog.actors.push(decl);
+                }
+                (Some("serial"), Some("actor")) => {
+                    if public {
+                        return Err(unsupported(start, "'pub' actors"));
+                    }
+                    self.i += at + 2;
+                    let mut decl = self.parse_actor(false, ActorPersistenceMode::Volatile)?;
+                    decl.kind = ActorKind::Serial;
+                    prog.actors.push(decl);
+                }
                 (Some("define"), Some("actor")) => {
                     if public {
                         return Err(unsupported(start, "'pub' actors"));
