@@ -1,0 +1,46 @@
+name: Error root wire v1
+on:
+  pull_request:
+    paths:
+      - 'src/error_root_wire.rs'
+      - 'src/error_path_census.rs'
+      - 'src/lib.rs'
+      - 'tests/error_root_wire.rs'
+      - 'formal/root_wire_admission_reference.mjs'
+      - 'formal/root_wire_rank.smt2'
+      - '.github/workflows/error-root-wire-v1.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and bounded independent reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node formal/root_wire_admission_reference.mjs | grep -Fx '{"checks":55296,"accepted":74,"denied":55222,"negativeControls":8}'
+      - name: Abstract rank and history obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nsat\nunsat\nunsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/root_wire_rank.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+      - name: Execute native compiler and wire regressions
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo test --locked --lib error_root_wire::tests -- --nocapture | tee "$RUNNER_TEMP/root-unit.log"
+          grep -F 'wire_boundary_rejects_inconsistent_graphs_and_event_identity ... ok' "$RUNNER_TEMP/root-unit.log"
+          cargo test --locked --test error_root_wire -- --nocapture | tee "$RUNNER_TEMP/root-integration.log"
+          grep -F 'direct_checked_failures_preserve_channel_and_never_assert_discharge ... ok' "$RUNNER_TEMP/root-integration.log"
+          git diff --exit-code HEAD --
