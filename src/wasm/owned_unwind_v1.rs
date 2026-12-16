@@ -14,6 +14,39 @@ const MAX:usize=8;
 enum Stage { Body(u32), Cleanup(u32), Recover(u32) }
 impl Stage { fn slot(self)->u32 { match self {Self::Body(n)|Self::Cleanup(n)|Self::Recover(n)=>n} } }
 struct Plan { stages:Vec<Stage>, literal:i64 }
+mod resource_flow;
+
+// This closed ABI requires every body and cleanup stage to consume its
+// receipt. Recovery may be skipped. These are stage obligations, not a
+// general classification of Future<T>. Keep the lexical checks as well.
+fn verify_plan(plan: &Plan, formals: usize) -> Result<(), &'static str> {
+    use resource_flow::{check, Event, Node, Policy};
+    if formals == 0 || formals > MAX || plan.stages.len() != formals {
+        return Err("E_RESOURCE_GRAPH");
+    }
+    let mut policy = vec![Policy::Linear; formals];
+    let mut graph = Vec::with_capacity(formals + 1);
+    for (index, stage) in plan.stages.iter().copied().enumerate() {
+        let slot = (stage.slot() as usize).checked_sub(1).ok_or("E_RESOURCE_GRAPH")?;
+        if slot >= formals {
+            return Err("E_RESOURCE_GRAPH");
+        }
+        if matches!(stage, Stage::Recover(_)) {
+            if index + 1 != formals || !matches!(plan.stages.first(), Some(Stage::Body(_))) {
+                return Err("E_RESOURCE_GRAPH");
+            }
+            policy[slot] = Policy::Affine;
+        }
+        let mut edges = vec![index + 1];
+        if matches!(plan.stages.get(index + 1), Some(Stage::Recover(_))) {
+            edges.push(formals);
+        }
+        graph.push(Node { event: Event::Consume(slot), edges });
+    }
+    graph.push(Node { event: Event::Exit, edges: Vec::new() });
+    check(&policy, &graph)
+}
+
 struct Parser { t:Vec<Token>, at:usize, formals:BTreeMap<String,u32>, consumed:BTreeSet<u32> }
 impl Parser {
     fn pos(&self)->Pos { self.t.get(self.at).map_or(Pos{line:1,col:1},|t|t.pos) }
@@ -83,7 +116,10 @@ impl Parser {
             return Err(self.err("E_PENDING_UNWIND_PROFILE","closed profile requires exactly one lexical use of every owned Future and recovery requires body await"))
         }
         let mut stages=Vec::new();stages.extend(body);stages.extend(defers.into_iter().rev());stages.extend(recovery);
-        Ok(Plan{stages,literal})
+        let plan = Plan { stages, literal };
+        verify_plan(&plan, self.formals.len())
+            .map_err(|code| self.err(code, "invalid owned Future stage obligations"))?;
+        Ok(plan)
     }
 }
 // Private mutable globals. No memory is exported or allocated.
@@ -217,4 +253,27 @@ pub(crate) fn compile(source:&str)->Result<Vec<u8>,Diagnostic>{
     if source.len()>crate::SOURCE_CAP{return Err(Diagnostic::new(Pos{line:1,col:1},"E_SOURCE_LIMIT","owned unwind source cap"))}
     let p=Parser{t:lex(source)?,at:0,formals:BTreeMap::new(),consumed:BTreeSet::new()}.parse()?;
     Ok(emit(&p))
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::{compile, verify_plan, Plan, Stage::*};
+
+    #[test]
+    fn compiled_cleanup_and_optional_recovery() {
+        let source = "pub suspends fnc run(take! Future<int> body, take! Future<int> clean, take! Future<int> rescue): int { defer await clean; recover |err, cursor| -> { return await rescue; }; return await body; }";
+        let wasm = compile(source).expect("valid pending profile");
+        assert!(wasm.starts_with(b"\0asm"));
+        assert!(compile(&source.replace("await clean", "await rescue")).is_err());
+        assert!(compile(&source.replace("defer await clean;", "")).is_err());
+    }
+
+    #[test]
+    fn reject_corrupt_plans_before_emission() {
+        let plan = |stages| Plan { stages, literal: 0 };
+        assert_eq!(verify_plan(&plan(vec![Body(1), Cleanup(1)]), 2), Err("E_MOVED"));
+        assert_eq!(verify_plan(&plan(vec![Body(1)]), 2), Err("E_RESOURCE_GRAPH"));
+        assert_eq!(verify_plan(&plan(vec![Body(0)]), 1), Err("E_RESOURCE_GRAPH"));
+        assert_eq!(verify_plan(&plan(vec![Recover(1)]), 1), Err("E_RESOURCE_GRAPH"));
+    }
 }
