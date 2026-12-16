@@ -129,3 +129,74 @@ fn overwritten_slots_do_not_extend_liveness_before_definition() {
         }
     }
 }
+
+#[test]
+fn typed_read_occurrences_do_not_collapse_repeated_reads() {
+    let program = checked("fnc repeat(int a, int b): int { return a + b * a; } pub fnc main(): int { return 42; }");
+    let graphs = from_checked_program(&program).unwrap();
+    let g = graphs.iter().find(|f| f.name == "repeat").unwrap();
+    let point = &g.points[g.entry];
+    assert_eq!(point.kind, PointKind::Return);
+    assert_eq!(point.read_occurrences, vec![0, 1, 0]);
+    assert_eq!(point.reads, vec![0, 1]);
+}
+
+#[test]
+fn actual_typed_liveness_matches_independent_path_witness() {
+    use check::typed_cfg_census::{FunctionCensus, scalar_liveness};
+    use std::collections::BTreeSet;
+    // A slot is live at a point iff a path reaches a use before the next
+    // definition. This search uses no fixed-point equations or solver state.
+    fn witness(g: &FunctionCensus, starts: Vec<usize>, slot: u32) -> bool {
+        let mut todo = starts;
+        let mut seen = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) { continue; }
+            let p = &g.points[id];
+            if p.read_occurrences.contains(&slot) { return true; }
+            if p.kind == PointKind::Set(slot) { continue; }
+            todo.extend(p.successors.iter().copied());
+        }
+        false
+    }
+    let sources = [
+        "pub fnc main(): int { let x = 1; x = 42; return x; }",
+        "pub fnc main(): int { let x = 40; if x eq 40 then x = x + 2; else x = 1; fi return x; }",
+        include_str!("fixtures/pass/18-continue-in-for.atto"),
+        include_str!("fixtures/pass/16-loop-break.atto"),
+        "pub fnc main(): int { let x = 0; loop { loop { x = x + 1; break; } if x eq 42 then break; fi continue; } return x; }",
+        "fnc repeat(int a, int b): int { return a + b * a; } pub fnc main(): int { return 42; }",
+    ];
+    let mut checked_pairs = 0;
+    for source in sources {
+        let program = checked(source);
+        let graphs = from_checked_program(&program).unwrap();
+        let facts = scalar_liveness(&program).unwrap();
+        for (g, f) in graphs.iter().zip(&facts) {
+            let mut reachable = BTreeSet::new();
+            let mut todo = vec![g.entry];
+            while let Some(id) = todo.pop() {
+                if reachable.insert(id) { todo.extend(g.points[id].successors.iter().copied()); }
+            }
+            let mut slots = BTreeSet::new();
+            for p in &g.points {
+                slots.extend(p.read_occurrences.iter().copied());
+                if let PointKind::Set(slot) = p.kind { slots.insert(slot); }
+                assert_eq!(p.reads, p.read_occurrences.iter().copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+            }
+            slots.insert(u32::MAX); // deliberately absent slot
+            for (id,p) in g.points.iter().enumerate() {
+                assert_eq!(f.is_reachable(id), reachable.contains(&id));
+                for &slot in &slots {
+                    let expected_in = reachable.contains(&id).then(|| witness(g, vec![id], slot));
+                    let expected_out = reachable.contains(&id).then(|| witness(g, p.successors.clone(), slot));
+                    assert_eq!(f.live_before(id,slot),expected_in,"{} point {id} slot {slot}",g.name);
+                    assert_eq!(f.live_after(id,slot),expected_out,"{} point {id} slot {slot}",g.name);
+                    checked_pairs += 1;
+                }
+            }
+        }
+    }
+    assert!(checked_pairs > 100);
+    println!("TYPED_LIVENESS_PATH_PAIRS {checked_pairs}");
+}
