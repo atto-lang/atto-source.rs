@@ -136,3 +136,21 @@ fn braced_and_expression_forms_preserve_body_kinds() {
         assert_eq!(actual, expected, "{source}");
     }
 }
+
+#[test]
+fn nested_lambda_bodies_share_conservative_stack_budget() {
+    // Keep the existing shallow syntax profile and reject before recursive
+    // descent exhausts a default debug test worker's native stack.
+    for prefix in ["-> ", "|| -> ", "|x| -> "] {
+        assert!(parsed(&format!("{}1", prefix.repeat(8))).is_ok(), "{prefix}");
+        for depth in [9, 32, 150] {
+            let error = parsed(&format!("{}1", prefix.repeat(depth))).unwrap_err();
+            assert_eq!(error.code, "E_NESTING", "{prefix} {depth}: {error}");
+        }
+    }
+    // The depth counter is scoped to one active body, not a function-wide
+    // total of independent lambdas.
+    let bindings = (0..16).map(|i| format!("val f{i} = -> 1;")).collect::<Vec<_>>().join(" ");
+    let source = format!("pub fnc main(): int {{ {bindings} return 0; }}");
+    Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap();
+}

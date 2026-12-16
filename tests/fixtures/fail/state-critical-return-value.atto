@@ -1,0 +1,10 @@
+// expect-error: E_STATE_BORROW
+// A returned scalar is not an authorized escape from a write block.
+define state container Counter as
+  state { let int count: 0; }
+  pub bad(): int {
+    handle_state(critical-write |current| -> { return 42; });
+    return 0;
+  }
+end
+pub fnc main(): int { return 0; }
