@@ -108,6 +108,12 @@ enum Kind {
     Fnc,
     #[token("return")]
     Return,
+    #[token("begin")]
+    Begin,
+    #[token("•")]
+    ReturnFirstBullet,
+    #[token(".")]
+    Dot,
     #[token("const")]
     Const,
     #[token("val")]
@@ -529,6 +535,10 @@ fn parse_scalar(
             });
         }
         match kind {
+            // Only a contiguous '<-' following the scalar type can pass
+            // the ordinary lexer gate. Parser declaration context rechecks it.
+            Kind::Lt if !guarded && prepared.as_bytes().get(range.end) == Some(&b'-')
+                && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -574,6 +584,7 @@ fn parse_scalar(
         tokens,
         cursor: 0,
         source_len: source.len(),
+        source: prepared,
         primary_depth: 0,
         infix_operators: 0,
         unsigned,
@@ -645,6 +656,7 @@ struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
     source_len: usize,
+    source: String,
     primary_depth: usize,
     infix_operators: usize,
     unsigned: bool,
@@ -772,7 +784,48 @@ impl Parser {
         if self.peek() == Some(Kind::Static) {
             self.expect(Kind::Static)?;
         }
-        self.expect(Kind::Fnc)?;
+        let explicit_fnc = if self.peek() == Some(Kind::Fnc) {
+            self.expect(Kind::Fnc)?;
+            true
+        } else {
+            false
+        };
+        let return_first = if self.peek() == Some(Kind::Int) {
+            if self.unsigned || self.narrow_i32 || self.guarded || self.explicit_ssa {
+                return Err(ParseError {offset:self.pos(),class:"syntax_error",
+                    message:"return-first header requires signed scalar profile".into()});
+            }
+            self.expect(Kind::Int)?;
+            match self.peek() {
+                Some(Kind::Lt) => {
+                    let less = self.expect(Kind::Lt)?;
+                    let minus = self.expect(Kind::Minus)?;
+                    if minus.start != less.start + less.text.len() {
+                        return Err(ParseError {
+                            offset: minus.start,
+                            class: "syntax_error",
+                            message: "return-first marker '<-' must be contiguous".into(),
+                        });
+                    }
+                }
+                Some(Kind::ReturnFirstBullet) => { self.expect(Kind::ReturnFirstBullet)?; }
+                _ => return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "return-first scalar fnc requires <- or •".into(),
+                }),
+            };
+            true
+        } else {
+            if !explicit_fnc {
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "expected fnc or int <-/• callable".into(),
+                });
+            }
+            false
+        };
         let name = self.expect(Kind::Identifier)?.text;
         self.expect(Kind::LParen)?;
         let mut params = Vec::new();
@@ -795,8 +848,30 @@ impl Parser {
                 }
             }
         }
-        self.expect(Kind::RParen)?;
-        let uses_end = match self.peek() {
+        let header_end = self.expect(Kind::RParen)?;
+        let uses_end = if return_first {
+            let begin = self.expect(Kind::Begin)?;
+            let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
+            if !gap.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                return Err(ParseError {
+                    offset: begin.start,
+                    class: "syntax_error",
+                    message: "begin must be on the next line after a return-first header".into(),
+                });
+            }
+            if let Some(next) = self.tokens.get(self.cursor) {
+                let after = &self.source[begin.start + begin.text.len()..next.start];
+                if !after.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                    return Err(ParseError {
+                        offset: next.start,
+                        class: "syntax_error",
+                        message: "begin must be alone on its line".into(),
+                    });
+                }
+            }
+            true
+        } else {
+            match self.peek() {
             Some(Kind::Arrow) | Some(Kind::Colon) => {
                 if self.peek() == Some(Kind::Arrow) {
                     self.expect(Kind::Arrow)?;
@@ -818,7 +893,7 @@ impl Parser {
                     message: "expected ': int {', '-> int {' or 'as'".into(),
                 })
             }
-        };
+        }};
         if self.explicit_ssa {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
@@ -902,6 +977,7 @@ impl Parser {
         };
         if uses_end {
             self.expect(Kind::End)?;
+            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) { self.cursor += 1; }
         } else {
             self.expect(Kind::RBrace)?;
         }
