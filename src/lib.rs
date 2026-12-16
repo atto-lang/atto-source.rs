@@ -134,10 +134,18 @@ pub mod shape_lower;
 pub mod value_class_admission;
 /// Checked source-local trait and class composition.
 pub mod nominal_lower;
+/// Opt-in bounded local nominal enum Wasm dispatch kernel (distinct ABI).
+pub mod nominal_enum_local_dispatch_v1;
 /// Source-located actor/struct conformance admission; never an executable ABI.
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
+/// Bounded actor protocol source analysis; no guest transition runtime yet.
+pub mod actor_protocol_typestate;
+/// Restricted source-derived protocol outcome metadata; no executable lowering.
+pub mod protocol_unary_plan_v1;
+/// Restricted protocol outcome CFG; no executable lowering.
+pub mod protocol_unary_cfg_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -597,6 +605,15 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
     compile_inner_mode(source, logical_path, javascript, false, None)
 }
 
+// Static protocol inspection is deliberately before specialized emitters.
+// A checked source graph is not a runtime capability.
+fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
+        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
+            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
+    }
+    Ok(())
+}
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
@@ -608,6 +625,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -755,9 +773,29 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 
 type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
+fn compile_prelexed_mode(mut tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
+    // Existing nominal and export preflights recognize the legacy prefix.
+    // Normalize only the exact class-header spelling before those passes;
+    // retain lexical positions and leave other declaration kinds untouched.
+    let is_word = |token: &lexer::Token, word: &str| {
+        matches!(&token.tok, lexer::Tok::Ident(value) if value == word)
+    };
+    for i in 0..tokens.len().saturating_sub(2) {
+        if is_word(&tokens[i], "define")
+            && is_word(&tokens[i + 1], "pub")
+            && is_word(&tokens[i + 2], "class")
+        {
+            if i > 0 && is_word(&tokens[i - 1], "pub") {
+                return Err(Diagnostic::new(tokens[i].pos, "E_SYNTAX",
+                    "duplicate public class visibility"));
+            }
+            tokens[i].tok = lexer::Tok::Ident("pub".into());
+            tokens[i + 1].tok = lexer::Tok::Ident("define".into());
+        }
+    }
     reject_unlowered_ensemble_publication(&tokens)?;
+    reject_unlowered_protocol(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;

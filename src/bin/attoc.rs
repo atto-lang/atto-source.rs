@@ -51,7 +51,7 @@ fn json_check(args: &[String]) -> ExitCode {
     if !portable_identifier(stem)||!std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return io();}
     let mut source=String::new();
     if std::fs::File::open(path).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err()
-        ||source.len()>atto_compiler::SOURCE_CAP{return io();}
+        ||source.len()>atto_compiler::SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return io();}
     let Ok(tokens)=atto_compiler::lexer::lex(&source) else{return unsupported();};
     let t:Vec<&Tok>=tokens.iter().map(|t|&t.tok).collect();
     // Admit exactly the initial common-source profile; no claims for transformed positions.
@@ -77,8 +77,43 @@ fn json_check(args: &[String]) -> ExitCode {
     }
 }
 
+fn read_diagnostic_source(path: &str) -> std::io::Result<String> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "regular source file required"));
+    }
+    let mut source = String::new();
+    std::fs::File::open(path)?.take((atto_compiler::SOURCE_CAP + 1) as u64).read_to_string(&mut source)?;
+    if source.len() > atto_compiler::SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid source"));
+    }
+    Ok(source)
+}
+fn write_diagnostic_report(result: Result<(bool, String), &'static str>) -> ExitCode {
+    use std::io::Write;
+    match result {
+        Ok((accepted, report)) => {
+            let mut out = std::io::stdout().lock();
+            if writeln!(out, "{report}").and_then(|_| out.flush()).is_err() {
+                ExitCode::from(2)
+            } else if accepted { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
+    }
+}
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|s| s == "--diagnostics-recheck-v1") {
+        if raw.len() != 6 { return usage(); }
+        let (Ok(original), Ok(candidate)) = (read_diagnostic_source(&raw[1]), read_diagnostic_source(&raw[2])) else { return ExitCode::from(2); };
+        return write_diagnostic_report(atto_compiler::diag::recheck_v1(&original, &candidate, &raw[3], &raw[4], &raw[5]));
+    }
+    if raw.first().is_some_and(|s| matches!(s.as_str(), "--diagnostics-v1" | "--diagnostics-v2")) {
+        if raw.len() != 4 { return usage(); }
+        let Ok(source) = read_diagnostic_source(&raw[1]) else { return ExitCode::from(2); };
+        let result = if raw[0] == "--diagnostics-v2" { atto_compiler::diag::report_v2(&source, &raw[2], &raw[3]) }
+            else { atto_compiler::diag::report_v1(&source, &raw[2], &raw[3]) };
+        return write_diagnostic_report(result);
+    }
     if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
     if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
