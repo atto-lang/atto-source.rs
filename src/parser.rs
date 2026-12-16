@@ -9,6 +9,21 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
+/// Closed scheduling field vocabulary. Syntax-only, not admission authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementField {
+    Affinity,
+    Telemetry,
+    MaxParallelism,
+}
+
+/// Ordered expressions are retained for later typing and caller evaluation.
+#[derive(Debug)]
+pub enum PlacementSyntax {
+    Fields(Vec<(PlacementField, Expr)>),
+    Policy(Expr),
+}
+
 pub const MAX_DEPTH: u32 = 128;
 /// Guard the much heavier recursive lambda-type / lambda-body frames on
 /// small Rust test-worker stacks before generic parser depth is exhausted.
@@ -2947,7 +2962,7 @@ impl Parser {
                 Ok(Stmt::Assign { name, value, pos })
             }
             Some("val" | "const" | "let") => {
-                let s = self.parse_binding()?;
+                let s = self.parse_binding_with_initializer(None, true)?;
                 self.terminator()?;
                 Ok(s)
             }
@@ -3217,6 +3232,13 @@ impl Parser {
                     }
                 }
                 let e = self.parse_bare_root(false)?;
+                if self.directional_binding_follows() {
+                    self.advance();
+                    self.advance();
+                    let binding = self.parse_binding_with_initializer(Some(e), true)?;
+                    self.terminator()?;
+                    return Ok(binding);
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -3432,6 +3454,12 @@ impl Parser {
 
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
+        self.parse_binding_with_initializer(None, false)
+    }
+
+    // Directional declaration syntax is admitted only in ordinary statements.
+    // Preserve normal initializer parsing and aggregate-binding bookkeeping.
+    fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>, allow_directional: bool) -> R<Stmt> {
         let pos = self.pos();
         let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
             && *self.peek_at(1) == Tok::At
@@ -3487,15 +3515,31 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_UNINITIALIZED",
-                format!("binding '{name}' needs an initializer"),
-            ));
-        }
-        self.advance();
-        let init = self.parse_bare_root(false)?;
+        let directional = incoming.is_some() || (allow_directional && self.double_angle(&Tok::Lt));
+        let init = if let Some(value) = incoming {
+            value
+        } else if directional {
+            self.advance();
+            self.advance();
+            self.parse_expr()?
+        } else {
+            if *self.peek() != Tok::Assign {
+                return Err(Diagnostic::new(
+                    self.pos(),
+                    "E_UNINITIALIZED",
+                    format!("binding '{name}' needs an initializer"),
+                ));
+            }
+            self.advance();
+            self.parse_bare_root(false)?
+        };
+        let init = if directional {
+            if ty.is_some() && ty != Some(Type::Int) {
+                return Err(Diagnostic::new(pos, "E_TYPE",
+                    "directional scalar declaration requires int"));
+            }
+            Expr { kind: ExprKind::Ascribe(Box::new(init), Type::Int, false), pos }
+        } else { init };
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() { bindings.push(pos); }
         }
@@ -4098,6 +4142,50 @@ impl Parser {
             "$atto_bare_call".into(), args), pos })
     }
 
+    /// Standalone syntax-only scheduling clause; never returns an executable
+    /// task or actor node. Expressions remain untyped and unevaluated.
+    pub fn parse_placement_preview(&mut self, actor: bool) -> R<PlacementSyntax> {
+        self.expect_word("with")?;
+        let result = if self.eat(&Tok::LBrace) {
+            let mut fields = Vec::with_capacity(3);
+            let mut seen = 0u8;
+            while *self.peek() != Tok::RBrace {
+                let (key, pos) = self.ident("a scheduling field")?;
+                let field = match key.as_str() {
+                    "affinity" => PlacementField::Affinity,
+                    "telemetry" => PlacementField::Telemetry,
+                    "max_parallelism" if actor => PlacementField::MaxParallelism,
+                    "max_parallelism" => return Err(Diagnostic::new(pos,
+                        "E_PLACEMENT_ACTOR_ONLY", "max_parallelism is actor-only")),
+                    _ => return Err(Diagnostic::new(pos, "E_PLACEMENT_FIELD",
+                        "unknown scheduling field")),
+                };
+                let bit = 1u8 << (field as u8);
+                if seen & bit != 0 {
+                    return Err(Diagnostic::new(pos, "E_PLACEMENT_DUPLICATE",
+                        "duplicate scheduling field"));
+                }
+                seen |= bit;
+                self.expect(Tok::Colon, "':' after scheduling field")?;
+                fields.push((field, self.parse_expr()?));
+                if !self.eat(&Tok::Comma) { break; }
+            }
+            self.expect(Tok::RBrace, "'}' after scheduling fields")?;
+            PlacementSyntax::Fields(fields)
+        } else if self.eat(&Tok::LParen) {
+            let policy = self.parse_expr()?;
+            self.expect(Tok::RParen, "')' after scheduling policy")?;
+            PlacementSyntax::Policy(policy)
+        } else {
+            let (name, pos) = self.ident("a typed scheduling policy")?;
+            PlacementSyntax::Policy(Expr { kind: ExprKind::Var(name), pos })
+        };
+        if *self.peek() != Tok::Eof {
+            return Err(self.expected("end of scheduling clause"));
+        }
+        Ok(result)
+    }
+
     pub fn parse_expr(&mut self) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
@@ -4520,6 +4608,7 @@ impl Parser {
         let mut links = 0;
         let mut left = self.parse_shift()?;
         loop {
+            if self.directional_binding_follows() { break; }
             let pos = self.pos();
             let op = match self.peek() {
                 Tok::Lt => BinOp::Lt,
@@ -4550,6 +4639,16 @@ impl Parser {
         let Some(a) = self.toks.get(self.i + offset) else { return false; };
         let Some(b) = self.toks.get(self.i + offset + 1) else { return false; };
         a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
+    }
+
+    fn double_angle(&self, kind: &Tok) -> bool {
+        self.peek() == kind && self.peek_at(1) == kind
+            && self.joined_at(0) && !self.triple_at(0, kind)
+    }
+
+    fn directional_binding_follows(&self) -> bool {
+        self.double_angle(&Tok::Gt)
+            && matches!(self.word_at(2), Some("val" | "let" | "const"))
     }
 
     fn triple_at(&self, offset: usize, kind: &Tok) -> bool {
@@ -4738,13 +4837,13 @@ impl Parser {
             // Ownership is a prefix unary expression, like trap. Its operand
             // may be a name, postfix chain, or a grouped expression; the
             // canonical spelling never requires parentheses around a name.
-            Tok::Ident(s) if matches!(s.as_str(), "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop")
+            Tok::Ident(s) if matches!(s.as_str(), "borrow" | "copy" | "take" | "move" | "share" | "freeze" | "weak" | "pin" | "drop")
                 && *self.peek_at(1) == Tok::Bang =>
             {
                 let action = match s.as_str() {
                     "borrow" => OwnershipOp::Borrow,
                     "copy" => OwnershipOp::Copy,
-                    "take" => OwnershipOp::Take,
+                    "take" | "move" => OwnershipOp::Take,
                     "share" => OwnershipOp::Share,
                     "freeze" => OwnershipOp::Freeze,
                     "weak" => OwnershipOp::Weak,
