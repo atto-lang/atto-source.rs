@@ -7,8 +7,6 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
-/// Declaration-only architecture metadata preview; no guest admission.
-pub mod architecture_metadata_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
 pub mod actor_adt_data_wire_v1;
 /// Bounded typed-IR application DATA effect closure.
@@ -19,8 +17,6 @@ pub mod perf_probe_registry;
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
-// Host-only bounded checkpoint schema/codec; no guest runtime admission.
-pub mod actor_bounded_checkpoint_v2;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
@@ -59,6 +55,8 @@ pub mod channel_width;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod index_facts;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
@@ -125,8 +123,6 @@ pub mod layout_plan;
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
-/// Canonical content-addressed dependency lock graph; no network authority.
-pub mod dependency_lock;
 mod verified_quantities;
 mod allocation_guarantees;
 pub mod verified_bounds;
@@ -151,14 +147,6 @@ pub mod nominal_lower;
 pub mod nominal_contract_admission;
 /// Checked actor-local interface receiver lowering; never external ActorRef dispatch.
 pub mod actor_implements_lower;
-/// Static protocol analysis only; no runtime admission.
-pub mod actor_protocol_typestate;
-/// Restricted source-derived protocol outcome metadata; no executable lowering.
-pub mod protocol_unary_plan_v1;
-/// Restricted protocol outcome CFG; no executable lowering.
-pub mod protocol_unary_cfg_v1;
-/// Logical settlement instructions, not executable production MIR.
-pub mod protocol_settlement_ir_v1;
 /// Explicitly unlinked foreign prototypes and source-only exports.
 pub mod visibility_lower;
 /// Direct routine-only and statically specialized named callbacks.
@@ -260,6 +248,13 @@ pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
+}
+
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
@@ -421,7 +416,6 @@ pub fn compile_namespace_file_v2(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return compile_prelexed_target(completed, None, false);
     }
@@ -433,7 +427,6 @@ pub fn compile_js_namespace_file_v2(source: &str) -> Result<String, Diagnostic> 
     let prepared = namespace::prepare_file_v2(source)?;
     let tokens = lexer::lex(&prepared)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     if let Some(completed) = target_syntax::complete_file_classes_v2(&tokens)? {
         return String::from_utf8(compile_prelexed_target(completed, None, true)?)
             .map_err(|_| js_scalar::unsupported());
@@ -450,7 +443,6 @@ pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     if allocation_guarantees::present(&tokens) {
         return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
     }
@@ -495,7 +487,6 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let lexical = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&lexical)?;
-    reject_unlowered_protocol(&lexical)?;
     *origin = None;
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
@@ -620,14 +611,6 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
 // call in this compiler. Match real lexer tokens (not comments or strings).
 // Do not reserve the ordinary method name try_publish: this narrow candidate
 // gate is limited to the share-bang publication shape.
-fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
-    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
-        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
-            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
-    }
-    Ok(())
-}
-
 fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
     use lexer::Tok;
     for w in tokens.windows(5) {
@@ -668,7 +651,6 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
     }
     let tokens = lexer::lex(source)?;
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -819,7 +801,6 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     reject_unlowered_ensemble_publication(&tokens)?;
-    reject_unlowered_protocol(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
@@ -1513,15 +1494,3 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
     Ok(bytes)
 }
 
-
-/// Existing bounded opt-in host profile; no ordinary guest admission.
-pub mod nominal_enum_local_dispatch_v1;
-
-/// Existing bounded opt-in host profile; no ordinary guest admission.
-pub mod task_actor_scheduling_policy_v1;
-
-/// Existing bounded opt-in host profile; no ordinary guest admission.
-pub mod callable_metadata_plan_v1;
-
-/// Existing bounded opt-in host profile; no ordinary guest admission.
-pub mod callable_metadata_syntax_v1;

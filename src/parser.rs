@@ -303,6 +303,19 @@ pub struct Parser {
     named_stage_helpers: Vec<Func>,
     implicit_local_loan_profile: bool,
     warnings: Vec<Diagnostic>,
+    // Opt-in host exporter provenance; never needed for guest lowering.
+    return_clause_sites: Option<Vec<ReturnClauseSite>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReturnClauseSite {
+    pub name: String,
+    pub spelling: &'static str,
+    pub clause_start: Pos,
+    pub type_start: Pos,
+    pub type_text: &'static str,
+    pub body_start: Pos,
+    pub body_close: Pos,
 }
 
 struct TypeFirstField {
@@ -442,6 +455,7 @@ impl Parser {
             named_stage_helpers: Vec::new(),
             implicit_local_loan_profile: false,
             warnings: Vec::new(),
+            return_clause_sites: None,
         }
     }
 
@@ -455,6 +469,16 @@ impl Parser {
     /// own warnings; only a selected parse may publish them.
     pub fn warnings(&self) -> &[Diagnostic] {
         &self.warnings
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn collect_return_clause_sites(&mut self) {
+        self.return_clause_sites = Some(Vec::new());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn return_clause_sites(&self) -> &[ReturnClauseSite] {
+        self.return_clause_sites.as_deref().unwrap_or(&[])
     }
 
     fn peek(&self) -> &Tok {
@@ -2141,7 +2165,24 @@ impl Parser {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a function name")?;
+        // Record literal scalar or explicit infer name-first clauses, never
+        // aliases, typeof or prefix forms. Inference is not a missing clause.
+        let clause = if self.return_clause_sites.is_some() && !return_first
+            && self.i >= 2 && (arrow_type || colon_type) {
+            let marker = &self.toks[self.i - 2];
+            let ty = &self.toks[self.i - 1];
+            match (&marker.tok, &ty.tok, ret) {
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), _) if infer && s == "infer" =>
+                    Some((marker.pos, ty.pos, "infer")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Int) if !infer && s == "int" =>
+                    Some((marker.pos, ty.pos, "int")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Bool) if !infer && s == "bool" =>
+                    Some((marker.pos, ty.pos, "bool")),
+                _ => None,
+            }
+        } else { None };
         let declared_effects = self.parse_effect_clauses()?;
+        let body_start = if *self.peek() == Tok::LBrace { Some(self.pos()) } else { None };
         if is_pure && is_generator {
             return Err(Diagnostic::new(pos, "E_PURE",
                 "pure generator effects require verified continuation semantics"));
@@ -2162,6 +2203,17 @@ impl Parser {
         self.in_generator = false;
         self.in_suspending = false;
         let body = body?;
+        if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
+            (clause, body_start, self.return_clause_sites.as_mut()) {
+            if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
+                sites.push(ReturnClauseSite { name: name.clone(),
+                    spelling: if infer {
+                        if colon_type { "named-infer-colon" } else { "named-infer-arrow" }
+                    } else if colon_type { "colon" } else { "named-arrow" },
+                    clause_start, type_start, type_text, body_start,
+                    body_close: self.toks[self.i - 1].pos });
+            }
+        }
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         let _ = start;
         Ok(Func {
@@ -2910,7 +2962,7 @@ impl Parser {
                 Ok(Stmt::Assign { name, value, pos })
             }
             Some("val" | "const" | "let") => {
-                let s = self.parse_binding()?;
+                let s = self.parse_binding_with_initializer(None, true)?;
                 self.terminator()?;
                 Ok(s)
             }
@@ -3180,6 +3232,13 @@ impl Parser {
                     }
                 }
                 let e = self.parse_bare_root(false)?;
+                if self.directional_binding_follows() {
+                    self.advance();
+                    self.advance();
+                    let binding = self.parse_binding_with_initializer(Some(e), true)?;
+                    self.terminator()?;
+                    return Ok(binding);
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -3395,6 +3454,12 @@ impl Parser {
 
     /// grammar.ebnf `binding_decl`: `("val"|"const"|"let") (IDENT ":" type_ref | [type_ref] IDENT) "=" expression`.
     fn parse_binding(&mut self) -> R<Stmt> {
+        self.parse_binding_with_initializer(None, false)
+    }
+
+    // Directional declaration syntax is admitted only in ordinary statements.
+    // Preserve normal initializer parsing and aggregate-binding bookkeeping.
+    fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>, allow_directional: bool) -> R<Stmt> {
         let pos = self.pos();
         let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
             && *self.peek_at(1) == Tok::At
@@ -3450,15 +3515,31 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_UNINITIALIZED",
-                format!("binding '{name}' needs an initializer"),
-            ));
-        }
-        self.advance();
-        let init = self.parse_bare_root(false)?;
+        let directional = incoming.is_some() || (allow_directional && self.double_angle(&Tok::Lt));
+        let init = if let Some(value) = incoming {
+            value
+        } else if directional {
+            self.advance();
+            self.advance();
+            self.parse_expr()?
+        } else {
+            if *self.peek() != Tok::Assign {
+                return Err(Diagnostic::new(
+                    self.pos(),
+                    "E_UNINITIALIZED",
+                    format!("binding '{name}' needs an initializer"),
+                ));
+            }
+            self.advance();
+            self.parse_bare_root(false)?
+        };
+        let init = if directional {
+            if ty.is_some() && ty != Some(Type::Int) {
+                return Err(Diagnostic::new(pos, "E_TYPE",
+                    "directional scalar declaration requires int"));
+            }
+            Expr { kind: ExprKind::Ascribe(Box::new(init), Type::Int, false), pos }
+        } else { init };
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() { bindings.push(pos); }
         }
@@ -4527,6 +4608,7 @@ impl Parser {
         let mut links = 0;
         let mut left = self.parse_shift()?;
         loop {
+            if self.directional_binding_follows() { break; }
             let pos = self.pos();
             let op = match self.peek() {
                 Tok::Lt => BinOp::Lt,
@@ -4557,6 +4639,16 @@ impl Parser {
         let Some(a) = self.toks.get(self.i + offset) else { return false; };
         let Some(b) = self.toks.get(self.i + offset + 1) else { return false; };
         a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
+    }
+
+    fn double_angle(&self, kind: &Tok) -> bool {
+        self.peek() == kind && self.peek_at(1) == kind
+            && self.joined_at(0) && !self.triple_at(0, kind)
+    }
+
+    fn directional_binding_follows(&self) -> bool {
+        self.double_angle(&Tok::Gt)
+            && matches!(self.word_at(2), Some("val" | "let" | "const"))
     }
 
     fn triple_at(&self, offset: usize, kind: &Tok) -> bool {
