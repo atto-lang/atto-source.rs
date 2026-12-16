@@ -57,6 +57,8 @@ pub mod channel_width;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod index_facts;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 mod gradual_scalar_audit;
@@ -248,9 +250,36 @@ pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
 }
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
+/// Experimental bounded, synchronous sequence profile with one private Wasm
+/// linear-memory slot. No library expansion, generic MIR or exported memory.
+pub fn compile_sequence_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let tokens=lexer::lex(source)?;
+    sequence_index_guest::emit_heap32(&tokens)
+}
+
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;
     compile_inner(&source, None)
+}
+
+/// Opt-in closed scalar target for isolated hosts requiring one fixed private
+/// memory. Ordinary compilation and all other output profiles remain unchanged.
+pub fn compile_private_scalar_memory_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let denied = |message: &str| Diagnostic::new(Pos { line: 1, col: 1 },
+        "E_PRIVATE_SCALAR_MEMORY", message);
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(denied("invalid closed source"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(denied("library expansion unsupported")); }
+    let mut typed = None;
+    let ordinary = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(|| denied("specialized lowering unsupported"))?;
+    // Never discard metadata or substitute a different lowering path.
+    if ordinary != wasm::emit(&p) {
+        return Err(denied("ordinary artifact contains additional metadata"));
+    }
+    wasm::emit_private_scalar_memory_v1(&p).map_err(denied)
 }
 
 /// Canonical lossless logical unit identity shared by CLI facts, browser facts,
@@ -501,11 +530,22 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if is_scoped_span_guest(&lexical)? {
         return compile_with_path(source, logical_path);
     }
+    let capture_borrow = borrow_export::enabled();
+    let mut provider_sources = std::collections::BTreeMap::new();
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
+        }
+        if capture_borrow && !provider_sources.contains_key(path) {
+            let canonical = path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
+                    "borrow reports require UTF-8 dependency paths"))?.join("/");
+            let unit_id = provider_sources.len() + 2;
+            provider_sources.insert(path.to_owned(), std::sync::Arc::new(borrow_export::SourceOrigin {
+                path: canonical, sha256: sha256::hex_digest(loaded.as_bytes()), unit_id,
+            }));
         }
         Ok(loaded)
     };
@@ -516,7 +556,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // verified literal values, before the existing checker and guest emitter.
     // Full package and environment-backed initialization still fail closed.
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        return compile_prelexed(tokens, Some(logical_path));
+        // Const substitution changes the evidence source; no original body
+        // mapping is available in this lane.
+        return if capture_borrow {
+            borrow_export::with_import_origins(Default::default(), true,
+                || compile_prelexed(tokens, Some(logical_path)))
+        } else { compile_prelexed(tokens, Some(logical_path)) };
     }
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
@@ -525,7 +570,18 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     let tokens = lowered?;
     *origin = None;
     let mut checked_origin = None;
-    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let mut evidence_origins = borrow_export::ImportOrigins::new();
+    if capture_borrow {
+        for (symbol, (path, _, _)) in &body_origins {
+            if let Some(provider) = provider_sources.get(path) {
+                evidence_origins.insert(symbol.clone(), provider.clone());
+            }
+        }
+    }
+    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let result = if capture_borrow {
+        borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
+    } else { compile() };
     if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
         if d.pos == pos {
             if verified_body {
@@ -1080,8 +1136,26 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     }
     // Only ambiguous mtd tokens may use the ordinary parser first.
     // Explicit target declarations retain every existing admission gate.
+    let parse_selected = |tokens| {
+        let mut parser = parser::Parser::new(tokens);
+        let result = parser.parse_program();
+        for warning in parser.warnings() {
+            eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
+                warning.code, warning.message);
+        }
+        result
+    };
     let ordinary = if target && !explicit_target {
-        parser::Parser::new(toks.clone()).parse_program().ok()
+        let mut candidate = parser::Parser::new(toks.clone());
+        let result = candidate.parse_program().ok();
+        // Do not publish diagnostics from a rejected speculative parse.
+        if result.is_some() {
+            for warning in candidate.warnings() {
+                eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
+                    warning.code, warning.message);
+            }
+        }
+        result
     } else { None };
     let mut program = if let Some(program) = ordinary {
         program
@@ -1094,7 +1168,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             // Namespace, imports, actor receivers and mutable-self are gated
             // inside the lowering helper, never silently compiled as classes.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
-            parser::Parser::new(lowered).parse_program()?
+            parse_selected(lowered)?
         } else if headers.namespace.is_some()
             && headers.imports.is_empty()
             && headers.actors.is_empty()
@@ -1115,7 +1189,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             let end = toks.iter().position(|t| t.tok == lexer::Tok::Semi)
                 .ok_or_else(|| Diagnostic::new(toks[0].pos, "E_SYNTAX",
                     "unterminated file namespace"))?;
-            parser::Parser::new(toks[end + 1..].to_vec()).parse_program()?
+            parse_selected(toks[end + 1..].to_vec())?
         } else {
             // Actor mtd stays strictly syntax/type preflight only. An ActorRef
             // must never acquire unverified synchronous method dispatch.
@@ -1126,7 +1200,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
                 "namespace-scoped actor declarations and mtd methods are syntax-only, not browser-lowered"));
         }
     } else {
-        parser::Parser::new(toks).parse_program()?
+        parse_selected(toks)?
     };
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
@@ -1409,16 +1483,36 @@ pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let mut typed = None;
     let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let p = typed.ok_or_else(deny)?;
-    let bounds = task_turn_bound::from_checked(&p)?;
     if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
         || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
         || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
-        || bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000)
         || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s, check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
         return Err(deny());
     }
+    let bounds = task_turn_bound::from_checked(&p)?;
+    if bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000) { return Err(deny()); }
     let bytes = wasm::emit_checked_task_wakes(&p);
     if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
+}
+
+
+mod implicit_local_loan_profile;
+/// Opt-in closed readonly class-local loan profile. Actual checked Wasm,
+/// not a host evaluator. Ordinary compile/CLI behavior remains unchanged.
+pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP || source.contains('\0') || source.starts_with('\u{feff}') {
+        return Err(Diagnostic::new(Pos::default(), "E_LOCAL_LOAN_PROFILE", "invalid bounded source"));
+    }
+    let tokens = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    let program = implicit_local_loan_profile::elaborate(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    let bytes = wasm::emit(&typed);
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+    }
     Ok(bytes)
 }
 

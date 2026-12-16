@@ -223,3 +223,58 @@ fn adoption_must_preserve_applied_effect(){
  a.db.execute_batch("DROP TRIGGER fail;").unwrap();let nw=a.adopt(w,2).unwrap();
  assert!(!a.apply(nw,-60).unwrap());assert_eq!(Resource::owner(&a.db,a.id).unwrap(),40);
 }
+
+// Host fixture: pinned Director key; signature binds exact resource, operation,
+// generation, mode and delta. Issuer must independently establish COMMIT.
+// Resource-local durable fence still rejects superseded signed authority.
+#[derive(Clone)]
+struct EffectAuthority{resource:Id,lease:Lease,delta:i64,signature:[u8;64]}
+impl EffectAuthority{
+ fn message(&self)->Vec<u8>{
+    let mut b=b"atto-resource-effect-fixture-v1\0".to_vec();
+    b.extend(self.resource);b.extend(self.lease.op);b.extend(self.lease.epoch.to_be_bytes());
+    b.push(self.lease.mode as u8);b.extend(self.delta.to_be_bytes());b
+ }
+ fn issue(key:&ed25519_dalek::SigningKey,resource:Id,lease:Lease,delta:i64)->Self{
+    use ed25519_dalek::Signer;
+    let mut a=Self{resource,lease,delta,signature:[0;64]};a.signature=key.sign(&a.message()).to_bytes();a
+ }
+}
+impl Resource{
+ fn apply_authorized(&mut self,a:&EffectAuthority,director:&ed25519_dalek::VerifyingKey)->R<bool>{
+    if a.resource!=self.id||a.lease.mode!=Mode::Write||a.lease.epoch==0||a.lease.op==[0;16]{
+        return Err("invalid resource authority".into())
+    }
+    director.verify_strict(&a.message(),&ed25519_dalek::Signature::from_bytes(&a.signature))?;
+    self.apply(a.lease,a.delta)
+ }
+}
+#[test]
+fn signed_effect_authority_is_resource_and_generation_bound(){
+ use ed25519_dalek::SigningKey;
+ let key=SigningKey::from_bytes(&[90;32]);let director=key.verifying_key();
+ let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("r");
+ let mut a=Resource::provision(&path,[1;16],100).unwrap();
+ let w=Lease{op:[4;16],epoch:1,mode:Mode::Write};assert!(a.reserve(w).unwrap());
+ let signed=EffectAuthority::issue(&key,a.id,w,-7);
+ let mut bad=signed.clone();bad.delta=-8;assert!(a.apply_authorized(&bad,&director).is_err());
+ bad=signed.clone();bad.lease.op=[5;16];assert!(a.apply_authorized(&bad,&director).is_err());
+ bad=signed.clone();bad.lease.epoch=2;assert!(a.apply_authorized(&bad,&director).is_err());
+ bad=signed.clone();bad.lease.mode=Mode::Read;assert!(a.apply_authorized(&bad,&director).is_err());
+ let foreign=EffectAuthority::issue(&key,[2;16],w,-7);assert!(a.apply_authorized(&foreign,&director).is_err());
+ let forged=EffectAuthority::issue(&SigningKey::from_bytes(&[91;32]),a.id,w,-7);assert!(a.apply_authorized(&forged,&director).is_err());
+ for bit in 0..512{let mut bad=signed.clone();bad.signature[bit/8]^=1<<(bit%8);assert!(a.apply_authorized(&bad,&director).is_err())}
+ assert_eq!(Resource::owner(&a.db,a.id).unwrap(),100);
+ assert!(a.apply_authorized(&signed,&director).unwrap());
+ assert!(!a.apply_authorized(&signed,&director).unwrap());
+ a.advance_fence(w.op,u64::MAX).unwrap();drop(a);
+ let mut a=Resource::open(&path,[1;16]).unwrap();
+ assert!(a.apply_authorized(&signed,&director).is_err());
+ let next=a.adopt(w,u64::MAX).unwrap();
+ assert!(a.apply_authorized(&signed,&director).is_err());
+ let new=EffectAuthority::issue(&key,a.id,next,-7);
+ assert!(!a.apply_authorized(&new,&director).unwrap());
+ assert!(a.apply_authorized(&EffectAuthority::issue(&key,a.id,next,-8),&director).is_err());
+ assert_eq!(Resource::owner(&a.db,a.id).unwrap(),93);
+ println!("RESOURCE_SIGNED_AUTHORITY_PASS bitflips=512 stale=2 replay=2 guest_atto=0");
+}
