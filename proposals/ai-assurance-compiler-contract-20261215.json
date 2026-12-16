@@ -1,0 +1,14 @@
+{
+  "status": "NOT_EXECUTED",
+  "stage": "typed-HIR",
+  "spec": "https://github.com/atto-lang/atto-spec/pull/872",
+  "conformance": "https://github.com/atto-lang/atto-platform-conformance/pull/2313",
+  "obligations": [
+    "nominal evidence types",
+    "sealed constructor authority",
+    "reject generic laundering",
+    "reject implicit prediction coercion",
+    "propagate inference effects"
+  ],
+  "qualification": "Proposal manifest only; integrate with actual compiler and execute canonical fixtures before claiming parity."
+}

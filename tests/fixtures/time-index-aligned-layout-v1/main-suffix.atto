@@ -1,0 +1,62 @@
+
+fnc aligned_some(Option<int> v, int expected) -> bool {
+  return match v over
+    on Some(item) -> { return item eq expected; }
+    on None -> { return false; }
+  end;
+}
+fnc aligned_none(Option<int> v) -> bool {
+  return match v over
+    on Some(item) -> { return false; }
+    on None -> { return true; }
+  end;
+}
+pub fnc main() -> int {
+  if aligned_some(time_layout_stride(1, 1), 1) eq false then return 1; fi
+  if aligned_some(time_layout_stride(1, 8), 8) eq false then return 2; fi
+  if aligned_some(time_layout_stride(9, 8), 16) eq false then return 3; fi
+  if aligned_some(time_layout_stride(16, 8), 16) eq false then return 4; fi
+  if aligned_none(time_layout_stride(0, 1)) eq false then return 5; fi
+  if aligned_none(time_layout_stride(-1, 1)) eq false then return 6; fi
+  if aligned_none(time_layout_stride(1, 0)) eq false then return 7; fi
+  if aligned_none(time_layout_stride(1, 3)) eq false then return 8; fi
+  if aligned_none(time_layout_stride(1, -1)) eq false then return 9; fi
+  if aligned_some(time_layout_stride(9223372036854775807, 1), 9223372036854775807) eq false then return 10; fi
+  if aligned_none(time_layout_stride(9223372036854775807, 2)) eq false then return 11; fi
+  if aligned_some(time_layout_stride(4611686018427387904, 4611686018427387904), 4611686018427387904) eq false then return 12; fi
+  if aligned_none(time_layout_stride(4611686018427387905, 4611686018427387904)) eq false then return 13; fi
+  if aligned_some(time_layout_stride(1, 4611686018427387904), 4611686018427387904) eq false then return 14; fi
+  if aligned_none(time_layout_stride(1, 4611686018427387905)) eq false then return 15; fi
+  if aligned_some(time_layout_storage_bytes(0, 1, 8, 0), 0) eq false then return 16; fi
+  if aligned_none(time_layout_storage_bytes(0, 0, 1, 0)) eq false then return 17; fi
+  if aligned_none(time_layout_storage_bytes(0, 9223372036854775807, 2, 9223372036854775807)) eq false then return 18; fi
+  if aligned_none(time_layout_storage_bytes(1, 9, 8, 15)) eq false then return 19; fi
+  if aligned_some(time_layout_storage_bytes(1, 9, 8, 16), 16) eq false then return 20; fi
+  if aligned_none(time_layout_storage_bytes(2, 9, 8, 31)) eq false then return 21; fi
+  if aligned_some(time_layout_storage_bytes(2, 9, 8, 32), 32) eq false then return 22; fi
+  if aligned_some(time_layout_storage_bytes(9223372036854775807, 1, 1, 9223372036854775807), 9223372036854775807) eq false then return 23; fi
+  if aligned_none(time_layout_storage_bytes(9223372036854775807, 1, 2, 9223372036854775807)) eq false then return 24; fi
+  if aligned_some(time_layout_storage_bytes(1, 9223372036854775807, 1, 9223372036854775807), 9223372036854775807) eq false then return 25; fi
+  if aligned_none(time_layout_storage_bytes(1, 9223372036854775807, 2, 9223372036854775807)) eq false then return 26; fi
+  if aligned_some(time_layout_storage_bytes(1, 4611686018427387904, 4611686018427387904, 9223372036854775807), 4611686018427387904) eq false then return 27; fi
+  if aligned_none(time_layout_storage_bytes(2, 4611686018427387904, 4611686018427387904, 9223372036854775807)) eq false then return 28; fi
+  if aligned_none(time_layout_storage_bytes(-1, 1, 1, 9223372036854775807)) eq false then return 29; fi
+  if aligned_none(time_layout_storage_bytes(1, 1, 1, -1)) eq false then return 30; fi
+  if aligned_none(time_layout_storage_bytes(1, 1, 3, 9223372036854775807)) eq false then return 31; fi
+  if aligned_some(time_layout_storage_bytes(0, 1, 4611686018427387904, 0), 0) eq false then return 32; fi
+  if aligned_some(time_layout_node_offset(1, 1, 9, 8, 16), 0) eq false then return 33; fi
+  if aligned_some(time_layout_node_offset(2, 2, 9, 8, 32), 16) eq false then return 34; fi
+  if aligned_none(time_layout_node_offset(2, 2, 9, 8, 31)) eq false then return 35; fi
+  if aligned_none(time_layout_node_offset(2, 0, 9, 8, 32)) eq false then return 36; fi
+  if aligned_none(time_layout_node_offset(2, 3, 9, 8, 32)) eq false then return 37; fi
+  if aligned_none(time_layout_node_offset(0, 1, 1, 1, 0)) eq false then return 38; fi
+  if aligned_none(time_layout_node_offset(2, -1, 1, 1, 2)) eq false then return 39; fi
+  if aligned_some(time_layout_node_offset(9223372036854775807, 9223372036854775807, 1, 1, 9223372036854775807), 9223372036854775806) eq false then return 40; fi
+  if aligned_some(time_layout_node_offset(1, 1, 9223372036854775807, 1, 9223372036854775807), 0) eq false then return 41; fi
+  if aligned_none(time_layout_node_offset(1, 1, 9223372036854775807, 2, 9223372036854775807)) eq false then return 42; fi
+  if aligned_none(time_layout_node_offset(1, 1, 1, 0, 9223372036854775807)) eq false then return 43; fi
+  if aligned_none(time_layout_node_offset(1, 1, 0, 1, 9223372036854775807)) eq false then return 44; fi
+  if aligned_none(time_layout_node_offset(1, 1, 1, 1, -1)) eq false then return 45; fi
+  if aligned_none(time_layout_node_offset(2, 1, 4611686018427387904, 4611686018427387904, 9223372036854775807)) eq false then return 46; fi
+  return 100;
+}

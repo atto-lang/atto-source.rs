@@ -87,7 +87,7 @@ fn typed_and_untyped_imports_share_the_same_collision_domain() {
         "E_DUPLICATE"
     );
     reject(
-        "import const ok as local from \"std.http\"; import const fail as local from \"other.pkg\";",
+        "import const ok as local from \"std.http\"; import const fail as local from pkg \"other.pkg\";",
         "E_DUPLICATE"
     );
     reject(
@@ -147,4 +147,11 @@ fn parser_only_does_not_claim_executable_package_linker() {
     // Executable package imports require a separate typed symbol resolver.
     let source = "import const status_valid from \"std.http\"; pub fnc main(): int { return status_valid; }";
     assert!(atto_compiler::compile(source).is_err());
+}
+
+#[test]
+fn public_const_prefix_does_not_admit_other_public_definitions() {
+    reject("define pub let int x = 1;", "E_SYNTAX");
+    reject("define pub const mut int x = 1;", "E_SYNTAX");
+    reject("import const a from \"other.pkg\";", "E_SYNTAX");
 }

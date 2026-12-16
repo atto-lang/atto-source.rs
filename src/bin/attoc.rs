@@ -5,7 +5,7 @@
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
-//! Borrow conformance (single source or package modes), extra flags:
+//! Borrow conformance (single source only), extra flags:
 //!   --borrow-report OUT.jsonl --compiler-git-sha <40 hex> [--case ID]
 //!   writes atto-borrow-backend-report-v1 lines for atto-borrow-conform cross-check.
 //! AttoIndex facts (single source / --check), extra flags:
@@ -24,117 +24,20 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256\n       attoc --index-facts <input.atto> UNIT (legacy scalar graph pilot)");
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
-}
-
-// Closed scalar check pilot: no imports, generated tokens or package-relative
-// remapping. Unsupported profiles cannot claim an exact source rejection.
-fn portable_identifier(s: &str) -> bool {
-    let mut bytes=s.bytes();
-    s.len()<=128 && bytes.next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')
-        && bytes.all(|b|b.is_ascii_alphanumeric()||b==b'_')
-}
-fn json_failure(code: &str, phase: &str, message: &str) -> ExitCode {
-    // These three values are fixed literals at all callsites.
-    eprintln!("{{\"schemaVersion\":1,\"code\":\"{code}\",\"severity\":\"error\",\"phase\":\"{phase}\",\"message\":\"{message}\",\"subject\":null,\"primary\":null,\"related\":[],\"fixes\":[]}}");
-    ExitCode::from(2)
-}
-fn json_check(args: &[String]) -> ExitCode {
-    use atto_compiler::lexer::Tok;
-    let unsupported=||json_failure("ATTO-E-CAPABILITY-UNSUPPORTED","capability","Portable diagnostic mapping unavailable in this closed scalar profile.");
-    let io=||json_failure("ATTO-E-IO","io","Source input unavailable.");
-    if args.len()!=3||args[1]!="--check" {return unsupported();}
-    let path=Path::new(&args[2]);
-    let Some(file)=path.file_name().and_then(|s|s.to_str()) else{return io();};
-    let Some(stem)=file.strip_suffix(".atto") else{return io();};
-    if !portable_identifier(stem)||!std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return io();}
-    let mut source=String::new();
-    if std::fs::File::open(path).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err()
-        ||source.len()>atto_compiler::SOURCE_CAP{return io();}
-    let Ok(tokens)=atto_compiler::lexer::lex(&source) else{return unsupported();};
-    let t:Vec<&Tok>=tokens.iter().map(|t|&t.tok).collect();
-    // Admit exactly the initial common-source profile; no claims for transformed positions.
-    if !matches!(t.as_slice(),[Tok::Ident(a),Tok::Ident(b),Tok::Ident(c),Tok::LParen,Tok::RParen,Tok::Colon,Tok::Ident(d),Tok::LBrace,Tok::Ident(e),Tok::Ident(_)|Tok::Int(Some(_)),Tok::Semi,Tok::RBrace,Tok::Eof] if a=="pub"&&b=="fnc"&&c=="main"&&d=="int"&&e=="return") {
-        return unsupported();
-    }
-    match atto_compiler::compile(&source) {
-        Ok(_)=>ExitCode::SUCCESS,
-        Err(d)=>{
-            let Tok::Ident(name)=&tokens[9].tok else{return unsupported();};
-            if d.code!="E_UNBOUND"||d.unresolved_identifier.as_deref()!=Some(name.as_str())||
-                d.pos!=tokens[9].pos||!portable_identifier(name){return unsupported();}
-            // The lexer positions are one-based Unicode scalar columns, not byte indices.
-            let Some(line)=source.split_inclusive('\n').nth((d.pos.line-1) as usize) else{return unsupported();};
-            let line_start=source.split_inclusive('\n').take((d.pos.line-1) as usize).map(str::len).sum::<usize>();
-            let Some((column,_))=line.char_indices().nth((d.pos.col-1) as usize) else{return unsupported();};
-            let start=line_start+column;
-            let end=start+name.len();
-            if source.get(start..end)!=Some(name.as_str()){return unsupported();}
-            eprintln!("{{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name '{name}'.\",\"subject\":\"{name}\",\"primary\":{{\"file\":\"{file}\",\"startByte\":{start},\"endByte\":{end}}},\"related\":[],\"fixes\":[]}}");
-            ExitCode::from(1)
-        }
-    }
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(not(target_arch = "wasm32"))]
-    if raw.first().is_some_and(|s| s == "--return-clause-report") {
-        use std::io::Write;
-        if raw.len() != 6 || !raw[1].ends_with(".atto") { return usage(); }
-        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
-        let input = match std::fs::File::open(&raw[1]) {
-            Ok(f) => f,
-            Err(e) => { eprintln!("return clause source: {e}"); return ExitCode::from(2); }
-        };
-        let mut bytes = Vec::new();
-        const LIMIT: usize = 64 * 1024;
-        if input.take((LIMIT + 1) as u64).read_to_end(&mut bytes).is_err() || bytes.len() > LIMIT {
-            eprintln!("return clause source exceeds budget or could not be read");
-            return ExitCode::from(2);
-        }
-        let source = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(_) => { eprintln!("return clause source must be UTF-8"); return ExitCode::from(2); }
-        };
-        // Identity is caller-declared. This check-only report path never
-        // emits executable code or writes a workspace artifact.
-        match atto_compiler::index_facts::emit_return_clause_report(
-            &source, &raw[2], &raw[3], &raw[4], &raw[5]) {
-            Ok(report) => {
-                if writeln!(std::io::stdout().lock(), "{report}").is_err() {
-                    return ExitCode::from(1);
-                }
-                return ExitCode::SUCCESS;
-            }
-            Err(e) => { eprintln!("{e}"); return ExitCode::from(1); }
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if raw.first().is_some_and(|s| s=="--index-facts") {
-        use std::io::Write;
-        if raw.len()!=3 || !raw[1].ends_with(".atto") { return usage(); }
-        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
-        let input=match std::fs::File::open(&raw[1]) {Ok(f)=>f,Err(e)=>{eprintln!("index source: {e}");return ExitCode::from(2);}};
-        let mut bytes=Vec::new();
-        if input.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>atto_compiler::SOURCE_CAP {return ExitCode::from(2);}
-        let source=match String::from_utf8(bytes){Ok(s)=>s,Err(_)=>return ExitCode::from(2)};
-        match atto_compiler::index_facts::emit(&source,&raw[2]) {
-            Ok(facts)=>{if writeln!(std::io::stdout().lock(),"{facts}").is_err(){return ExitCode::from(1);} return ExitCode::SUCCESS;}
-            Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
-        }
-    }
-    if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"||s=="--typed-overflow-recovery-v1"){
+    let raw: Vec<String> = std::env::args().skip(1).collect(); 
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--private-scalar-memory-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
         let mut source=String::new();
         if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
-        let compiled=if raw[0]=="--hosted-stdin-echo-v1" {atto_compiler::hosted_stdin_match_v1::compile_echo(&source)} else if raw[0]=="--hosted-stdin-match-v1" {atto_compiler::hosted_stdin_match_v1::compile(&source)} else if raw[0]=="--typed-overflow-recovery-v1" {atto_compiler::typed_overflow_wasm_v1::compile(&source)} else if raw[0]=="--hosted-triple-stdio-v1" {atto_compiler::hosted_dual_stdio_v1::compile_triple(&source)} else if raw[0]=="--hosted-dual-stdio-v1" {atto_compiler::hosted_dual_stdio_v1::compile(&source)} else if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
+        let compiled=if raw[0]=="--private-scalar-memory-v1" {atto_compiler::compile_private_scalar_memory_v1(&source)} else if raw[0]=="--host-backed-task-v1" {atto_compiler::compile_host_backed_task_v1(&source)} else if raw[0]=="--growing-array-host-backed-v1" {atto_compiler::compile_growing_array_host_backed_v1(&source)} else {atto_compiler::compile_sequence_heap32_v1(&source)};
         return match compiled{
             Ok(bytes)=>{
                 use std::io::Write;
@@ -302,7 +205,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions] <input.atto> [-o out.wasm]\n       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -452,6 +355,10 @@ fn main() -> ExitCode {
         }
     }
     if let Some(out) = &report_path {
+        let Some(source) = &report_source else {
+            eprintln!("--borrow-report supports single-source compiles only");
+            return ExitCode::from(2);
+        };
         let mut records = atto_compiler::borrow_export::finish();
         if let Err(d) = &compiled {
             if !records.iter().any(|r| r.local.is_some()) {
@@ -460,15 +367,10 @@ fn main() -> ExitCode {
                     local: Some((d.code.to_string(), d.message.clone())),
                     mir: Err("rejected before per-function ownership analysis".to_string()),
                     prefix_at_error: false,
-                    origin: None,
                 });
             }
         }
-        // Package MIR carries its own original source identity. Only single
-        // source mode supplies a digest to use for rows without an origin.
-        let digest = report_source.as_ref().map_or_else(String::new, |source| {
-            atto_compiler::sha256::hex_digest(source)
-        });
+        let digest = atto_compiler::sha256::hex_digest(source);
         let ctx = atto_compiler::borrow_export::ReportContext {
             compiler_git_sha: compiler_sha.as_deref().unwrap_or_default(),
             source_sha256: &digest,
