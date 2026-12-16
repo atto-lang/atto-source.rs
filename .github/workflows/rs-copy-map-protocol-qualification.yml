@@ -1,0 +1,39 @@
+name: Rust copy Map protocol qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/copy_doublebang.rs'
+      - 'tests/open_map_schema_admission.rs'
+      - 'tests/stdlib_native_guest.rs'
+      - 'stdlib/std/**'
+      - '.github/workflows/rs-copy-map-protocol-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  exact-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and focused regressions with real Wasm execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain)"
+          rustc --version
+          cargo --version
+          node --version
+          cargo test --locked --test copy_doublebang --test open_map_schema_admission --test stdlib_native_guest -- --nocapture | tee "$RUNNER_TEMP/rs-qualification.log"
+          grep -F 'flat_copy_distinct_writes_execute_in_real_wasm ... ok' "$RUNNER_TEMP/rs-qualification.log"
+          grep -F 'unused_schema_declarations_cannot_be_erased_into_scalar_guests ... ok' "$RUNNER_TEMP/rs-qualification.log"
+          grep -F 'websocket_fragment_state_partition_executes_real_guest ... ok' "$RUNNER_TEMP/rs-qualification.log"
+          git diff --exit-code HEAD --

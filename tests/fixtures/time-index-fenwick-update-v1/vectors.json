@@ -1,0 +1,533 @@
+{
+  "scope": "FULL_ATTO_ONLY",
+  "cases": [
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "-9223372036854775808",
+        "-1"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "-9223372036854775808",
+        "0"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "-9223372036854775808",
+        "9223372036854775807"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "9223372036854775807",
+        "1"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "9223372036854775807",
+        "0"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "0",
+        "-9223372036854775808"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "0",
+        "9223372036854775807"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "-1",
+        "1"
+      ],
+      "expected": "0"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "1",
+        "-1"
+      ],
+      "expected": "0"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "-2",
+        "-2"
+      ],
+      "expected": "-4"
+    },
+    {
+      "fn": "time_fenwick_add_delta",
+      "args": [
+        "2",
+        "2"
+      ],
+      "expected": "4"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "1",
+        "1"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-1",
+        "-1"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "9223372036854775807",
+        "9223372036854775807"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "-9223372036854775808"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "-9223372036854775808",
+        "9223372036854775807"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "-9223372036854775808",
+        "9223372036854775807"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "0",
+        "9223372036854775807"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "0",
+        "-9223372036854775808"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "-1"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "9223372036854775807",
+        "1"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-1",
+        "0"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "1",
+        "0"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "-9223372036854775808",
+        "-9223372036854775807"
+      ],
+      "expected": "1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "9223372036854775807",
+        "9223372036854775806"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "1",
+        "-9223372036854775808",
+        "-9223372036854775807"
+      ],
+      "expected": "2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-1",
+        "9223372036854775807",
+        "9223372036854775806"
+      ],
+      "expected": "-2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "-9223372036854775808",
+        "0"
+      ],
+      "expected": "0"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "9223372036854775807",
+        "0"
+      ],
+      "expected": "0"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "-9223372036854775808",
+        "0"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "0",
+        "-9223372036854775808"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "9223372036854775807",
+        "0"
+      ],
+      "expected": "-9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "0",
+        "9223372036854775807"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-2",
+        "1",
+        "2"
+      ],
+      "expected": "-1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "2",
+        "-1",
+        "-2"
+      ],
+      "expected": "1"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "-9223372036854775808",
+        "-9223372036854775808"
+      ],
+      "expected": "-9223372036854775808"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "9223372036854775807",
+        "9223372036854775807"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775807"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "0",
+        "0"
+      ],
+      "expected": "0"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "1",
+        "2",
+        "3"
+      ],
+      "expected": "2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-1",
+        "-2",
+        "-3"
+      ],
+      "expected": "-2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775806",
+        "-1",
+        "-2"
+      ],
+      "expected": "9223372036854775805"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775807",
+        "1",
+        "2"
+      ],
+      "expected": "-9223372036854775806"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "1",
+        "-1"
+      ],
+      "expected": "9223372036854775805"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "-1",
+        "1"
+      ],
+      "expected": "-9223372036854775806"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-1",
+        "-9223372036854775808",
+        "0"
+      ],
+      "expected": "9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "1",
+        "9223372036854775807",
+        "0"
+      ],
+      "expected": "-9223372036854775806"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "0",
+        "9223372036854775807"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "0",
+        "-9223372036854775808"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775807"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775806",
+        "9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": null
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "-1",
+        "1"
+      ],
+      "expected": "2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "1",
+        "-1"
+      ],
+      "expected": "-2"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "9223372036854775807",
+        "-9223372036854775807",
+        "-9223372036854775808"
+      ],
+      "expected": "9223372036854775806"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "-9223372036854775808",
+        "9223372036854775806",
+        "9223372036854775807"
+      ],
+      "expected": "-9223372036854775807"
+    },
+    {
+      "fn": "time_fenwick_replace_cell",
+      "args": [
+        "0",
+        "-9223372036854775807",
+        "-1"
+      ],
+      "expected": "9223372036854775806"
+    }
+  ]
+}
