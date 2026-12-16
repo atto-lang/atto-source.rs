@@ -1,0 +1,2 @@
+import fnc identity from core.identity;
+pub fnc main(): int { return identity(); }
