@@ -1,4 +1,4 @@
-// core/result (atto-source.rs): helpers over the prelude Result<int,int>.
+// core/result: helpers over the prelude Result<int,int>.
 define module result as
   pub fnc is_ok(Result<int, int> subject): bool {
     match subject over

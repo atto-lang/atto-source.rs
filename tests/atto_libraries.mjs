@@ -11,7 +11,7 @@ const here = new URL('.', import.meta.url).pathname;
 const attoc = resolve(process.argv[2] || join(here, '../target/release/attoc'));
 const dir = join(here, 'atto_libraries');
 const BACKEND = 'rs';
-const REQUIRED_CASES = ["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","neg_dotted_selector.atto","neg_ores_selector.atto"];
+const REQUIRED_CASES = ["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","core_mem_align_edges.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","neg_dotted_selector.atto","neg_ores_selector.atto"];
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -67,6 +67,7 @@ try {
   if (meta.reject) {
     const bad = meta.errors.find(e => !compiled.stderr.includes(e));
     if (compiled.status === 0) failures.push(`${name}: expected rejection, compiled`);
+    else if (compiled.status < 1 || compiled.status >= 128) failures.push(name + ': abnormal compiler exit '+compiled.status);
     else if (existsSync(out)) failures.push(name + ': rejection emitted a guest artifact');
     else if (!compiled.stderr.trim()) failures.push(name + ': rejection lacked a diagnostic');
     else if (bad) failures.push(`${name}: diagnostic lacks ${JSON.stringify(bad)}: ${compiled.stderr.trim()}`);

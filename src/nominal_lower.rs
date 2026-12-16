@@ -25,8 +25,7 @@ struct Method {
     origin: String,
     public: bool,
     overriding: bool,
-    // An abstract trait method is an obligation, never an inherited executable body.
-    concrete: bool,
+    has_body: bool,
     /// Exact source position of the override keyword; body identifiers
     /// named 'override' must never be rewritten or dropped.
     override_pos: Option<Pos>,
@@ -52,7 +51,7 @@ fn is(t: &[Token], i: usize, value: &str) -> bool {
 }
 fn name(t: &[Token], i: usize) -> R<String> {
     match t.get(i) {
-        Some(Token { tok: Tok::Ident(s), .. }) if s.len() <= 96 &&
+        Some(Token { tok: Tok::Ident(s), pos }) if s.len() <= 96 &&
             !matches!(s.as_str(), "as" | "end" | "define" | "pub" | "class" | "trait" | "interface" | "extends" | "implements") =>
             Ok(s.clone()),
         Some(t) => Err(Diagnostic::new(t.pos, "E_SYNTAX", "expected a bounded nominal identifier")),
@@ -64,14 +63,14 @@ fn diag(pos: Pos, code: &'static str, what: impl Into<String>) -> Diagnostic {
 }
 fn closing(t: &[Token], open: usize, left: Tok, right: Tok) -> R<usize> {
     let mut depth = 0usize;
-    for (i, token) in t.iter().enumerate().skip(open) {
-        if token.tok == left { depth += 1; }
-        if token.tok == right {
-            if depth == 0 { return Err(diag(token.pos, "E_SYNTAX", "unbalanced delimiter")); }
+    for i in open..t.len() {
+        if t[i].tok == left { depth += 1; }
+        if t[i].tok == right {
+            if depth == 0 { return Err(diag(t[i].pos, "E_SYNTAX", "unbalanced delimiter")); }
             depth -= 1;
             if depth == 0 { return Ok(i); }
         }
-        if depth > 128 { return Err(diag(token.pos, "E_NESTING", "nominal member nesting limit")); }
+        if depth > 128 { return Err(diag(t[i].pos, "E_NESTING", "nominal member nesting limit")); }
     }
     Err(diag(t[open].pos, "E_EOF", "unclosed nominal method body"))
 }
@@ -83,10 +82,9 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
     while i < t.len() {
         if out.len() >= MAX_METHODS { return Err(diag(t[i].pos, "E_SOURCE_LIMIT", "too many nominal members")); }
         let start = i;
-        let public = if is(t, i, "pub") { i += 1; true } else {
-            if is(t, i, "private") { i += 1; }
-            kind != Kind::Class
-        };
+        let public = if is(t, i, "pub") { i += 1; true } else if is(t, i, "private") {
+            i += 1; false
+        } else { kind != Kind::Class };
         let override_at = if is(t, i, "override") { let v = i; i += 1; Some(v) } else { None };
         if override_at.is_some() && kind != Kind::Class {
             return Err(diag(t[start].pos, "E_OVERRIDE",
@@ -125,7 +123,9 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             i += 7;
             continue;
         }
-        if is(t, i, "fnc") || is(t, i, "method") { i += 1; }
+        let prefix_at = if is(t, i, "fnc") || is(t, i, "method") || is(t, i, "mtd") {
+            let at = i; i += 1; Some(at)
+        } else { None };
         let is_ctor = is(t, i, "constructor");
         let method = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::LParen));
         if !method && !is_ctor {
@@ -162,7 +162,7 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             return Err(diag(t[end].pos, "E_UNSUPPORTED", "interface members require signatures, not trait defaults"));
         }
         if kind == Kind::Class && !has_body {
-            return Err(diag(t[end].pos, "E_UNSUPPORTED", "concrete class members require braced implementation"));
+            return Err(diag(t[end].pos, "E_UNSUPPORTED", "concrete nominal members require braced implementation"));
         }
         if has_body { end = closing(t, end, Tok::LBrace, Tok::RBrace)?; }
         if is_ctor {
@@ -170,7 +170,12 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
             i = end + 1;
             continue;
         }
+        if kind != Kind::Class && !public {
+            return Err(diag(t[start].pos, "E_PRIVATE", "trait/interface member must be public"));
+        }
         let mut copied = t[start..=end].to_vec();
+        // Signature prefixes are syntax, not part of the callable ABI.
+        if kind != Kind::Class { if let Some(at) = prefix_at { copied.remove(at - start); } }
         if let Some(at) = override_at { copied.remove(at - start); }
         if kind == Kind::Trait && !is(t, start, "pub") {
             copied.insert(0, Token { pos: t[start].pos, tok: Tok::Ident("pub".into()) });
@@ -178,8 +183,7 @@ fn members(t: &[Token], kind: Kind, owner: &str, has_parent: bool) -> R<(BTreeMa
         let m = Method {
             name: member_name.clone(), sig: signature,
             tokens: copied, origin: format!("{owner}::{member_name}"),
-            public, overriding: override_at.is_some(),
-            concrete: has_body,
+            public, overriding: override_at.is_some(), has_body,
             override_pos: override_at.map(|i| t[i].pos), pos: t[start].pos,
         };
         if out.insert(member_name.clone(), m).is_some() {
@@ -588,15 +592,9 @@ fn resolve(
                     }
                 }
                 Kind::Trait => for (key, method) in &trait_or_if.methods {
-                    if !method.concrete {
-                        // A trait can declare abstract requirements alongside
-                        // concrete defaults. Missing methods must fail before
-                        // Wasm emission, just like interface obligations.
+                    if !method.has_body {
                         if let Some(old) = requirements.insert(key.clone(), method.sig.clone()) {
-                            if old != method.sig {
-                                return Err(diag(method.pos, "E_SIGNATURE",
-                                    format!("conflicting requirements for trait method '{key}'")));
-                            }
+                            if old != method.sig { return Err(diag(d.pos, "E_SIGNATURE", "conflicting required trait/interface signatures")); }
                         }
                     } else {
                         let same = inherited.entry(key.clone()).or_default();
@@ -646,17 +644,10 @@ fn resolve(
             result.insert(name.clone(), local.clone());
         }
         for (name, sig) in requirements {
-            let selected = result.get(&name).ok_or_else(|| diag(d.pos, "E_INTERFACE",
-                format!("missing required interface or trait method '{name}'")))?;
-            if !selected.concrete {
-                return Err(diag(selected.pos, "E_INTERFACE",
-                    format!("abstract method '{name}' has no concrete implementation")));
-            }
-            if !selected.public { return Err(diag(selected.pos, "E_PRIVATE",
-                format!("contract method '{name}' must be public"))); }
+            let selected = result.get(&name).ok_or_else(|| diag(d.pos, "E_INTERFACE", format!("missing required interface method '{name}'")))?;
+            if !selected.public { return Err(diag(selected.pos, "E_PRIVATE", format!("interface method '{name}' must be public"))); }
             if selected.sig != sig {
-                return Err(diag(selected.pos, "E_SIGNATURE",
-                    format!("contract method '{name}' signature mismatch")));
+                return Err(diag(selected.pos, "E_SIGNATURE", format!("interface method '{name}' signature mismatch")));
             }
         }
         Ok(result)
