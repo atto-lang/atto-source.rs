@@ -79,6 +79,17 @@ pub fn compile_static_admitted_i64(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_object_checked_i64(&module)
 }
 
+/// Opt-in straight-line mutable scalar SSA profile with explicit set.
+/// Reuse the static overflow gate and checked i64 native emitter.
+/// No effect certificate, implicit assignment, or control-flow joins.
+pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
+    let ast = frontend::parse_explicit_ssa_i64(source).map_err(|e| e.to_string())?;
+    let module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let _ = effects::export_effect_ir_checked(&module)?;
+    checked_i64_admission::admit(&module)?;
+    codegen::emit_object_checked_i64(&module)
+}
+
 /// Compile the admitted scalar subset using the default managed-reference layout.
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
     compile_with_ref_layout(source, ref_layout::ManagedRefLayout::default())
