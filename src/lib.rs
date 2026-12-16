@@ -9,6 +9,11 @@
 pub mod ast;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+/// Host-only stage/replay gate; not an authenticated wire or compiled Atto guest ABI.
+pub mod proxy_receipt_gate_v1;
+/// Host-only bounded per-mail scheduler receipt model; not compiled guest IPC.
+pub mod proxy_mailbox_ticket_v1;
+
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
@@ -33,8 +38,6 @@ pub mod lexer;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
-/// Source-local scalar generic specialization before typed browser lowering.
-pub mod scalar_generic;
 /// Checked single-source module functions; external imports remain unlinked.
 pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
@@ -226,7 +229,7 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
             matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok),
                 (lexer::Tok::Ident(a), lexer::Tok::Ident(b),
                  lexer::Tok::Ident(c), lexer::Tok::Ident(d))
-                    if a == "define" && b == "state" && c == "on" && d == "class"))
+                    if a == "define" && b == "state" && c == "on" && (d == "class" || d == "actor")))
         || source_tokens.windows(5).any(|w|
             matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok, &w[4].tok),
                 (lexer::Tok::Ident(c), lexer::Tok::LParen, lexer::Tok::Ident(_),
@@ -239,9 +242,6 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
     };
     // Do not silently erase the 'value' modifier and emit identity-bearing objects.
     value_class_admission::preflight(&source_tokens)?;
-    // Generic instantiation must precede visibility/export discovery: generated
-    // functions are private checked specializations, never ambient exports.
-    let source_tokens = scalar_generic::lower(source_tokens)?;
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
@@ -256,6 +256,13 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
         return Err(Diagnostic::new(detached.pos, "E_UNSUPPORTED",
             "supervised do readch/writech syntax recognized, but detached I/O scheduling and completion callbacks are not implemented"));
     }
+    // The keyword 'pipe' means a continuous typed connection, not a
+    // single direction read/write. Parse preflight cannot grant stream or
+    // actor capabilities: no guest pipe ABI exists in this compiler yet.
+    if let Some(pipe) = io_shorthand::inspect_pipe(&toks)?.first() {
+        return Err(Diagnostic::new(pipe.pos, "E_UNSUPPORTED",
+            "continuous 'pipe' is recognized, but typed channel/actor/stream transport is not implemented in the browser guest"));
+    }
     // The browser guest already has a typed stdio.print output import.
     // Permit the exact stdio.out << value statement form to lower through
     // that existing checked path. All other channels, streams, read
@@ -266,6 +273,9 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
             && io.context == io_shorthand::Context::Standalone
             && io.mode == io_shorthand::Mode::Direct
             && !io.read_binder_on_left
+            // The browser compiler lacks stdin and stream I/O imports.
+            // Never miscompile stdin as a printable value or an implicit pipe.
+            && io.readable_rhs_candidate.as_deref() != Some("stdio.in")
         {
             continue;
         }
