@@ -1,0 +1,32 @@
+name: Owned unwind resource flow
+on:
+  pull_request:
+    paths:
+      - 'src/wasm/owned_unwind_v1.rs'
+      - 'src/wasm/owned_unwind_v1/**'
+      - '.github/workflows/owned-unwind-resource-flow.yml'
+permissions:
+  contents: read
+jobs:
+  ownership:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise fixed point and exit checks
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          rustc --edition=2021 --test src/wasm/owned_unwind_v1/resource_flow.rs -o "$RUNNER_TEMP/flow"
+          "$RUNNER_TEMP/flow"
+      - name: Compile owned Atto futures to Wasm and reject malformed plans
+        run: |
+          set -euo pipefail
+          cargo test --locked --lib wasm::owned_unwind_v1:: | tee "$RUNNER_TEMP/results"
+          grep -F 'compiled_cleanup_and_optional_recovery ... ok' "$RUNNER_TEMP/results"
+          grep -F 'reject_corrupt_plans_before_emission ... ok' "$RUNNER_TEMP/results"
