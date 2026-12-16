@@ -10,9 +10,6 @@ use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
 
 pub const MAX_DEPTH: u32 = 128;
-/// Safety cap on recursively nested lambda bodies; protects small runner stacks
-/// independently of the generic-type and expression-depth budgets.
-pub const MAX_LAMBDA_DEPTH: u32 = 32;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
@@ -205,7 +202,6 @@ pub struct Parser {
     toks: Vec<Token>,
     i: usize,
     depth: u32,
-    lambda_depth: u32,
     /// Height of the tree path being built; see [`MAX_TREE_HEIGHT`].
     height: u32,
     /// Nonzero while parsing an if/while condition head, where `,` and `|` are
@@ -254,13 +250,6 @@ fn guard_failure_exits(stmts: &[Stmt]) -> bool {
     match stmts.last() {
         Some(Stmt::Return(..) | Stmt::Throw(..)) => true,
         Some(Stmt::Block(inner)) => guard_failure_exits(inner),
-        // A nested `^ match` or `return match` exits iff all arm bodies
-        // exit. Exhaustiveness (including guarded-arm coverage) remains a
-        // separate mandatory check in the typed matcher; this syntactic
-        // termination preflight must not pretend to prove coverage itself.
-        Some(Stmt::Match { arms, .. }) =>
-            !arms.is_empty()
-                && arms.iter().all(|arm| guard_failure_exits(&arm.body)),
         Some(Stmt::If { arms, otherwise: Some(other), .. }) =>
             !arms.is_empty()
                 && arms.iter().all(|(_, branch)| guard_failure_exits(branch))
@@ -275,7 +264,6 @@ impl Parser {
             toks,
             i: 0,
             depth: 0,
-            lambda_depth: 0,
             height: 0,
             cond: 0,
             type_names: Vec::new(),
@@ -476,27 +464,6 @@ impl Parser {
                         "browser ADT admits only Option<int> and Option<Result<int,string>>")),
                 }
             }
-            "Channel" => {
-                self.expect(Tok::Lt, "'<' after Channel")?;
-                let item=self.parse_type()?;
-                self.expect(Tok::Gt, "'>' after Channel item")?;
-                if item!=Type::Int {
-                    return Err(Diagnostic::new(pos,"E_UNSUPPORTED_TYPE",
-                        "browser channel ABI v1 admits only Channel<int>"));
-                }
-                Type::ChannelInt
-            }
-            "Future" => {
-                self.expect(Tok::Lt, "'<' after Future")?;
-                let result=self.parse_type()?;
-                self.expect(Tok::Gt, "'>' after Future payload")?;
-                match result {
-                    Type::Int => Type::FutureInt,
-                    Type::ResultOptionIntIoError => Type::FutureReadInt,
-                    _ => return Err(Diagnostic::new(pos,"E_UNSUPPORTED_TYPE",
-                        "browser Future v1 admits only int or Result<Option<int>,IoError>")),
-                }
-            }
             "Generator" => {
                 self.expect(Tok::Lt, "'<' after Generator")?;
                 let inner = self.parse_type()?;
@@ -513,20 +480,16 @@ impl Parser {
                 self.expect(Tok::Comma, "',' between Result type arguments")?;
                 let bad = self.parse_type()?;
                 self.expect(Tok::Gt, "'>' after Result types")?;
-                match (good,bad) {
-                    (Type::Int,Type::Str) => Type::ResultIntStr,
-                    (Type::OptionInt,Type::IoError) => Type::ResultOptionIntIoError,
-                    (Type::ChannelInt,Type::IoError) => Type::ResultChannelIntIoError,
-                    (Type::Void,Type::IoError) => Type::ResultVoidIoError,
-                    _ => return Err(Diagnostic::new(pos,"E_UNSUPPORTED_TYPE",
-                        "browser Result admits int/string or checked Channel<int>/Option<int>/IoError profiles")),
+                if good != Type::Int || bad != Type::Str {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                        "browser ADT v1 admits only Result<int,string>"));
                 }
+                Type::ResultIntStr
             },
             "bool" | "boolean" => Type::Bool,
             "void" => Type::Void,
             "float" | "f64" => Type::Float,
             "string" | "String" => Type::Str,
-            "IoError" => Type::IoError,
             n if UNSUPPORTED_TYPES.contains(&n) => {
                 return Err(Diagnostic::new(
                     pos,
@@ -1841,6 +1804,7 @@ impl Parser {
     fn checked_await_pipe_value(e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Await(_) => true,
+            ExprKind::Call(name, args) if name == "$atto_core_await" && args.len() == 1 => true,
             ExprKind::Call(_, args) => args.first()
                 .is_some_and(Self::checked_await_pipe_value),
             _ => false,
@@ -1855,10 +1819,17 @@ impl Parser {
         // Require an actual explicit suspension lambda in this statement.
         // A bare 'await future >> val x' cannot silently become pipeline
         // syntax just because both constructs may suspend.
-        let has_explicit_stage = self.toks[start..self.i].windows(2).any(|pair|
+        let tokens = &self.toks[start..self.i];
+        let has_lambda_stage = tokens.windows(2).any(|pair|
             pair[0].tok == Tok::PipeGt
                 && matches!(&pair[1].tok, Tok::Ident(w)
                     if w == "susp" || w == "suspends"));
+        let has_core_adapter = tokens.windows(4).any(|stage|
+            stage[0].tok == Tok::PipeGt
+                && matches!(&stage[1].tok, Tok::Ident(w) if w == "std")
+                && stage[2].tok == Tok::Dot
+                && matches!(&stage[3].tok, Tok::Ident(w) if w == "await"));
+        let has_explicit_stage = has_lambda_stage || has_core_adapter;
         if !has_explicit_stage || !Self::checked_await_pipe_value(&value) {
             return Err(Diagnostic::new(at, "E_IO_SYNTAX",
                 "terminal '>> val/let' requires an explicit suspending await pipeline"));
@@ -2211,7 +2182,7 @@ impl Parser {
             (name, Some(self.parse_type()?))
         } else if matches!(self.peek(), Tok::Ident(_))
             && (matches!(self.peek_at(1), Tok::Ident(_))
-                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef" | "Channel" | "Future"))
+                || (matches!(self.word_at(0), Some("Option" | "Result" | "ActorRef"))
                     && *self.peek_at(1) == Tok::Lt))
         {
             // Recognize generic type-first bindings without treating
@@ -2229,6 +2200,32 @@ impl Parser {
         }
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
+        }
+        // Declaration-first, single-result capture of a *checked* reverse
+        // functional pipeline. An ordinary 'val x << source' remains an I/O
+        // read; only a chain containing an explicit suspending identity-await
+        // stage can use this expression binding path.
+        if *self.peek() == Tok::Lt && *self.peek_at(1) == Tok::Lt {
+            let at = self.pos();
+            self.expect_io_double(Tok::Lt, "<<")?;
+            if kind == BindKind::Const {
+                return Err(Diagnostic::new(at, "E_CONST_EFFECT",
+                    "runtime reverse pipeline results cannot initialize const"));
+            }
+            let start = self.i;
+            let init = self.parse_expr()?;
+            let has_reverse_application = self.toks[start..self.i].windows(2).any(|pair|
+                pair[0].tok == Tok::Lt && pair[1].tok == Tok::Pipe
+                && pair[0].pos.line == pair[1].pos.line
+                && pair[0].pos.col.checked_add(1) == Some(pair[1].pos.col));
+            let has_explicit_susp = self.toks[start..self.i].iter().any(|token|
+                matches!(&token.tok, Tok::Ident(w) if w == "susp" || w == "suspends"));
+            if !has_reverse_application || !has_explicit_susp
+                || !Self::checked_await_pipe_value(&init) {
+                return Err(Diagnostic::new(at, "E_IO_SYNTAX",
+                    "'val/let x <<' captures only a checked reverse suspending pipeline; plain readable sources use the I/O read contract"));
+            }
+            return Ok(Stmt::Bind { kind, name, ty, init, pos });
         }
         if *self.peek() != Tok::Assign {
             return Err(Diagnostic::new(
@@ -2533,7 +2530,6 @@ impl Parser {
                 }
                 "Some" | "Ok" | "Err" => {
                     self.advance();
-                    if w=="Ok" && *self.peek()!=Tok::LParen {return Ok(Pattern::Adt(w,None));}
                     self.expect(Tok::LParen, "'(' after payload variant")?;
                     let (name, _) = self.ident("a payload binding name")?;
                     self.expect(Tok::RParen, "')' after payload binding")?;
@@ -2724,8 +2720,106 @@ impl Parser {
         r
     }
 
+    /// A reverse functional application is one contiguous '<|' operator,
+    /// never a '<' comparison followed by conditional '|'.
+    fn reverse_pipe_at(&self) -> bool {
+        let Some(a) = self.toks.get(self.i) else { return false; };
+        let Some(b) = self.toks.get(self.i + 1) else { return false; };
+        a.tok == Tok::Lt && b.tok == Tok::Pipe
+            && a.pos.line == b.pos.line
+            && a.pos.col.checked_add(1) == Some(b.pos.col)
+    }
+
+    fn eat_reverse_pipe(&mut self) -> bool {
+        if !self.reverse_pipe_at() { return false; }
+        self.advance();
+        self.advance();
+        true
+    }
+
+    /// The only executable suspending lambda stage today is the identity
+    /// await. Build the same AST node used by forward '|> susp |f| -> await f'.
+    /// Do not invent general closure invocation or await-as-function.
+    fn parse_reverse_await_stage(&mut self) -> R<Expr> {
+        let at = self.pos();
+        if !(self.eat_word("susp") || self.eat_word("suspends")) {
+            return Err(unsupported(at, "non-suspending reverse lambda stage"));
+        }
+        self.expect(Tok::Pipe, "'|' before reverse suspending binder")?;
+        let (binder, _) = self.ident("a reverse suspending binder")?;
+        self.expect(Tok::Pipe, "'|' after reverse suspending binder")?;
+        self.expect(Tok::Arrow, "'->' after reverse suspending binder")?;
+        if !self.eat_word("await") {
+            return Err(unsupported(self.pos(), "reverse suspending lambdas other than '|f| -> await f'"));
+        }
+        let (awaited, at_name) = self.ident("the reverse awaited binder")?;
+        if awaited != binder {
+            return Err(Diagnostic::new(at_name, "E_PIPE_BIND",
+                "a reverse suspending identity-await must await its own parameter"));
+        }
+        if !self.eat_reverse_pipe() {
+            return Err(unsupported(self.pos(),
+                "complex reverse suspending lambda body: expected '<|' immediately after 'await binder'"));
+        }
+        let source = self.parse_equality()?;
+        if self.reverse_pipe_at() {
+            return Err(Diagnostic::new(self.pos(), "E_PIPE_DIRECTION",
+                "parenthesize a reverse chain passed to a suspending stage"));
+        }
+        Ok(Expr { kind: ExprKind::Await(Box::new(source)), pos: at })
+    }
+
+    /// Right-associated reverse application: f <| g <| x is f(g(x)).
+    /// Stage calls are synthesized from right to left; the source expression
+    /// appears as argument zero, so its runtime effects occur exactly once.
+    fn parse_reverse_pipeline(&mut self, mut value: Expr) -> R<Expr> {
+        let mut stages = Vec::new();
+        let mut links = 0;
+        while self.eat_reverse_pipe() {
+            let at = self.toks[self.i - 2].pos;
+            let (name, args) = match value.kind {
+                ExprKind::Var(name) => (name, Vec::new()),
+                ExprKind::Call(name, args) => (name, args),
+                _ => return Err(unsupported(at, "reverse pipeline stages other than named function calls")),
+            };
+            if args.len() >= MAX_PARAMS {
+                return Err(Diagnostic::new(at, "E_SOURCE_LIMIT",
+                    "reverse pipeline exceeds the call argument limit"));
+            }
+            self.grow(1)?;
+            links += 1;
+            stages.push((name, args, at));
+            value = if self.is_word("susp") || self.is_word("suspends") {
+                self.parse_reverse_await_stage()?
+            } else {
+                self.parse_equality()?
+            };
+        }
+        for (name, mut args, at) in stages.into_iter().rev() {
+            args.insert(0, value);
+            value = Expr { kind: ExprKind::Call(name, args), pos: at };
+        }
+        self.height -= links;
+        Ok(value)
+    }
+
     fn parse_ternary(&mut self) -> R<Expr> {
-        let mut c = self.parse_equality()?;
+        // Support a leading reverse suspending stage without accidentally
+        // treating an ordinary 'susp |x| -> x' lambda as executable.
+        let leading_reverse_await = matches!(self.word_at(0), Some("susp" | "suspends"))
+            && *self.peek_at(1) == Tok::Pipe
+            && *self.peek_at(3) == Tok::Pipe
+            && *self.peek_at(4) == Tok::Arrow
+            && matches!(self.word_at(5), Some("await"))
+            && *self.peek_at(7) == Tok::Lt
+            && *self.peek_at(8) == Tok::Pipe
+            && self.toks[self.i + 7].pos.line == self.toks[self.i + 8].pos.line
+            && self.toks[self.i + 7].pos.col.checked_add(1) == Some(self.toks[self.i + 8].pos.col);
+        let mut c = if leading_reverse_await {
+            self.parse_reverse_await_stage()?
+        } else {
+            self.parse_equality()?
+        };
         // Functional pipeline: value |> f |> g(extra) lowers to g(f(value), extra).
         // Only ordinary named functions are admitted: no computed callees,
         // receiver calls or actor piping. This preserves argument evaluation
@@ -2734,6 +2828,40 @@ impl Parser {
         while *self.peek() == Tok::PipeGt {
             let pos = self.pos();
             self.advance();
+            // A compiler-owned, capture-free alias for the exact identity-await
+            // adapter. The general first-class callable ABI is not yet
+            // available in this browser backend. Suspension stays in the caller.
+            //   pending |> std.await |> transform_result
+            if self.word_at(0) == Some("std") && *self.peek_at(1) == Tok::Dot
+                && self.word_at(2) == Some("await")
+            {
+                self.advance(); // std
+                self.advance(); // .
+                self.advance(); // await
+                if *self.peek() == Tok::LParen {
+                    return Err(Diagnostic::new(self.pos(), "E_PIPE_ADAPTER",
+                        "std.await is a unary pipeline adapter; use '|> std.await', not '|> std.await()'"));
+                }
+                let terminal_capture = *self.peek() == Tok::Gt
+                    && *self.peek_at(1) == Tok::Gt
+                    && matches!(self.word_at(2), Some("val" | "let" | "const"))
+                    && self.toks[self.i].pos.line == self.toks[self.i + 1].pos.line
+                    && self.toks[self.i].pos.col.checked_add(1) ==
+                       Some(self.toks[self.i + 1].pos.col);
+                let boundary = terminal_capture || matches!(self.peek(),
+                    Tok::PipeGt | Tok::Semi | Tok::RParen | Tok::RBracket |
+                    Tok::RBrace | Tok::Comma | Tok::Eof | Tok::Question);
+                let newline = self.i > 0
+                    && self.toks[self.i - 1].pos.line < self.pos().line;
+                if !boundary && !newline {
+                    return Err(unsupported(self.pos(), "postfix operations on std.await pipeline adapters"));
+                }
+                self.grow(1)?;
+                links += 1;
+                // The '$' prefix cannot appear in a user source identifier.
+                c = Expr { kind: ExprKind::Call("$atto_core_await".into(), vec![c]), pos };
+                continue;
+            }
             // A suspending closure is not a function named "await". Admit the
             // exact identity-await lambda as a narrow executable pipeline
             // stage until general first-class closures are lowered.
@@ -2792,6 +2920,17 @@ impl Parser {
             c = Expr { kind: ExprKind::Call(name, args), pos };
         }
         self.height -= links;
+        if self.reverse_pipe_at() {
+            if links != 0 {
+                return Err(Diagnostic::new(self.pos(), "E_PIPE_DIRECTION",
+                    "mixing '|>' and '<|' requires parentheses"));
+            }
+            c = self.parse_reverse_pipeline(c)?;
+            if *self.peek() == Tok::PipeGt {
+                return Err(Diagnostic::new(self.pos(), "E_PIPE_DIRECTION",
+                    "mixing '<|' and '|>' requires parentheses"));
+            }
+        }
         match self.peek() {
             Tok::Pipe => {
                 return Err(Diagnostic::new(
@@ -2867,6 +3006,9 @@ impl Parser {
                 // 'pending |> susp |f| -> await f >> val x' too early.
                 break;
             }
+            // Let the lower-precedence functional '<|' parser consume its
+            // contiguous two-token spelling, not numeric comparison.
+            if self.reverse_pipe_at() { break; }
             let op = match self.peek() {
                 Tok::Lt => BinOp::Lt,
                 Tok::Le => BinOp::Le,
@@ -2976,11 +3118,6 @@ impl Parser {
                 }
                 let inner = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Ownership(action, mutable, Box::new(inner)), pos });
-            },
-            Tok::Ident(s) if s == "nb" && self.word_at(1)==Some("readch") => {
-                self.advance();self.advance();
-                let ch=self.parse_postfix()?;
-                return Ok(Expr {kind:ExprKind::Call("$atto_ch_read".into(),vec![ch]),pos});
             },
             Tok::Ident(s) if s == "await" => {
                 self.advance();
@@ -3155,75 +3292,43 @@ impl Parser {
     /// `|n| : Result<int, Error> -> ...`. Unlike executable browser types,
     /// this syntax-only annotation admits generic and qualified names.
     fn parse_lambda_type(&mut self) -> R<String> {
-        // A generic annotation such as Box<Box<...<int>>> can be 100+
-        // levels deep. Recursive generic parsing consumes multiple native
-        // stack frames per level and can abort before E_NESTING is returned
-        // on smaller runner stacks. Parse the same grammar iteratively.
         self.enter()?;
-        let parsed = (|| -> R<String> {
-            let mut spelling = String::new();
-            let mut generic_depth = 0u32;
-            let mut need_type = true;
-            loop {
-                if need_type {
-                    if self.depth.saturating_add(generic_depth) > MAX_DEPTH
-                        || self.height.saturating_add(generic_depth) > MAX_TREE_HEIGHT {
-                        return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                            "lambda type nesting exceeds the parser depth budget"));
-                    }
-                    let type_name = match self.peek().clone() {
-                        Tok::Ident(s) if !is_reserved(&s) || s == "void" => {
-                            self.advance();
-                            s
-                        }
-                        _ => return Err(self.expected("a lambda return type")),
-                    };
-                    spelling.push_str(&type_name);
-                    while self.eat(&Tok::Dot) {
-                        let segment = match self.peek().clone() {
-                            Tok::Ident(s) => { self.advance(); s }
-                            _ => return Err(self.expected("a qualified type name")),
-                        };
-                        spelling.push('.');
-                        spelling.push_str(&segment);
-                    }
-                    if self.eat(&Tok::Lt) {
-                        spelling.push('<');
-                        generic_depth += 1;
-                        need_type = true;
-                        continue;
-                    }
-                    need_type = false;
+        let result = (|| {
+            let mut name = match self.peek().clone() {
+                Tok::Ident(s) if !is_reserved(&s) || s == "void" => {
+                    self.advance();
+                    s
                 }
-                if generic_depth == 0 {
-                    return Ok(spelling);
-                }
-                if self.eat(&Tok::Comma) {
-                    spelling.push(',');
-                    need_type = true;
-                    continue;
+                _ => return Err(self.expected("a lambda return type")),
+            };
+            while self.eat(&Tok::Dot) {
+                // Namespace/module segments may be spelled like keywords
+                // (e.g. my.types.Response). After '.', the token is never
+                // parsed as a control-flow keyword.
+                let part = match self.peek().clone() {
+                    Tok::Ident(part) => { self.advance(); part }
+                    _ => return Err(self.expected("a qualified type name")),
+                };
+                name.push('.');
+                name.push_str(&part);
+            }
+            if self.eat(&Tok::Lt) {
+                name.push('<');
+                loop {
+                    name.push_str(&self.parse_lambda_type()?);
+                    if !self.eat(&Tok::Comma) { break; }
+                    name.push(',');
                 }
                 self.expect(Tok::Gt, "'>' after lambda type arguments")?;
-                spelling.push('>');
-                generic_depth -= 1;
+                name.push('>');
             }
+            Ok(name)
         })();
         self.leave();
-        parsed
+        result
     }
 
     fn parse_lambda(&mut self, suspends: bool) -> R<ExprKind> {
-        // Each nested expression-bodied lambda adds several recursive parser
-        // frames. Check a *lambda-specific* budget before descending; the
-        // general MAX_DEPTH check alone can overflow the native thread stack
-        // on adversarial chains such as "|x| -> " repeated many times.
-        self.lambda_depth += 1;
-        if self.lambda_depth > MAX_LAMBDA_DEPTH {
-            self.lambda_depth -= 1;
-            return Err(Diagnostic::new(self.pos(), "E_NESTING",
-                "nested lambda bodies exceed the safe recursion budget"));
-        }
-        let result = (|| -> R<ExprKind> {
         self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
         let mut params = Vec::new();
         if !self.eat(&Tok::Pipe) {
@@ -3300,10 +3405,6 @@ impl Parser {
             LambdaBody::Expression(Box::new(self.parse_expr()?))
         };
         Ok(ExprKind::Lambda { params, return_type, body, suspends })
-        })();
-        // Always restore the guard, including on early syntax/limit errors.
-        self.lambda_depth -= 1;
-        result
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {
@@ -3349,12 +3450,6 @@ impl Parser {
                 return Ok(Expr { kind: inner.kind, pos });
             }
             Tok::Ident(s) => match s.as_str() {
-                "Channel" if *self.peek_at(1)==Tok::Lt => {
-                    self.advance();self.expect(Tok::Lt,"'<'")?;
-                    self.expect_word("int")?;self.expect(Tok::Gt,"'>'")?;
-                    self.expect(Tok::Dot,"'.'")?;self.expect_word("bounded")?;
-                    ExprKind::Call("$atto_ch_open".into(),self.parse_args()?)
-                },
                 "borrow_mut" if *self.peek_at(1) == Tok::Bang => {
                     return Err(Diagnostic::new(pos, "E_SYNTAX", "use 'borrow! mut owner', not 'borrow_mut! owner'"));
                 }
