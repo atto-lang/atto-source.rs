@@ -12,6 +12,11 @@ use crate::lexer::{Tok, Token};
 /// backend supports blocks of this size.
 pub const MAX_AOSOA_LANES: u64 = 1024;
 
+/// Canonical physical-layout ABI: 1, 2, 4, ..., 1024 lanes.
+pub(crate) fn valid_aosoa_lanes(n: u64) -> bool {
+    n <= MAX_AOSOA_LANES && n.is_power_of_two()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     Aos,
@@ -86,15 +91,15 @@ fn parse_layout(value: &[Token], pos: Pos) -> Result<Layout, Diagnostic> {
         Token { tok: Tok::RParen, .. },
     ] = value {
         if name == "aosoa" {
-            return if *n >= 1 && *n <= MAX_AOSOA_LANES {
+            return if valid_aosoa_lanes(*n) {
                 Ok(Layout::Aosoa(*n as u16))
             } else {
-                Err(error(pos, "E_LAYOUT_SIZE", "aosoa block size must be in 1..=1024"))
+                Err(error(pos, "E_LAYOUT_SIZE", "aosoa block size must be a power of two in 1..=1024"))
             };
         }
     }
     if matches!(value.first().map(|t| &t.tok), Some(Tok::Ident(name)) if name == "aosoa") {
-        return Err(error(pos, "E_LAYOUT_SIZE", "aosoa requires a constant positive integer block size in 1..=1024"));
+        return Err(error(pos, "E_LAYOUT_SIZE", "aosoa requires a constant power-of-two block size in 1..=1024"));
     }
     Err(error(pos, "E_LAYOUT_VALUE", "expected aos, soa or aosoa(<constant positive lanes>)"))
 }
@@ -213,6 +218,21 @@ mod tests {
         assert_eq!(b[0].element_span.1 - b[0].element_span.0, 1);
         assert_eq!(candidates("Array<Particle>").unwrap().len(), 0);
         assert_eq!(candidates("Array<Map<int, int>, layout=aosoa(16)>").unwrap()[0].layout, Layout::Aosoa(16));
+    }
+
+    #[test]
+    fn all_bounded_lane_counts_match_the_abi() {
+        for n in 0u64..=1025 {
+            let expected = matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024);
+            assert_eq!(valid_aosoa_lanes(n), expected, "{n}");
+            let src = format!("Array<Particle, layout=aosoa({n})>");
+            if expected {
+                assert_eq!(candidates(&src).unwrap()[0].layout, Layout::Aosoa(n as u16));
+            } else {
+                assert_eq!(candidates(&src).unwrap_err().code, "E_LAYOUT_SIZE", "{n}");
+            }
+        }
+        assert!(!valid_aosoa_lanes(u64::MAX));
     }
 
     #[test]

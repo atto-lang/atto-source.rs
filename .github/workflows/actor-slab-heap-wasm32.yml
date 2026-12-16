@@ -1,0 +1,30 @@
+name: Actual wasm32 actor slab heap
+on:
+  pull_request:
+    paths:
+      - 'src/actor_slab_heap.rs'
+      - 'verification/actor-slab-heap-wasm32*'
+      - '.github/workflows/actor-slab-heap-wasm32.yml'
+permissions:
+  contents: read
+jobs:
+  heap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Native and wasm32 actual allocator
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          work="$(mktemp -d)"
+          rustc --edition=2021 --test src/actor_slab_heap.rs -D warnings -o "$work/native"
+          "$work/native" --nocapture
+          for opt in 0 2; do
+            rustc --edition=2021 --target wasm32-unknown-unknown --crate-type cdylib -C opt-level="$opt" -C overflow-checks=yes -D warnings verification/actor-slab-heap-wasm32.rs -o "$work/heap.wasm"
+            node verification/actor-slab-heap-wasm32.mjs "$work/heap.wasm"
+          done
+          git diff --exit-code

@@ -1,0 +1,26 @@
+name: Theatre durable single-slot voter
+on:
+  pull_request:
+    paths: ['verification/signed-quorum/**','.github/workflows/theatre-durable-acceptor.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and durable voter tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          cd verification/signed-quorum
+          cargo generate-lockfile
+          sha256sum Cargo.lock
+          cargo test --locked --all-targets -- --nocapture
+          cargo test --locked --release --all-targets -- --nocapture
