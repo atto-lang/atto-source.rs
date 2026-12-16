@@ -1,0 +1,28 @@
+name: Checked i64 count addition
+on:
+  pull_request:
+    paths:
+      - 'parity/counts/**'
+      - '.github/workflows/count-add-parity.yml'
+      - 'native/**'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check proof and weakened guards
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 parity/counts/guard.smt2 > "$RUNNER_TEMP/results"
+          printf 'unsat\nunsat\nsat\nsat\n' | diff - "$RUNNER_TEMP/results"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          ulimit -c 0
+          cargo test --manifest-path native/Cargo.toml --test count_add_parity -- --nocapture

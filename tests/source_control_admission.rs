@@ -9,19 +9,20 @@ fn pos_at(source: &str, offset: usize) -> (u32,u32) {
 
 #[test]
 fn terminal_controls_are_rejected_in_comments_and_other_source_regions() {
-    for control in ['\u{001b}', '\u{007f}'] {
+    for control in ['\u{001b}', '\u{007f}', '\0'] {
+        let expected_code = if control == '\0' { "E_NUL" } else { "E_SOURCE_CONTROL" };
         for source in [
             format!("fnc main():int{{/*{control}*/return 42;}}"),
             format!("fnc main():int{{return 42;}}//{control}"),
             format!("fnc main():int{{return 42;}}/* {control} */"),
             format!("/* café 😀 */{control}"),
+            format!("pub fnc main(): int {{ val s = \"{control}\"; return 42; }}"),
         ] {
             let expected = source.find(control).expect("injected control");
             let error = lex(&source).expect_err("terminal control must be rejected");
-            assert_eq!(error.code, "E_SOURCE_CONTROL");
+            assert_eq!(error.code, expected_code);
             assert_eq!((error.pos.line, error.pos.col), pos_at(&source, expected));
-            assert!(compile(&source).is_err());
-            assert_eq!(error.message, "source contains terminal control");
+            assert_eq!(compile(&source).unwrap_err().code, expected_code);
         }
     }
 }

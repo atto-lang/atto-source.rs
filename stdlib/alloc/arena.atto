@@ -1,4 +1,4 @@
-// alloc/arena (atto-source.rs): deterministic bump placement over an explicit
+// alloc/arena: deterministic bump placement over an explicit
 // (used, capacity) cursor. No hidden heap, no GC; reset frees everything.
 import module mem from "atto.core/mem";
 define module arena as

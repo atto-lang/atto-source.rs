@@ -23,6 +23,7 @@ pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
 mod task_desugar;
+mod inheritance;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
@@ -938,7 +939,8 @@ pub fn check(p: &Program) -> R<TProgram> {
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
     *origin = None;
-    let desugared = task_desugar::desugar(p)?;
+    let inherited = inheritance::lower(p)?;
+    let desugared = task_desugar::desugar(&inherited)?;
     let lowered = direct_lambda::lower(&desugared)?;
     check_lowered(&lowered, bodies, origin)
 }
@@ -1275,6 +1277,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
+        // Protected state has its own initialization and publication
+        // protocol. A synthesized AST must not acquire ordinary-class
+        // deferred-final authority simply by changing a field's mode.
+        if c.state_container {
+            if let Some(field) = c.fields.iter().find(|f| f.init.is_none()) {
+                return Err(Diagnostic::new(field.pos, "E_INIT",
+                    format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
+            }
+        }
         let fields = fields_of(&c.name, &c.fields, false, 0)?;
         if fields.iter().any(|f| matches!(f.ty, Type::Class(_))) &&
             (c.state_container || c.ctor.is_some() || !c.methods.is_empty() ||
@@ -1328,7 +1339,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     "isolated/shared/untrusted scheduling and TenantVM confinement are not yet proven")),
         }
         if a.receive.is_none() {
-            return Err(Diagnostic::new(a.pos, "E_TYPE",
+            // A declared ingress contract without its required handler is a
+            // contract mismatch; retain the legacy diagnostic for bare actors.
+            let code = if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" };
+            return Err(Diagnostic::new(a.pos, code,
                 format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
@@ -1366,6 +1380,19 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
             None => Type::Void,
         };
+        if let Some(declared) = a.receives {
+            let expected = res(declared)?;
+            if a.receive.is_none() || expected != payload || expected == Type::Void {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_RECEIVES",
+                    format!("actor '{}' declared receives must match its concrete receive handler", a.name)));
+            }
+        }
+        if let Some(ActorSendEffect::Payload(declared)) = a.sends {
+            if !matches!(res(declared)?, Type::Int | Type::Bool) {
+                return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
+                    "this guest profile admits only int/bool DATA send bounds or sends never"));
+            }
+        }
         actors.push(ActorInfo {
             name: a.name.clone(),
             fields,
@@ -1791,6 +1818,59 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 format!("pure fnc '{}' cannot perform I/O, use shared state, or call an impure function", f.name)));
         }
     }
+    // Explicit actor DATA bounds must be checked on typed call targets.
+    // Tasks/generators have separate execution plans, and actor spawn can
+    // trigger a different initializer context. Until those effects are
+    // composed, reject only reachable opaque edges in explicit contracts.
+    if p.actors.iter().any(|actor| actor.sends.is_some()) {
+        use crate::actor_send_effect_graph::{audit_effect, EffectNode};
+        let opaque: BTreeSet<u32> = tasks.iter().map(|t| t.function)
+            .chain(generators.iter().map(|g| g.function)).collect();
+        let graph: Vec<EffectNode<Type>> = funcs.iter().enumerate().map(|(index, f)| {
+            let sends = std::cell::RefCell::new(Vec::new());
+            let calls = std::cell::RefCell::new(Vec::new());
+            if opaque.contains(&(index as u32)) {
+                calls.borrow_mut().push(u32::MAX);
+            }
+            let _ = any_in_stmts(&f.body, &|node| {
+                match &node.e {
+                    TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                    TExpr::Call(target, _) => calls.borrow_mut().push(*target),
+                    TExpr::Spawn(_) => calls.borrow_mut().push(u32::MAX),
+                    _ => {}
+                }
+                false
+            });
+            EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+        }).collect();
+        for (ai, actor) in p.actors.iter().enumerate() {
+            let Some(clause) = actor.sends else { continue };
+            let allowed = match clause {
+                ActorSendEffect::Never => None,
+                ActorSendEffect::Payload(ty) => Some(res(ty)?),
+            };
+            let info = &g.actors[ai];
+            let roots: Vec<u32> = info.receive_idx.into_iter()
+                .chain(info.methods.iter().map(|m| m.idx)).collect();
+            let initializers: Vec<EffectNode<Type>> = tactors[ai].inits.iter().map(|(_, init)| {
+                let sends = std::cell::RefCell::new(Vec::new());
+                let calls = std::cell::RefCell::new(Vec::new());
+                let _ = any_in(init, &|node| {
+                    match &node.e {
+                        TExpr::Send { value, .. } => sends.borrow_mut().push(value.ty),
+                        TExpr::Call(target, _) => calls.borrow_mut().push(*target),
+                        TExpr::Spawn(_) => calls.borrow_mut().push(u32::MAX),
+                        _ => {}
+                    }
+                    false
+                });
+                EffectNode { sends: sends.into_inner(), calls: calls.into_inner() }
+            }).collect();
+            audit_effect(allowed, &graph, &roots, &initializers).map_err(|err|
+                Diagnostic::new(actor.pos, "E_ACTOR_SEND_CONTRACT",
+                    format!("actor '{}' has a disallowed or unverified transitive DATA effect: {err:?}", actor.name)))?;
+        }
+    }
     let strings = funcs
         .iter()
         .any(|f| f.params.contains(&Type::Str) || f.ret == Type::Str || f.locals.contains(&Type::Str) || any_in_stmts(&f.body, &uses_str))
@@ -2077,8 +2157,13 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
 
 fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, imports: &mut Vec<Import>, data: &mut Vec<u8>) -> R<Option<TE>> {
     let Some(init) = f.init.as_ref() else {
-        // Incomplete final storage is never read before a proven constructor
-        // assignment. No synthetic initializer or implicit default is emitted.
+        // Defense in depth: a missing value may only represent the checked
+        // ordinary-class final initialization obligation. Actor/state/other
+        // field modes cannot silently turn absent values into allocator bytes.
+        if actor || f.binding != FieldBinding::Final || f.mode != FieldMode::Final {
+            return Err(Diagnostic::new(f.pos, "E_INIT",
+                format!("field '{owner}.{}' has no valid deferred initialization authority", f.name)));
+        }
         return Ok(None);
     };
     if let Type::Class(child) = ty {

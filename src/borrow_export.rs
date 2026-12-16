@@ -28,6 +28,8 @@
 //! Disabled by default: no cost unless `begin()` was called on this thread.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::diag::{Diagnostic, Pos};
 
@@ -709,10 +711,48 @@ pub struct Record {
     /// Ok(graph) or Err(reason the graph is unavailable).
     pub mir: Result<ExportGraph, String>,
     pub prefix_at_error: bool,
+    /// Original file identity of a function lowered by a source linker.
+    pub origin: Option<Arc<SourceOrigin>>,
+}
+
+#[derive(Debug)]
+pub struct SourceOrigin {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) unit_id: usize,
+}
+
+pub(crate) type ImportOrigins = BTreeMap<String, Arc<SourceOrigin>>;
+/// Inclusive line ends of consecutive linker-owned source pieces.
+pub(crate) type LinkedOrigins = Vec<(u32, Arc<SourceOrigin>)>;
+
+enum OriginScope {
+    Imports(ImportOrigins, bool),
+    Linked(LinkedOrigins),
 }
 
 thread_local! {
     static SINK: RefCell<Option<Vec<Record>>> = const { RefCell::new(None) };
+    static ORIGINS: RefCell<Option<OriginScope>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn with_import_origins<T>(origins: ImportOrigins, suppress_unmapped: bool, compile: impl FnOnce() -> T) -> T {
+    with_origins(OriginScope::Imports(origins, suppress_unmapped), compile)
+}
+
+pub(crate) fn with_linked_origins<T>(origins: LinkedOrigins, compile: impl FnOnce() -> T) -> T {
+    with_origins(OriginScope::Linked(origins), compile)
+}
+
+fn with_origins<T>(scope: OriginScope, compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<OriginScope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ORIGINS.with(|map| map.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(ORIGINS.with(|map| map.replace(Some(scope))));
+    compile()
 }
 
 /// Start collecting records on this thread.
@@ -735,7 +775,19 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     if !enabled() {
         return;
     }
+    let (origin, suppress) = ORIGINS.with(|scope| match scope.borrow().as_ref() {
+        Some(OriginScope::Imports(map, deny)) => (map.get(function).cloned(), *deny),
+        Some(OriginScope::Linked(pieces)) => {
+            let origin = pieces.iter().find(|(end_line, _)| end.line > 0 && end.line <= *end_line)
+                .map(|(_, origin)| origin.clone());
+            (origin, true)
+        }
+        None => (None, false),
+    });
     let local = outcome.map(|d| (d.code.to_string(), d.message.clone()));
+    let (trace, why_untraced) = if suppress && origin.is_none() {
+        (None, "rewritten source has no verified borrow evidence origin")
+    } else { (trace, why_untraced) };
     let (mir, prefix_at_error) = match trace {
         None => (Err(why_untraced.to_string()), false),
         Some(mut t) => {
@@ -759,7 +811,7 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
     };
     SINK.with(|s| {
         if let Some(records) = s.borrow_mut().as_mut() {
-            records.push(Record { function: function.to_string(), local, mir, prefix_at_error });
+            records.push(Record { function: function.to_string(), local, mir, prefix_at_error, origin });
         }
     });
 }
@@ -798,7 +850,8 @@ fn esc(s: &str) -> String {
     out
 }
 
-fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) -> String {
+fn mir_json(graph: &ExportGraph, compiler_git_sha: &str, source_sha256: &str,
+            source_unit_id: usize, function_id: usize) -> String {
     // Instruction ids are 1.. in block order across the whole function.
     let mut next = 0usize;
     let mut blocks = Vec::with_capacity(graph.blocks.len());
@@ -820,9 +873,9 @@ fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) ->
     let ids: Vec<String> = (1..=next).map(|i| i.to_string()).collect();
     format!(
         concat!(r#"{{"version":"atto-borrow-mir-v1","producer":{{"compilerGitSha":{},"sourceSha256":{},"#,
-                r#""sourceUnitId":1,"functionId":{}}},"entry":0,"expectedInstructionIds":[{}],"#,
+                r#""sourceUnitId":{},"functionId":{}}},"entry":0,"expectedInstructionIds":[{}],"#,
                 r#""blocks":[{}]}}"#),
-        esc(ctx.compiler_git_sha), esc(ctx.source_sha256), function_id,
+        esc(compiler_git_sha), esc(source_sha256), source_unit_id, function_id,
         ids.join(","), blocks.join(","))
 }
 
@@ -830,13 +883,18 @@ fn mir_json(graph: &ExportGraph, ctx: &ReportContext<'_>, function_id: usize) ->
 pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
     let mut out = String::new();
     for (index, r) in records.iter().enumerate() {
+        let (path, sha256, unit_id) = r.origin.as_deref().map_or(
+            (ctx.source_path, ctx.source_sha256, 1),
+            |origin| (origin.path.as_str(), origin.sha256.as_str(), origin.unit_id),
+        );
         let local = match &r.local {
             None => r#"{"verdict":"accept","code":null}"#.to_string(),
             Some((code, message)) =>
                 format!(r#"{{"verdict":"reject","code":{},"message":{}}}"#, esc(code), esc(message)),
         };
         let mir = match &r.mir {
-            Ok(graph) => format!(r#""mir":{}"#, mir_json(graph, ctx, index + 1)),
+            Ok(graph) => format!(r#""mir":{}"#,
+                mir_json(graph, ctx.compiler_git_sha, sha256, unit_id, index + 1)),
             Err(reason) => format!(r#""mirUnavailable":{}"#, esc(reason)),
         };
         let note = format!("atto-source.rs borrow_export {PROFILE}; census = event stream (not independent){}",
@@ -844,7 +902,7 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
         out.push_str(&format!(
             concat!(r#"{{"schema":"atto-borrow-backend-report-v1","backend":"rs","compilerGitSha":{},"#,
                     r#""sourcePath":{},"case":{},"function":{},"local":{},{},"note":{}}}"#, "\n"),
-            esc(ctx.compiler_git_sha), esc(ctx.source_path),
+            esc(ctx.compiler_git_sha), esc(path),
             ctx.case.map_or("null".to_string(), esc), esc(&r.function), local, mir, esc(&note)));
     }
     out
@@ -853,6 +911,68 @@ pub fn report_lines(records: &[Record], ctx: &ReportContext<'_>) -> String {
 #[cfg(test)]
 mod trace_budget_tests {
     use super::*;
+
+    #[test]
+    fn linked_source_partition_matches_independent_line_oracle() {
+        // Exhaust all three nonempty piece lengths through five lines,
+        // including every boundary and positions outside the linked file.
+        // This tests actual report admission, not only a model of it.
+        let mut cases = 0;
+        for a in 1u32..=5 {
+            for b in 1u32..=5 {
+                for c in 1u32..=5 {
+                    let lengths = [a, b, c];
+                    let mut total = 0;
+                    let pieces: LinkedOrigins = lengths.iter().enumerate().map(|(i, n)| {
+                        total += *n;
+                        (total, Arc::new(SourceOrigin {
+                            path: format!("unit{i}.atto"),
+                            sha256: format!("{:064x}", i + 1),
+                            unit_id: i + 1,
+                        }))
+                    }).collect();
+                    let oracle: Vec<_> = lengths.iter().enumerate()
+                        .flat_map(|(i, n)| std::iter::repeat(i + 1).take(*n as usize)).collect();
+                    begin();
+                    with_linked_origins(pieces, || {
+                        for line in 0..=total + 1 {
+                            let pos = Pos { line, col: 1 };
+                            let mut trace = FnTrace::new();
+                            trace.init(0, true, pos);
+                            record("body", Some(trace), "", None, pos);
+                        }
+                    });
+                    let rows = finish();
+                    assert_eq!(rows.len(), (total + 2) as usize);
+                    for (line, row) in rows.iter().enumerate() {
+                        let expected = line.checked_sub(1).and_then(|i| oracle.get(i)).copied();
+                        assert_eq!(row.origin.as_ref().map(|o| o.unit_id), expected);
+                        assert_eq!(row.mir.is_ok(), expected.is_some());
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 1375);
+        println!("BORROW_LINKED_ORIGIN_CASES={cases}");
+    }
+
+    #[test]
+    fn unmapped_rewrites_cannot_publish_mir_and_scope_restores() {
+        let pos = Pos::default();
+        begin();
+        let collect = || {
+            let mut trace = FnTrace::new();
+            trace.init(0, true, pos);
+            record("body", Some(trace), "", None, pos);
+        };
+        with_import_origins(Default::default(), true, collect);
+        collect();
+        let rows = finish();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].mir.is_err());
+        assert!(rows[1].mir.is_ok());
+    }
 
     #[test]
     fn exact_single_block_budget_includes_return() {
