@@ -1,0 +1,20 @@
+name: Canonical aligned layout guest
+on:
+  pull_request:
+    paths: ['tests/**','src/**','.github/workflows/time-index-aligned-layout-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: bash tests/run-time-index-aligned-layout-v1.sh
