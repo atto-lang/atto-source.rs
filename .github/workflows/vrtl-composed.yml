@@ -1,0 +1,32 @@
+name: Exact mixed Atto actor Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-composed/**'
+      - 'tests/vrtl_composed_actors.rs'
+      - '.github/workflows/vrtl-composed.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source blobs and candidate head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-composed/timeline.atto)" = "557c6a6af7540b2136ad5e3939809025133216ca"
+          test "$(git hash-object tests/vrtl-composed/restart.atto)" = "d9f30e1228ae0146f7516d8bdca5355766d2fc47"
+          test "$(git hash-object tests/vrtl-composed/dsp.atto)" = "89570f028e68d4b7d2daf07de0a58fde7369304c"
+          test "$(git hash-object tests/vrtl-composed/scalar.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup default 1.85.1
+      - name: Compile and execute mixed actor guest
+        run: RUST_MIN_STACK=16777216 cargo test --locked --test vrtl_composed_actors -- --nocapture
