@@ -53,7 +53,7 @@ fn compatible(a: &Method, b: &Method, program: &Program) -> bool {
 
 fn merge_pick<T: Clone, K: Ord>(
     into: &mut BTreeMap<K, Vec<Pick<T>>>, key: K, picked: Pick<T>,
-) where K: Ord {
+) {
     into.entry(key).or_default().push(picked);
 }
 
@@ -103,13 +103,21 @@ impl Resolver<'_> {
             };
             // No implicit constructor chain: the v1 lowering supports parents
             // with field initializers, but not user-defined base constructors.
-            if self.program.classes[parent_index].ctor.is_some() {
+            if self.program.classes[parent_index].ctor.is_some()
+                || self.program.classes[parent_index].state_container
+                || class.state_container {
+
                 return Err(fail(*pos, "E_UNSUPPORTED",
                     format!("inherited constructor '{}' requires explicit base initialization", base)));
             }
             let inherited = self.expand(parent_index, depth + 1)?;
             interfaces.extend(inherited.interfaces);
             for f in inherited.fields {
+                // A derived constructor never acquires the missing initialization
+                // obligation of a parent. No implicit base-constructor lowering.
+                if f.value.init.is_none() {
+                    return Err(fail(*pos, "E_INIT", "inherited field requires an explicit base initializer"));
+                }
                 if f.value.visibility != crate::ast::FieldVisibility::Public {
                     return Err(fail(*pos, "E_UNSUPPORTED",
                         format!("inheriting private field '{}.{}' is not yet supported",
@@ -278,6 +286,13 @@ pub fn lower(input: &Program) -> R<Program> {
         visiting: vec![false; n], cache: vec![None; n] };
     let mut program = input.clone();
     for (i, class) in program.classes.iter_mut().enumerate() {
+        if class.bases.is_empty() && class.implements.is_empty()
+            && class.methods.iter().all(|m| !m.override_member) {
+            continue;
+        }
+        if class.state_container {
+            return Err(fail(class.pos, "E_UNSUPPORTED", "protected state cannot use ordinary inheritance"));
+        }
         let expanded = resolver.expand(i, 0)?;
         class.fields = expanded.fields.into_iter().map(|f| f.value).collect();
         class.methods = expanded.methods.into_iter().map(|mut m| {
