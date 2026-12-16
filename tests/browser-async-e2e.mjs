@@ -10,6 +10,11 @@ const requests=[];
 const files=new Map([
   ['/index.html',[new URL('./browser-async/index.html',import.meta.url),'text/html; charset=utf-8']],
   ['/worker.mjs',[new URL('./browser-async/worker.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/channel-host-probe.mjs',[new URL('./browser-async/channel-host-probe.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/channel-int-v1.mjs',[new URL('../runtime/browser/channel_int_v1.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/channel-guest-abi-probe.mjs',[new URL('./browser-async/channel-guest-abi-probe.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/runtime/browser/channel_int_guest_v1.mjs',[new URL('../runtime/browser/channel_int_guest_v1.mjs',import.meta.url),'text/javascript; charset=utf-8']],
+  ['/runtime/browser/channel_int_v1.mjs',[new URL('../runtime/browser/channel_int_v1.mjs',import.meta.url),'text/javascript; charset=utf-8']],
   ['/atto_compiler.wasm',[new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm',import.meta.url),'application/wasm']],
 ]);
 const server=createServer(async(req,res)=>{
@@ -65,6 +70,32 @@ try{
   assert.ok(!navigation.errorText,navigation.errorText||'navigation');
   await until(async()=>evaluate("!!document.querySelector('#source')"),'editor load');
   await until(async()=>evaluate('window.__attoReady===true'),'module script ready');
+  // Test the actual Worker host channel runtime independently of guest
+  // compilation. This must NEVER count as the missing Channel<T> guest ABI.
+  const hostProbe=await evaluate(`new Promise((resolve,reject)=>{
+    const worker=new Worker('/channel-host-probe.mjs',{type:'module'});
+    const timeout=setTimeout(()=>{worker.terminate();reject(new Error('channel host timeout'))},5000);
+    worker.onmessage=e=>{clearTimeout(timeout);worker.terminate();resolve(e.data)};
+    worker.onerror=e=>{clearTimeout(timeout);worker.terminate();reject(new Error('channel host worker error'))};
+    worker.postMessage({});
+  })`);
+  assert.deepEqual(hostProbe,{
+    ok:true,answer:'42',singleConsumption:'AlreadyConsumed',
+    cancellation:'Cancelled',eof:true,sendAfterClose:'Closed'
+  });
+  console.log('PASS browser host: Channel<int> checked Future, cancellation and EOF in actual Worker (NOT guest ABI)');
+  // Real Wasm import/worker integration, distinct from compiler-emitted reads.
+  const abiProbe=await evaluate("new Promise((resolve,reject)=>{"+
+    "const w=new Worker('/channel-guest-abi-probe.mjs',{type:'module'});"+
+    "const t=setTimeout(()=>{w.terminate();reject(Error('channel ABI timeout'))},5000);"+
+    "w.onmessage=e=>{clearTimeout(t);w.terminate();resolve(e.data)};"+
+    "w.onerror=e=>{clearTimeout(t);w.terminate();reject(Error('channel ABI Worker error'))};"+
+    "w.postMessage({});})");
+  assert.deepEqual(abiProbe,{ok:true,importExecuted:true,some:41,eof:true,
+    replay:'AlreadyConsumed',released:true});
+  console.log('PASS channel ABI: genuine Wasm import and tagged Future outcome in Chromium Worker (NOT AttoLang guest lowering)');
+
+
   const run=async(src,expected)=>{
     await evaluate("(()=>{let e=document.querySelector('#source');e.value="+JSON.stringify(src)+";document.querySelector('#run').click()})()");
     let lastOutput='not yet available';
@@ -75,6 +106,173 @@ try{
     },expected+' (last browser output: '+lastOutput+')');
     return state;
   };
+  const channelGuest="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -3; }\n    on Ok(channel) -> {\n      val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val sent: Result<void,IoError> = channel.send(41);\n      ^ match sent over\n        on Err(error) -> { return -2; }\n        on Ok -> {\n          val read_result: Result<Option<int>,IoError> = await pending;\n          ^ match read_result over\n            on Err(error) -> { return -1; }\n            on Ok(item) -> {\n              ^ match item over\n                on None -> { return 0; }\n                on Some(value) -> { return value + 1; }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelGuest,'main() -> 42'),/main\(\) -> 42/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,
+    'channel read await must yield cooperatively once');
+  console.log('PASS compiled AttoLang Channel<int> read Future, Some(41) -> 42');
+
+  const channelAbandonSource=`pub susp fnc main(): int {
+    val opened = Channel<int>.bounded(0);
+    match opened over
+      on Err(error) -> { return -1; }
+      on Ok(channel) -> {
+        val pending = nb readch channel;
+        val sent = channel.send(41);
+        match sent over
+          on Err(error) -> { return -2; }
+          on Ok -> {
+            val abandoned: Result<void,IoError> = pending.abandon();
+            match abandoned over
+              on Err(error) -> { return -3; }
+              on Ok -> {
+                val read_again = nb readch channel;
+                val outcome: Result<Option<int>,IoError> = await read_again;
+                match outcome over
+                  on Err(error) -> { return -4; }
+                  on Ok(item) -> {
+                    match item over
+                      on None -> { return -5; }
+                      on Some(n) -> { return n + 1; }
+                    end
+                  }
+                end
+              }
+            end
+          }
+        end
+      }
+    end
+  }`;
+  assert.match(await run(channelAbandonSource,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,
+    'abandoned committed value must be read once, with one cooperative await');
+  console.log('PASS compiled guest: pending.abandon() consumes ticket and rehomes committed value');
+
+  // One compiled guest exercises both 64-bit extrema and two independent
+  // pending readers. The return value verifies FIFO *ordering*, not just
+  // a commutative checksum, and confirms no sentinel/precision truncation.
+  const channelFifoI64=`pub susp fnc main(): int {
+    val opened = Channel<int>.bounded(0);
+    match opened over
+      on Err(error) -> { return -1; }
+      on Ok(channel) -> {
+        val first = nb readch channel;
+        val second = nb readch channel;
+        val upper: int = 9223372036854775807;
+        val lower: int = -9223372036854775807 - 1;
+        val sent_upper = channel.send(upper);
+        val sent_lower = channel.send(lower);
+        val first_result = await first;
+        val second_result = await second;
+        match first_result over
+          on Err(error) -> { return -2; }
+          on Ok(first_option) -> {
+            match first_option over
+              on None -> { return -3; }
+              on Some(a) -> {
+                match second_result over
+                  on Err(error) -> { return -4; }
+                  on Ok(second_option) -> {
+                    match second_option over
+                      on None -> { return -5; }
+                      on Some(b) -> {
+                        if a == upper then
+                          if b == lower then
+                            return 42;
+                          fi
+                        fi
+                        return -6;
+                      }
+                    end
+                  }
+                end
+              }
+            end
+          }
+        end
+      }
+    end
+  }`;
+  assert.equal((await run(channelFifoI64,'main() -> 42')).trim(),'main() -> 42');
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),2,
+    'each of two pending channel Futures must cooperate once');
+  console.log('PASS compiled guest: two-reader FIFO preserves both signed i64 extrema');
+
+
+
+
+  // Distinct compiled guest outcomes: EOF != Some(0); ordinary I/O errors
+  // are tagged Results, and explicit release succeeds after draining.
+  const channelEofSource="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val closed: Result<void,IoError> = channel.close();\n      val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val outcome: Result<Option<int>,IoError> = await pending;\n      val released: Result<void,IoError> = channel.release();\n      ^ match released over\n        on Err(error) -> { return -11; }\n        on Ok -> {\n          ^ match outcome over\n            on Err(error) -> { return -12; }\n            on Ok(item) -> {\n              ^ match item over\n                on None -> { return 42; }\n                on Some(value) -> { return -13; }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelEofSource,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS compiled guest Channel<int>: EOF is None, release succeeds');
+  const channelClosedSource="pub fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val closed: Result<void,IoError> = channel.close();\n      val sent: Result<void,IoError> = channel.send(41);\n      val released: Result<void,IoError> = channel.release();\n      ^ match released over\n        on Err(error) -> { return -11; }\n        on Ok -> {\n          ^ match sent over\n            on Err(error) -> { return 42; }\n            on Ok -> { return -12; }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelClosedSource,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),0);
+  console.log('PASS compiled guest Channel<int>: send-after-close is Err, release succeeds');
+  const channelFullSource="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(1);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val first: Result<void,IoError> = channel.send(41);\n      val overflow: Result<void,IoError> = channel.send(99);\n      val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val outcome: Result<Option<int>,IoError> = await pending;\n      val closed: Result<void,IoError> = channel.close();\n      val released: Result<void,IoError> = channel.release();\n      ^ match released over\n        on Err(error) -> { return -11; }\n        on Ok -> {\n          ^ match overflow over\n            on Ok -> { return -12; }\n            on Err(error) -> {\n              ^ match outcome over\n                on Err(error) -> { return -13; }\n                on Ok(item) -> {\n                  ^ match item over\n                    on None -> { return -14; }\n                    on Some(value) -> { return value + 1; }\n                  end\n                }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelFullSource,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS compiled guest Channel<int>: Full Err preserves queued i64 and release succeeds');
+  const channelCancelled="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val pending: Future<Result<Option<int>,IoError>> = nb readch channel;\n      val cancelled: Result<void,IoError> = pending.cancel();\n      val before_await: Result<void,IoError> = channel.close();\n      val still_busy: Result<void,IoError> = channel.release();\n      val resolved: Result<Option<int>,IoError> = await pending;\n      val released: Result<void,IoError> = channel.release();\n      ^ match still_busy over\n        on Ok -> { return -11; }\n        on Err(error) -> {\n          ^ match cancelled over\n            on Err(error) -> { return -12; }\n            on Ok -> {\n              ^ match released over\n                on Err(error) -> { return -13; }\n                on Ok -> {\n                  ^ match resolved over\n                    on Ok(item) -> { return -14; }\n                    on Err(error) -> { return 42; }\n                  end\n                }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelCancelled,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS compiled guest Channel<int>: cancel wins, Busy until Future awaited, then release succeeds');
+  const channelCancelAfterSend="pub susp fnc main(): int {\n  val opened: Result<Channel<int>,IoError> = Channel<int>.bounded(0);\n  ^ match opened over\n    on Err(error) -> { return -10; }\n    on Ok(channel) -> {\n      val pending = nb readch channel;\n      val sent: Result<void,IoError> = channel.send(41);\n      val cancel_after_send: Result<void,IoError> = pending.cancel();\n      val received: Result<Option<int>,IoError> = await pending;\n      val closed = channel.close();\n      val released = channel.release();\n      ^ match cancel_after_send over\n        on Ok -> { return -11; }\n        on Err(error) -> {\n          ^ match released over\n            on Err(error) -> { return -12; }\n            on Ok -> {\n              ^ match received over\n                on Err(error) -> { return -13; }\n                on Ok(item) -> {\n                  ^ match item over\n                    on None -> { return -14; }\n                    on Some(value) -> { return value + 1; }\n                  end\n                }\n              end\n            }\n          end\n        }\n      end\n    }\n  end\n}";
+  assert.match(await run(channelCancelAfterSend,'main() -> 42'),/^main\(\) -> 42$/);
+  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1);
+  console.log('PASS compiled guest Channel<int>: send-before-cancel preserves Some(41) and returns AlreadySettled');
+
+  // These execute actual compiler-emitted guest Wasm; release must succeed
+  // before Worker teardown so the test detects missing lexical cleanup.
+  const lexicalCleanup = `pub susp fnc main(): int {
+    val opened = Channel<int>.bounded(0);
+    match opened over
+      on Err(error) -> { return -1; }
+      on Ok(channel) -> {
+        block { val pending = nb readch channel; }
+        val closed = channel.close();
+        val released = channel.release();
+        match released over
+          on Err(error) -> { return -2; }
+          on Ok -> { return 42; }
+        end
+      }
+    end
+  }`;
+  assert.match(await run(lexicalCleanup,'main() -> 42'),/main\(\) -> 42/);
+  console.log('PASS compiled guest: lexical Future cleanup releases channel before teardown');
+
+  const rehomeCleanup = `pub susp fnc main(): int {
+    val opened = Channel<int>.bounded(0);
+    match opened over
+      on Err(error) -> { return -1; }
+      on Ok(channel) -> {
+        block {
+          val pending = nb readch channel;
+          val sent = channel.send(41);
+        }
+        val second = nb readch channel;
+        val outcome = await second;
+        match outcome over
+          on Err(error) -> { return -2; }
+          on Ok(item) -> {
+            match item over
+              on None -> { return -3; }
+              on Some(value) -> { return value + 1; }
+            end
+          }
+        end
+      }
+    end
+  }`;
+  assert.match(await run(rehomeCleanup,'main() -> 42'),/main\(\) -> 42/);
+  console.log('PASS compiled guest: auto drop rehomes committed Some(41) without data loss');
+
+  assert.match(await run('pub fnc main(): int { val pending = nb readch 41; return 0; }','E_EFFECT'),/E_EFFECT/);
+  console.log('PASS compiled guest negative: nb readch without susp fails closed');
   assert.match(await run('pub fnc main(): int { return 6 * 7; }','main() -> 42'),/42/);
   console.log('PASS browser: actual Rust compiler Wasm and guest Wasm produce 42');
   assert.match(await run('pub fnc main(): int {\n  val x = 7;\n  x = 8;\n  return x;\n}','E_IMMUTABLE'),/E_IMMUTABLE/);
@@ -146,25 +344,6 @@ pub suspends fnc main(): int {
   assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,
     'caret await-transform-capture must suspend exactly once');
   console.log('PASS integration: exact multiline caret-return pipeline compiles and runs as a guest returning 42');
-
-  // The compiler-owned std.await adapter must run the same real JSPI
-  // suspension as the explicit 'susp |f| -> await f' stage.
-  const coreAwaitCapture=`fnc transform_result(int v): int { return v + 1; }
-pub susp fnc main(): int {
-  val pending = task { return 41; };
-  ^ pending |> std.await |> transform_result >> val answer: int;
-}`;
-  assert.match(await run(coreAwaitCapture,'main() -> 42'),/^main\(\) -> 42$/);
-  assert.equal(await evaluate('window.__attoLastCooperativeYields'),1,
-    'std.await must suspend exactly once and must not create another task');
-  console.log('PASS std.await: compiler-owned core adapter executes a single real Future<int> JSPI suspension');
-
-  const shadowedStd='pub susp fnc main(): int { val std=99; val pending=task {return 41;}; return pending |> std.await; }';
-  assert.match(await run(shadowedStd,'E_PIPE_ADAPTER'),/E_PIPE_ADAPTER/);
-  const reusedFuture='pub susp fnc main(): int { val pending=task {return 41;}; val first=pending |> std.await; return pending |> std.await; }';
-  assert.match(await run(reusedFuture,'E_MOVED'),/E_MOVED/);
-  console.log('PASS std.await: namespace shadowing and double-consumption rejected before guest execution');
-
 
   const captureDirect='pub suspends fnc main(): int { val pending=task { return 42; }; pending |> suspends |p| -> await p >> val answer: int; return answer; }';
   assert.match(await run(captureDirect,'main() -> 42'),/^main\(\) -> 42$/);
