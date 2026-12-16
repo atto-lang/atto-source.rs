@@ -4019,24 +4019,11 @@ impl<'a> FnCx<'a> {
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
         let mut seen: BTreeSet<i64> = BTreeSet::new();
         let mut covered = false;
-        // A value-returning exhaustive match is a definite function exit.
-        // Non-returning statement matches must retain normal continuation.
-        let mut all_exiting = true;
-        // A previous arm's successful body must suppress every later arm.
-        // Keep dispatch linear in the number of cases; do not hoist payload
-        // reads for later candidates ahead of first-match selection.
-        let selected = self.temp(Type::Bool, pos)?;
-        let not_selected = || TE {
-            e: TExpr::Not(Box::new(TE {
-                e: TExpr::Local(selected),
-                ty: Type::Bool,
-            })),
-            ty: Type::Bool,
-        };
-        let mut out = vec![
-            TStmt::Set(tmp, subj),
-            TStmt::Set(selected, TE { e: TExpr::Bool(false), ty: Type::Bool }),
-        ];
+        let mut out = Vec::new();
+        // Guards run in the If condition, before their arm body. Stage each
+        // guarded binding beforehand, but read tagged payloads ONLY after
+        // confirming the corresponding variant discriminant.
+        let mut match_setup = vec![TStmt::Set(tmp, subj)];
         let mut after: BTreeSet<u32> = BTreeSet::new();
         for (i, arm) in arms.iter().enumerate() {
             if covered {
@@ -4059,13 +4046,9 @@ impl<'a> FnCx<'a> {
                         _ => return Err(type_err(arm.pos,
                             format!("variant '{name}' is not part of {}", self.tn(sty)))),
                     };
-                    // A tagged variant can be tested without extracting its
-                    // payload: Ok() / Err() / Some() and their (_) spellings.
-                    // Only *binding* a non-existent payload is an arity error.
-                    // No implicit 'value' or 'error' local is manufactured.
-                    if needed.is_none() && bind.is_some() {
+                    if bind.is_some() != needed.is_some() {
                         return Err(Diagnostic::new(arm.pos, "E_ARITY",
-                            format!("pattern '{name}' has no payload to bind")));
+                            format!("pattern '{name}' has incorrect payload arity")));
                     }
                     (Some(tag), bind.as_deref(), needed)
                 }
@@ -4082,7 +4065,7 @@ impl<'a> FnCx<'a> {
             });
             self.scopes.push(Vec::new());
             let r = (|| -> R<(TE, Vec<TStmt>)> {
-                let mut candidate_body = Vec::new();
+                let mut body = Vec::new();
                 if let Some(name) = payload_name {
                     let ty = payload_ty.expect("the pattern binds a value");
                     let slot = self.declare(name, ty, false, arm.pos)?;
@@ -4091,48 +4074,47 @@ impl<'a> FnCx<'a> {
                     } else {
                         TE { e: TExpr::AdtPayload(Box::new(get())), ty }
                     };
-                    // Binding takes place only when this candidate is reached
-                    // and its variant was confirmed by the outer If. Guarded
-                    // values must be available *before* the guard is called.
-                    candidate_body.push(TStmt::Set(slot, value));
+                    let assignment = TStmt::Set(slot, value);
+                    if arm.guard.is_some() {
+                        if let Some(tag_test) = test.as_ref() {
+                            // Reading Some/Ok/Err payload before checking its
+                            // tag would be unsound (and can read uninitialized
+                            // storage for the opposite variant).
+                            match_setup.push(TStmt::If(
+                                vec![(tag_test.clone(), vec![assignment])], None,
+                            ));
+                        } else {
+                            // A whole-value binding is always safe to copy.
+                            match_setup.push(assignment);
+                        }
+                    } else {
+                        body.push(assignment);
+                    }
                 }
                 let guard = match &arm.guard {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                let checked_body = self.stmts(&arm.body)?;
-                let exits = returns(&checked_body);
-                all_exiting &= exits;
-                if !exits {
+                body.extend(self.stmts(&arm.body)?);
+                if !returns(&body) {
                     after.extend(self.moved.iter().copied());
                 }
                 self.moved = at_arm;
-                let mut chosen_body = vec![TStmt::Set(selected, TE {
-                    e: TExpr::Bool(true),
-                    ty: Type::Bool,
-                })];
-                chosen_body.extend(checked_body);
-                if let Some(g) = guard {
-                    // A failed guard leaves 'selected' false so the next arm
-                    // is tried. A successful guard selects before entering a
-                    // possibly non-returning body.
-                    candidate_body.push(TStmt::If(vec![(g, chosen_body)], None));
-                } else {
-                    candidate_body.extend(chosen_body);
-                }
-                let cond = match test {
-                    None => not_selected(),
-                    Some(tag_test) => TE {
+                let truth = TE { e: TExpr::Bool(true), ty: Type::Bool };
+                let cond = match (test, guard) {
+                    (None, None) => truth,
+                    (Some(t), None) => t,
+                    (None, Some(g)) => g,
+                    (Some(t), Some(g)) => TE {
                         e: TExpr::Ternary(
-                            Box::new(not_selected()),
-                            Box::new(tag_test),
+                            Box::new(t), Box::new(g),
                             Box::new(TE { e: TExpr::Bool(false), ty: Type::Bool }),
                         ),
                         ty: Type::Bool,
                     },
                 };
-                Ok((cond, candidate_body))
+                Ok((cond, body))
             })();
             self.pop_scope();
             let (cond, body) = r?;
@@ -4145,27 +4127,15 @@ impl<'a> FnCx<'a> {
                     None => covered = true,
                 }
             }
-            out.push(TStmt::If(vec![(cond, body)], None));
+            out.push((cond, body));
         }
         if !covered {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
         self.moved = after;
-        // The static exhaustiveness proof guarantees selection.  When
-        // every chosen arm definitely exits, reaching the end is impossible,
-        // and the unconditional trap also preserves the function-level
-        // definite-return proof.  Otherwise, successful statement arms must
-        // continue after the match; trap only if no arm was selected.
-        if all_exiting {
-            out.push(TStmt::Unreachable);
-        } else {
-            out.push(TStmt::If(
-                vec![(not_selected(), vec![TStmt::Unreachable])],
-                None,
-            ));
-        }
-        Ok(TStmt::Block(out))
+        match_setup.push(TStmt::If(out, Some(vec![TStmt::Unreachable])));
+        Ok(TStmt::Block(match_setup))
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
