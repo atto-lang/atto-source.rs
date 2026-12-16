@@ -27,7 +27,7 @@ fn colon_annotated_rx_pipeline_and_arrays_parse() {
     assert_eq!(method, "take");
     let ExprKind::MethodCall(base, method, args) = &base.kind else { panic!("expected map") };
     assert_eq!(method, "map");
-    let ExprKind::Lambda { params, return_type, body } = &args[0].kind else { panic!("expected lambda") };
+    let ExprKind::Lambda { params, return_type, body, .. } = &args[0].kind else { panic!("expected lambda") };
     assert_eq!(params, &["n"]);
     assert_eq!(return_type.as_deref(), Some("int"));
     assert!(matches!(body, LambdaBody::Statement(_)));
@@ -79,4 +79,21 @@ fn parsed_but_unlowered_lambda_fails_closed() {
     let err = atto_compiler::compile(src).unwrap_err();
     assert_eq!(err.code, "E_UNSUPPORTED");
     assert!(err.message.contains("lambdas"), "{err}");
+}
+
+#[test]
+fn typed_lambda_parameter_spellings_preserve_metadata_and_return_type() {
+    for lambda in ["|v: int| -> 42", "|int v| -> 42", "|v: int| : int -> 42", "|int v| : int -> 42"] {
+        let p = parse(&main_with(lambda));
+        let Stmt::Bind { init, .. } = &p.funcs[0].body[1] else { panic!("binding") };
+        let ExprKind::Lambda { params, parameter_types, return_type, .. } = &init.kind else { panic!("lambda") };
+        assert_eq!(params, &["v"]);
+        assert_eq!(parameter_types, &[Some("int".to_owned())]);
+        assert_eq!(return_type.as_deref(), if lambda.contains("| :") { Some("int") } else { None });
+    }
+    for lambda in ["|v: int, int v| -> 42", "|int v, v: int| -> 42"] {
+        let source = main_with(lambda);
+        let d = Parser::new(lexer::lex(&source).unwrap()).parse_program().unwrap_err();
+        assert_eq!(d.code, "E_DUPLICATE", "{lambda}: {d}");
+    }
 }
