@@ -1,0 +1,25 @@
+// expect-exit: 42
+fnc present(): Result<Option<int>,Error> { return Ok(Some(42)); }
+fnc absent(): Result<Option<int>,Error> { return Ok(None); }
+fnc rejected(Error original): Result<Option<int>,Error> { return Err(original); }
+pub fnc main(): int {
+  val Error original = Error("existing");
+  val Result<int,Error> a = trap! present();
+  val Result<int,Error> b = trap! absent();
+  val Result<int,Error> c = trap! rejected(original);
+  match c over
+    on Ok(v) -> { return 1; }
+    on Err(e) -> {
+      if !e.is_same_instance(original) then return 2; fi
+      if e.code() neq 0 then return 3; fi
+    }
+  end
+  match b over
+    on Ok(v) -> { return 4; }
+    on Err(e) -> { if e.code() neq 131073 then return 5; fi }
+  end
+  match a over
+    on Err(e) -> { return 6; }
+    on Ok(v) -> { return v; }
+  end
+}

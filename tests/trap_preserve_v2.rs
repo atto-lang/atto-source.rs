@@ -20,13 +20,13 @@ fn program(expr: &str, ty: &str) -> String {
     format!("{OPTIONAL}\npub fnc main(): int {{ val {ty} result = {expr}; return 42; }}")
 }
 #[test]
-fn preserve_admitted_and_default_fails_closed() {
+fn preserve_and_normalize_have_distinct_static_types() {
     let src = program("trap!? maybe()", "Result<Option<int>,Error>");
     let bytes = compile(&src).expect("preserve must use existing typed Result lowering");
     assert_eq!(&bytes[..8], b"\0asm\x01\0\0\0");
     for expr in ["trap! maybe()", "trap maybe()"] {
-        let err = compile(&program(expr, "Result<int,Error>")).unwrap_err();
-        assert_eq!(err.code, "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED", "{expr}");
+        assert!(compile(&program(expr, "Result<int,Error>")).is_ok(), "{expr}");
+        assert!(compile(&program(expr, "Result<Option<int>,Error>")).is_err(), "{expr}");
     }
     assert!(compile(&program("trap!? maybe()", "Result<int,Error>")).is_err());
     assert!(compile(&program("trap! ? maybe()", "Result<int,Error>")).is_err());
