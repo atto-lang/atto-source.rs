@@ -863,3 +863,89 @@ fn authenticated_external_enum_matches_nominal_variants_exhaustively() {
         assert_eq!(compile_registry_guest(&source,&[&p]).unwrap_err().code,code,"{source}");
     }
 }
+
+#[test]
+fn registry_session_reuses_only_successful_lock_pinned_isolated_checks() {
+    use atto_compiler::{registry_namespace::{RegistryCheckSession,compile_registry_guest},library::TargetOs};
+    let p=verify(MANIFEST,&INPUTS).unwrap();
+    let root="import pkg '@org/project/package'; pub fnc main(): int { return package.http.get(41); }";
+    let edited=root.replace("get(41)","get(42)");
+    let mut session=RegistryCheckSession::default();
+    let first=session.build_for_target(root,&[&p],false,TargetOs::Posix).unwrap();
+    assert_eq!((first.checked_namespaces,first.reused_namespaces),(3,0));
+    let warm=session.build_for_target(&edited,&[&p],false,TargetOs::Posix).unwrap();
+    assert_eq!((warm.checked_namespaces,warm.reused_namespaces),(0,3));
+    assert_eq!(warm.bytes,compile_registry_guest(&edited,&[&p]).unwrap());
+    let bad=edited.replace("http.get","http.secret");
+    assert_eq!(session.build_for_target(&bad,&[&p],false,TargetOs::Posix).unwrap_err().code,"E_PRIVATE");
+    let restored=session.build_for_target(root,&[&p],false,TargetOs::Posix).unwrap();
+    assert_eq!((restored.checked_namespaces,restored.reused_namespaces),(0,3));
+    assert_eq!(restored.bytes,first.bytes);
+    let mut inputs=INPUTS; inputs[0].source="use namespace http; pub fnc get(int x): int { return x+2; }";
+    let q=verify(MANIFEST,&inputs).unwrap();
+    let repinned=session.build_for_target(root,&[&q],false,TargetOs::Posix).unwrap();
+    assert_eq!((repinned.checked_namespaces,repinned.reused_namespaces),(1,2));
+    assert_eq!(repinned.bytes,compile_registry_guest(root,&[&q]).unwrap());
+    let target=session.build_for_target(root,&[&q],false,TargetOs::Windows).unwrap();
+    assert_eq!((target.checked_namespaces,target.reused_namespaces),(3,0));
+    let cold=session.build_for_target(root,&[&q],true,TargetOs::Windows).unwrap();
+    assert_eq!((cold.checked_namespaces,cold.reused_namespaces),(3,0));
+    assert_eq!(target.bytes,cold.bytes);
+    if let Ok(dir)=std::env::var("ATTO_REGISTRY_GUEST_DIR"){
+        for (name,bytes) in [("memo-cold",first.bytes),("memo-root-edit",warm.bytes),("memo-repinned",repinned.bytes)]{
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wasm")),bytes).unwrap();
+        }
+    }
+}
+
+#[test]
+fn registry_session_multifile_and_evidence_are_independently_checked() {
+    use atto_compiler::{registry_namespace::{RegistryCheckSession,compile_registry_guest},borrow_export,library::TargetOs};
+    let mut inputs=INPUTS.to_vec();
+    inputs.push(SnapshotSource{path:"src/http/extra.atto",source:"use namespace http; pub fnc extra(int x): int { return x+1; }"});
+    let p=verify(MANIFEST,&inputs).unwrap();
+    let root="import pkg '@org/project/package'; pub fnc main(): int { return package.http.extra(41); }";
+    let mut s=RegistryCheckSession::default();
+    let a=s.build_for_target(root,&[&p],false,TargetOs::Posix).unwrap();
+    assert_eq!((a.checked_namespaces,a.reused_namespaces),(3,0));
+    let mut reordered=inputs.clone();reordered.reverse();
+    let reordered=verify(MANIFEST,&reordered).unwrap();
+    let b=s.build_for_target(root,&[&reordered],false,TargetOs::Posix).unwrap();
+    assert_eq!((b.checked_namespaces,b.reused_namespaces),(0,3));
+    assert_eq!(a.bytes,b.bytes);
+    inputs.last_mut().unwrap().source="use namespace http; pub fnc extra(int x): int { return x+2; }";
+    let q=verify(MANIFEST,&inputs).unwrap();
+    // Fresh evidence must not replace the existing ordinary generation.
+    borrow_export::begin();
+    let evidence=s.build_for_target(root,&[&q],false,TargetOs::Posix);
+    let reports=borrow_export::finish();
+    let evidence=evidence.unwrap();
+    assert_eq!((evidence.checked_namespaces,evidence.reused_namespaces),(3,0));
+    assert!(reports.iter().any(|r|r.function=="extra" && r.local.is_none()));
+    assert!(!reports.is_empty());
+    let c=s.build_for_target(root,&[&q],false,TargetOs::Posix).unwrap();
+    assert_eq!((c.checked_namespaces,c.reused_namespaces),(1,2));
+    assert_eq!(c.bytes,evidence.bytes);
+    assert_eq!(c.bytes,compile_registry_guest(root,&[&q]).unwrap());
+    let manifest=MANIFEST.replace("1.0.0","1.0.1");
+    let v=verify(&manifest,&inputs).unwrap();
+    let next=s.build_for_target(root,&[&v],false,TargetOs::Posix).unwrap();
+    assert_eq!((next.checked_namespaces,next.reused_namespaces),(3,0));
+    inputs.last_mut().unwrap().path="src/http/other.atto";
+    let renamed=verify(&manifest,&inputs).unwrap();
+    let r=s.build_for_target(root,&[&renamed],false,TargetOs::Posix).unwrap();
+    assert_eq!((r.checked_namespaces,r.reused_namespaces),(1,2));
+    let before=r.bytes;
+    // A newly verified source inventory is not automatically a valid program.
+    inputs.last_mut().unwrap().source="use namespace http; pub fnc extra(int x): int { return missing; }";
+    let bad=verify(&manifest,&inputs).unwrap();
+    assert!(s.build_for_target(root,&[&bad],false,TargetOs::Posix).is_err());
+    let restore=s.build_for_target(root,&[&renamed],false,TargetOs::Posix).unwrap();
+    assert_eq!((restore.checked_namespaces,restore.reused_namespaces),(0,3));
+    assert_eq!(restore.bytes,before);
+    if let Ok(dir)=std::env::var("ATTO_REGISTRY_GUEST_DIR"){
+        for (name,bytes) in [("memo-multifile-cold",a.bytes),("memo-multifile-edit",c.bytes)]{
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wasm")),bytes).unwrap();
+        }
+    }
+}
