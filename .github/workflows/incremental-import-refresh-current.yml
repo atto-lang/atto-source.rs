@@ -35,7 +35,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --test incremental_build
-          cargo test --locked --lib incremental::tests::target_scoped_edit_and_revert_cache_hits_execute_guests -- --exact --nocapture
+          set -o pipefail
+          cargo test --locked --lib incremental::tests::target_scoped_edit_and_revert_cache_hits_execute_guests -- --exact --nocapture | tee "$RUNNER_TEMP/target-cache.log"
+          grep -Fx 'INCREMENTAL_TARGET_EDIT_PASS hits=8 misses=4 guests=12' "$RUNNER_TEMP/target-cache.log"
+          grep -E 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/target-cache.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           echo 'RUST_INCREMENTAL_REFRESH_TESTS_PASS'
       - name: Verify target cache identity model and mutation controls

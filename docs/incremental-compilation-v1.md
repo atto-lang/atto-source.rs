@@ -69,3 +69,19 @@ borrow-report evidence is requested. A recovered target guest test from #590
 checks the actual cached scalar output for both target OS profiles and two separate cache misses. The linked-build API does not accept direct standard-library module import syntax; target-specific library behavior is not claimed by this fixture.
 
 The bounded three-node union-closure test covers all 32,768 old/new graph and dirty-set combinations, including cycles and disconnected nodes, with independent fixed-point expectations. The failed-header regression checks transactional refresh recovery. These are editor graph and import-parser work-count tests, not selective type checking.
+
+### Target-scoped executable cache qualification
+
+The regression revisits a three-unit linked program with two body versions
+under Posix and Windows target profiles. Four distinct keys must produce four
+cold misses and eight hits, with twelve actual Node WebAssembly executions.
+Each artifact is compared to a clean linked compilation, and the guest results
+must be 42 before the edit, 63 after it, and 42 after reverting. The fixture
+does not claim to exercise OS-specific standard-library behavior.
+
+The SMT target-cache model checks tuple identity and deterministic observations
+under explicit collision-free inventory, deterministic compilation and authentic
+cache assumptions. It includes satisfiable omission controls for target and
+inventory fields. This is an abstract contract, not a proof of SHA-256 collision
+freedom or implementation refinement. CI must run the real regression and
+solver at the exact PR head.
