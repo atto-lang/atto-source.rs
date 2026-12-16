@@ -1,0 +1,64 @@
+// Scalar fixed binary graph fixture. Invalid graph_cell inputs return -129.
+// This is a numerical conformance candidate, not a tensor ownership lowering.
+fnc power2(int n): int {
+    if n < 1 then return 1; fi
+    if n < 2 then return 2; fi
+    if n < 3 then return 4; fi
+    if n < 4 then return 8; fi
+    if n < 5 then return 16; fi
+    if n < 6 then return 32; fi
+    if n < 7 then return 64; fi
+    if n < 8 then return 128; fi
+    if n < 9 then return 256; fi
+    if n < 10 then return 512; fi
+    if n < 11 then return 1024; fi
+    if n < 12 then return 2048; fi
+    if n < 13 then return 4096; fi
+    if n < 14 then return 8192; fi
+    if n < 15 then return 16384; fi
+    return 32768;
+}
+fnc pixel(int mask, int row, int col): int {
+    if row < 0 then return 0; fi
+    if row > 3 then return 0; fi
+    if col < 0 then return 0; fi
+    if col > 3 then return 0; fi
+    val int d = power2(row*4+col);
+    return mask/d-2*(mask/(2*d));
+}
+fnc clip8(int v): int {
+    if v < -128 then return -128; fi
+    if v > 127 then return 127; fi
+    return v;
+}
+fnc max2(int a, int b): int {
+    if a > b then return a; fi
+    return b;
+}
+fnc depth(int mask, int row, int col): int {
+    return clip8(2*pixel(mask,row,col)-pixel(mask,row-1,col)+pixel(mask,row,col+1)-1);
+}
+fnc pool(int mask, int row, int col): int {
+    val int y = (row/2)*2;
+    val int x = (col/2)*2;
+    return max2(max2(depth(mask,y,x),depth(mask,y,x+1)),max2(depth(mask,y+1,x),depth(mask,y+1,x+1)));
+}
+fnc quant(int v): int {
+    val int a = 3*v;
+    if a < 0 then return clip8(-((-a+1)/2)-2); fi
+    return clip8((a+1)/2-2);
+}
+pub fnc graph_cell(int mask, int channel, int row, int col): int {
+    if mask < 0 then return -129; fi
+    if mask > 65535 then return -129; fi
+    if channel < 0 then return -129; fi
+    if channel > 1 then return -129; fi
+    if row < 0 then return -129; fi
+    if row > 3 then return -129; fi
+    if col < 0 then return -129; fi
+    if col > 3 then return -129; fi
+    val int d = depth(mask,row,col);
+    val int p = pool(mask,row,col);
+    if channel < 1 then return quant(clip8(3*d-2*p+1)); fi
+    return quant(clip8(-2*d+3*p-1));
+}
