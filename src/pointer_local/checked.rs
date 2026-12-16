@@ -5,9 +5,16 @@ use crate::check::{Import, TE, TExpr, TProgram, TStmt};
 use crate::diag::{Diagnostic, Pos};
 
 #[derive(Debug)]
+pub(super) struct Guard {
+    pub(super) op: BinOp,
+    pub(super) limit: i64,
+}
+
+#[derive(Debug)]
 pub(crate) struct Receipt {
     pub(super) owner_literal: u64,
     pub(super) prints: usize,
+    pub(super) guard: Option<Guard>,
     pub(super) pos: Pos,
 }
 
@@ -35,7 +42,7 @@ impl Receipt {
         let f = &p.funcs[0];
         if f.name != "main" || !f.params.is_empty() || f.ret != Type::Int
             || f.locals.as_slice() != [Type::Int, Type::Int]
-            || self.prints > 8 || f.body.len() != self.prints + 3 {
+            || self.prints > 8 || f.body.len() != self.prints + 3 + usize::from(self.guard.is_some()) {
             return Err(self.deny("pointer scalar projection function shape mismatch"));
         }
         let TStmt::Set(owner, init) = &f.body[0] else {
@@ -50,13 +57,33 @@ impl Receipt {
             || !matches!(&read.e, TExpr::Local(s) if s == owner) {
             return Err(self.deny("checked scalar binding provenance mismatch"));
         }
-        for stmt in &f.body[2..2+self.prints] {
+        let mut tail = 2;
+        if let Some(guard) = &self.guard {
+            let TStmt::If(arms, Some(other)) = &f.body[tail] else {
+                return Err(self.deny("missing checked release diamond"));
+            };
+            if arms.len() != 1 || !other.is_empty() || !arms[0].1.is_empty() {
+                return Err(self.deny("checked release diamond shape mismatch"));
+            }
+            let cond = &arms[0].0;
+            let TExpr::Bin(op, lhs, rhs) = &cond.e else {
+                return Err(self.deny("missing checked scalar comparison"));
+            };
+            if cond.ty != Type::Bool || lhs.ty != Type::Int || rhs.ty != Type::Int
+                || *op != guard.op
+                || !matches!(&lhs.e, TExpr::Local(slot) if slot == copy)
+                || !matches!(&rhs.e, TExpr::I64(n) if *n == guard.limit) {
+                return Err(self.deny("checked release guard provenance mismatch"));
+            }
+            tail += 1;
+        }
+        for stmt in &f.body[tail..tail+self.prints] {
             let TStmt::Expr(TE { ty: Type::Void, e: TExpr::Print {value, newline: true} }) = stmt else {
                 return Err(self.deny("post-release typed effect mismatch"));
             };
             self.check_scalar(value, *copy)?;
         }
-        let TStmt::Return(Some(value)) = &f.body[2+self.prints] else {
+        let TStmt::Return(Some(value)) = &f.body[tail+self.prints] else {
             return Err(self.deny("missing checked scalar return"));
         };
         self.check_scalar(value, *copy)
@@ -101,6 +128,28 @@ mod tests {
     fn checked_projection_accepts_actual_compiler_slots() {
         let (proof, typed) = fixture();
         proof.reconcile(&typed).unwrap();
+    }
+
+    #[test]
+    fn release_diamond_rejects_mutated_guard_and_arm() {
+        let src = "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = ref! value; val answer = deref! ptr; if answer > 0 { unref! ptr; } else { rt unref ptr; } return answer; }";
+        let (tokens, proof) = super::super::lower_with_receipt(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        let proof = proof.unwrap();
+        let typed = crate::check::check(&parsed).unwrap();
+        proof.reconcile(&typed).unwrap();
+        for mutation in 0..4 {
+            let mut p = typed.clone();
+            let TStmt::If(arms, other) = &mut p.funcs[0].body[2] else { panic!("missing checked diamond") };
+            match mutation {
+                0 => if let TExpr::Bin(op, _, _) = &mut arms[0].0.e { *op = BinOp::Lt; },
+                1 => if let TExpr::Bin(_, lhs, _) = &mut arms[0].0.e { lhs.e = TExpr::Local(0); },
+                2 => if let TExpr::Bin(_, _, rhs) = &mut arms[0].0.e { rhs.e = TExpr::I64(1); },
+                3 => *other = None,
+                _ => unreachable!(),
+            }
+            assert_eq!(proof.reconcile(&p).unwrap_err().code, "E_POINTER_TYPED_PROOF", "mutation {mutation}");
+        }
     }
 
     #[test]

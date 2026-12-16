@@ -179,3 +179,37 @@ fn erased_handle_identifier_obeys_the_canonical_reserved_name_gate() {
         assert_eq!(diagnostic.code, "E_POINTER_PROFILE", "{name}: {diagnostic}");
     }
 }
+
+#[test]
+fn conditional_release_matches_real_scalar_projection() {
+    for op in ["<", "<=", ">", ">="] {
+        for limit in [0,42,43] {
+            for release in ["rt unref ptr", "unref! ptr", "unref!ptr"] {
+                let source = format!("pub fnc main(): int {{ let value: int = 42; val Pointer<int> ptr = ref! value; val answer = deref! ptr; if answer {op} {limit} {{ {release}; }} else {{ unref! ptr; }} stdio.println(answer); return answer; }}");
+                let scalar = format!("pub fnc main(): int {{ let value: int = 42; val answer = value; if answer {op} {limit} {{ }} else {{ }} stdio.println(answer); return answer; }}");
+                assert_eq!(compile_ok(&source), compile_ok(&scalar), "{op}/{limit}/{release}");
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_release_rejects_incomplete_or_effectful_paths() {
+    let prefix = "pub fnc main(): int { let value: int = 42; val Pointer<int> ptr = ref! value; val answer = deref! ptr;";
+    for branch in [
+        "if answer > 0 { unref! ptr; }",
+        "if answer > 0 { unref! ptr; } else { }",
+        "if answer > 0 { } else { unref! ptr; }",
+        "if answer > 0 { unref! ptr; unref! ptr; } else { unref! ptr; }",
+        "if answer > 0 { unref! ptr; } else { unref! value; }",
+        "if ptr > 0 { unref! ptr; } else { unref! ptr; }",
+        "if value > 0 { unref! ptr; } else { unref! ptr; }",
+        "if answer / 0 > 0 { unref! ptr; } else { unref! ptr; }",
+        "if answer > 0 { stdio.println(answer); unref! ptr; } else { unref! ptr; }",
+        "if answer > 0 { return answer; } else { unref! ptr; }",
+        "if answer > 0 { unref! ptr; } else { unref! ptr; } unref! ptr;",
+        "if answer > 0 { unref! ptr; } else { unref! ptr; } val stale = deref! ptr;",
+    ] {
+        reject(&format!("{prefix} {branch} return answer; }}"));
+    }
+}

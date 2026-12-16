@@ -86,6 +86,8 @@ test('pointer qualification: exact native and browser compiler guests, negative 
     ['pointer-local-mixed-bang-v1.atto', ''],
     ['pointer-local-post-release-stdio.atto', '42\n'],
     ['pointer-local-post-release-arithmetic.atto', '43\n80\n'],
+    ['pointer-local-conditional-release-true.atto', '42\n'],
+    ['pointer-local-conditional-release-false.atto', '42\n'],
   ];
   function execute(bytes, expected, label) {
     const mod = new WebAssembly.Module(bytes);
@@ -129,6 +131,6 @@ test('pointer qualification: exact native and browser compiler guests, negative 
     const recovered = compileViaBrowserAbi(await readFile(new URL('./fixtures/pass/pointer-local-post-release-stdio.atto',import.meta.url),'utf8'));
     assert.equal(recovered.ok,true,recovered.message);
     execute(recovered.bytes,'42\n','recovery');
-    console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' native_sha256='+hash(await readFile(nativeCli))+' pointer_guests=4 native_browser_pairs=4 negative_pairs=1 recovery=1');
+    console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' native_sha256='+hash(await readFile(nativeCli))+' pointer_guests='+cases.length+' native_browser_pairs='+cases.length+' negative_pairs=1 recovery=1');
   } finally { await rm(scratch,{recursive:true,force:true}); }
 });
