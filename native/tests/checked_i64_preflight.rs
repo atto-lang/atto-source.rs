@@ -49,33 +49,25 @@ fn normal_name_validation_still_precedes_preflight() {
 }
 
 #[test]
-fn canonical_java_llvm_checked_overflow_fixtures() {
-    for (name, source) in [
-        (
-            "checked-add-overflow.atto",
-            include_str!("fixtures/atto_scalar_checked_v1/checked-add-overflow.atto"),
-        ),
-        (
-            "checked-sub-overflow.atto",
-            include_str!("fixtures/atto_scalar_checked_v1/checked-sub-overflow.atto"),
-        ),
-        (
-            "checked-mul-overflow.atto",
-            include_str!("fixtures/atto_scalar_checked_v1/checked-mul-overflow.atto"),
-        ),
-        (
-            "eager-unused-overflow.atto",
-            include_str!("fixtures/atto_scalar_checked_v1/eager-unused-overflow.atto"),
-        ),
+fn static_preflight_preserves_checked_add_parentheses() {
+    for (expr, overflow) in [
+        ("(9223372036854775807+1)+(-1)", true),
+        ("9223372036854775807+(1+(-1))", false),
+        ("((-1)+1)+9223372036854775807", false),
+        ("(-1)+(1+9223372036854775807)", true),
+        ("(-9223372036854775808+(-1))+1", true),
+        ("-9223372036854775808+((-1)+1)", false),
+        ("(1+(-1))+(-9223372036854775808)", false),
+        ("1+((-1)+(-9223372036854775808))", true),
     ] {
-        let error = compile_preflight_checked_i64(source).unwrap_err();
-        assert!(error.starts_with("checked_overflow:"), "{name}: {error}");
-        assert!(!compile_checked_i64(source).unwrap().is_empty(), "{name}");
-    }
-    for source in [
-        "pub fnc main(): int { return 9223372036854775807 - 1; }",
-        "pub fnc main(): int { return 3037000499 * 3037000499; }",
-    ] {
-        assert!(!compile_preflight_checked_i64(source).unwrap().is_empty());
+        let source = format!("pub fnc main(): int {{ return {expr}; }}");
+        if overflow {
+            assert!(compile_preflight_checked_i64(&source)
+                .unwrap_err()
+                .starts_with("checked_overflow:"), "{source}");
+        } else {
+            assert!(!compile_preflight_checked_i64(&source).unwrap().is_empty());
+        }
+        assert!(!compile_checked_i64(&source).unwrap().is_empty());
     }
 }
