@@ -1,0 +1,21 @@
+name: Rust default select real guest admission
+on:
+  pull_request:
+    paths: ['Cargo.toml','src/**','tests/select_default_admission.rs','tests/select-default-real-guest.mjs','.github/workflows/select-default-real-guest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cargo test --locked --test select_default_admission
+          cargo build --locked --bin attoc
+          node tests/select-default-real-guest.mjs
