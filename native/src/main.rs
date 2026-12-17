@@ -132,7 +132,12 @@ fn publish_source_id_bundle(path: &str, object: &[u8], map: &[u8]) -> Result<(),
         })
         .ok_or("unable to reserve source-ID staging directory")??;
 
-    for (filename, bytes) in [("object.o", object), ("source-map.json", map)] {
+    let binding = oreslang_source_rs::bundle_binding::encode(object, map)?;
+    for (filename, bytes) in [
+        ("object.o", object),
+        ("source-map.json", map),
+        ("binding.v1", binding.as_slice()),
+    ] {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
