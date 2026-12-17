@@ -191,9 +191,11 @@ for (const method of ['atto_task_request', 'atto_task_resume', 'atto_task_result
   assert.equal(x.atto_task_resume(first, 0n), 5);
   assert.equal(x.atto_task_request(first), 1n); // genuine older frame
   assert.equal(x.atto_task_resume(second, 0n), 5);
-  const p = low(first) + 40;
+  const p = low(first) + 8;
   // Populate only ordinary frame payload slots, never allocation metadata.
   // A matching header in payload bytes must not make it an allocated frame.
+  // +8 is inside the first frame under any admitted class (minimum 40 bytes)
+  // and is not the start of the next bump allocation.
   const v = new DataView(x.memory.buffer);
   v.setInt32(p + 8, method === 'atto_task_result' ? 3 : 1, true);
   v.setInt32(p + 12, 1, true);
@@ -235,13 +237,19 @@ const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 const x = new WebAssembly.Instance(mod, {}).exports;
 const cap = 16 * 65536 - 16384;
-const frameBytes = 552;
 assert.equal(x.memory.buffer.byteLength, 16 * 65536);
+// Derive the emitted main-task class size from two fresh bump allocations.
+const stride = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  const a = Number(p.atto_task_main() & 0xffffffffn);
+  const b = Number(p.atto_task_main() & 0xffffffffn);
+  return b - a;
+})();
 const handles = [];
-const expected = Math.floor((cap - 8) / frameBytes);
+const expected = Math.floor((cap - 8) / stride);
 for(let i=0;i<expected;i++) {
     const h=x.atto_task_main();
-    assert.equal(Number(h & 0xffffffffn),8+i*frameBytes);
+    assert.equal(Number(h & 0xffffffffn),8+i*stride);
     handles.push(h);
 }
 assert.equal(handles.length,expected);
@@ -327,7 +335,13 @@ const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 assert.deepEqual(WebAssembly.Module.imports(mod), []);
 const x = new WebAssembly.Instance(mod, {}).exports;
 const ptr = h => Number(h & 0xffffffffn);
-const bytes = h => new Uint8Array(x.memory.buffer, ptr(h), 552);
+// Derive the emitted main-task class size; frames of one type share it.
+const stride = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  p.atto_task_main();
+  return Number(p.atto_task_main() & 0xffffffffn) - 8;
+})();
+const bytes = h => new Uint8Array(x.memory.buffer, ptr(h), stride);
 const payloadZero = h => {
   const b = bytes(h);
   assert(b.slice(16,32).every(v => v === 0), 'result/request not cleared');
@@ -337,7 +351,7 @@ const a = x.atto_task_main();
 assert.equal(x.atto_task_resume(a,0n),5);
 assert.equal(x.atto_task_request(a),1n);
 const b = x.atto_task_main();
-assert(Math.abs(ptr(a)-ptr(b)) >= 552, 'overlapping frames');
+assert.equal(ptr(b), ptr(a)+stride, 'overlapping frames');
 assert.equal(x.atto_task_resume(b,0n),5);
 const savedB = bytes(b).slice();
 assert.equal(x.atto_task_resume(a,0n),5);
@@ -385,6 +399,8 @@ const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
 assert.deepEqual(WebAssembly.Module.imports(mod),[]);
 const x=new WebAssembly.Instance(mod,{}).exports;
 const ptr=h=>Number(h&0xffffffffn);
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{}).exports;p.atto_task_main();
+  return Number(p.atto_task_main()&0xffffffffn)-8;})();
 const a=x.atto_task_main();
 assert.throws(()=>x.atto_task_resume(a,0n),WebAssembly.RuntimeError);
 const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
@@ -392,7 +408,7 @@ const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
 },0);
 assert.equal(bits(),1,'failed argument allocated an unpublished child');
 const b=x.atto_task_main();
-assert.equal(ptr(b),ptr(a)+552,'failed argument consumed a child frame');
+assert.equal(ptr(b),ptr(a)+stride,'failed argument consumed a child frame');
 assert.equal(bits(),2);
 "#;
     let mut child=Command::new("node").args(["-e",driver])
@@ -493,7 +509,10 @@ const x=new WebAssembly.Instance(mod,{atto:{
   print_newline:()=>{}
 }}).exports;
 const ptr=h=>Number(h&0xffffffffn);
-const bytes=h=>new Uint8Array(x.memory.buffer,ptr(h),552).slice();
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{atto:{print_i64:()=>{},
+  print_newline:()=>{}}}).exports;p.atto_task_main();
+  return Number(p.atto_task_main()&0xffffffffn)-8;})();
+const bytes=h=>new Uint8Array(x.memory.buffer,ptr(h),stride).slice();
 const scrubbed=h=>assert.ok(bytes(h).slice(40).every(v=>v===0));
 const bits=()=>new Uint8Array(x.memory.buffer,0xfc000,16384).reduce((count,b)=>{
   for(let n=b;n;n>>>=1)count+=n&1;return count;
@@ -559,6 +578,11 @@ const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(0));
 const ptr = h => Number(h & 0xffffffffn);
 const generation = h => BigInt.asUintN(64, h) >> 32n;
+const frameBytes = (() => {
+  const p = new WebAssembly.Instance(mod, {}).exports;
+  p.atto_task_main();
+  return Number(p.atto_task_main() & 0xffffffffn) - 8;
+})();
 const snapshot = x => new Uint8Array(x.memory.buffer).slice();
 function prepare() {
   const x = new WebAssembly.Instance(mod, {}).exports;
@@ -608,13 +632,13 @@ for (const op of ['resume','request','result','close']) {
 }
 {
   const {x, last, sibling} = prepare();
-  const beforeSibling = new Uint8Array(x.memory.buffer, ptr(sibling), 552).slice();
+  const beforeSibling = new Uint8Array(x.memory.buffer, ptr(sibling), frameBytes).slice();
   complete(x, last);
   x.atto_task_close(last);
-  const bytes = new Uint8Array(x.memory.buffer, ptr(last), 552);
+  const bytes = new Uint8Array(x.memory.buffer, ptr(last), frameBytes);
   assert(bytes.slice(16,32).every(v => v === 0));
   assert(bytes.slice(40).every(v => v === 0));
-  assert.deepEqual(new Uint8Array(x.memory.buffer, ptr(sibling), 552), beforeSibling);
+  assert.deepEqual(new Uint8Array(x.memory.buffer, ptr(sibling), frameBytes), beforeSibling);
   assert.equal(x.panic_code.value, 0);
   denied(x, () => x.atto_task_main(), 'exhausted closed head');
 }
@@ -628,4 +652,145 @@ console.log('FINAL_TASK_GENERATION_PASS stale_denials=4 closed_denials=4 exhaust
     assert!(output.status.success(), "final generation regression: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
         "FINAL_TASK_GENERATION_PASS stale_denials=4 closed_denials=4 exhaustion_denials=1");
+}
+
+#[test]
+fn task_frame_class_size_is_exactly_header_plus_visible_slots() {
+    // main has no parameters, so its class is exactly 40 + 8 * declared locals.
+    // k = 0 is the minimum admitted class: a 40-byte header-only frame.
+    for (locals, bytes, result) in [(0usize, 40usize, 42), (1, 48, 1), (4, 72, 4)] {
+        let mut body = String::new();
+        for i in 0..locals {
+            body.push_str(&format!("  let v{i} = {};\n", i + 1));
+        }
+        body.push_str("  await sleeper(1ms);\n");
+        body.push_str(&format!("  return {result};\n"));
+        let src = format!("pub susp fnc main(): int {{\n{body}}}");
+        let wasm = compile(&src).expect("admitted compact task class");
+        assert_eq!(wasm, compile(&src).unwrap(), "deterministic output");
+        let got = run(&src);
+        assert_eq!(got, format!(r#"{{"value":"{result}","stdout":"","now":1}}"#));
+        let driver = format!(r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const p=new WebAssembly.Instance(mod,{{}}).exports;
+const ptr=h=>Number(h&0xffffffffn);
+const first=ptr(p.atto_task_main()), second=ptr(p.atto_task_main());
+assert.equal(first,8);
+assert.equal(second-first,{bytes});
+console.log('TASK_CLASS_SIZE_PASS {bytes}');
+"#);
+        let mut child = Command::new("node").args(["-e", &driver])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().expect("Node required for compact task class test");
+        child.stdin.take().unwrap().write_all(&wasm).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "task class size k={locals}: {}",
+            String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
+            format!("TASK_CLASS_SIZE_PASS {bytes}"));
+    }
+}
+
+#[test]
+fn task_frame_classes_allocate_and_recycle_independently() {
+    // root: 6 locals -> 88 B; zero: no slots -> 40 B; work: 3 slots -> 64 B;
+    // wide: 7 slots -> 96 B. Bump order is root @8, zero @96, work @136,
+    // wide @200. A second zero call must recycle 96 from the 40-byte free
+    // list (never the freed work frame), a second work call must recycle 136
+    // from the 64-byte list, and a later root must recycle 8.
+    let source = r#"susp fnc zero(): int {
+  return 11;
+}
+
+susp fnc work(int a, int b): int {
+  let c = a + b;
+  await sleeper(1ms);
+  return c;
+}
+
+susp fnc wide(int a, int b, int c, int d, int e, int f): int {
+  let g = a;
+  await sleeper(1ms);
+  return g;
+}
+
+pub susp fnc main(): int {
+  let n = 1;
+  let x = await zero();
+  let y = await work(n, 2);
+  let z = await zero();
+  let w = await wide(n, 2, 3, 4, 5, 6);
+  let v = await work(n, 2);
+  return x + y + z + w + v;
+}"#;
+    let wasm = compile(source).expect("mixed task frame classes");
+    assert_eq!(wasm, compile(source).unwrap(), "deterministic output");
+    let driver = r#"
+const assert=require('node:assert/strict');
+const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const ptr=h=>Number(h&0xffffffffn);
+const inst=()=>new WebAssembly.Instance(mod,{}).exports;
+const probe=inst();
+const p0=ptr(probe.atto_task_main()), p1=ptr(probe.atto_task_main());
+const rootStride=p1-p0;
+assert.equal(rootStride,88,'root class size');
+const x=inst();
+const root=x.atto_task_main();
+assert.equal(ptr(root),8);
+assert.equal(x.atto_task_resume(root,0n),1);
+const zero1=x.atto_task_request(root);
+assert.equal(ptr(zero1),8+rootStride,'first 40-byte class after the root');
+assert.equal(x.atto_task_resume(zero1,0n),0);
+assert.equal(x.atto_task_result(zero1),11n);
+x.atto_task_close(zero1);
+assert.equal(x.atto_task_resume(root,11n),1);
+const work1=x.atto_task_request(root);
+assert.equal(ptr(work1)-ptr(zero1),40,'zero class size');
+assert.equal(x.atto_task_resume(work1,0n),5);
+assert.equal(x.atto_task_request(work1),1n);
+assert.equal(x.atto_task_resume(work1,0n),0);
+assert.equal(x.atto_task_result(work1),3n);
+x.atto_task_close(work1);
+assert.equal(x.atto_task_resume(root,3n),1);
+const zero2=x.atto_task_request(root);
+assert.equal(ptr(zero2),ptr(zero1),'zero class recycles its own frame');
+assert.notEqual(ptr(zero2),ptr(work1),'must not recycle the larger work frame');
+assert.equal(x.atto_task_resume(zero2,0n),0);
+assert.equal(x.atto_task_result(zero2),11n);
+x.atto_task_close(zero2);
+assert.equal(x.atto_task_resume(root,11n),1);
+const wide=x.atto_task_request(root);
+assert.equal(ptr(wide)-ptr(work1),64,'3-slot class size');
+assert.equal(x.atto_task_resume(wide,0n),5);
+assert.equal(x.atto_task_request(wide),1n);
+assert.equal(x.atto_task_resume(wide,0n),0);
+assert.equal(x.atto_task_result(wide),1n);
+x.atto_task_close(wide);
+assert.equal(x.atto_task_resume(root,1n),1);
+const work2=x.atto_task_request(root);
+assert.equal(ptr(work2),ptr(work1),'work class recycles its own frame');
+assert.equal(x.atto_task_resume(work2,0n),5);
+assert.equal(x.atto_task_request(work2),1n);
+assert.equal(x.atto_task_resume(work2,0n),0);
+assert.equal(x.atto_task_result(work2),3n);
+x.atto_task_close(work2);
+assert.equal(x.atto_task_resume(root,3n),0);
+assert.equal(x.atto_task_result(root),29n);
+x.atto_task_close(root);
+const root2=x.atto_task_main();
+assert.equal(ptr(root2),ptr(root),'root class recycles the root frame');
+assert.notEqual(root2,root,'generation advanced');
+assert.equal(x.panic_code.value,0);
+console.log('TASK_CLASS_ISOLATION_PASS 88 40 64 96');
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for task frame class isolation test");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "task class isolation: {}",
+        String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
+        "TASK_CLASS_ISOLATION_PASS 88 40 64 96");
 }

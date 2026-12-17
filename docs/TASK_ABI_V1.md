@@ -76,13 +76,20 @@ Step status from `atto_task_resume`:
 | 5 | SLEEP | milliseconds | Park on a reactor timer (0..60000 ms). |
 | 6 | COOPERATE | — | Requeue behind already-ready work. |
 
-Frames are fixed 552-byte, 8-aligned, generation-fenced arena blocks
-(handle = `generation << 32 | offset`); every export revalidates the
-handle, exact allocated frame start and state, so a stale or interior
-handle traps with `panic_code = 7` (invalid task handle/state). An allocation-start bitmap reserves the final 16 KiB of the fixed 1 MiB
+Frames are 8-aligned, generation-fenced arena blocks whose size is fixed
+per task type (handle = `generation << 32 | offset`). A task type with
+`s` parameters plus declared locals uses `40 + 8*s` bytes: the 40-byte
+header followed by one i64 slot per visible binding. Slot offsets are
+`40 + 8*i` for every class, and up to 64 slots are admitted. Types with
+the same `s` share one frame class and one free list; distinct classes
+never exchange frames. Every export revalidates the handle, exact
+allocated frame start and state, so a stale or interior handle traps with
+`panic_code = 7` (invalid task handle/state). The frame-size classes are
+an internal layout detail; the exported signatures and step protocol are
+unchanged. An allocation-start bitmap reserves the final 16 KiB of the fixed 1 MiB
 linear memory from all task-module allocations (usable heap ceiling 1,032,192
 bytes). Lookup uses a fixed number of operations independent of frame count;
-frame layout and exported signatures are unchanged. The bitmap is not isolated
+header field offsets and exported signatures are unchanged. The bitmap is not isolated
 from arbitrary host writes to exported memory, and this is not a physical WCET
 or cross-actor authentication guarantee. Future tokens are host-issued;
 the guest never sees another task's frame handle.

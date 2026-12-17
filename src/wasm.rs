@@ -165,8 +165,10 @@ struct Layout {
     catch_depth: Option<u32>,
     /// Module-private escalated-failure tag (index 1) exists.
     raise_tag: bool,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
+    /// (current frame i32, wake value i64, class-free-list base i32) globals.
     task_globals: Option<(u32, u32, u32)>,
+    /// Number of task frame size classes (0 when there are no tasks).
+    task_free_count: u32,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -1643,6 +1645,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     } else {
         generator_runtime::frame_class_count(p)
     };
+    let task_free_count = if p.tasks.is_empty() {
+        0
+    } else {
+        task_runtime::task_class_count(p)
+    };
     let layout = Layout {
         imports: p.imports.clone(),
         helpers: base_helpers + 2 * u32::from(quantity_division),
@@ -1664,6 +1671,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
                 + gen_free_count + u32::from(p.catch_depth);
             (base, base + 1, base + 2)
         }),
+        task_free_count,
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
             + if p.actors.is_empty() { 0 } else { 2 },
@@ -1827,7 +1835,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
         + layout.gen_free_count + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + 2 * u32::from(has_tasks) + layout.task_free_count + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -1988,7 +1996,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
         + u64::from(layout.gen_free_count)
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
+        + 2 * u64::from(has_tasks) + u64::from(layout.task_free_count)
         + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
@@ -2011,7 +2019,9 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     if has_tasks {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
-        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        for _ in 0..layout.task_free_count {
+            gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // per-class frame freelist
+        }
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
@@ -2213,7 +2223,7 @@ mod allocator_safety_tests {
 }
 
 #[cfg(test)]
-mod generator_class_global_tests {
+mod frame_class_global_tests {
     /// Read the declared count from the module's global section.
     fn global_count(bytes: &[u8]) -> u32 {
         assert!(bytes.starts_with(b"\0asm\x01\0\0\0"), "wasm header");
@@ -2286,6 +2296,53 @@ mod generator_class_global_tests {
             module_globals(&[0, 1, 2, 16]),
             baseline + 3,
             "four distinct slot counts reserve four free-list globals"
+        );
+    }
+
+    /// Compile one module with eight task types whose bodies declare the
+    /// requested visible locals. main always has eight result locals, so its
+    /// own class is 8 slots; helper classes are the requested values.
+    fn task_module(slot_counts: &[usize; 8]) -> u32 {
+        let mut source = String::new();
+        for (h, &slots) in slot_counts.iter().enumerate() {
+            source.push_str(&format!("susp fnc h{h}(): int {{\n"));
+            for s in 0..slots {
+                source.push_str(&format!("  let v{s} = {};\n", s + 1));
+            }
+            source.push_str(&format!("  return {slots};\n}}\n"));
+        }
+        source.push_str("pub susp fnc main(): int { ");
+        for h in 0..slot_counts.len() {
+            source.push_str(&format!("let r{h} = await h{h}(); "));
+        }
+        source.push_str("return r7; }");
+        global_count(&crate::compile(&source).expect("task guest module"))
+    }
+
+    #[test]
+    fn task_frame_classes_reserve_one_global_per_distinct_slot_count() {
+        // main is class 8; with eight 0-slot helpers the module has classes
+        // {8, 0} and therefore two free-list globals beyond the fixed pair.
+        let zero = task_module(&[0; 8]);
+        assert_eq!(
+            task_module(&[8; 8]),
+            zero - 1,
+            "helpers matching main's 8-slot class add no global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 4, 5, 6, 7]),
+            zero + 7,
+            "seven new helper classes add one global each"
+        );
+        assert_eq!(
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            zero + 3,
+            "repeated slot counts share their class global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 0, 1, 2, 3]),
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            "class identity depends only on the slot count"
         );
     }
 }

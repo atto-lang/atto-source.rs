@@ -20,7 +20,7 @@
 //! 0 DONE, 1 CALL, 2 AWAIT, 3 SPAWN, 4 DETACH, 5 SLEEP, 6 COOPERATE.
 use super::*;
 use crate::check::{TSuspend, TTask, TTaskStep};
-use crate::check::{MAX_TASK_SLOTS, task_slot_offset};
+use crate::check::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
 
 pub const PANIC_TASK: i32 = 7;
 fn slot_offset(index: usize) -> u32 {
@@ -42,7 +42,6 @@ fn bitmap_mask(e: &mut Emit, ptr: u32) {
 }
 fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
 fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
-pub(super) const TASK_FRAME_BYTES: i32 = crate::check::TASK_FRAME_BYTES as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
@@ -99,6 +98,38 @@ pub(super) fn max_child_args(task: &TTask) -> usize {
         TTaskStep::Suspend(TSuspend::Call { args, .. } | TSuspend::Spawn { args, .. }) => Some(args.len()),
         _ => None,
     }).max().unwrap_or(0)
+}
+
+/// Persistent frame slots of a task type: every parameter and declared local
+/// has one slot. Slot offsets stay `40 + 8*i` for all types.
+fn task_slots(p: &TProgram, task: &TTask) -> u32 {
+    let f = &p.funcs[task.function as usize];
+    (f.params.len() + f.locals.len()) as u32
+}
+
+fn class_frame_bytes(slots: u32) -> i32 {
+    (TASK_FRAME_HEADER_BYTES + TASK_SLOT_BYTES * slots) as i32
+}
+
+/// Deduplicated task frame size classes, keyed by exact slot count. The first
+/// value maps each task type to its class; the second is each class's slots.
+pub(super) fn task_classes(p: &TProgram) -> (Vec<u32>, Vec<u32>) {
+    let mut classes: Vec<u32> = Vec::new();
+    let class_of = p.tasks.iter().map(|task| {
+        let slots = task_slots(p, task);
+        match classes.iter().position(|&c| c == slots) {
+            Some(index) => index as u32,
+            None => {
+                classes.push(slots);
+                (classes.len() - 1) as u32
+            }
+        }
+    }).collect();
+    (class_of, classes)
+}
+
+pub(super) fn task_class_count(p: &TProgram) -> u32 {
+    task_classes(p).1.len() as u32
 }
 
 // All admitted persistent sites are top-level and statically ordered.
@@ -252,7 +283,13 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
 
 /// Runtime functions appended after every other function (see RT_*).
 pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
-    let (frame, wake, free) = l.task_globals.expect("task globals");
+    let (frame, wake, free_base) = l.task_globals.expect("task globals");
+    let (class_of, class_slots) = task_classes(p);
+    let classes = class_slots.len();
+    assert_eq!(l.task_free_count as usize, classes);
+    let class_bytes: Vec<i32> = class_slots.iter()
+        .map(|&slots| class_frame_bytes(slots))
+        .collect();
     let mut out = Vec::with_capacity(TASK_RUNTIME_FUNCS as usize);
     let make = |locals: &[Type]| Emit {
         l,
@@ -270,28 +307,47 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
         calls: Vec::new(),
         landings: Vec::new(),
     };
-    let clear = |e: &mut Emit, ptr: u32| {
-        e.get(ptr); e.i64c(0); e.store_i64(16);
-        e.get(ptr); e.i64c(0); e.store_i64(24);
-        for n in 0..MAX_TASK_SLOTS as u32 {
-            e.get(ptr); e.i64c(0); e.store_i64(slot_offset(n as usize));
-        }
-    };
-
-    // RT_NEW(type: i32) -> i32 frame pointer. Locals 1=ptr, 2=generation.
-    let mut e = make(&[Type::Bool, Type::Bool]);
-    e.global_get(free); e.op(0x45);
+    // RT_NEW(type: i32) -> i32 frame pointer.
+    // Locals 1=ptr, 2=generation, 3=class, 4=head/size.
+    let mut e = make(&[Type::Bool, Type::Bool, Type::Bool, Type::Bool]);
+    // class = class_of[type]
+    e.i32c(-1); e.set(3);
+    for (ty, &class) in class_of.iter().enumerate() {
+        e.get(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class as i32); e.set(3);
+        e.close();
+    }
+    e.get(3); e.i32c(0); e.op(0x48); // unknown class
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // head = free[class]
+    e.i32c(0); e.set(4);
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.global_get(free_base + class as u32); e.set(4);
+        e.close();
+    }
+    e.get(4); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other);
     // 8-byte align the shared bump allocator, then take a fresh frame.
     e.global_get(1); e.i32c(7); e.op(0x6A); e.i32c(-8); e.op(0x71); e.global_set(1);
-    e.i32c(TASK_FRAME_BYTES); e.call(l.helper(H_ALLOC)); e.set(1);
+    // Allocate exactly this class's byte size.
+    e.i32c(class_bytes[0]); e.set(4);
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class_bytes[class]); e.set(4);
+        e.close();
+    }
+    e.get(4); e.call(l.helper(H_ALLOC)); e.set(1);
     // Mark an actual fresh allocation. The bit survives close/reuse; state
     // and generation remain separate guards. No scan of prior allocations.
     bitmap_addr(&mut e, 1); bitmap_addr(&mut e, 1); bitmap_load(&mut e);
     bitmap_mask(&mut e, 1); e.op(0x72); bitmap_store(&mut e);
     e.i32c(1); e.set(2);
-    e.op(0x05);
-    e.global_get(free); e.set(1);
+    e.op(0x05); // reuse a CLOSED frame from this class's free list
+    e.get(4); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(CLOSED); e.op(0x47);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.load_i32(12); e.set(2);
@@ -300,28 +356,59 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
     // Do not unlink a closed frame before all reuse admission checks pass.
     // Generation exhaustion remains a terminal admission failure.
-    e.get(1); e.load_i32(32); e.global_set(free);
+    e.get(1); e.load_i32(32); e.set(4);
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.get(4); e.global_set(free_base + class as u32);
+        e.close();
+    }
     e.close();
     e.get(1); e.get(0); e.store_i32(0);
     e.get(1); e.i32c(0); e.store_i32(4);
     e.get(1); e.i32c(LIVE); e.store_i32(8);
     e.get(1); e.get(2); e.store_i32(12);
     e.get(1); e.i32c(0); e.store_i32(32);
-    clear(&mut e, 1);
+    e.get(1); e.i64c(0); e.store_i64(16);
+    e.get(1); e.i64c(0); e.store_i64(24);
+    // Clear exactly this class's persistent slots on create and reuse.
+    for class in 0..classes {
+        e.get(3); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        for n in 0..class_slots[class] {
+            e.get(1); e.i64c(0); e.store_i64(slot_offset(n as usize));
+        }
+        e.close();
+    }
     e.get(1);
     e.op(0x0B);
     out.push((Sig(vec![I32], vec![I32]), e.code));
 
-    // RT_CHECK(handle: i64) -> i32 validated frame pointer. 1=ptr, 2=gen.
-    let mut e = make(&[Type::Bool, Type::Bool]);
+    // RT_CHECK(handle: i64) -> i32 validated frame pointer.
+    // Locals 1=ptr, 2=generation, 3=this frame's class byte size.
+    let mut e = make(&[Type::Bool, Type::Bool, Type::Bool]);
     e.get(0); e.op(0xA7); e.set(1);
     e.get(1); e.i32c(8); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(TASK_HEAP_LIMIT - TASK_FRAME_BYTES); e.op(0x4B);
-    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(7); e.op(0x71);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(TASK_FRAME_BYTES); e.op(0x6A); e.global_get(1); e.op(0x4B);
+    // The fixed header must lie in a completed allocation before the type
+    // word can be read to derive the class size.
+    e.get(1); e.i32c(TASK_FRAME_HEADER_BYTES as i32); e.op(0x6A);
+    e.global_get(1); e.op(0x4B);
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // size = class_bytes[class_of[type]]; 0 means an unknown type.
+    e.i32c(0); e.set(3);
+    for (ty, &class) in class_of.iter().enumerate() {
+        e.get(1); e.load_i32(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class_bytes[class as usize]); e.set(3);
+        e.close();
+    }
+    e.get(3); e.op(0x45);
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // The whole frame of its own class must be a completed allocation.
+    e.get(1); e.get(3); e.op(0x6A); e.global_get(1); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     // Exact allocation-start membership, constant number of instructions.
     // Bounds and alignment above ensure the bitmap byte index is in range.
@@ -391,8 +478,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![I64]), e.code));
 
-    // RT_CLOSE(handle): LIVE/DONE -> CLOSED, cleared and recycled. 1=ptr.
-    let mut e = make(&[Type::Bool]);
+    // RT_CLOSE(handle): LIVE/DONE -> CLOSED, cleared and recycled.
+    // Local 1=ptr, 2=class.
+    let mut e = make(&[Type::Bool, Type::Bool]);
     e.get(0); e.call(rt(l, RT_CHECK)); e.set(1);
     e.get(1); e.load_i32(8); e.i32c(LIVE); e.op(0x46);
     e.get(1); e.load_i32(8); e.i32c(DONE); e.op(0x46);
@@ -412,11 +500,31 @@ pub(super) fn bodies(p: &TProgram, l: &Layout) -> Vec<(Sig, Vec<u8>)> {
         e.call(l.func(task.function)); e.op(0x1A); // close-only branch returns DONE
         e.close();
     }
-    clear(&mut e, 1);
-    e.get(1); e.i32c(0); e.store_i32(4);
-    e.get(1); e.i32c(CLOSED); e.store_i32(8);
-    e.get(1); e.global_get(free); e.store_i32(32);
-    e.get(1); e.global_set(free);
+    // Derive this frame's class from its type word, scrub exactly that
+    // class's slots, then push onto the matching per-class free list.
+    e.i32c(-1); e.set(2);
+    for (ty, &class) in class_of.iter().enumerate() {
+        e.get(1); e.load_i32(0); e.i32c(ty as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        e.i32c(class as i32); e.set(2);
+        e.close();
+    }
+    e.get(2); e.i32c(0); e.op(0x48); // unknown class
+    e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    e.get(1); e.i64c(0); e.store_i64(16);
+    e.get(1); e.i64c(0); e.store_i64(24);
+    for class in 0..classes {
+        e.get(2); e.i32c(class as i32); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        for n in 0..class_slots[class] {
+            e.get(1); e.i64c(0); e.store_i64(slot_offset(n as usize));
+        }
+        e.get(1); e.i32c(0); e.store_i32(4);
+        e.get(1); e.i32c(CLOSED); e.store_i32(8);
+        e.get(1); e.global_get(free_base + class as u32); e.store_i32(32);
+        e.get(1); e.global_set(free_base + class as u32);
+        e.close();
+    }
     e.op(0x0B);
     out.push((Sig(vec![I64], vec![]), e.code));
     out
