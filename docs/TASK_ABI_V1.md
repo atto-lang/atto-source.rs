@@ -15,6 +15,7 @@ It mirrors the Java reference `OresScheduler` turn contract
 | `val t = task { ... }` | Start a task now; `t: Future<int>`. The body must return `int`. |
 | `do task { ... };` | Start a detached task (no Future, no value). |
 | `await t` | Park until the `Future<int>` settles. |
+| `await` of a checked `int` expression, including `x \|> await` | Current task ABI evaluates the ready scalar and makes one local `COOPERATE` turn before completion; no host dependency request. Explicit suspension coloring and live-loan restrictions still apply. |
 | `await sleeper(100ms)` | Park on a host timer. Duration literals `Nms` / `Ns` are only admitted here; an `int` millisecond expression also works. `0ms` yields. |
 
 `await` is legal only as a statement-level operand inside a top-level susp
