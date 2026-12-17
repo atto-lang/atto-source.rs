@@ -296,7 +296,6 @@ pub struct Parser {
     /// Only the outer Erlang-style callable sequence accepts commas as
     /// statement terminators. Nested C blocks keep their own grammar.
     erlang_body: bool,
-    active_keyword_if: u32,
     state_method: bool,
     state_binder: Option<String>,
     struct_value_bindings: Option<Vec<Pos>>,
@@ -436,7 +435,6 @@ impl Parser {
             in_generator: false,
             in_suspending: false,
             erlang_body: false,
-            active_keyword_if: 0,
             state_method: false,
             state_binder: None,
             struct_value_bindings: None,
@@ -857,33 +855,6 @@ impl Parser {
                 (Some("define"), Some("state")) => {
                     self.i += at + 2;
                     prog.classes.push(self.parse_state_container(public)?);
-                }
-                (Some("define"), Some(w @ ("serial" | "isolated" | "shared" | "untrusted")))
-                    if self.word_at(at + 2) == Some("actor") =>
-                {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    let kind = match w {
-                        "serial" => ActorKind::Serial,
-                        "isolated" => ActorKind::Isolated,
-                        "shared" => ActorKind::Shared,
-                        "untrusted" => ActorKind::Untrusted,
-                        _ => unreachable!(),
-                    };
-                    self.i += at + 3;
-                    let mut decl = self.parse_actor(true, ActorPersistenceMode::Volatile)?;
-                    decl.kind = kind;
-                    prog.actors.push(decl);
-                }
-                (Some("serial"), Some("actor")) => {
-                    if public {
-                        return Err(unsupported(start, "'pub' actors"));
-                    }
-                    self.i += at + 2;
-                    let mut decl = self.parse_actor(false, ActorPersistenceMode::Volatile)?;
-                    decl.kind = ActorKind::Serial;
-                    prog.actors.push(decl);
                 }
                 (Some("define"), Some("actor")) => {
                     if public {
@@ -1345,30 +1316,6 @@ impl Parser {
         let (name, pos) = self.ident("an actor name")?;
         reject_intrinsic_type_name(&name, pos)?;
         self.decl_head("actor")?;
-        // Message contracts are not recipient counts or host authority.
-        let receives = if self.eat_word("receives") {
-            if self.is_word("never") || self.is_word("void") {
-                return Err(Diagnostic::new(self.pos(), "E_ACTOR_RECEIVES",
-                    "receives requires a concrete mailbox payload type"));
-            }
-            Some(self.parse_type()?)
-        } else { None };
-        let sends = if self.eat_word("sends") {
-            if self.eat_word("never") {
-                Some(ActorSendEffect::Never)
-            } else {
-                let ty = self.parse_type()?;
-                if ty == Type::Void {
-                    return Err(Diagnostic::new(self.pos(), "E_ACTOR_SEND_CONTRACT",
-                        "sends void is invalid; use sends never"));
-                }
-                Some(ActorSendEffect::Payload(ty))
-            }
-        } else { None };
-        if self.is_word("receives") || self.is_word("sends") {
-            return Err(Diagnostic::new(self.pos(), "E_ACTOR_CONTRACT",
-                "duplicate or out-of-order actor message clause; use receives T sends U"));
-        }
         let close = if defined {
             self.expect_word("as")?;
             "end"
@@ -1392,8 +1339,8 @@ impl Parser {
             kind: ActorKind::Default,
             persistence,
             persistence_hooks: m.persistence_hooks,
-            receives,
-            sends,
+            receives: None,
+            sends: None,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -2829,6 +2776,10 @@ impl Parser {
 
     fn parse_stmt(&mut self) -> R<Stmt> {
         let pos = self.pos();
+        if self.lifecycle_start() {
+            self.lifecycle_statement()?;
+            return Err(unsupported(pos, "actor lifecycle execution"));
+        }
         // The lexer retains single-character carets and questions for XOR
         // and postfix propagation. Only a contiguous statement marker is
         // coalesced here, including the six-character long spelling.
@@ -3009,7 +2960,7 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
-                if self.is_word("match") || self.is_word("switch") {
+                if self.is_word("match") {
                     // Return-position match is a value. Generators cannot
                     // return values, including an exhaustive match.
                     if self.in_generator {
@@ -3089,9 +3040,7 @@ impl Parser {
             }
             Some("do") if self.word_at(1) == Some("match") => {
                 self.advance();
-                let statement = self.parse_match(true)?;
-                self.eat(&Tok::Semi);
-                Ok(statement)
+                self.parse_match(true)
             }
             // The future maybe/?=/else syntax is a value-match scope, not
             // ordinary exception handling. Reject it explicitly even when
@@ -3556,25 +3505,13 @@ impl Parser {
         })
     }
 
-    // Forward-port the delimiter ownership guard from #479, independently
-    // of the broader value conditional / negated conditional extensions.
-    fn parse_if_stmts_until(&mut self, stops: &[&str]) -> R<Vec<Stmt>> {
-        let prior = self.active_keyword_if;
-        self.active_keyword_if = prior.checked_add(1).ok_or_else(|| Diagnostic::new(
-            self.pos(), "E_NESTING", "keyword-delimited conditional nesting overflow"))?;
-        let parsed = self.parse_stmts_until(stops);
-        self.active_keyword_if = prior;
-        parsed
-    }
-
     fn parse_if(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("if")?;
         let cond = self.parse_cond_head()?;
         let mut arms = Vec::new();
         let mut otherwise = None;
-        let braced = *self.peek() == Tok::LBrace;
-        if braced {
+        if *self.peek() == Tok::LBrace {
             arms.push((cond, self.parse_block()?));
             loop {
                 if self.eat_word("elif")
@@ -3601,7 +3538,7 @@ impl Parser {
                 return Err(self.expected("'then'"));
             }
             let stops = ["elif", "elseif", "else", "fi"];
-            arms.push((cond, self.parse_if_stmts_until(&stops)?));
+            arms.push((cond, self.parse_stmts_until(&stops)?));
             loop {
                 let is_elif = self.eat_word("elif")
                     || self.eat_word("elseif")
@@ -3617,16 +3554,16 @@ impl Parser {
                     if !(self.eat_word("then") || self.eat_word("do")) {
                         return Err(self.expected("'then'"));
                     }
-                    arms.push((c, self.parse_if_stmts_until(&stops)?));
+                    arms.push((c, self.parse_stmts_until(&stops)?));
                 } else if self.eat_word("else") {
-                    otherwise = Some(self.parse_if_stmts_until(&["fi"])?);
+                    otherwise = Some(self.parse_stmts_until(&["fi"])?);
                     break;
                 } else {
                     break;
                 }
             }
         }
-        if !braced && !self.eat_word("fi") {
+        if !self.eat_word("fi") {
             return Err(Diagnostic::new(
                 self.pos(),
                 if *self.peek() == Tok::Eof { "E_EOF" } else { "E_FI" },
@@ -3637,12 +3574,6 @@ impl Parser {
                     describe(self.peek())
                 ),
             ));
-        }
-        // Historical trailing fi is admitted only where no enclosing
-        // keyword-delimited conditional owns it. Canonical braced statements
-        // require only matching braces; preserve legacy top-level spelling.
-        if braced && self.active_keyword_if == 0 {
-            self.eat_word("fi");
         }
         // each elif arm nests one level deeper in the lowered if/else chain
         self.height -= arms.len() as u32 - 1;
@@ -3792,72 +3723,8 @@ impl Parser {
         ] })
     }
 
-    // The return-position slice uses callable-return lowering only after
-    // a value-producing arm is established. Unlike guard_failure_exits,
-    // a trailing return cannot conceal an earlier escaping loop transfer.
-    // Preserve straight-line prefixes and lexical cleanup registration;
-    // richer control-flow prefixes require an explicit result-region CFG.
-    fn return_match_arm_has_result(body: &[Stmt]) -> bool {
-        let Some((last, prefix)) = body.split_last() else { return false; };
-        if !prefix.iter().all(|stmt| matches!(stmt,
-            Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::FieldAssign { .. } |
-            Stmt::Expr(_) | Stmt::Defer { .. } | Stmt::Recover { .. })) {
-            return false;
-        }
-        match last {
-            Stmt::Return(Some(_), _) => true,
-            Stmt::Block(inner) => Self::return_match_arm_has_result(inner),
-            Stmt::If { arms, otherwise: Some(other), .. } =>
-                !arms.is_empty()
-                    && arms.iter().all(|(_, b)| Self::return_match_arm_has_result(b))
-                    && Self::return_match_arm_has_result(other),
-            _ => false,
-        }
-    }
-
-    // Restricted typed braced arms: every admitted normal path must end in
-    // a valued callable return. Attach the same exact ascription used by
-    // expression arms to each leaf, before ordinary checking/lowering.
-    // Reject cleanup, loop transfers and arbitrary control-flow prefixes
-    // until explicit MIR result-region edges can represent them.
-    fn ascribe_typed_match_arm(body: &mut [Stmt], ty: Type) -> bool {
-        let Some((last, prefix)) = body.split_last_mut() else { return false; };
-        if !prefix.iter().all(|stmt| matches!(stmt,
-            Stmt::Bind { kind: BindKind::Val | BindKind::Const, .. })) {
-            return false;
-        }
-        match last {
-            Stmt::Return(Some(value), at) => {
-                let old = value.clone();
-                *value = Expr { kind: ExprKind::Ascribe(Box::new(old), ty, false), pos: *at };
-                true
-            }
-            Stmt::Block(inner) => Self::ascribe_typed_match_arm(inner, ty),
-            Stmt::If { arms, otherwise: Some(other), .. } =>
-                !arms.is_empty()
-                    && arms.iter_mut().all(|(_, branch)| Self::ascribe_typed_match_arm(branch, ty))
-                    && Self::ascribe_typed_match_arm(other, ty),
-            _ => false,
-        }
-    }
-
     fn parse_return_match(&mut self, pos: Pos) -> R<Stmt> {
-        let switch = self.eat_word("switch");
-        if !switch { self.expect_word("match")?; }
-        // Restricted return-position typed match: use the existing exact,
-        // non-converting type ascription on every value arm.
-        let result_type = if self.eat(&Tok::Lt) {
-            let at = self.pos();
-            let ty = self.parse_type()?;
-            self.expect(Tok::Gt, "'>' after match result type")?;
-            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
-                return Err(unsupported(at, "typed match result outside primitive profile"));
-            }
-            Some(ty)
-        } else { None };
-        if switch && result_type.is_none() {
-            return Err(unsupported(pos, "return switch requires an explicit primitive result type"));
-        }
+        self.expect_word("match")?;
         let subject = self.parse_expr()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
@@ -3867,34 +3734,7 @@ impl Parser {
             }
             self.grow(1)?;
             let apos = self.pos();
-            let pattern = if switch {
-                if self.eat_word("default") {
-                    Pattern::Wild
-                } else {
-                    self.expect_word("case")?;
-                    let negative = self.eat(&Tok::Minus);
-                    let pat = if negative {
-                        let at = self.pos();
-                        let value = match self.peek().clone() {
-                            Tok::Int(Some(v)) => -(v as i64),
-                            Tok::Int(None) => i64::MIN,
-                            _ => return Err(unsupported(at, "negative switch label requires an integer literal")),
-                        };
-                        self.advance();
-                        Pattern::Int(value)
-                    } else {
-                        if !matches!(self.peek(), Tok::Int(_))
-                            && !matches!(self.word_at(0), Some("true" | "false")) {
-                            return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
-                        }
-                        self.parse_pattern()?
-                    };
-                    if !matches!(pat, Pattern::Int(_) | Pattern::Bool(_)) {
-                        return Err(unsupported(apos, "typed switch requires scalar literal cases or default"));
-                    }
-                    pat
-                }
-            } else if self.eat_word("default") {
+            let pattern = if self.eat_word("default") {
                 Pattern::Wild
             } else {
                 self.expect_word("on")?;
@@ -3911,22 +3751,14 @@ impl Parser {
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
-                let mut body = self.parse_block()?;
-                if let Some(ty) = result_type {
-                    if !Self::ascribe_typed_match_arm(&mut body, ty) {
-                        return Err(Diagnostic::new(apos, "E_RETURN",
-                            "braced typed match arm must produce a value on every admitted normal path"));
-                    }
-                } else if !Self::return_match_arm_has_result(&body) {
+                let body = self.parse_block()?;
+                if !guard_failure_exits(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
-                        "braced return match arm must produce a value on every normal path"));
+                        "braced return match arm must return or throw on every path"));
                 }
                 body
             } else {
                 let value = self.parse_expr()?;
-                let value = if let Some(ty) = result_type {
-                    Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos }
-                } else { value };
                 vec![Stmt::Return(Some(value), apos)]
             };
             arms.push(MatchArm {
@@ -5603,6 +5435,192 @@ fn describe(t: &Tok) -> String {
                 _ => "?",
             };
             format!("'{s}'")
+        }
+    }
+}
+
+// Syntax preview only. No AST capable of executing an actor effect is emitted.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LifecycleSyntax {
+    pub binding: Option<String>,
+    pub operation: String,
+    pub operand: String,
+    pub destination: Option<String>,
+}
+
+impl Parser {
+    fn lifecycle_start(&self) -> bool {
+        let n = if self.is_word("const") && *self.peek_at(2) == Tok::Assign {
+            3
+        } else {
+            0
+        };
+        matches!(
+            self.word_at(n),
+            Some(
+                "checkpoint"
+                    | "fork"
+                    | "migrate"
+                    | "hibernate"
+                    | "restore"
+                    | "suspend"
+                    | "resume"
+                    | "terminate"
+            )
+        ) && *self.peek_at(n + 1) == Tok::Bang
+            && !(self.word_at(n + 2) == Some("eq") && self.joined_at(n + 1))
+    }
+
+    /// Exactly one statement. Reject trailing tokens even on direct API use.
+    pub fn parse_lifecycle_preview(&mut self) -> R<LifecycleSyntax> {
+        let syntax = self.lifecycle_statement()?;
+        self.expect(Tok::Eof, "end of lifecycle preview")?;
+        Ok(syntax)
+    }
+
+    fn lifecycle_statement(&mut self) -> R<LifecycleSyntax> {
+        if !self.lifecycle_start() {
+            return Err(self.expected("an actor lifecycle operation"));
+        }
+        let binding = if self.eat_word("const") {
+            let name = self.ident("a result name")?.0;
+            self.expect(Tok::Assign, "'='")?;
+            Some(name)
+        } else {
+            None
+        };
+        let pos = self.pos();
+        let op = self.word_at(0).ok_or_else(|| self.expected("operation"))?.to_owned();
+        self.advance();
+        if self.pos().line != pos.line
+            || Some(self.pos().col) != pos.col.checked_add(op.len() as u32)
+        {
+            return Err(Diagnostic::new(
+                self.pos(),
+                "E_BANG_KEYWORD_WHITESPACE",
+                "attach ! to the actor operation",
+            ));
+        }
+        self.advance();
+        if matches!(op.as_str(), "checkpoint" | "fork") != binding.is_some() {
+            return Err(Diagnostic::new(
+                pos,
+                "E_SYNTAX",
+                "only checkpoint! and fork! take a const result in this preview",
+            ));
+        }
+        let operand = if !matches!(op.as_str(), "fork" | "restore") && self.eat_word("actor") {
+            "actor".to_owned()
+        } else {
+            self.ident("a lifecycle operand")?.0
+        };
+        let destination = if op == "migrate" {
+            self.expect(Tok::Comma, "',' before destination")?;
+            Some(self.ident("a destination")?.0)
+        } else {
+            None
+        };
+        self.expect(Tok::Semi, "';' after lifecycle operation")?;
+        Ok(LifecycleSyntax {
+            binding,
+            operation: op,
+            operand,
+            destination,
+        })
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use crate::lexer::lex;
+    fn preview(source: &str) -> R<LifecycleSyntax> {
+        let mut p = Parser::new(lex(source)?);
+        p.parse_lifecycle_preview()
+    }
+    #[test]
+    fn lifecycle_forms() {
+        for (src, name, arg, dest, binding) in [
+            (
+                "const snapshot = checkpoint! actor;",
+                "checkpoint",
+                "actor",
+                None,
+                Some("snapshot"),
+            ),
+            (
+                "const replica = fork! snapshot;",
+                "fork",
+                "snapshot",
+                None,
+                Some("replica"),
+            ),
+            (
+                "migrate! actor, destination;",
+                "migrate",
+                "actor",
+                Some("destination"),
+                None,
+            ),
+            ("hibernate! actor;", "hibernate", "actor", None, None),
+            ("restore! snapshot;", "restore", "snapshot", None, None),
+            ("suspend! actor;", "suspend", "actor", None, None),
+            ("resume! actor;", "resume", "actor", None, None),
+            ("terminate! actor;", "terminate", "actor", None, None),
+        ] {
+            let syntax = preview(src).unwrap();
+            assert_eq!(
+                (
+                    syntax.operation.as_str(),
+                    syntax.operand.as_str(),
+                    syntax.destination.as_deref(),
+                    syntax.binding.as_deref()
+                ),
+                (name, arg, dest, binding)
+            );
+            let mut p = Parser::new(lex(src).unwrap());
+            assert_eq!(p.parse_stmt().err().unwrap().code, "E_UNSUPPORTED");
+            for tail in ["!x", "!(x)", "! (x)", "!/*gap*/ x", " ! x"] {
+                let bad = src.replace(&format!("! {arg}"), tail);
+                assert!(preview(&bad).is_err(), "{bad}");
+            }
+            for cmp in ["!=", "!eq"] {
+                let mut p = Parser::new(lex(&format!("{name}{cmp} other")).unwrap());
+                assert!(!p.lifecycle_start());
+                p.parse_expr().unwrap();
+                assert_eq!(p.peek(), &Tok::Eof);
+            }
+        }
+    }
+    #[test]
+    fn lifecycle_exact_input() {
+        for bad in ["migrate! a, b; resume! a;", "resume! actor; 0", "terminate! actor;;",
+            "const actor = checkpoint! a;", "restore! actor;", "migrate! actor, actor;",
+            "const x = fork! return;", "resume! a.b;", "resume! a();"] {
+            assert!(preview(bad).is_err(), "{bad}");
+        }
+        for gap in [" ", "\t", "\r", "\n", "\r\n", "\u{b}", "\u{c}", " /*gap*/ "] {
+            assert!(preview(&format!("resume!{gap}a;")).is_ok());
+        }
+        let mut p = Parser::new(lex("pub fnc main(): int { resume! actor; return 0; }").unwrap());
+        assert_eq!(p.parse_program().err().unwrap().code, "E_UNSUPPORTED");
+    }
+
+    #[test]
+    fn lifecycle_arity() {
+        for s in [
+            "migrate! a;",
+            "migrate! a b;",
+            "migrate! a, b, c;",
+            "migrate! a, ;",
+            "restore! ;",
+            "resume! a, b;",
+            "const x = fork! s, t;",
+            "const x = migrate! a, b;",
+            "checkpoint! a;",
+            "suspend! a",
+        ] {
+            assert!(preview(s).is_err(), "{s}");
         }
     }
 }
