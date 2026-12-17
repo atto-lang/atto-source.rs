@@ -213,3 +213,66 @@ fn conditional_release_rejects_incomplete_or_effectful_paths() {
         reject(&format!("{prefix} {branch} return answer; }}"));
     }
 }
+
+const MANY: &str = "pub fnc main(): int { let x: int = 20; let y: int = 22; val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y; val a = deref! px; val b = rt deref py; unref! py; rt unref px; return a + b; }";
+
+#[test]
+fn multiple_independent_pointers_project_to_actual_scalar_code() {
+    let scalar = "pub fnc main(): int { let x: int = 20; let y: int = 22; val a = x; val b = y; return a + b; }";
+    assert_eq!(compile_ok(MANY), compile_ok(scalar));
+    for handles in [
+        "val Pointer<int> px = ref! x; val Pointer<int> py = rt ref y;",
+        "val Pointer<int> py = ref! y; val Pointer<int> px = rt ref x;",
+    ] {
+        for (reads, projected) in [
+            ("val a = deref! px; val b = rt deref py;", "val a = x; val b = y;"),
+            ("val b = deref! py; val a = rt deref px;", "val b = y; val a = x;"),
+        ] {
+            for releases in ["unref! py; rt unref px;", "rt unref px; unref! py;"] {
+                let src = format!("pub fnc main(): int {{ let x: int = 20; let y: int = 22; {handles} {reads} {releases} stdio.println(a + b); return a + b; }}");
+                let scalar = format!("pub fnc main(): int {{ let x: int = 20; let y: int = 22; {projected} stdio.println(a + b); return a + b; }}");
+                assert_eq!(compile_ok(&src), compile_ok(&scalar));
+            }
+        }
+    }
+}
+
+#[test]
+fn multiple_independent_pointers_reject_aliases_and_incomplete_lifetimes() {
+    for (old,new) in [
+        ("rt ref y", "rt ref x"),
+        ("rt ref y", "rt ref unknown"),
+        ("let y: int", "let x: int"),
+        ("Pointer<int> py", "Pointer<int> px"),
+        ("val b =", "val a ="),
+        ("val b =", "val x ="),
+        ("rt deref py", "rt deref px"),
+        ("rt deref py", "rt deref y"),
+        ("unref! py; rt unref px;", "unref! py; unref! py;"),
+        ("unref! py; rt unref px;", "unref! py;"),
+        ("unref! py; rt unref px;", "unref! py; stdio.println(b); rt unref px;"),
+        ("return a + b;", "return a + y;"),
+        ("return a + b;", "return a + px;"),
+        ("return a + b;", "val stale = deref! px; return a + b;"),
+        ("return a + b;", "return 42;"),
+    ] {
+        let source = MANY.replace(old,new);
+        assert_ne!(source,MANY);
+        reject(&source);
+    }
+}
+
+#[test]
+fn multiple_pointer_source_limit_is_eight() {
+    fn source(count: usize) -> String {
+        let mut src = String::from("pub fnc main(): int { ");
+        for i in 0..count { src.push_str(&format!("let v{i}: int = 1; ")); }
+        for i in 0..count { src.push_str(&format!("val Pointer<int> p{i} = ref! v{i}; ")); }
+        for i in 0..count { src.push_str(&format!("val a{i} = deref! p{i}; ")); }
+        for i in (0..count).rev() { src.push_str(&format!("unref! p{i}; ")); }
+        src.push_str("return a0; }");
+        src
+    }
+    compile_ok(&source(8));
+    reject(&source(9));
+}

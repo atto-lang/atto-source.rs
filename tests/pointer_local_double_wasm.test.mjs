@@ -88,6 +88,7 @@ test('pointer qualification: exact native and browser compiler guests, negative 
     ['pointer-local-post-release-arithmetic.atto', '43\n80\n'],
     ['pointer-local-conditional-release-true.atto', '42\n'],
     ['pointer-local-conditional-release-false.atto', '42\n'],
+    ['pointer-local-multiple.atto', '42\n'],
   ];
   function execute(bytes, expected, label) {
     const mod = new WebAssembly.Module(bytes);
@@ -117,20 +118,25 @@ test('pointer qualification: exact native and browser compiler guests, negative 
       execute(browser.bytes,stdout,name);
       console.log(name + ' guest_sha256=' + hash(bytes) + ' stdout=' + JSON.stringify(stdout) + ' exit=42');
     }
-    const name = 'pointer-local-post-release-handle-print.atto';
-    const input = fileURLToPath(new URL('./fixtures/fail/' + name, import.meta.url));
-    const source = await readFile(input,'utf8');
-    const rejected = compileViaBrowserAbi(source);
-    assert.equal(rejected.ok,false);
-    assert.match(rejected.message,/E_POINTER_AUTHORITY/);
-    const output = join(scratch,'rejected.wasm');
-    const native = spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
-    assert.equal(native.status,1,native.stderr);
-    assert.match(native.stderr,/E_POINTER_AUTHORITY/);
-    await assert.rejects(stat(output),{code:'ENOENT'});
+    const negatives = [
+      ['pointer-local-post-release-handle-print.atto', /E_POINTER_AUTHORITY/],
+      ['pointer-local-multiple-alias.atto', /E_POINTER_ALIAS/],
+    ];
+    for (const [name, diagnostic] of negatives) {
+      const input = fileURLToPath(new URL('./fixtures/fail/' + name, import.meta.url));
+      const source = await readFile(input,'utf8');
+      const rejected = compileViaBrowserAbi(source);
+      assert.equal(rejected.ok,false);
+      assert.match(rejected.message,diagnostic);
+      const output = join(scratch,name+'.wasm');
+      const native = spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+      assert.equal(native.status,1,native.stderr);
+      assert.match(native.stderr,diagnostic);
+      await assert.rejects(stat(output),{code:'ENOENT'});
+    }
     const recovered = compileViaBrowserAbi(await readFile(new URL('./fixtures/pass/pointer-local-post-release-stdio.atto',import.meta.url),'utf8'));
     assert.equal(recovered.ok,true,recovered.message);
     execute(recovered.bytes,'42\n','recovery');
-    console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' native_sha256='+hash(await readFile(nativeCli))+' pointer_guests='+cases.length+' native_browser_pairs='+cases.length+' negative_pairs=1 recovery=1');
+    console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' native_sha256='+hash(await readFile(nativeCli))+' pointer_guests='+cases.length+' native_browser_pairs='+cases.length+' negative_pairs='+negatives.length+' recovery=1');
   } finally { await rm(scratch,{recursive:true,force:true}); }
 });
