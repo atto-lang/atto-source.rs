@@ -18,8 +18,10 @@ fn compiled_cleanup_interleavings() {
     let driver = r#"
 const assert=require('node:assert/strict');
 const mod=new WebAssembly.Module(require('node:fs').readFileSync(0));
+const stride=(()=>{const p=new WebAssembly.Instance(mod,{atto:{print_i64:()=>{},print_newline:()=>{}}}).exports;
+  p.atto_task_main();return Number(p.atto_task_main()&0xffffffffn)-8;})();
 const ptr=h=>Number(h&0xffffffffn);
-const bytes=(x,h)=>new Uint8Array(x.memory.buffer,ptr(h),552).slice();
+const bytes=(x,h)=>new Uint8Array(x.memory.buffer,ptr(h),stride).slice();
 function* interleave(a,b,prefix=[]){
   if(!a&&!b){yield prefix;return;}
   if(a)yield* interleave(a-1,b,[...prefix,0]);
@@ -31,7 +33,7 @@ for(let a=0;a<=3;a++)for(let b=0;b<=3;b++){
     let log=[];
     const x=new WebAssembly.Instance(mod,{atto:{print_i64:v=>log.push(Number(v)),print_newline:()=>{}}}).exports;
     const h=[x.atto_task_main(),x.atto_task_main()];
-    assert(Math.abs(ptr(h[0])-ptr(h[1]))>=552);
+    assert(Math.abs(ptr(h[0])-ptr(h[1]))>=stride);
     const target=[a,b],stage=[0,0],closed=[false,false],expected=[];
     for(const i of schedule){
       const j=1-i,peer=bytes(x,h[j]);
