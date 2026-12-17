@@ -677,7 +677,7 @@ outside this repository.
 
 **Belongs in this repository:** The Rust-authored compiler frontend/backend, its documented .atto subset, source-to-Wasm generation, native Rust tests, and wasm32-unknown-unknown compiler artifact for the playground.
 
-**Belongs elsewhere:** JavaScript-hosted Wasm execution and native JavaScript API bindings (atto-source.wasm); native Wasmtime execution and strict AOT hosting (atto-source.wasmtime); direct JavaScript lowering (atto-source.js); website/deployment (atto-playground / atto-lang.github.io).
+**Belongs elsewhere:** JavaScript-hosted Wasm execution and native JavaScript API bindings (atto-runtime.wasm); native Wasmtime execution and strict AOT hosting (atto-source.wasmtime); direct JavaScript lowering (atto-source.js); website/deployment (atto-playground / atto-lang.github.io).
 
 **Safety and verification boundary:** A compiler compiled to browser Wasm is not proof that its emitted guests use Wasmtime in a browser. Browser guests use WebAssembly APIs/Workers; native Wasmtime claims require separate native execution receipts.
 
