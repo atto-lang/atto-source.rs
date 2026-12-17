@@ -1,0 +1,6 @@
+// Unproven dynamic divisor requires typed ordinary-error lowering.
+// expect-error: E_UNSUPPORTED
+pub fnc main(): int {
+  let int divisor = 2;
+  return 7 / divisor;
+}
