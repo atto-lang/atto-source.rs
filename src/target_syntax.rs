@@ -47,11 +47,31 @@ pub struct ConstructorSite {
     pub end: usize,
 }
 
+/// Token spans in the normalized target declaration stream, not byte offsets.
+#[derive(Clone, Debug)]
+pub struct FunctionSite {
+    pub name: String,
+    pub public: bool,
+    pub declaration_start: usize,
+    pub body_start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TargetHeaders {
+    pub function_sites: Vec<FunctionSite>,
     pub namespace: Option<String>,
     /// Local names of static imports. Export paths are not resolved or linked here.
     pub imports: Vec<String>,
+    /// Typed mixed-kind selections, syntax-only until authenticated linking.
+    pub mixed_imports: Vec<crate::import_v2::MixedImport>,
+    /// Local aliases from typed `import const` selections; names only, not linked.
+    pub const_imports: Vec<String>,
+    /// File-scoped static `define const` declaration names (parse-only).
+    pub constants: Vec<String>,
+    /// Recognized direct std.env/os startup-read initializer shapes. This is
+    /// *syntax-only* provenance; linker must validate trusted symbol identity.
+    pub env_const_reads: Vec<String>,
     pub actors: Vec<String>,
     /// Non-instantiating class forward declarations.
     pub class_forwards: Vec<String>,
@@ -142,32 +162,7 @@ impl Cursor<'_> {
     /// Bounded type-only lookahead for '<-' before a named callable.
     /// No expression operators are accepted in this declaration position.
     fn return_first_header(&self) -> bool {
-        if !matches!(self.tok(), Tok::Ident(_)) { return false; }
-        if self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::LeftArrow) {
-            return true;
-        }
-        if !self.toks.get(self.i + 1).is_some_and(|t| t.tok == Tok::Lt) {
-            return false;
-        }
-        let mut depth = 0usize;
-        // Even malicious generic nesting cannot scan an unbounded source.
-        for off in 1..=128 {
-            let Some(token) = self.toks.get(self.i + off) else { return false };
-            match &token.tok {
-                Tok::Lt => depth += 1,
-                Tok::Gt => {
-                    if depth == 0 { return false; }
-                    depth -= 1;
-                    if depth == 0 {
-                        return self.toks.get(self.i + off + 1)
-                            .is_some_and(|t| t.tok == Tok::LeftArrow);
-                    }
-                }
-                Tok::Ident(_) | Tok::Comma | Tok::Dot => {}
-                _ => return false,
-            }
-        }
-        false
+        Parser::return_first_header_tokens(&self.toks[self.i..])
     }
     fn type_name(&mut self) -> R<String> {
         self.type_name_depth(0)
@@ -356,17 +351,25 @@ impl Cursor<'_> {
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
         let method_start = self.i;
-        let return_first = self.return_first_header();
-        let prefix_type = if return_first {
+        let angle_type = self.take(&Tok::Lt);
+        let return_first = !angle_type && self.return_first_header();
+        let prefix_type = if angle_type {
+            let ty = self.type_name()?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
+            Some(ty)
+        } else if return_first {
             let t = self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
             Some(t)
         } else { None };
         let name = self.ident()?;
         let params = self.params()?;
         let arity = params.len();
-        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
-        let colon_type = !return_first && *self.tok() == Tok::Colon;
+        let arrow_type = prefix_type.is_none() && *self.tok() == Tok::Arrow;
+        let colon_type = prefix_type.is_none() && *self.tok() == Tok::Colon;
         let return_type = if let Some(t) = prefix_type {
             if matches!(self.tok(), Tok::Colon | Tok::Arrow) {
                 return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
@@ -380,7 +383,7 @@ impl Cursor<'_> {
             self.type_name()?
         };
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first)?;
+        self.body(arrow_type, colon_type, return_first || angle_type)?;
         let end = self.i;
         Ok((ReceiverHeader { owner, name, arity, params, return_type, mutable, public, pos }, start, end, method_start))
     }
@@ -439,16 +442,23 @@ impl Cursor<'_> {
         Ok(decl)
     }
     fn function(&mut self) -> R<(String, usize, usize)> {
-        let return_first = self.return_first_header();
-        if return_first {
+        let angle_type = self.take(&Tok::Lt);
+        let return_first = !angle_type && self.return_first_header();
+        if angle_type {
             self.type_name()?;
-            self.expect(&Tok::LeftArrow, "expected '<-' after return type")?;
+            self.expect(&Tok::Gt, "expected '>' after prefix return type")?;
+            if !self.take(&Tok::SignatureBullet) { self.take(&Tok::LeftArrow); }
+        } else if return_first {
+            self.type_name()?;
+            if !self.take(&Tok::SignatureBullet) {
+                self.expect(&Tok::LeftArrow, "expected '<-' or '•' after return type")?;
+            }
         }
         let name = self.ident()?;
         self.params()?;
-        let arrow_type = !return_first && *self.tok() == Tok::Arrow;
-        let colon_type = !return_first && *self.tok() == Tok::Colon;
-        if !return_first {
+        let arrow_type = !angle_type && !return_first && *self.tok() == Tok::Arrow;
+        let colon_type = !angle_type && !return_first && *self.tok() == Tok::Colon;
+        if !angle_type && !return_first {
             if !(self.take(&Tok::Colon) || self.take(&Tok::Arrow)) {
                 return Err(self.err("E_RETURN_ANNOTATION",
                     "named function requires -> T, -> void, -> infer or T <- name"));
@@ -458,7 +468,7 @@ impl Cursor<'_> {
             return Err(self.err("E_RETURN_ANNOTATION", "return type declared twice"));
         }
         let start = self.i;
-        self.body(arrow_type, colon_type, return_first)?;
+        self.body(arrow_type, colon_type, return_first || angle_type)?;
         Ok((name, start, self.i))
     }
 }
@@ -523,11 +533,53 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                !out.constructors.is_empty() || !out.receivers.is_empty() {
                 return Err(c.err("E_SYNTAX", "module imports must precede actor declarations"));
             }
+            if crate::import_v2::is_mixed(toks, c.i) {
+                let (mixed, end) = crate::import_v2::parse_mixed(toks, c.i)?;
+                // Cap the aggregate file import set, not merely each list.
+                if out.imports.len().saturating_add(mixed.selectors.len()) > crate::import_v2::MAX_ITEMS {
+                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+                }
+                for item in &mixed.selectors {
+                    if out.mixed_imports.iter().flat_map(|m| m.selectors.iter())
+                        .any(|prior| crate::import_v2::obstructs(prior, item)) {
+                        return Err(c.err("E_DUPLICATE", "non-namespace import obstructs qualified binding"));
+                    }
+                    let alias = &item.binding;
+                    if out.imports.contains(alias) {
+                        return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
+                    }
+                    import_sites.push((alias.clone(), pos));
+                    if item.kind == crate::import_v2::Kind::Const { out.const_imports.push(alias.clone()); }
+                    out.imports.push(alias.clone());
+                }
+                out.mixed_imports.push(mixed);
+                c.i = end;
+                decls += 1;
+                continue;
+            }
+            if let Some((bindings, end)) = crate::library::builtin_bindings(toks, c.i - 1)? {
+                if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
+                    return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+                }
+                for alias in bindings {
+                    if out.imports.iter().any(|prior| prior == &alias
+                        || crate::import_v2::strict_prefix(prior, &alias)
+                        || crate::import_v2::strict_prefix(&alias, prior)) {
+                        return Err(c.err("E_DUPLICATE", format!("overlapping builtin import binding '{alias}'")));
+                    }
+                    import_sites.push((alias.clone(), pos));
+                    out.imports.push(alias);
+                }
+                c.i = end;
+                decls += 1;
+                continue;
+            }
             let mut bindings = Vec::new();
+            let const_only = c.take_word("const");
             // Canonical shorthand is a compile-time package namespace binding.
             // Parse-only headers have no authority to resolve the package or
             // allow guest I/O. The executable import linker rejects packages.
-            let package_shorthand = c.word() == Some("pkg")
+            let package_shorthand = !const_only && c.word() == Some("pkg")
                 && c.toks.get(c.i + 1)
                     .is_some_and(|t| matches!(&t.tok, Tok::Str(_)));
             if package_shorthand {
@@ -559,7 +611,13 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 bindings.push(binding);
                 c.expect(&Tok::Semi, "expected ';' after package import")?;
             } else {
-                let legacy_pkg = if c.take_word("module") {
+                let legacy_pkg = if const_only {
+                    if !matches!(c.tok(), Tok::Ident(_)) {
+                        return Err(c.err("E_SYNTAX", "import const requires named exports"));
+                    }
+                    c.import_names(&mut bindings)?;
+                    false
+                } else if c.take_word("module") {
                     // Legacy import module name from "./file.atto" syntax.
                     bindings.push(c.ident()?);
                     false
@@ -591,7 +649,14 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                             path == *root || path.strip_prefix(root)
                                 .is_some_and(|tail| tail.starts_with('.'))
                         });
-                        if !package && !built_in
+                        let dotted_namespace = !path.ends_with(".atto")
+                            && path.split('.').count() >= 2
+                            && path.split('.').all(|part| {
+                                let mut chars = part.chars();
+                                matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
+                                    && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+                            });
+                        if !package && !built_in && !dotted_namespace
                             && !path.starts_with("./") && !path.starts_with("../") {
                             return Err(c.err("E_SYNTAX",
                                 "file imports need ./ or ../; built-ins use core.*, alloc.*, std.*"));
@@ -609,16 +674,80 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 }
                 c.expect(&Tok::Semi, "expected ';' after import")?;
             }
+            if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
+                return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+            }
             for alias in bindings {
                 if out.imports.contains(&alias) {
                     return Err(c.err("E_DUPLICATE", format!("duplicate import binding '{alias}'")));
                 }
                 import_sites.push((alias.clone(), pos));
+                if const_only { out.const_imports.push(alias.clone()); }
                 out.imports.push(alias);
             }
         } else if c.take_word("define") {
             saw_declaration = true;
-            if c.take_word("state") {
+            let public = c.take_word("pub");
+            if c.take_word("const") {
+                let _ty = c.type_name()?;
+                let name = c.ident()?;
+                if !c.take(&Tok::Assign) && !c.take_word("as") {
+                    return Err(c.err("E_SYNTAX", "define const requires = or as initializer"));
+                }
+                let start = c.i;
+                let mut depth = 0usize;
+                while *c.tok() != Tok::Semi || depth != 0 {
+                    match c.tok() {
+                        Tok::LParen => {
+                            depth += 1;
+                            if depth > 32 { return Err(c.err("E_SOURCE_LIMIT", "const initializer nesting exceeds 32")); }
+                        }
+                        Tok::RParen if depth > 0 => depth -= 1,
+                        Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::LBracket | Tok::RBracket => {
+                            return Err(c.err("E_SYNTAX", "malformed top-level const initializer"));
+                        }
+                        Tok::Eof => return Err(c.err("E_EOF", "unterminated const initializer")),
+                        _ => {}
+                    }
+                    if c.i - start >= 256 {
+                        return Err(c.err("E_SOURCE_LIMIT", "const initializer exceeds 256 tokens"));
+                    }
+                    c.next();
+                }
+                if c.i == start { return Err(c.err("E_SYNTAX", "empty const initializer")); }
+                c.expect(&Tok::Semi, "expected ';' after const declaration")?;
+                let init = &toks[start..c.i - 1];
+                // Observe exact direct environment-read spelling without granting
+                // arbitrary user-defined read_env calls a privileged effect.
+                // Semantic lookup must still authenticate the std.env symbol.
+                let word_at = |i: usize, expected: &str| {
+                    matches!(init.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if s == expected)
+                };
+                let dot_at = |i: usize| {
+                    init.get(i).is_some_and(|t| t.tok == Tok::Dot)
+                };
+                let canonical = word_at(0, "std") && dot_at(1) && word_at(2, "env")
+                    && dot_at(3) && word_at(4, "read_env");
+                let legacy = word_at(0, "os") && dot_at(1) && word_at(2, "read_env");
+                if canonical || legacy {
+                    let (open, key, close) = if canonical { (5, 6, 7) } else { (3, 4, 5) };
+                    if init.len() != close + 1
+                        || !init.get(open).is_some_and(|t| t.tok == Tok::LParen)
+                        || !init.get(key).is_some_and(|t| matches!(&t.tok, Tok::Str(_) | Tok::Ident(_)))
+                        || !init.get(close).is_some_and(|t| t.tok == Tok::RParen) {
+                        return Err(Diagnostic::new(pos, "E_CONST",
+                            "static read_env requires exactly one literal or constexpr-name key"));
+                    }
+                    out.env_const_reads.push(name.clone());
+                }
+                if out.constants.contains(&name) {
+                    return Err(Diagnostic::new(pos, "E_DUPLICATE",
+                        format!("duplicate file constant '{name}'")));
+                }
+                out.constants.push(name);
+            } else if public {
+                return Err(c.err("E_SYNTAX", "define pub requires a supported declaration kind"));
+            } else if c.take_word("state") {
                 let owner = c.state_attachment()?;
                 if out.state_owners.contains(&owner) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE",
@@ -696,7 +825,8 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
             saw_declaration = true;
             let declaration_start = c.i;
             let public = c.take_word("pub");
-            if c.take_word("mtd") {
+            let receiverless_mtd = Parser::receiverless_mtd_header_tokens(&c.toks[c.i..]);
+            if !receiverless_mtd && c.take_word("mtd") {
                 let (method, start, end, method_start) = c.receiver(pos, public)?;
                 if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
                     && m.name == method.name && m.arity == method.arity) {
@@ -715,14 +845,21 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                         "at most one authored constructor per nominal owner in v1"));
                 }
                 out.constructors.push(site);
-            } else if c.take_word("fnc") || c.take_word("routine") {
+            } else if c.take_word("fnc") || c.take_word("routine")
+                || (receiverless_mtd && c.take_word("mtd")) {
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else if c.return_first_header() {
                 // A keyword-free T <- name(...) callable is unambiguous in
                 // declaration scope, and has the same owner/name/arity identity.
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else {
@@ -732,16 +869,36 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
         }
         decls += 1;
     }
+    // Constant headers occupy the same file namespace as callables and nominals.
+    // Import aliases are checked separately below against all declaration kinds.
+    for name in &out.constants {
+        if function_names.contains(name) || out.actors.contains(name)
+            || out.classes.contains(name) || out.class_forwards.contains(name)
+            || out.struct_forwards.contains(name)
+            || out.definitions.iter().any(|decl| &decl.name == name) {
+            return Err(Diagnostic::new(Pos::default(), "E_DUPLICATE",
+                format!("file constant '{name}' conflicts with another declaration")));
+        }
+    }
     // Imports are local static bindings, never permissive aliases that can
     // shadow a declared nominal owner or a file-level callable. Detect
     // collisions independent of declaration order, before any lowering.
     for (import_name, import_pos) in &import_sites {
+        // A declared file-local value/callable/nominal cannot also serve
+        // as the root of an explicitly qualified mixed namespace alias.
+        let blocked_prefix = import_name.contains('.')
+            && function_names.iter().chain(out.constants.iter())
+                .chain(out.actors.iter()).chain(out.classes.iter())
+                .chain(out.class_forwards.iter()).chain(out.struct_forwards.iter())
+                .chain(out.definitions.iter().map(|d| &d.name))
+                .any(|n| crate::import_v2::strict_prefix(n, import_name));
         let nominal_collision = out.actors.contains(import_name)
             || out.classes.contains(import_name)
             || out.class_forwards.contains(import_name)
             || out.struct_forwards.contains(import_name)
             || out.definitions.iter().any(|decl| &decl.name == import_name);
-        if nominal_collision || function_names.contains(import_name) {
+        if blocked_prefix || nominal_collision || function_names.contains(import_name)
+            || out.constants.contains(import_name) {
             return Err(Diagnostic::new(*import_pos, "E_DUPLICATE",
                 format!("import binding '{import_name}' conflicts with a local declaration")));
         }
