@@ -111,6 +111,10 @@ name = "direct_lambda_audit"
 path = "tests/direct_lambda_audit.rs"
 
 [[test]]
+name = "explicit_fnc_scalar"
+path = "tests/explicit_fnc_scalar.rs"
+
+[[test]]
 name = "erlang_callable_bodies"
 path = "tests/erlang_callable_bodies.rs"
 
