@@ -55,6 +55,10 @@ name = "attoc_cli"
 path = "tests/attoc_cli.rs"
 
 [[test]]
+name = "attoc_manifest_root"
+path = "tests/attoc_manifest_root.rs"
+
+[[test]]
 name = "bitwise_ops"
 path = "tests/bitwise_ops.rs"
 

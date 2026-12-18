@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, Diagnostic>;
 const MAX_FILES: usize = 64;
-pub(crate) const MAX_MANIFEST: usize = 8 * 1024;
+pub const MAX_MANIFEST: usize = 8 * 1024;
+/// Ancestor directories searched for the nearest `.atto.pkg.toml`.
+pub const MAX_MANIFEST_ANCESTORS: usize = 64;
 
 fn error(code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, code, message)
@@ -511,7 +513,7 @@ pub fn discover_package_root(entry: &Path) -> R<(PathBuf, String)> {
     let mut current = physical
         .parent()
         .ok_or_else(|| error("E_IMPORT_PATH", "package entry has no parent directory"))?;
-    for _ in 0..64 {
+    for _ in 0..MAX_MANIFEST_ANCESTORS {
         let marker = current.join(".atto.pkg.toml");
         match fs::symlink_metadata(&marker) {
             Ok(_) => {

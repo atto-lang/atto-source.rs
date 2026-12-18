@@ -1,0 +1,6 @@
+# Marks this repository as one Atto project for `attoc file.atto`: in-repo
+# sources (e.g. tests/fixtures/core-types-v1) may import ./, ../ and +/ paths
+# anywhere under this directory, and no further up.
+[package]
+name = "atto-compiler-browser"
+version = "0.2.0"
