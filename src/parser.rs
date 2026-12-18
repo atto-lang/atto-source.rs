@@ -807,6 +807,7 @@ impl Parser {
     }
 
     pub fn parse_program(&mut self) -> R<Program> {
+        crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
         let mut prog = Program::default();
         let mut decls = 0usize;

@@ -923,6 +923,8 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
+    // Unsafe guest admission precedes every rewrite and lowering lane.
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
     normalize_define_pub_class(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
