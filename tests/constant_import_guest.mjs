@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 
 const compiler = resolve(process.env.ATTOC || 'target/release/attoc');
 const dir = mkdtempSync(join(tmpdir(), 'atto-const-import-'));
+// The project root (and so `use default namespace` folders) comes from the
+// nearest manifest, not from the compiler's working directory.
+writeFileSync(join(dir, '.atto.pkg.toml'), '[package]\nname = "const_import"\nversion = "0.1.0"\n');
 
 function compile(main, provider, folder = '') {
   mkdirSync(join(dir, folder), { recursive: true });
