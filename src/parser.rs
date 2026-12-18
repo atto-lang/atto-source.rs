@@ -3411,6 +3411,19 @@ impl Parser {
             if explicit { self.advance(); }
             return self.parse_conditional_return(pos, explicit);
         }
+        // Declaration-only const sigil. Keep annotation and expression
+        // contexts unchanged; the existing checked Const AST owns semantics.
+        if *self.peek() == Tok::At && matches!(self.peek_at(1), Tok::Ident(_))
+            && *self.peek_at(2) == Tok::Assign
+        {
+            return self.parse_local_const_sigil(false);
+        }
+        if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
+            && *self.peek_at(1) == Tok::At && matches!(self.peek_at(2), Tok::Ident(_))
+            && *self.peek_at(3) == Tok::Assign
+        {
+            return self.parse_local_const_sigil(true);
+        }
         // atto-spec #151: a statement-leading single `^` is `return`.
         // `^^` is integer XOR and never starts a statement; `^?` is handled above.
         if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
@@ -4017,6 +4030,23 @@ impl Parser {
         }
         self.expect(Tok::RParen, "')' after critical-read")?;
         Ok(ExprKind::StateRead(field))
+    }
+
+    // First slice: the existing primitive type-first local profile and
+    // inferred local const. No module, field, parameter or annotation widening.
+    fn parse_local_const_sigil(&mut self, typed: bool) -> R<Stmt> {
+        let pos = self.pos();
+        let ty = if typed { Some(self.parse_type()?) } else { None };
+        self.expect(Tok::At, "'@' for a const declaration")?;
+        let (name, _) = self.ident("a variable name")?;
+        if self.state_method && name == "s" {
+            return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                "a local named s would shadow the critical lease binder"));
+        }
+        self.expect(Tok::Assign, "'=' after const declaration")?;
+        let init = self.parse_expr()?;
+        self.terminator()?;
+        Ok(Stmt::Bind { kind: BindKind::Const, name, ty, init, pos })
     }
 
     /// Local binding: qualifier (IDENT (":"|"as") type_ref | [type_ref] IDENT) "=" expression.
