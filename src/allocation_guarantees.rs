@@ -244,6 +244,44 @@ mod tests {
     }
 
     #[test]
+    fn rank_queue_matches_synchronous_fixed_point() {
+        use super::call_ranks;
+        let mut checks = 0;
+        let mut certified = 0;
+        for edges in 0u16..512 {
+            let graph: Vec<Vec<usize>> = (0..3)
+                .map(|i| (0..3).filter(|&j| edges & (1 << (i * 3 + j)) != 0).collect())
+                .collect();
+            for mask in 0u8..8 {
+                let eligible: Vec<bool> = (0..3).map(|i| mask & (1 << i) != 0).collect();
+                let mut expected = vec![0; 3];
+                for round in 1..=3 {
+                    let mut next = expected.clone();
+                    for i in 0..3 {
+                        if expected[i] == 0 && eligible[i]
+                            && graph[i].iter().all(|&j| expected[j] != 0) {
+                            next[i] = round;
+                        }
+                    }
+                    expected = next;
+                }
+                let actual = call_ranks(&graph, &eligible).unwrap();
+                assert_eq!(actual, expected, "edges={edges} mask={mask}");
+                checks += 3;
+                certified += actual.iter().filter(|&&r| r != 0).count();
+            }
+        }
+        assert_eq!((checks, certified), (12_288, 879));
+        assert!(call_ranks(&[vec![1]], &[true]).is_none());
+        let size = 100_000;
+        let graph: Vec<Vec<usize>> = (0..size)
+            .map(|i| if i == 0 { vec![] } else { vec![i - 1] })
+            .collect();
+        let ranks = call_ranks(&graph, &vec![true; size]).unwrap();
+        assert_eq!(ranks[size - 1], size);
+    }
+
+    #[test]
     fn signed_literal_is_not_dynamic_checked_negation() {
         let signed = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return -130; }").unwrap();
         assert!(memoryless_sections(&signed));
