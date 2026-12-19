@@ -91,6 +91,8 @@ pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
+/// Typed stage-plan admission for lazy iterator/stream APIs (no executable ABI).
+pub mod iterator_stream_admission;
 pub mod lexer;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
@@ -1081,6 +1083,14 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
     let original_tokens = named_aggregate_lower::lower(original_tokens)?;
+    // The browser has a bounded Generator<int> guest ABI but not a general
+    // Iterator<T>, AsyncIterator<T> or Stream<T> runtime. Validate nominal
+    // generic shape first, then fail closed: never erase a lazy protocol into
+    // a scalar, eager collection or synchronous callback at emission time (#515).
+    if let Some(candidate) = iterator_stream_admission::inspect(&original_tokens)?.first() {
+        return Err(Diagnostic::new(candidate.pos, "E_UNSUPPORTED_TYPE",
+            "typed Iterable/Iterator/AsyncIterator/Stream protocol recognized, but lazy stages, owned cursors and cancellation-aware guest lowering are not implemented in this browser backend"));
+    }
     // Attached nominal struct syntax has its own target AST. Never route it
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
