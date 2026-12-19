@@ -1737,6 +1737,8 @@ pub mod stdio_scheduler;
 pub mod dependency_lock;
 /// Actor spawn reservation accounting (#714); not runtime lowering.
 pub mod actor_spawn_reservation;
+/// Candidate effect header vocabulary only; not checked lowering (#2007).
+pub mod callable_effect_spelling_v1;
 pub mod hosted_stdin_match_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
 pub mod stdin_byte_framer;
