@@ -59,7 +59,8 @@ fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
         ("copy", "pub fnc main(): int { let mut int v = 21; const int y = v; set v <- 20; return v+y+1; }", true),
         ("fixed", "pub fnc main(): int { const int v = 21; set v <- 20; return v; }", false),
         ("wrong_type", "pub fnc main(): int { let bool v = true; set v <- 20; return 42; }", false),
-        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", false),
+        // #2208 admits scalar nonliteral arrows through the typed binding-transfer gate.
+        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", true),
     ] {
         let path = root.join(format!("{name}.atto"));
         let artifact = root.join(format!("{name}.wasm"));
