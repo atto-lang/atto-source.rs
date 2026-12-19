@@ -1760,3 +1760,30 @@ mod golden_v3_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod width_preflight_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_handle_table_is_rejected_before_host_width_narrowing() {
+        for capacity in [8192_u32, 1 << 29, (1 << 29) + 1, (1 << 30) - 1] {
+            let mut c = Config::new(64 * 1024, 64 * 1024);
+            c.handle_capacity = capacity;
+            assert!(matches!(
+                ActorSlabHeap::new(c),
+                Err(SlabError::InvalidConfig)
+            ));
+        }
+    }
+
+    #[test]
+    fn huge_commit_granule_is_clamped_to_small_reserve() {
+        let mut c = Config::new(64 * 1024, 4096);
+        c.commit_granule = usize::MAX;
+        let mut h = ActorSlabHeap::new(c).unwrap();
+        let r = h.allocate(16, 8).unwrap();
+        assert_eq!(h.bytes(r, 16).unwrap(), &[0; 16]);
+        assert_eq!(h.stats().committed_bytes, 4096);
+    }
+}
