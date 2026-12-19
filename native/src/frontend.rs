@@ -537,8 +537,10 @@ fn parse_scalar(
         match kind {
             // Only a contiguous '<-' following the scalar type can pass
             // the ordinary lexer gate. Parser declaration context rechecks it.
-            Kind::Lt if !guarded && prepared.as_bytes().get(range.end) == Some(&b'-')
-                && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
+            Kind::Lt
+                if !guarded
+                    && prepared.as_bytes().get(range.end) == Some(&b'-')
+                    && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -792,8 +794,11 @@ impl Parser {
         };
         let return_first = if self.peek() == Some(Kind::Int) {
             if self.unsigned || self.narrow_i32 || self.guarded || self.explicit_ssa {
-                return Err(ParseError {offset:self.pos(),class:"syntax_error",
-                    message:"return-first header requires signed scalar profile".into()});
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "return-first header requires signed scalar profile".into(),
+                });
             }
             self.expect(Kind::Int)?;
             match self.peek() {
@@ -808,12 +813,16 @@ impl Parser {
                         });
                     }
                 }
-                Some(Kind::ReturnFirstBullet) => { self.expect(Kind::ReturnFirstBullet)?; }
-                _ => return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "return-first scalar fnc requires <- or •".into(),
-                }),
+                Some(Kind::ReturnFirstBullet) => {
+                    self.expect(Kind::ReturnFirstBullet)?;
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "return-first scalar fnc requires <- or •".into(),
+                    })
+                }
             };
             true
         } else {
@@ -852,7 +861,10 @@ impl Parser {
         let uses_end = if return_first {
             let begin = self.expect(Kind::Begin)?;
             let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
-            if !gap.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+            if !gap
+                .chars()
+                .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+            {
                 return Err(ParseError {
                     offset: begin.start,
                     class: "syntax_error",
@@ -861,7 +873,10 @@ impl Parser {
             }
             if let Some(next) = self.tokens.get(self.cursor) {
                 let after = &self.source[begin.start + begin.text.len()..next.start];
-                if !after.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                if !after
+                    .chars()
+                    .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+                {
                     return Err(ParseError {
                         offset: next.start,
                         class: "syntax_error",
@@ -872,28 +887,29 @@ impl Parser {
             true
         } else {
             match self.peek() {
-            Some(Kind::Arrow) | Some(Kind::Colon) => {
-                if self.peek() == Some(Kind::Arrow) {
-                    self.expect(Kind::Arrow)?;
-                } else {
-                    self.expect(Kind::Colon)?;
+                Some(Kind::Arrow) | Some(Kind::Colon) => {
+                    if self.peek() == Some(Kind::Arrow) {
+                        self.expect(Kind::Arrow)?;
+                    } else {
+                        self.expect(Kind::Colon)?;
+                    }
+                    self.scalar_type()?;
+                    self.expect(Kind::LBrace)?;
+                    false
                 }
-                self.scalar_type()?;
-                self.expect(Kind::LBrace)?;
-                false
+                Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
+                    self.expect(Kind::As)?;
+                    true
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "expected ': int {', '-> int {' or 'as'".into(),
+                    })
+                }
             }
-            Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
-                self.expect(Kind::As)?;
-                true
-            }
-            _ => {
-                return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "expected ': int {', '-> int {' or 'as'".into(),
-                })
-            }
-        }};
+        };
         if self.explicit_ssa {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
@@ -977,7 +993,9 @@ impl Parser {
         };
         if uses_end {
             self.expect(Kind::End)?;
-            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) { self.cursor += 1; }
+            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) {
+                self.cursor += 1;
+            }
         } else {
             self.expect(Kind::RBrace)?;
         }
