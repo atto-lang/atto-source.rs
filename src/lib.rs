@@ -1735,6 +1735,8 @@ pub mod execution_credit_broker;
 pub mod stdio_scheduler;
 /// Canonical content-addressed dependency lock graph; no network authority (#522).
 pub mod dependency_lock;
+/// Actor spawn reservation accounting (#714); not runtime lowering.
+pub mod actor_spawn_reservation;
 pub mod hosted_stdin_match_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
 pub mod stdin_byte_framer;
