@@ -583,61 +583,94 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
                 continue;
             }
             let mut bindings = Vec::new();
-            let const_only = c.take_word("const");
-            let legacy_pkg = if const_only {
-                // Typed constant selections may not be namespace-wide or legacy
-                // module imports. Kind checking is deferred to the linker.
-                if !matches!(c.tok(), Tok::Ident(_)) {
-                    return Err(c.err("E_SYNTAX", "import const requires named exports"));
+            // Canonical shorthand is a compile-time package namespace binding.
+            // Parse-only headers have no authority to resolve the package or
+            // allow guest I/O. The executable import linker rejects packages.
+            let package_shorthand = c.word() == Some("pkg")
+                && c.toks.get(c.i + 1)
+                    .is_some_and(|t| matches!(&t.tok, Tok::Str(_)));
+            let const_only = !package_shorthand && c.take_word("const");
+            if package_shorthand {
+                c.next(); // pkg
+                let Tok::Str(identity) = c.tok().clone() else { unreachable!() };
+                if identity.is_empty() || identity.len() > 4096
+                    || identity.contains("..") || identity.ends_with('.')
+                    || identity.contains('\\') || identity.starts_with("./")
+                    || identity.starts_with('/')
+                    || identity.contains("//")
+                    || identity.chars().any(|ch| ch.is_control()) {
+                    return Err(c.err("E_SYNTAX", "invalid package identity"));
                 }
-                c.import_names(&mut bindings)?;
-                false
-            } else if c.take_word("module") {
-                // Legacy import module name from "./file.atto" syntax.
-                bindings.push(c.ident()?);
-                false
-            } else if c.take_word("pkg") {
-                // Legacy import pkg name from "+/package" syntax.
-                bindings.push(c.ident()?);
-                true
-            } else if c.take(&Tok::Star) {
-                c.expect_word("as")?;
-                bindings.push(c.ident()?);
-                false
-            } else if matches!(c.tok(), Tok::Ident(_)) {
-                c.import_names(&mut bindings)?;
-                false
+                c.next();
+                let binding = if c.take_word("as") {
+                    c.ident()?
+                } else {
+                    let inferred = identity.rsplit('.').next().unwrap_or("");
+                    let first = inferred.chars().next();
+                    if !first.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                        || !inferred.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                        || is_reserved(inferred)
+                        || matches!(inferred, "declare" | "mtd" | "use" | "pub" | "pkg") {
+                        return Err(c.err("E_SYNTAX",
+                            "package namespace requires an explicit as alias"));
+                    }
+                    inferred.to_owned()
+                };
+                bindings.push(binding);
+                c.expect(&Tok::Semi, "expected ';' after package import")?;
             } else {
-                return Err(c.err("E_SYNTAX", "expected '* as name' or comma-separated import names"));
-            };
-            c.expect_word("from")?;
-            let package = legacy_pkg || c.take_word("pkg");
-            match c.tok().clone() {
-                Tok::Str(path) if !path.is_empty() => {
-                    if package && (path.starts_with("./") || path.starts_with("../")) {
-                        return Err(c.err("E_SYNTAX", "package imports cannot use relative file paths"));
+                let legacy_pkg = if const_only {
+                    // Typed constant selections may not be namespace-wide or legacy
+                    // module imports. Kind checking is deferred to the linker.
+                    if !matches!(c.tok(), Tok::Ident(_)) {
+                        return Err(c.err("E_SYNTAX", "import const requires named exports"));
                     }
-                    // A dotted namespace identity such as "std.http" is an
-                    // unambiguous package selector without the optional `pkg`.
-                    // A bare "math.atto" remains an invalid file import.
-                    let dotted_namespace = !path.ends_with(".atto")
-                        && path.split('.').count() >= 2
-                        && path.split('.').all(|part| {
-                            let mut chars = part.chars();
-                            matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
-                                && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
-                        });
-                    if !package && !path.starts_with("./") && !path.starts_with("../")
-                        && !dotted_namespace {
-                        return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                    c.import_names(&mut bindings)?;
+                    false
+                } else if c.take_word("module") {
+                    // Legacy import module name from "./file.atto" syntax.
+                    bindings.push(c.ident()?);
+                    false
+                } else if c.take_word("pkg") {
+                    // Legacy import pkg name from "+/package" syntax.
+                    bindings.push(c.ident()?);
+                    true
+                } else if c.take(&Tok::Star) {
+                    c.expect_word("as")?;
+                    bindings.push(c.ident()?);
+                    false
+                } else if matches!(c.tok(), Tok::Ident(_)) {
+                    c.import_names(&mut bindings)?;
+                    false
+                } else {
+                    return Err(c.err("E_SYNTAX", "expected '* as name' or comma-separated import names"));
+                };
+                c.expect_word("from")?;
+                let package = legacy_pkg || c.take_word("pkg");
+                match c.tok().clone() {
+                    Tok::Str(path) if !path.is_empty() => {
+                        if package && (path.starts_with("./") || path.starts_with("../")) {
+                            return Err(c.err("E_SYNTAX", "package imports cannot use relative file paths"));
+                        }
+                        // A dotted namespace identity such as "std.http" is an
+                        // unambiguous package selector without the optional `pkg`.
+                        // A bare "math.atto" remains an invalid file import.
+                        let dotted_namespace = !path.ends_with(".atto")
+                            && path.split('.').count() >= 2
+                            && path.split('.').all(|part| {
+                                let mut chars = part.chars();
+                                matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
+                                    && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+                            });
+                        if !package && !path.starts_with("./") && !path.starts_with("../")
+                            && !dotted_namespace {
+                            return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                        }
+                        c.next();
                     }
-                    c.next();
+                    _ => return Err(c.err("E_SYNTAX", "expected a nonempty quoted import path")),
                 }
-                _ => return Err(c.err("E_SYNTAX", "expected a nonempty quoted import path")),
-            }
-            c.expect(&Tok::Semi, "expected ';' after import")?;
-            if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
-                return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
+                c.expect(&Tok::Semi, "expected ';' after import")?;
             }
             if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
                 return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
