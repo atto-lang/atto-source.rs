@@ -3062,6 +3062,10 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> R<Vec<Stmt>> {
+        self.parse_block_with_lambda_head(false)
+    }
+
+    fn parse_block_with_lambda_head(&mut self, kotlin_head: bool) -> R<Vec<Stmt>> {
         self.expect(Tok::LBrace, "'{'")?;
         self.parse_block_contents()
     }
@@ -7163,6 +7167,39 @@ impl Parser {
         parsed
     }
 
+    // #890: a parenthesized result type followed on the same line by a body.
+    fn grouped_lambda_result(&self) -> bool {
+        if *self.peek() != Tok::LParen { return false; }
+        let mut depth = 0usize;
+        for (i, token) in self.toks.iter().enumerate().skip(self.i) {
+            match &token.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let Some(next) = self.toks.get(i + 1) else { return false; };
+                        if next.pos.line != token.pos.line { return false; }
+                        return match &next.tok {
+                            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) |
+                                Tok::LBrace => true,
+                            Tok::Ident(word) => !matches!(word.as_str(),
+                                "on" | "in" | "over" | "case" | "when" | "ashr" |
+                                "pipe" | "rpipe" | "with" | "and" | "or" | "xor" |
+                                "eq" | "neq" | "is" | "as" | "then" | "else" |
+                                "elif" | "fi" | "end" | "done" | "of" | "default" |
+                                "return" | "const" | "val" | "let" | "mut" |
+                                "fnc" | "routine" | "pub" | "private"),
+                            _ => false,
+                        };
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_lambda_inner(&mut self, leading_result: Option<String>) -> R<ExprKind> {
         // A leading result annotation is never a cast or a bare lambda head.
         // Keep all paths inside the existing lambda nesting budget.
@@ -7239,6 +7276,10 @@ impl Parser {
             if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
                 self.expect(Tok::Gt, "'>' after lambda return type")?;
+            } else if return_type.is_none() && self.grouped_lambda_result() {
+                self.expect(Tok::LParen, "'(' before lambda result type")?;
+                return_type = Some(self.parse_lambda_type()?);
+                self.expect(Tok::RParen, "')' after lambda result type")?;
             } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
                 // Legacy braced form: |n| -> int { return n; }.
                 // Roll back for an ordinary expression body, e.g. |n| -> n * 2.

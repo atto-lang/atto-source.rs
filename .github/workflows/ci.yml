@@ -117,6 +117,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/bitwise_guest.mjs
+      - name: Execute typed lambda Wasm guests and reject invalid annotations
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/typed_lambda_guest.mjs
       - name: Build actual Wasm compiler
         run: |
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
