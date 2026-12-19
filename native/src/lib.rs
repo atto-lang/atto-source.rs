@@ -12,6 +12,7 @@ pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
 mod source_identity;
+mod scalar_wrapper_elision;
 pub mod static_facts;
 pub mod tiering;
 
@@ -96,6 +97,16 @@ pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
     let _ = effects::export_effect_ir_checked(&module)?;
     checked_i64_admission::admit(&module)?;
     codegen::emit_object_checked_i64(&module)
+}
+
+/// Opt-in checked-i64 native identity wrapper elimination. Returns the object
+/// and number of rewritten MIR call sites, not a certificate or speedup claim.
+/// Ordinary compilation, symbols, exports and other arithmetic modes remain unchanged.
+pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usize), String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let mut module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let count = scalar_wrapper_elision::elide(&mut module)?;
+    Ok((codegen::emit_object_checked_i64(&module)?, count))
 }
 
 /// Compile the admitted scalar subset using the default managed-reference layout.
