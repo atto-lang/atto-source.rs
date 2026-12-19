@@ -5030,7 +5030,7 @@ impl Parser {
                         "braced return match arm must produce a value on every normal path"));
                 } else if !callable && !guard_failure_exits(&body) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
-                        "braced return match arm must return or throw on every path"));
+                        "braced return match arm must produce a value on every normal path"));
                 }
                 body
             } else {
