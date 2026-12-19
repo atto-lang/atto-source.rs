@@ -103,6 +103,7 @@ pub mod target_typed;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
+pub mod browser_worker;
 
 pub use diag::{Diagnostic, Pos};
 
