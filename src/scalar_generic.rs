@@ -1313,6 +1313,29 @@ mod tests {
     }
 
     #[test]
+    fn ternary_value_arm_is_not_a_generic_type_position() {
+        for body in [
+            "return true ? 1 : T;",
+            "return (true ? 1 : T);",
+            "return true ? (1 + 2) : T;",
+            "return true ? 1 : (false ? 2 : T);",
+        ] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE", "{source}");
+        }
+    }
+
+    #[test]
+    fn ordinary_generic_type_positions_survive_ternary_guard() {
+        for body in ["return (true ? 1 : 2) as T;", "return (true ? 1 : 2) : T;", "val x: T = 1; return x;"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            let lowered = lower(lex(&source).unwrap()).unwrap();
+            assert!(lowered.iter().all(|t| word(t) != Some("T")));
+            assert!(lowered.iter().any(|t| word(t) == Some("__atto_generic_0_int")));
+        }
+    }
+
+    #[test]
     fn nested_generic_method_never_becomes_an_unchecked_free_function() {
         let src = "define class C as pub fnc calculate<T>(int x): T { return x as T; } end pub fnc main(): int { return 0; }";
         assert_eq!(lower(lex(src).unwrap()).unwrap_err().code, "E_UNSUPPORTED");
