@@ -7028,7 +7028,9 @@ impl Parser {
                     }
                     self.advance();
                     let member = match self.peek().clone() {
-                        Tok::Ident(m) if !is_reserved(&m) => m,
+                        // `true` and `false` may name *qualified* module exports
+                        // (std.assert.true / std.assert.false), never bare variables (#401).
+                        Tok::Ident(m) if !is_reserved(&m) || matches!(m.as_str(), "true" | "false") => m,
                         // The collection factory spelling is contextual, not a
                         // global relaxation of the reserved 'of' keyword.
                         // Keep a normal method-call AST; semantic resolution and
