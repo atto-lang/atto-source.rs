@@ -167,6 +167,8 @@ pub mod incremental;
 pub mod any_type_lower;
 /// Source-local scalar products use the checked class/constructor guest ABI.
 pub mod shape_lower;
+/// Bounded named immutable scalar aggregate type binding lowering.
+mod named_aggregate_lower;
 /// Identity-free value classes cannot be compiled as identity-bearing browser classes.
 pub mod value_class_admission;
 /// Checked source-local trait and class composition.
@@ -1056,6 +1058,7 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
+    let original_tokens = named_aggregate_lower::lower(original_tokens)?;
     // Attached nominal struct syntax has its own target AST. Never route it
     // through identity-bearing class or structural shape lowering. Locate
     // top-level declaration headers using lexer tokens, not source text.
