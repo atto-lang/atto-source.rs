@@ -1171,9 +1171,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         out.extend(specialize(&templates[*tid], to, generated)?);
     }
     out.push(eof);
-    if out.len() > MAX_TOKENS {
-        return Err(error(Pos::default(), "E_SOURCE_LIMIT", "expanded generics exceed token budget"));
-    }
+    debug_assert!(out.len() <= MAX_TOKENS);
     Ok(out)
 }
 
@@ -1269,6 +1267,49 @@ mod tests {
         let words: Vec<_> = lowered.iter().filter_map(word).collect();
         assert!(words.contains(&"__atto_generic_0_int"));
         assert!(!words.contains(&"T"));
+    }
+
+    #[test]
+    fn scalar_type_first_formal_cannot_shadow_generic_callable() {
+        let source = "fnc calculate<T>(int x): T { return x as T; } \
+                      fnc evaluate(int calculate): int { return calculate; } \
+                      pub fnc main(): int { return calculate<int>(5); }";
+        assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_DUPLICATE");
+    }
+
+    #[test]
+    fn colon_formal_and_typed_local_cannot_shadow_generic_callable() {
+        let generic = "fnc calculate<T>(int x): T { return x as T; } ";
+        for fragment in [
+            "fnc evaluate(calculate: int): int { return calculate; } ",
+            "fnc evaluate(): int { let calculate: int = 1; return calculate; } ",
+            "fnc evaluate(): int { const calculate: int = 1; return calculate; } ",
+        ] {
+            let source = format!("{generic}{fragment}pub fnc main(): int {{ return calculate<int>(5); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_DUPLICATE", "{fragment}");
+        }
+    }
+
+    #[test]
+    fn specialization_budget_rejects_before_materializing_large_instances() {
+        let mut source = String::new();
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            source.push_str(&format!("fnc repeat{n}<T>(int x): T {{ "));
+            for _ in 0..120 {
+                source.push_str("val unused = 1; ");
+            }
+            source.push_str("return x as T; } ");
+        }
+        source.push_str("pub fnc main(): int { ");
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            for ty in ["int", "float", "bool", "string"] {
+                source.push_str(&format!("val v = repeat{n}<{ty}>(5); "));
+            }
+        }
+        source.push_str("return 0; }");
+        let tokens = lex(&source).unwrap();
+        assert!(tokens.len() < MAX_TOKENS, "test must start under the original lexer limit");
+        assert_eq!(lower(tokens).unwrap_err().code, "E_SOURCE_LIMIT");
     }
 
     #[test]
