@@ -6854,6 +6854,35 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        // The sealed named integer operations are not infix operators or
+        // arbitrary static dispatch. A shadowed receiver cannot grant access.
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+            if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
+                || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
+                || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
+                || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
+                || self.g.type_names.iter().any(|(n, _)| n == "Integer")
+                || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+            }
+            if matches!(self.owner, Owner::FieldInit { .. }) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+            }
+            self.arity(name, 2, args.len(), pos)?;
+            let left = self.value(&args[0])?;
+            if left.ty != Type::Int {
+                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            let right = self.value(&args[1])?;
+            if right.ty != Type::Int {
+                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+            }
+            if let Some(tr) = self.trace.as_mut() {
+                tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
+            return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
+        }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
             self.reject_moved_error(n, base.pos)?;
