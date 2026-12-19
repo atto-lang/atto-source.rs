@@ -6864,6 +6864,22 @@ impl<'a> FnCx<'a> {
                 };
                 return Ok(TE { e: TExpr::ErrorSameIdentity(slot, other_slot), ty: Type::Bool });
             }
+            // std.async Future composition (atto-spec language/std-async-composition-v1).
+            // The browser task ABI (atto.task.v1) has one Future<int> token per AWAIT
+            // and no list values, cancellation or wait-any step, so none of these can
+            // be lowered. Reject with the exact operation before emitting any Wasm,
+            // instead of misreporting the language namespace as an unknown name.
+            if n == "Future" && self.lookup("Future").is_none()
+                && !self.g.names.contains_key("Future") && self.g.class("Future").is_none()
+                && self.g.actor("Future").is_none() && self.g.enum_("Future").is_none() {
+                return Err(match name {
+                    "all" | "race" | "first" | "all_settled" | "any"
+                    | "map_limit" | "parallel_limit" => Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+                        "Future.{name} (std.async composition v1) is not lowered by the browser compiler: \
+                         atto.task.v1 has no list values, task cancellation or wait-any step")),
+                    _ => Diagnostic::new(pos, "E_UNBOUND", format!("unknown Future member '{name}'")),
+                });
+            }
             // The sealed named integer operations are not infix operators or
             // arbitrary static dispatch. A shadowed receiver cannot grant access.
             if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
