@@ -2,6 +2,7 @@
 // emits genuine guest Wasm which Node validates and executes. NO JS parser,
 // evaluator, transpiler, substitute compiler, or synthetic guest.
 import test from 'node:test';
+import {selectorCases} from './fixtures/conditional-return-selector-corpus.mjs';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
