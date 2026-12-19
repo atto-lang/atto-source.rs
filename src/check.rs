@@ -7748,7 +7748,7 @@ fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
 }
 
 // ---------------------------------------------------------------------------
