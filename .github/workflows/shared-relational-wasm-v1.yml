@@ -1,0 +1,35 @@
+name: Shared relational Rust Wasm execution
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/shared_relational_wasm_v1.rs'
+      - 'tests/fixtures/shared-relational-v1/**'
+      - '.github/workflows/shared-relational-wasm-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify head and shared blobs, compile and execute Wasm
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/stdlib/core/query_bounds.atto')" = "63d1c659e49967777fc6ff0240699d4c6fabf578"
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/conformance/relational/query_bounds.atto')" = "2b65b253e6ab249231bde83584d955d17818a961"
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/stdlib/core/query_truth.atto')" = "f9259c61f9197140144c6b56bd97613ff06ae1af"
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/conformance/relational/query_truth.atto')" = "5c740cb9201571ee90139c2a7967cb8ff58208f0"
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/stdlib/core/query_range.atto')" = "fc7ba6d56993570295563d22d3ba428ed8447146"
+          test "$(git hash-object 'tests/fixtures/shared-relational-v1/conformance/relational/query_range.atto')" = "ce2d82cb1bf6a278bcf83b364215f7705983bb43"
+          rustc --version
+          node --version
+          cargo test --locked --test shared_relational_wasm_v1 -- --nocapture

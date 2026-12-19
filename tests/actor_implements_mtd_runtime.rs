@@ -89,7 +89,10 @@ fn duplicate_inline_and_external_implementation_is_rejected() {
 fn external_direct_actorref_method_call_is_still_illegal() {
     let source = r#"
         define interface IPing as ping(): int; end
-        define actor A implements IPing as pub ping(): int { return 42; } end
+        define actor A implements IPing as
+            pub ping(): int { return 42; }
+            receive(ActorMail<int> mail): void { stdio.println(mail.value); }
+        end
         pub fnc main(): int {
             val worker_ref = spawn A();
             return worker_ref.ping();
@@ -135,4 +138,45 @@ fn contract_lowering_never_downgrades_actor_owned_state_to_ordinary_fields() {
         end
         pub fnc main(): int { return 0; }
     "#, "E_UNSUPPORTED");
+}
+
+const INLINE_RECEIVE: &str = r#"
+define actor Worker as
+    receive(ActorMail<int> mail): void {
+        stdio.println(mail.value);
+    }
+end
+pub fnc main(): int {
+    val worker = spawn Worker();
+    worker.send(42);
+    return 0;
+}
+"#;
+
+#[test]
+fn inline_receive_mtd_uses_identical_runtime_only_actor_lowering() {
+    let plain = compile(INLINE_RECEIVE).expect("existing typed mailbox guest");
+    let explicit = INLINE_RECEIVE.replace("receive(ActorMail", "mtd receive(ActorMail");
+    let marked = compile(&explicit).expect("explicit mtd must select the same actor ingress");
+    assert_eq!(&marked[..8], b"\0asm\x01\0\0\0");
+    assert_eq!(marked, plain, "syntax marker cannot change emitted guest bytes");
+}
+
+#[test]
+fn inline_receive_mtd_cannot_forge_visibility_duplicate_or_direct_call() {
+    let marked = INLINE_RECEIVE.replace("receive(ActorMail", "mtd receive(ActorMail");
+    for invalid in [
+        marked.replace("mtd receive", "pub mtd receive"),
+        marked.replace("mtd receive", "external mtd receive"),
+        marked.replace("mtd receive", "mtd mtd receive"),
+        marked.replace("ActorMail<int>", "int"),
+        marked.replace("): void", "): int"),
+        marked.replace("worker.send(42)", "worker.receive(42)"),
+        marked.replace("stdio.println(mail.value);", "self.receive(mail);"),
+        marked.replace("end\npub", "receive(ActorMail<int> other): void {}\nend\npub"),
+    ] {
+        assert!(compile(&invalid).is_err(), "invalid ingress emitted guest: {invalid}");
+    }
+    // An unattached top-level spelling must not become an ordinary function.
+    assert!(compile("mtd receive(ActorMail<int> mail): void {} pub fnc main(): int { return 0; }").is_err());
 }

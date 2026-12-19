@@ -45,6 +45,12 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-atto-guest.mjs
+      - name: Execute constant import guests and fail-closed import checks
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/constant_import_guest.mjs
+          node tests/constant_import_guest.mjs
       - name: Execute AOT closed-world guests and reject runtime compilation fallbacks
         env:
           ATTOC: target/release/attoc
@@ -53,6 +59,14 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/io_shorthand_guest.mjs
+      - name: Execute grouping and tuple-boundary guests and reject malformed sources
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/parentheses_guest.mjs
+      - name: Execute immediate await receiver guests and fail-closed diagnostics
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/immediate_await_guest.mjs
       - name: Execute bitwise operators in native-generated Wasm guests
         env:
           ATTOC: target/release/attoc
@@ -65,6 +79,16 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-browser-compiler.mjs
+      - name: Execute memoryless checked arithmetic with native and wasm32 compilers
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/allocation_guarantees_checked_arithmetic_guest.mjs
+          node tests/allocation_guarantees_checked_arithmetic_guest.mjs
+      - name: Execute default-only procedural select via native and wasm32 compilers
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/select_default_guest.mjs
       - name: Compile exact bitwise preview inside browser Wasm compiler and compare native guest bytes
         env:
           ATTOC: target/release/attoc

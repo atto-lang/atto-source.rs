@@ -9,6 +9,8 @@
 pub mod ast;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+/// Bounded static synchronous actor call graphs; not continuation lowering.
+pub mod actor_stack_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
 pub mod collection_layout;
 /// Target-ABI-agnostic checked scalar layout planning; no guest allocation.
@@ -26,27 +28,52 @@ pub mod collection_layout_type;
 #[allow(clippy::needless_return)]
 pub mod copy_graph_v1;
 pub mod borrow_export;
+/// Fail-closed compiler-core preflight for sealed Future-family ownership.
+pub mod core_future_ownership;
 pub mod check;
 pub mod diag;
 pub mod generator_cfg;
 pub mod generator_frame;
 pub mod lexer;
+pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
+/// Immutable profile-aware canonical names visible without explicit imports.
+pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
 /// Checked single-source module functions; external imports remain unlinked.
 pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
+pub mod const_import_link;
 pub mod import_link;
+pub mod import_v2;
+pub mod import_tree;
+pub mod static_import_graph;
+/// Checked physical layout metadata; does not admit guest reference operations.
+pub mod ref_layout;
+// Host-only substrates; no guest ownership or physical layout certification.
+pub mod owner_arena;
+pub mod actor_arena;
+pub mod layout_trace;
+pub mod layout_plan;
 /// Verified source-graph imports and canonical module identities.
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
+mod verified_quantities;
+mod allocation_guarantees;
+pub mod verified_bounds;
+mod quantity_scale;
+/// Lock-pinned registry namespaces and bounded offline direct-function guest linking.
+pub mod registry_namespace;
 #[cfg(target_os = "linux")]
 mod secure_fs;
 pub mod sha256;
+/// Canonical cache-key envelope only; no artifact reuse authority.
+pub mod compiler_cache_key;
+pub mod incremental;
 /// Fail-closed monomorphic scalar Any specialization; no dynamic Any ABI.
 pub mod any_type_lower;
 /// Source-local scalar products use the checked class/constructor guest ABI.
@@ -85,22 +112,55 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    compile_inner(source, None)
+    let source = library::expand(source)?;
+    compile_inner(&source, None)
+}
+
+/// Opt-in verified scalar profile. The ordinary compiler and linked-source
+/// paths remain unchanged. Strict requests never fall back to ordinary emission.
+pub fn compile_verified_strict(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let pos = Pos { line: 1, col: 1 };
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "source exceeds strict input cap"));
+    }
+    let tokens = lexer::lex(source)?;
+    if allocation_guarantees::present(&tokens) {
+        return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "allocation guarantees use the ordinary checked AOT profile"));
+    }
+    match verified_quantities::lower_mode(source, &tokens, true)? {
+        Some(verified_quantities::Lowered::Typed(program)) => {
+            let bytes = wasm::emit_quantity_program(&program);
+            if bytes.len() > wasm::MAX_OUTPUT {
+                return Err(Diagnostic::new(pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+            }
+            Ok(bytes)
+        }
+        _ => Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED",
+            "strict verification currently supports only typed quantity programs")),
+    }
 }
 
 /// Compile with a caller-supplied logical, package-relative source file path.
 /// Required when the source declares `use default namespace[(N)];`.
 pub fn compile_with_path(source: &str, logical_path: &std::path::Path)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner(source, Some(logical_path))
+    let source = library::expand(source)?;
+    compile_inner(&source, Some(logical_path))
 }
 
 /// Compile a project entry with trusted caller-supplied relative source loading.
 pub fn compile_with_imports<F>(
-    source: &str, logical_path: &std::path::Path, load: F,
+    source: &str, logical_path: &std::path::Path, mut load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
-    let tokens = import_link::lower(source, logical_path, load)?;
+    let source = library::expand_for_file_linker(source)?;
+    // Bounded relative-file scalar `import const` can substitute only
+    // verified literal values, before the existing checker and guest emitter.
+    // Full package and environment-backed initialization still fail closed.
+    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut load)? {
+        return compile_prelexed(tokens, Some(logical_path));
+    }
+    let tokens = import_link::lower(&source, logical_path, load)?;
     compile_prelexed(tokens, Some(logical_path))
 }
 
@@ -114,6 +174,24 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
         ));
     }
     let tokens = lexer::lex(source)?;
+    if allocation_guarantees::present(&tokens) {
+        return allocation_guarantees::compile(tokens);
+    }
+    // Admit only the bounded, explicitly contracted private scalar header.
+    // The existing lowerer checks the entire file; errors never fall back.
+    if verified_quantities::scalar_contract_header(&tokens) {
+        let pos = tokens[0].pos;
+        match verified_quantities::lower(source, &tokens)? {
+            Some(verified_quantities::Lowered::Typed(program)) => {
+                let bytes = wasm::emit_quantity_program(&program);
+                if bytes.len() > wasm::MAX_OUTPUT {
+                    return Err(Diagnostic::new(pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+                }
+                return Ok(bytes);
+            }
+            _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
+        }
+    }
     let linked = if matches!(
         tokens.first(),
         Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
@@ -135,7 +213,13 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
+    if allocation_guarantees::present(&tokens) {
+        return allocation_guarantees::compile(tokens);
+    }
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    // Affine Future-family violations are diagnosed before any lowerer/emitter.
+    // Valid candidates still fail closed until typed await/actor runtime exists.
+    core_future_ownership::preflight(&original_tokens)?;
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
@@ -154,6 +238,7 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+        actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -322,6 +407,27 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
             // inside the lowering helper, never silently compiled as classes.
             let lowered = target_syntax::lower_class_receivers(&toks, &headers)?;
             parser::Parser::new(lowered).parse_program()?
+        } else if headers.namespace.is_some()
+            && headers.imports.is_empty()
+            && headers.actors.is_empty()
+            && headers.class_forwards.is_empty()
+            && headers.state_owners.is_empty()
+            && headers.struct_forwards.is_empty()
+            && headers.constructors.is_empty()
+            && headers.definitions.is_empty()
+            && headers.receivers.is_empty()
+            && headers.receiver_sites.is_empty()
+        {
+            // A source namespace is pure file identity, not an implicit import.
+            // The target declaration parser has already validated the header
+            // and admitted only directly declared ordinary functions here.
+            // Strip only that verified leading header and send the remaining
+            // source through the normal compiler, checker and Wasm emitter.
+            // This never lowers actor/receiver/runtime capability syntax.
+            let end = toks.iter().position(|t| t.tok == lexer::Tok::Semi)
+                .ok_or_else(|| Diagnostic::new(toks[0].pos, "E_SYNTAX",
+                    "unterminated file namespace"))?;
+            parser::Parser::new(toks[end + 1..].to_vec()).parse_program()?
         } else {
             // Actor mtd stays strictly syntax/type preflight only. An ActorRef
             // must never acquire unverified synchronous method dispatch.
@@ -338,6 +444,7 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
     let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
     let mut bytes = wasm::emit(&typed);
     visibility_lower::metadata(&mut bytes, &visibility.exports);
     if bytes.len() > wasm::MAX_OUTPUT {
@@ -407,6 +514,15 @@ mod abi {
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
+        compile_mode(length, false)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
+        compile_mode(length, true)
+    }
+
+    fn compile_mode(length: i32, strict: bool) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.bytes = Vec::new();
@@ -447,7 +563,8 @@ mod abi {
                     )
                 }
             };
-            match super::compile(source) {
+            let result = if strict { super::compile_verified_strict(source) } else { super::compile(source) };
+            match result {
                 Ok(bytes) => {
                     st.bytes = bytes;
                     0

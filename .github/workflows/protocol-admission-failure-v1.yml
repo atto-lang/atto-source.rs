@@ -1,0 +1,27 @@
+name: Protocol spawn and call failure projection
+on:
+  pull_request:
+    paths:
+      - 'src/protocol_unary_cfg_v1.rs'
+      - 'src/protocol_unary_plan_v1.rs'
+      - 'src/protocol_settlement_ir_v1.rs'
+      - 'tests/protocol_*.rs'
+      - '.github/workflows/protocol-admission-failure-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Test exact candidate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cargo test --locked --test protocol_settlement_ir_v1 --test protocol_cfg_ledger_failure --test protocol_unary_cfg_v1 --test protocol_unary_plan_v1 --test actor_protocol_typestate_source --test protocol_source_plan_ledger
