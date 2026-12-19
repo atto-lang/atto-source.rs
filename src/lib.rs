@@ -623,6 +623,11 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if pair_local_lower::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // The closed scoped-resource profile is compiler-owned, not a file or
+    // external package link (#1654): same admission as the browser entry.
+    if is_scoped_span_guest(&lexical)? {
+        return compile_with_path(source, logical_path);
+    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
