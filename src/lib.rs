@@ -192,7 +192,23 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed(tokens, logical_path)
+    let linked = if matches!(
+        tokens.first(),
+        Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
+    ) {
+        // The single-source/browser API can resolve compiler-owned .atto
+        // libraries, but NEVER implicit filesystem imports. Real relative
+        // source loading still requires compile_with_imports + a trusted loader.
+        import_link::lower(source, logical_path.unwrap_or(std::path::Path::new("main.atto")), |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "relative imports require a trusted project loader",
+            ))
+        })?
+    } else {
+        tokens
+    };
+    compile_prelexed(linked, logical_path)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
