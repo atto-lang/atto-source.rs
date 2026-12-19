@@ -3524,6 +3524,9 @@ impl Parser {
                 let (name, _) = self.ident("a local variable name")?;
                 self.expect(Tok::LeftArrow, "'<-'")?;
                 let value = self.parse_expr()?;
+                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
+                }
                 // Preserve the established literal path; nonliteral arrows
                 // carry the existing typed binding-transfer gate into the
                 // checker. It only admits intrinsic int/bool results, not

@@ -18,9 +18,10 @@ fn value_arms_and_procedural_fallthrough_remain_admitted() {
         "pub fnc main(): int { return match 1 over on 1 -> { return 7; } on _ -> { return 8; } end; }",
         "pub fnc main(): int { return match 1 over on 1 -> 7, on _ -> 8 end; }",
         "pub fnc main(): int { do match 1 over on 1 -> {} on _ -> { return 7; } end return 42; }",
-        "pub fnc main(): int { do select { default: -> { return 7; } } return 42; }",
     ] {
         let wasm = compile(source).unwrap_or_else(|e| panic!("{source}: {e}"));
         assert!(wasm.starts_with(b"\0asm"));
     }
+    // #2201 retired the lexical-block `do select` form.
+    assert!(compile("pub fnc main(): int { do select { default: -> { return 7; } } return 42; }").is_err());
 }

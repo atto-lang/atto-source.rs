@@ -1449,7 +1449,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             // Protected state has its own initialization and publication
             // protocol. A synthesized AST must not acquire ordinary-class
             // deferred-final authority simply by changing a field's mode.
-            if let Some(field) = c.fields.iter().find(|f| f.init.is_none()) {
+            if let Some(field) = c.fields.iter().find(|f| f.init.is_none() && f.mode != FieldMode::ActorState) {
                 return Err(Diagnostic::new(field.pos, "E_INIT",
                     format!("protected state field '{}.{}' requires an explicit declaration initializer", c.name, field.name)));
             }
