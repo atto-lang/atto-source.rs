@@ -209,6 +209,11 @@ See [atto-spec PR #98](https://github.com/atto-lang/atto-spec/pull/98) for the t
 The browser compiler admits `declare class Name;` followed by exactly one local concrete `define class Name as ... end`; an out-of-line `constructor (Name)(args): self { ... }` is lowered into that class's existing checked constructor path. Existing **immutable class** `mtd` receiver methods remain executable only within their restricted supported subset. The new code has **not** yet received executed exact-head compiler/guest CI evidence, so it remains a draft implementation.
 
 Protected `define state on class` is recognized as a bounded nominal attachment but fails closed with `E_UNSUPPORTED`, because no per-instance guard runtime has been proven for this construct. Struct receiver methods/custom constructors are also rejected before the scalar-shape preview could represent them as identity-bearing classes. `declare struct` is a nominal forward marker, not an executable value layout. Actor constructors remain forbidden; this change does not introduce synchronous `ActorRef` method dispatch. No Java/LLVM/.NET/Forge parity is claimed.
+## Collection indexing, slicing and spread (syntax-only candidate)
+
+The parser now recognizes `arr[index]`, `arr[start:end]`, `arr[::step]`, `arr[::-1]` and contextual `...` expansion inside array/list literals and call argument lists. It produces separate AST nodes and specific malformed-slice errors; literal zero strides are rejected. **The browser checker still returns `E_UNSUPPORTED` for collection indexing, slicing and spread**, and array literals themselves remain unlowered on this main-derived branch. Do not treat a parsing test as a guest execution test or a claim of cross-backend parity. See `atto-lang/atto-spec/language/collection-slice-spread-v1.md` for the candidate contract and conformance repository for planned vectors. The open array implementation PRs #111 and #112 require separate reconciliation.
+
+A Rust compiler from `.atto` source to WebAssembly. It is built for `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
 
 ## Namespace and out-of-line receiver syntax (parse-only)
 
