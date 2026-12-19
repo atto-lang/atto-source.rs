@@ -196,19 +196,23 @@ pub fn static_call_sites_v1(source: &str) -> Result<Value, String> {
             match expr {
                 Expr::Integer(_) | Expr::Name(_) => {}
                 Expr::Negate(e) => stack.push((e, depth + 1)),
-                Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) => {
-                    stack.push((b,depth+1));
-                    stack.push((a,depth+1));
+                Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+                    stack.push((b, depth + 1));
+                    stack.push((a, depth + 1));
                 }
-                Expr::Call { name,args } => {
-                    let callee = sym.get(name.as_str()).ok_or("unresolved checked MIR target")?;
+                Expr::Call { name, args } => {
+                    let callee = sym
+                        .get(name.as_str())
+                        .ok_or("unresolved checked MIR target")?;
                     if sites.len() >= 8192 {
                         return Err("fact callsite budget exceeded".into());
                     }
-                    sites.push((caller.clone(),ordinal,callee.clone()));
-                    edges.insert((caller.clone(),callee.clone()));
+                    sites.push((caller.clone(), ordinal, callee.clone()));
+                    edges.insert((caller.clone(), callee.clone()));
                     ordinal += 1;
-                    for arg in args.iter().rev() { stack.push((arg,depth+1)); }
+                    for arg in args.iter().rev() {
+                        stack.push((arg, depth + 1));
+                    }
                 }
             }
         }
@@ -245,41 +249,69 @@ mod tests {
     fn checked_direct_call_sites_preserve_occurrences_and_edge_projection() {
         let source = "pub fnc main():int{return add(id(20),id(22));} fnc id(int x):int{return x;} fnc add(int a,int b):int{return a+b;}";
         let d = static_call_sites_v1(source).unwrap();
-        assert_eq!(d["unit"],format!("sha256:{}",sha256_hex(source.as_bytes())));
-        assert_eq!(d["scope"],"checked-scalar-ir");
-        assert_eq!(d["call_sites_complete"],true);
-        assert_eq!(d["communication_complete"],false);
-        assert_eq!(d["procedures"],json!(["__root__.add/2","__root__.id/1","__root__.main/0"]));
-        assert_eq!(d["sites"],json!([
-            {"caller":"__root__.main/0","ordinal":0,"callee":"__root__.add/2","relation":"call","guard":"unproved"},
-            {"caller":"__root__.main/0","ordinal":1,"callee":"__root__.id/1","relation":"call","guard":"unproved"},
-            {"caller":"__root__.main/0","ordinal":2,"callee":"__root__.id/1","relation":"call","guard":"unproved"}
-        ]));
-        assert_eq!(d["site_count"],3);
-        assert_eq!(d["distinct_edge_count"],2);
-        assert_eq!(d["distinct_call_edges"],json!([
-            {"caller":"__root__.main/0","callee":"__root__.add/2"},
-            {"caller":"__root__.main/0","callee":"__root__.id/1"}
-        ]));
-        assert_eq!(static_call_sites_v1(source).unwrap(),d);
-        assert_ne!(static_call_sites_v1(&format!("{source} ")).unwrap()["unit"],d["unit"]);
+        assert_eq!(
+            d["unit"],
+            format!("sha256:{}", sha256_hex(source.as_bytes()))
+        );
+        assert_eq!(d["scope"], "checked-scalar-ir");
+        assert_eq!(d["call_sites_complete"], true);
+        assert_eq!(d["communication_complete"], false);
+        assert_eq!(
+            d["procedures"],
+            json!(["__root__.add/2", "__root__.id/1", "__root__.main/0"])
+        );
+        assert_eq!(
+            d["sites"],
+            json!([
+                {"caller":"__root__.main/0","ordinal":0,"callee":"__root__.add/2","relation":"call","guard":"unproved"},
+                {"caller":"__root__.main/0","ordinal":1,"callee":"__root__.id/1","relation":"call","guard":"unproved"},
+                {"caller":"__root__.main/0","ordinal":2,"callee":"__root__.id/1","relation":"call","guard":"unproved"}
+            ])
+        );
+        assert_eq!(d["site_count"], 3);
+        assert_eq!(d["distinct_edge_count"], 2);
+        assert_eq!(
+            d["distinct_call_edges"],
+            json!([
+                {"caller":"__root__.main/0","callee":"__root__.add/2"},
+                {"caller":"__root__.main/0","callee":"__root__.id/1"}
+            ])
+        );
+        assert_eq!(static_call_sites_v1(source).unwrap(), d);
+        assert_ne!(
+            static_call_sites_v1(&format!("{source} ")).unwrap()["unit"],
+            d["unit"]
+        );
         assert!(facts(source).is_err()); // v0 cannot express multiplicity.
         println!("RUST_CHECKED_CALL_SITE_PASS sites=3 edges=2");
     }
     #[test]
     fn call_sites_owner_scope_and_rejections() {
         let d=static_call_sites_v1("pub fnc main():int{return x()+y();} fnc x():int{return z();} fnc y():int{return z();} fnc z():int{return 21;}").unwrap();
-        let rows:Vec<_>=d["sites"].as_array().unwrap().iter().map(|s|json!([s["caller"],s["ordinal"],s["callee"]])).collect();
-        assert_eq!(rows,vec![
-            json!(["__root__.main/0",0,"__root__.x/0"]),
-            json!(["__root__.main/0",1,"__root__.y/0"]),
-            json!(["__root__.x/0",0,"__root__.z/0"]),
-            json!(["__root__.y/0",0,"__root__.z/0"])
-        ]);
-        let zero=static_call_sites_v1("pub fnc main():int{return 42;}").unwrap();
-        assert_eq!(zero["site_count"],0);
-        assert_eq!(zero["communication_complete"],false);
-        for bad in ["fnc main():int{return missing();}","define actor A as end","\u{feff}pub fnc main():int{return 42;}","pub fnc main():int{return 42;}\0"] {
+        let rows: Vec<_> = d["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| json!([s["caller"], s["ordinal"], s["callee"]]))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                json!(["__root__.main/0", 0, "__root__.x/0"]),
+                json!(["__root__.main/0", 1, "__root__.y/0"]),
+                json!(["__root__.x/0", 0, "__root__.z/0"]),
+                json!(["__root__.y/0", 0, "__root__.z/0"])
+            ]
+        );
+        let zero = static_call_sites_v1("pub fnc main():int{return 42;}").unwrap();
+        assert_eq!(zero["site_count"], 0);
+        assert_eq!(zero["communication_complete"], false);
+        for bad in [
+            "fnc main():int{return missing();}",
+            "define actor A as end",
+            "\u{feff}pub fnc main():int{return 42;}",
+            "pub fnc main():int{return 42;}\0",
+        ] {
             assert!(static_call_sites_v1(bad).is_err());
         }
     }

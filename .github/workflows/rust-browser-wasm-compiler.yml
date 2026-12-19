@@ -9,7 +9,6 @@ on:
       - 'tests/fixtures/pass/**'
       - 'tests/fixtures/fail/**'
       - 'tests/rust_browser_compiler_e2e.mjs'
-      - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
   push:
@@ -19,7 +18,6 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'tests/rust_browser_compiler_e2e.mjs'
-      - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
 
