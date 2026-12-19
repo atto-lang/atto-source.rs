@@ -1,0 +1,3 @@
+# Spin callback loan corpus
+
+Public source from atto-platform-conformance #1637, head 91eb0dcaa993129325b92f0dc119c43924981749. Five unchanged .atto blobs. Rust test separately observes lexer, parser and semantic checker, then the native attoc CLI compiles the positive input and Node executes the generated Wasm main. Two ownership-negative cases require a targeted diagnostic and no artifact. Stored-signature characterization does not qualify support. Any missing capability stays blocked; no compiler production rule changed. NOT_EXECUTED at authoring; independent execution attestation required. This is the Rust browser compiler path, not independent Wasm backend parity.
