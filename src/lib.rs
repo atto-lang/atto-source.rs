@@ -106,6 +106,8 @@ mod bounded_set_guest;
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
+/// Source-local coherent typeclasses: erase associated types and static method witnesses.
+pub mod typeclass_witness;
 mod contextual_ir;
 mod contextual_specialization;
 /// Closed-world, nonescaping Pointer<int> lexical read loan; general pointers remain gated.
@@ -1048,6 +1050,9 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    // Typeclass source witnesses are resolved before nominal declarations,
+    // generic rewriting, and Wasm emission; they never become guest values.
+    let original_tokens = typeclass_witness::lower(original_tokens)?;
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
