@@ -934,3 +934,38 @@ fn sequential_affine_error_take_rejects_every_moved_source_observation() {
         catch (Error err) { val Error b = take! err; return 0; }
     }"#);
 }
+
+#[test]
+fn braceless_defer_and_bound_empty_lambda_share_cleanup_lowering() {
+    pass(r#"
+        fnc cleanup(): void { stdio.println("cleanup"); }
+        pub fnc main(): int {
+            defer cleanup();
+            defer stdio.println("direct");
+            defer (|int value| -> || -> { stdio.println(value); })(5);
+            return 42;
+        }
+    "#);
+}
+
+#[test]
+fn unsupported_braceless_cleanup_stays_fail_closed() {
+    // A non-susp callable rejects await before the braceless-defer profile.
+    reject("E_SUSPEND", r#"pub fnc main(): int {
+        defer await 42;
+        return 40;
+    }"#);
+    reject("E_UNSUPPORTED", r#"
+        fnc cleanup(): void { stdio.println("cleanup"); }
+        pub fnc main(): int { defer cleanup; return 42; }
+    "#);
+    reject("E_UNBOUND", r#"pub fnc main(): int {
+        let mut int count = 0;
+        defer count = 2;
+        return 40;
+    }"#);
+    reject("E_UNWIND_EFFECT", r#"
+        fnc cleanup(): Result<int,string> { return Ok(42); }
+        pub fnc main(): int { defer cleanup(); return 40; }
+    "#);
+}

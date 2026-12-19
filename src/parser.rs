@@ -2699,14 +2699,25 @@ impl Parser {
             if grouped { self.expect(Tok::RParen, "')' after the defer factory")?; }
             (params, body, args)
         } else {
-            // Preserve current-main braceless literal stdout-write profile.
+            // Bounded synchronous profile: a direct call or simple assignment
+            // is delayed as a single statement in the existing cleanup body.
+            // No implicit callable-value invocation, by-reference capture or
+            // await is admitted until its typed lifetime/effect lowering exists.
             let expr = self.parse_expr()?;
-            if !matches!(&expr.kind, ExprKind::Call(name, args)
-                if matches!(name.as_str(), "stdio.stdout.write" | "stdio.out.write" | "process.stdout.write")
-                    && matches!(args.as_slice(), [Expr { kind: ExprKind::Str(_), .. }])) {
-                return Err(unsupported(pos, "braceless defer outside literal stdout write profile"));
-            }
-            (Vec::new(), vec![Stmt::Expr(expr)], Vec::new())
+            let stmt = if self.eat(&Tok::Assign) {
+                let ExprKind::Var(name) = expr.kind else {
+                    return Err(Diagnostic::new(pos, "E_ASSIGN_TARGET",
+                        "braceless defer assignment requires a simple local target"));
+                };
+                let value = self.parse_expr()?;
+                Stmt::Assign { name, value, pos }
+            } else if matches!(&expr.kind, ExprKind::Call(..)) {
+                Stmt::Expr(expr)
+            } else {
+                return Err(unsupported(pos,
+                    "defer callable values or other braceless forms without typed callback lowering"));
+            };
+            (Vec::new(), vec![stmt], Vec::new())
         };
         self.terminator()?;
         Ok(Stmt::Defer { params, body, args, pos })

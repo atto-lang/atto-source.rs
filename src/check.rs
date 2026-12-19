@@ -4244,6 +4244,13 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Expr(last_value));
                 }
                 let v = self.expr(e)?;
+                if self.cleanup_depth > 0 && matches!(v.ty,
+                    Type::ResultIntStr | Type::ResultIntInt |
+                    Type::OptionResultIntStr | Type::Callable(_))
+                {
+                    return Err(Diagnostic::new(e.pos, "E_UNWIND_EFFECT",
+                        "cleanup/recovery must handle fallible results and cannot discard callable values"));
+                }
                 // Direct statement disposal is distinct from path-sensitive
                 // obligation tracking for stored/aggregate values.
                 if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt) {
