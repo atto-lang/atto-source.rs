@@ -6293,21 +6293,23 @@ impl Parser {
         Ok(value)
     }
 
-    /// Short-circuit logical operators are distinct from comma/pipe condition
+    /// Short-circuit logical operators (including 'and'/'or') are distinct from comma/pipe condition
     /// operators, which are eagerly evaluated. The lexer deliberately keeps
     /// paired pipes as two tokens: initial || still starts a zero-arg lambda.
     /// In infix position only, a pair is logical OR.
     fn parse_logical_or(&mut self) -> R<Expr> {
         let mut left = self.parse_logical_and()?;
         let mut links = 0;
-        while self.delimited_match_end != Some(self.i) && *self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe {
+        while self.delimited_match_end != Some(self.i)
+            && ((*self.peek() == Tok::Pipe && *self.peek_at(1) == Tok::Pipe) || self.is_word("or")) {
             let pos = self.pos();
-            if !self.joined_at(0) {
+            let word_op = self.is_word("or");
+            if !word_op && !self.joined_at(0) {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "logical OR requires adjacent ||"));
             }
             self.advance();
-            self.advance();
+            if !word_op { self.advance(); }
             self.grow(1)?;
             links += 1;
             let right = self.parse_logical_and()?;
@@ -6330,14 +6332,16 @@ impl Parser {
     fn parse_logical_and(&mut self) -> R<Expr> {
         let mut left = self.parse_bitwise_or()?;
         let mut links = 0;
-        while *self.peek() == Tok::Amp && *self.peek_at(1) == Tok::Amp {
+        while (*self.peek() == Tok::Amp && *self.peek_at(1) == Tok::Amp)
+            || self.is_word("and") {
             let pos = self.pos();
-            if !self.joined_at(0) {
+            let word_op = self.is_word("and");
+            if !word_op && !self.joined_at(0) {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "logical AND requires adjacent &&"));
             }
             self.advance();
-            self.advance();
+            if !word_op { self.advance(); }
             self.grow(1)?;
             links += 1;
             let right = self.parse_bitwise_or()?;
