@@ -589,6 +589,18 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             for a in args { rewrite_expr(a, d)?; }
             Ok(())
         }
+        ExprKind::Index(base, index) => {
+            rewrite_expr(base, d)?;
+            rewrite_expr(index, d)
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            rewrite_expr(base, d)?;
+            for part in [start, end, step] {
+                if let Some(expr) = part { rewrite_expr(expr, d)?; }
+            }
+            Ok(())
+        }
+        ExprKind::Spread(source) => rewrite_expr(source, d),
         ExprKind::Lambda { .. } => Err(error(e.pos, "E_UNSUPPORTED",
             "nested or escaping lambda needs closure lowering")),
         ExprKind::StateRead(_) => Err(error(e.pos, "E_UNSUPPORTED",
@@ -639,6 +651,16 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
                 if calls_any_named(arg, names, d)? { return Ok(true); }
             }
         }
+        ExprKind::Index(base, index) => {
+            if calls_any_named(base, names, d)? || calls_any_named(index, names, d)? { return Ok(true); }
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            if calls_any_named(base, names, d)? { return Ok(true); }
+            for e in [start, end, step].into_iter().flatten() {
+                if calls_any_named(e, names, d)? { return Ok(true); }
+            }
+        }
+        ExprKind::Spread(item) => return calls_any_named(item, names, d),
         ExprKind::Array(args) | ExprKind::New(_, args) => {
             for arg in args {
                 if calls_any_named(arg, names, d)? { return Ok(true); }
@@ -780,6 +802,15 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         ExprKind::Trap(a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Ascribe(a, _, _) =>
             free_names(a, names, depth + 1)?,
+        ExprKind::Index(base, index) => {
+            free_names(base, names, depth + 1)?;
+            free_names(index, names, depth + 1)?;
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            free_names(base, names, depth + 1)?;
+            for e in [start, end, step].into_iter().flatten() { free_names(e, names, depth + 1)?; }
+        }
+        ExprKind::Spread(item) => free_names(item, names, depth + 1)?,
         ExprKind::Call(_, args) | ExprKind::New(_, args) |
         ExprKind::Array(args) => {
             for arg in args { free_names(arg, names, depth + 1)?; }

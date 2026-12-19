@@ -668,6 +668,12 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Index(base, index) => { f(base); f(index); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for e in [start, end, step].into_iter().flatten() { f(e); }
+        }
+        ExprKind::Spread(item) => f(item),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
@@ -862,6 +868,12 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Index(base, index) => { f(base); f(index); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for e in [start, end, step].into_iter().flatten() { f(e); }
+        }
+        ExprKind::Spread(item) => f(item),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }

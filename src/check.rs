@@ -2744,6 +2744,16 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             ctor_init_expr(yes, flow, fields)?;
             ctor_init_expr(no, flow, fields)
         }
+        ExprKind::Index(base, index) => {
+            ctor_init_expr(base, flow, fields)?;
+            ctor_init_expr(index, flow, fields)
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            ctor_init_expr(base, flow, fields)?;
+            for e in [start, end, step].into_iter().flatten() { ctor_init_expr(e, flow, fields)?; }
+            Ok(())
+        }
+        ExprKind::Spread(item) => ctor_init_expr(item, flow, fields),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) => {
             for arg in args { ctor_init_expr(arg, flow, fields)?; }
             Ok(())
@@ -2981,6 +2991,16 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             constructor_self_expr(yes, captured)?;
             constructor_self_expr(no, captured)
         }
+        ExprKind::Index(base, index) => {
+            constructor_self_expr(base, captured)?;
+            constructor_self_expr(index, captured)
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            constructor_self_expr(base, captured)?;
+            for e in [start, end, step].into_iter().flatten() { constructor_self_expr(e, captured)?; }
+            Ok(())
+        }
+        ExprKind::Spread(item) => constructor_self_expr(item, captured),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) => {
             for arg in args { constructor_self_expr(arg, captured)?; }
             Ok(())
@@ -6418,6 +6438,14 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "array literals are parsed but not yet lowered to browser Wasm"));
             },
+            ExprKind::Index(..) | ExprKind::Slice { .. } =>
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "collection indexing and slicing are parsed but not yet lowered to browser Wasm")),
+            ExprKind::Spread(..) =>
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "spread arguments and collection spread are parsed but not yet lowered to browser Wasm")),
+            ExprKind::Array(_) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "array literals are parsed but not yet lowered to browser Wasm")),
             ExprKind::Lambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "lambdas are parsed but closure typing, captures, and browser Wasm lowering are not implemented")),
         })
