@@ -268,6 +268,21 @@ mod tests {
     }
 
     #[test]
+    fn all_bounded_lane_counts_match_the_abi() {
+        for n in 0u64..=1025 {
+            let expected = matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024);
+            assert_eq!(is_valid_aosoa_lanes(n), expected, "{n}");
+            let src = format!("Array<Particle, layout=aosoa({n})>");
+            if expected {
+                assert_eq!(candidates(&src).unwrap()[0].layout, Layout::Aosoa(n as u16));
+            } else {
+                assert_eq!(candidates(&src).unwrap_err().code, "E_LAYOUT_SIZE", "{n}");
+            }
+        }
+        assert!(!is_valid_aosoa_lanes(u64::MAX));
+    }
+
+    #[test]
     fn rejects_malformed_bindings() {
         for (src, code) in [
             ("Array<Particle, layout=soa, layout=aos>", "E_GENERIC_DUP"),

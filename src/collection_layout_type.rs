@@ -154,6 +154,18 @@ mod tests {
         assert_ne!(a.layout, parse_source("Array<Particle, layout=aosoa(16)>").unwrap().layout);
     }
     #[test]
+    fn all_lane_counts_follow_physical_abi() {
+        for n in 0u16..=1025 {
+            let src = format!("Array<Particle, layout=aosoa({n})>");
+            if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024) {
+                assert_eq!(parse_source(&src).unwrap().layout, Storage::Aosoa(n));
+            } else {
+                assert_eq!(parse_source(&src).unwrap_err().code, "E_LAYOUT_SIZE", "{n}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_invalid_shape_without_source_guessing() {
         for (input, diagnostic) in [
             ("Array<layout=soa, Particle>", "E_GENERIC_ORDER"),

@@ -215,6 +215,8 @@ mod tests {
         let mut bad = valid.clone();
         bad.layout = Storage::Aosoa(0);
         assert_eq!(bad.offset(0, 0), None);
+        bad.layout = Storage::Aosoa(3);
+        assert_eq!(bad.offset(0, 0), None);
         bad.layout = Storage::Aosoa(1025);
         assert_eq!(bad.offset(0, 0), None);
         for width in [3, 7, 1023] {
