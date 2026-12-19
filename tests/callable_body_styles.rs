@@ -60,8 +60,7 @@ fn both_named_argument_spellings_fail_closed_until_checked_lowering() {
         "a = set x <- 4, b: 2",
     ] {
         let source = format!("fnc f(int a, int b): int {{ return a*10+b; }} pub fnc main(): int {{ return f({args}); }}");
-        let error = Parser::new(lexer::lex(&source).unwrap()).parse_program().err()
-            .expect("named calls must not lower as positional calls");
+        let error = Parser::new(lexer::lex(&source).unwrap()).parse_program().expect_err("named calls must not lower as positional calls");
         assert_eq!(error.code, "E_UNSUPPORTED", "{args}: {error}");
         assert!(error.to_string().contains("named arguments"), "{args}: {error}");
         assert!(compile(&source).is_err(), "compiler accepted {args}");
@@ -75,7 +74,7 @@ fn equality_and_pair_tokens_are_not_named_argument_separators() {
     // Use the real parser, independently of the callable ABI.
     assert!(Parser::new(lexer::lex(src).unwrap()).parse_program().is_ok());
     let pair = "fnc f(int a): int { return a; } pub fnc main(): int { return f(a:=4); }";
-    let error = Parser::new(lexer::lex(pair).unwrap()).parse_program().err().expect("unsupported Pair");
+    let error = Parser::new(lexer::lex(pair).unwrap()).parse_program().expect_err("unsupported Pair");
     assert_eq!(error.code, "E_UNSUPPORTED");
     assert!(error.to_string().contains("Pair expressions"));
     assert!(compile(pair).is_err());

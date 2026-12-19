@@ -1,16 +1,6 @@
 //! Compatibility behavior must not change while local permissions are split.
 use atto_compiler::compile;
 
-const DECL: &str = r#"
-define class Cell as
-    pub let int value = 40;
-    pub final int fixed = 7;
-end
-"#;
-fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
-    compile(&format!("{DECL}\npub fnc main(): int {{ {body} }}"))
-}
-
 #[test]
 fn const_sigil_is_exact_existing_const_admission() {
     for (short, full) in [

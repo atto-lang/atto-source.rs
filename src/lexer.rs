@@ -269,7 +269,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             if s == "mut" && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+                    && chars.get(i + 3).is_none_or(|c| !c.is_alphanumeric() && *c != '_'))
             {
                 bump!();
             }

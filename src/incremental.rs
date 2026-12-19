@@ -467,14 +467,14 @@ mod tests {
         assert!(reader.read(2).is_none());
         let a=LinkUnit{path:"main.atto",package:"p@1",source:"use namespace app; import module Math from \"+math.atto\"; pub fnc main(): int { return Math.double(21); }"};
         let b=LinkUnit{path:"math.atto",package:"p@1",source:"use namespace maths; export pub module Math; define module Math as pub fnc double(int x): int { return x*2; } end"};
-        assert_eq!(planner.update(&[a.clone(),b.clone()]).unwrap().len(),2);
+        assert_eq!(planner.update(&[a,b]).unwrap().len(),2);
         let first=RefreshMetadata{generation:1,units:2,changed:2,affected:2,edges:1};
         assert_eq!(reader.read(0),Some(first));
         let other=reader.clone();
         std::thread::spawn(move||assert_eq!(other.read(1),Some(first))).join().unwrap();
-        assert!(planner.update(&[a.clone(),a.clone()]).is_err());
+        assert!(planner.update(&[a,a]).is_err());
         assert_eq!(reader.read(0),Some(first));
-        assert!(planner.update(&[a.clone(),b.clone()]).unwrap().is_empty());
+        assert!(planner.update(&[a,b]).unwrap().is_empty());
         assert_eq!(reader.read(0),Some(RefreshMetadata{generation:2,units:2,changed:0,affected:0,edges:1}));
         let removed=planner.update(&[a]).unwrap();
         assert_eq!(removed,BTreeSet::from(["math.atto".into(),"main.atto".into()]));
