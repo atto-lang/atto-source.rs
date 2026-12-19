@@ -1771,3 +1771,7 @@ pub mod hosted_dual_stdio_v1;
 mod stdin_lease_trace_tests;
 /// Serialized descriptor-local stdin broker, not guest lowering.
 pub mod stdin_descriptor_broker;
+/// Host-only stage/replay gate; not an authenticated wire or compiled Atto guest ABI.
+pub mod proxy_receipt_gate_v1;
+/// Host-only bounded per-mail scheduler receipt model; not compiled guest IPC.
+pub mod proxy_mailbox_ticket_v1;
