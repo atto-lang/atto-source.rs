@@ -1,0 +1,35 @@
+// Candidate test profile, not production Director authority.
+// Commands 0..3 supply a trusted deterministic phase; -1 observes next base,
+// -2 resets after a trusted stable-period decision. Other values reject.
+// Base 2, cap 64, phase offset 0..3; delay never exceeds the cap.
+define serial actor VirtualRestartBackoff as
+    let int base = 2;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -1 then
+            stdio.println(self.base);
+            return;
+        fi
+        if mail.value == -2 then
+            self.base = 2;
+            stdio.println(0);
+            return;
+        fi
+        if mail.value < 0 then
+            stdio.println(-4);
+            return;
+        fi
+        if mail.value > 3 then
+            stdio.println(-4);
+            return;
+        fi
+        let int delay = self.base + mail.value;
+        if delay > 64 then
+            set delay = 64;
+        fi
+        if self.base < 64 then
+            self.base = self.base + self.base;
+        fi
+        stdio.println(delay);
+        return;
+    }
+end
