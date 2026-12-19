@@ -1052,10 +1052,19 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     }
     // Preserve the ordinary checker and emitter; do not enable unqualified
     // alternate target, coverage or checked-IR export for the Pair profile.
+    // The bounded lowering is an additional lane: sources outside its flat
+    // scalar profile (string-key Pair<int> in any function, typed E_TYPE
+    // rejections) keep the ordinary checked Pair path that admitted them.
     let tokens = if pair_local_lower::present(&tokens) {
-        if javascript { return Err(js_scalar::unsupported()); }
-        if output != WasmOutput::Plain || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
-        pair_local_lower::lower(tokens)?
+        match pair_local_lower::lower(tokens.clone()) {
+            Ok(lowered) => {
+                if javascript { return Err(js_scalar::unsupported()); }
+                if output != WasmOutput::Plain || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
+                lowered
+            }
+            Err(d) if d.code == "E_PAIR_STORAGE_UNSUPPORTED" => tokens,
+            Err(d) => return Err(d),
+        }
     } else { tokens };
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
