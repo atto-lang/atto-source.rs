@@ -3917,6 +3917,13 @@ impl Parser {
                     }
                 }
                 let e = self.parse_bare_root(false)?;
+                if self.directional_binding_follows() {
+                    self.advance();
+                    self.advance();
+                    let binding = self.parse_binding_with_initializer(Some(e))?;
+                    self.terminator()?;
+                    return Ok(binding);
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Restrict it to locals: field/index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -4160,6 +4167,10 @@ impl Parser {
 
     /// Local binding: qualifier (IDENT (":"|"as") type_ref | [type_ref] IDENT) "=" expression.
     fn parse_binding(&mut self) -> R<Stmt> {
+        self.parse_binding_with_initializer(None)
+    }
+
+    fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>) -> R<Stmt> {
         let pos = self.pos();
         let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
             && *self.peek_at(1) == Tok::At
@@ -4217,22 +4228,41 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        let transfer = kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
-        if !transfer {
-            if *self.peek() != Tok::Assign {
-                return Err(Diagnostic::new(
-                    self.pos(),
-                    "E_UNINITIALIZED",
-                    format!("binding '{name}' needs an initializer"),
-                ));
-            }
+        let directional = incoming.is_some() || self.double_angle(&Tok::Lt);
+        let transfer = !directional && kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
+        let mut init = if let Some(value) = incoming {
+            value
+        } else if directional {
             self.advance();
-        }
-        let mut init = self.parse_bare_root(false)?;
+            self.advance();
+            self.parse_bare_root(false)?
+        } else {
+            if !transfer {
+                if *self.peek() != Tok::Assign {
+                    return Err(Diagnostic::new(
+                        self.pos(),
+                        "E_UNINITIALIZED",
+                        format!("binding '{name}' needs an initializer"),
+                    ));
+                }
+                self.advance();
+            }
+            self.parse_bare_root(false)?
+        };
         if transfer {
             init = Expr { pos: init.pos, kind: ExprKind::Ownership(
                 OwnershipOp::BindingTransfer, false, Box::new(init)) };
         }
+        // Portable subset: ordinary int only. A checked, non-converting
+        // ascription preserves the operand and rejects non-int sources.
+        // Never infer a channel read or silently drop a loan (#635).
+        let init = if directional {
+            if ty.is_some() && ty != Some(Type::Int) {
+                return Err(Diagnostic::new(pos, "E_TYPE",
+                    "directional scalar declaration requires int"));
+            }
+            Expr { kind: ExprKind::Ascribe(Box::new(init), Type::Int, false), pos }
+        } else { init };
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
@@ -6531,6 +6561,7 @@ impl Parser {
         let mut links = 0;
         let mut left = self.parse_shift()?;
         loop {
+            if self.directional_binding_follows() { break; }
             let pos = self.pos();
             let op = match self.peek() {
                 Tok::Lt => BinOp::Lt,
@@ -6561,6 +6592,16 @@ impl Parser {
         let Some(a) = self.toks.get(self.i + offset) else { return false; };
         let Some(b) = self.toks.get(self.i + offset + 1) else { return false; };
         a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
+    }
+
+    fn double_angle(&self, kind: &Tok) -> bool {
+        self.peek() == kind && self.peek_at(1) == kind
+            && self.joined_at(0) && !self.triple_at(0, kind)
+    }
+
+    fn directional_binding_follows(&self) -> bool {
+        self.double_angle(&Tok::Gt)
+            && matches!(self.word_at(2), Some("val" | "let" | "const"))
     }
 
     fn triple_at(&self, offset: usize, kind: &Tok) -> bool {
