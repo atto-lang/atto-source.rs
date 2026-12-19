@@ -6,6 +6,7 @@
 //!   relative input path; it is never used as the project root.
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
 //! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
+//! Explicit package linkage: --link=static (single linked guest); dynamic/hybrid unsupported.
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -18,6 +19,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+mod attoc_publish;
 
 fn root_error(code: &'static str, message: impl Into<String>) -> atto_compiler::Diagnostic {
     atto_compiler::Diagnostic::new(atto_compiler::Pos { line: 1, col: 1 }, code, message)
@@ -100,7 +102,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -293,6 +295,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut explicit_linkage = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -318,6 +321,27 @@ fn main() -> ExitCode {
         if a == "--verify=strict" {
             if strict { return usage(); }
             strict = true;
+            continue;
+        }
+        if let Some(mode) = a.strip_prefix("--link=") {
+            if explicit_linkage {
+                eprintln!("E_LINK_MODE: duplicate --link selection");
+                return ExitCode::from(2);
+            }
+            explicit_linkage = true;
+            match mode {
+                // Existing source linker emits one linked guest Wasm artifact.
+                // This is not independently cached object emission or OS static linkage.
+                "static" => {},
+                "dynamic" | "hybrid" => {
+                    eprintln!("E_LINK_MODE_UNSUPPORTED: {mode} package linkage requires a verified separate-module ABI");
+                    return ExitCode::from(2);
+                }
+                _ => {
+                    eprintln!("E_LINK_MODE: expected static|dynamic|hybrid");
+                    return ExitCode::from(2);
+                }
+            }
             continue;
         }
         if let Some(os) = a.strip_prefix("--target-os=") {
@@ -381,7 +405,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -576,8 +600,8 @@ fn main() -> ExitCode {
         Ok(bytes) => {
             if check_only { return ExitCode::SUCCESS; }
             if let Some(output) = output {
-                if std::fs::write(&output, &bytes).is_err() {
-                    eprintln!("{output}: cannot write compiler output");
+                if let Err(error) = attoc_publish::publish_artifact(&output, &bytes) {
+                    eprintln!("{output}: E_ARTIFACT_PUBLICATION: {error}");
                     return ExitCode::from(2);
                 }
             } else {
