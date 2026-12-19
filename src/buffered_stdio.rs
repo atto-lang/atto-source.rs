@@ -550,9 +550,11 @@ mod bounded_refinement {
             let mut ops=Vec::with_capacity(128);
             for i in 0..128 {
                 let n=next();
-                let op=if i==112 { 8+(n%2) as usize }
-                    else if i<112 { (n%8) as usize }
-                    else { (n%10) as usize };
+                let op=match i.cmp(&112) {
+                    std::cmp::Ordering::Equal => 8+(n%2) as usize,
+                    std::cmp::Ordering::Less => (n%8) as usize,
+                    std::cmp::Ordering::Greater => (n%10) as usize,
+                };
                 ops.push(op);
             }
             replay_actions(ops);
@@ -642,6 +644,351 @@ mod fast_path_refinement {
         assert_eq!(q.admit(A,"x"),Err(Error::Exhausted));assert_eq!(snap(&q),before);
         assert_eq!(q.admit(Owner{execution:0,generation:1},"x"),Err(Error::InvalidOwner));assert_eq!(snap(&q),before);
         assert_eq!(q.try_admit_immediate(A,"xyz"),Err(Error::Oversize));assert_eq!(snap(&q),before);
+    }
+}
+
+
+#[cfg(test)]
+mod immediate_boundary_refinement {
+    use super::*;
+    const A: Owner = Owner { execution: 1, generation: 1 };
+
+    #[test]
+    fn pressure_defers_id_exhaustion_until_owned_admission() {
+        let mut q = BufferedStdio::new(1, 2, 2, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        q.next = u64::MAX;
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Ok(false));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, u64::MAX);
+        assert!(q.pending.is_empty() && q.ready.is_empty());
+        let (ticket, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(ticket, true).unwrap();
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.admit(A, "y"), Err(Error::Exhausted));
+        assert_eq!(q.accounting(), before);
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn retained_receipt_counts_against_waiter_budget() {
+        let mut q = BufferedStdio::new(1, 2, 1, 2).unwrap();
+        assert_eq!(q.admit(A, "x"), Ok(Admission::Accepted));
+        let Ok(Admission::Pending(waiter)) = q.admit(A, "y") else { panic!("expected pending"); };
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "x");
+        q.finish_sink(sink, true).unwrap();
+        let before = q.accounting();
+        let id = q.next;
+        assert_eq!(before.retained_receipts, 1);
+        assert_eq!(q.try_admit_immediate(A, "z"), Ok(false));
+        assert_eq!(q.admit(A, "z"), Err(Error::Quota));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, id);
+        assert_eq!(q.take_ready(A, waiter), Ok(Some(Ok(()))));
+        assert!(matches!(q.admit(A, "z"), Ok(Admission::Pending(_))));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "y");
+        q.finish_sink(sink, true).unwrap();
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, "z");
+        q.finish_sink(sink, true).unwrap();
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn utf8_byte_limit_and_active_sink_charge() {
+        let mut q = BufferedStdio::new(2, 65_536, 2, 2).unwrap();
+        let exact = "é".repeat(32_768);
+        let too_big = "é".repeat(32_769);
+        let before = q.accounting();
+        assert_eq!(q.try_admit_immediate(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.admit(A, &too_big), Err(Error::Oversize));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 0);
+        assert_eq!(q.try_admit_immediate(A, &exact), Ok(true));
+        let (sink, bytes) = q.take_sink().unwrap();
+        assert_eq!(bytes, exact);
+        let before = q.accounting();
+        assert_eq!(before.accepted_bytes, 65_536);
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(false));
+        assert_eq!(q.accounting(), before);
+        assert_eq!(q.next, 1);
+        q.finish_sink(sink, true).unwrap();
+        assert_eq!(q.try_admit_immediate(A, "x"), Ok(true));
+        assert_eq!(q.accounting().accepted_bytes, 1);
+    }
+}
+
+
+#[cfg(test)]
+mod randomized_accounting_modelcheck {
+    use super::*;
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed
+    }
+
+    fn check(q: &BufferedStdio, max_records: usize, max_bytes: usize,
+             max_waiters: usize, max_pending: usize) {
+        let a = q.accounting();
+        assert!(a.accepted_records <= max_records, "accepted record budget: {a:?}");
+        assert!(a.accepted_bytes <= max_bytes, "accepted byte budget: {a:?}");
+        assert!(a.pending_records + a.retained_receipts <= max_waiters,
+                "waiter plus receipt budget: {a:?}");
+        assert!(a.pending_bytes <= max_pending, "pending byte budget: {a:?}");
+        assert_eq!(a.accepted_records, q.records.len() + usize::from(q.active.is_some()));
+        assert_eq!(a.pending_records, q.pending.len());
+        assert_eq!(a.retained_receipts, q.ready.len());
+        assert_eq!(a.pending_bytes, q.pending.iter().map(|p| p.text.len()).sum::<usize>());
+        assert_eq!(a.accepted_bytes,
+            q.records.iter().map(|r| r.text.len()).sum::<usize>()
+                + q.active.map_or(0, |(_, bytes)| bytes));
+    }
+
+    #[test]
+    fn deterministic_randomized_transition_sequences_preserve_all_accounting() {
+        const SEEDS: usize = 128;
+        const STEPS: usize = 1024;
+        let mut total = 0usize;
+        for case in 0..SEEDS {
+            let max_records = 1 + case % 4;
+            let max_bytes = 8 + (case * 17) % 65;
+            let max_waiters = 1 + case % 8;
+            let max_pending = 8 + (case * 29) % 129;
+            let mut q = BufferedStdio::new(
+                max_records, max_bytes, max_waiters, max_pending
+            ).unwrap();
+            let owners = [
+                Owner { execution: 1, generation: 1 },
+                Owner { execution: 1, generation: 2 },
+                Owner { execution: 2, generation: 1 },
+            ];
+            let mut tickets: Vec<(Owner, Ticket)> = Vec::new();
+            let mut sink: Option<SinkTicket> = None;
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64 ^ case as u64;
+            for _ in 0..STEPS {
+                let choice = next(&mut seed) % 10;
+                let owner = owners[(next(&mut seed) as usize) % owners.len()];
+                let n = (next(&mut seed) % 20) as usize;
+                let text = match n % 4 {
+                    0 => "é".repeat(n),
+                    1 => "😀".repeat(n),
+                    2 => "x".repeat(n),
+                    _ => String::new(),
+                };
+                match choice {
+                    0 | 1 => { let _ = q.admit(owner, &text); }
+                    2 => { let _ = q.try_admit_immediate(owner, &text); }
+                    3 => {
+                        if sink.is_none() {
+                            if let Some((ticket, _payload)) = q.take_sink() {
+                                sink = Some(ticket);
+                            }
+                        }
+                    }
+                    4 => {
+                        if let Some(ticket) = sink.take() {
+                            let _ = q.finish_sink(ticket, true);
+                        }
+                    }
+                    5 => {
+                        if let Some(ticket) = sink.take() {
+                            let _ = q.finish_sink(ticket, false);
+                        }
+                    }
+                    6 => {
+                        if !tickets.is_empty() {
+                            let i = (next(&mut seed) as usize) % tickets.len();
+                            let (ticket_owner, ticket) = tickets[i];
+                            let _ = q.cancel(ticket_owner, ticket);
+                        }
+                    }
+                    7 => {
+                        if !tickets.is_empty() {
+                            let i = (next(&mut seed) as usize) % tickets.len();
+                            let (ticket_owner, ticket) = tickets[i];
+                            let _ = q.take_ready(ticket_owner, ticket);
+                        }
+                    }
+                    8 => q.retire(owner),
+                    _ => {
+                        if next(&mut seed) & 1 == 0 { q.seal(); } else { q.abort(); }
+                    }
+                }
+                // Keep only known tickets created by successful admission; a
+                // ready receipt may be consumed, retired, sealed or invalidated.
+                if let Ok(Admission::Pending(ticket)) = q.admit(owner, &text) {
+                    tickets.push((owner, ticket));
+                }
+                check(&q, max_records, max_bytes, max_waiters, max_pending);
+                total += 1;
+            }
+        }
+        assert_eq!(total, SEEDS * STEPS);
+        println!("STDIO_ACCOUNTING_MODELCHECK cases={SEEDS} transitions={total}");
+    }
+}
+
+
+#[cfg(test)]
+mod descriptor_ticket_isolation_tests {
+    use super::*;
+
+    const OWNER: Owner = Owner { execution: 7, generation: 3 };
+    const OTHER_GENERATION: Owner = Owner { execution: 7, generation: 4 };
+
+    fn pending(q: &mut BufferedStdio) -> Ticket {
+        assert_eq!(q.admit(OWNER, "a"), Ok(Admission::Accepted));
+        match q.admit(OWNER, "b").unwrap() {
+            Admission::Pending(ticket) => ticket,
+            Admission::Accepted => panic!("second record must wait"),
+        }
+    }
+
+    #[test]
+    fn waiter_tickets_are_descriptor_scoped_and_owner_scoped() {
+        let mut left = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 2, 16).unwrap();
+        let left_ticket = pending(&mut left);
+        let right_ticket = pending(&mut right);
+
+        // Both descriptors allocate the same local numeric waiter ID and
+        // share the same owner value. Descriptor identity must still differ.
+        assert_ne!(left_ticket, right_ticket);
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+
+        assert!(!right.cancel(OWNER, left_ticket));
+        assert_eq!(right.take_ready(OWNER, left_ticket), Err(Error::Stale));
+        assert_eq!(right.take_ready(OTHER_GENERATION, right_ticket), Err(Error::Stale));
+        assert!(!right.cancel(OTHER_GENERATION, right_ticket));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert!(right.cancel(OWNER, right_ticket));
+        assert_eq!(right.accounting().pending_records, 0);
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(left.take_ready(OWNER, left_ticket), Ok(None));
+    }
+
+    #[test]
+    fn sink_tickets_are_descriptor_scoped_and_stale_attempts_are_atomic() {
+        let mut left = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        let mut right = BufferedStdio::new(1, 16, 1, 16).unwrap();
+        assert_eq!(left.admit(OWNER, "left"), Ok(Admission::Accepted));
+        assert_eq!(right.admit(OWNER, "right"), Ok(Admission::Accepted));
+        let (left_ticket, left_payload) = left.take_sink().unwrap();
+        let (right_ticket, right_payload) = right.take_sink().unwrap();
+        assert_eq!(left_payload, "left");
+        assert_eq!(right_payload, "right");
+
+        let left_before = left.accounting();
+        let right_before = right.accounting();
+        assert_eq!(right.finish_sink(left_ticket, true), Err(Error::Stale));
+        assert_eq!(left.finish_sink(right_ticket, true), Err(Error::Stale));
+        assert_eq!(left.accounting(), left_before);
+        assert_eq!(right.accounting(), right_before);
+
+        assert_eq!(left.finish_sink(left_ticket, true), Ok(()));
+        assert_eq!(right.finish_sink(right_ticket, true), Ok(()));
+        assert!(left.drained());
+        assert!(right.drained());
+    }
+}
+
+#[cfg(test)]
+mod sealed_drain_rank_refinement {
+    use super::*;
+    const OWNER: Owner = Owner { execution: 1, generation: 1 };
+    #[test]
+    fn sealed_drain_rank_preserves_active_charge_and_receipts() {
+        let mut histories=0;
+        let mut productive=0;
+        for cap in 1..=8 {
+            for count in 0..=cap {
+                for start_active in [false,true] {
+                    if start_active && count==0 {continue;}
+                    for waiters in 0..=4 {
+                        for fail_active in [false,true] {
+                            let mut q=BufferedStdio::new(cap,64,4,64).unwrap();
+                            let mut expected=VecDeque::new();
+                            for i in 0..count {
+                                let text=if i%2==0 {String::new()} else {format!("é{i}")};
+                                assert_eq!(q.try_admit_immediate(OWNER,&text),Ok(true));
+                                expected.push_back(text);
+                            }
+                            let mut active=if start_active {
+                                let (id,text)=q.take_sink().unwrap();
+                                assert_eq!(Some(text),expected.pop_front());
+                                Some(id)
+                            }else{None};
+                            // Only queue pending records if the accepted budget is full.
+                            let mut receipts=Vec::new();
+                            if count==cap {
+                                for _ in 0..waiters {
+                                    let Admission::Pending(t)=q.admit(OWNER,"x").unwrap() else {panic!("expected pending")};
+                                    receipts.push(t);
+                                }
+                            }
+                            let rank=|q:&BufferedStdio| 2*q.records.len()+usize::from(q.active.is_some());
+                            let initial_rank=rank(&q);
+                            let charge=q.accounting().accepted_bytes;
+                            q.seal();
+                            assert_eq!(rank(&q),initial_rank);
+                            assert_eq!(q.accounting().accepted_bytes,charge);
+                            assert_eq!(q.accounting().pending_records,0);
+                            assert_eq!(q.accounting().pending_bytes,0);
+                            assert_eq!(q.try_admit_immediate(OWNER,""),Err(Error::Closed));
+                            for t in receipts {
+                                assert_eq!(q.take_ready(OWNER,t),Ok(Some(Err(Error::Closed))));
+                                assert_eq!(q.take_ready(OWNER,t),Err(Error::Stale));
+                            }
+                            let mut steps=0;
+                            while !q.drained() {
+                                let before=rank(&q);
+                                if let Some(id)=active.take() {
+                                    let bytes=q.accounting().accepted_bytes;
+                                    let wrong=SinkTicket{id:id.id.wrapping_add(1),..id};
+                                    assert_eq!(q.finish_sink(wrong,true),Err(Error::Stale));
+                                    assert_eq!(rank(&q),before);
+                                    assert_eq!(q.accounting().accepted_bytes,bytes);
+                                    if fail_active {
+                                        assert_eq!(q.finish_sink(id,false),Err(Error::SinkFailed));
+                                        expected.clear();
+                                    } else {
+                                        q.finish_sink(id,true).unwrap();
+                                    }
+                                    assert_eq!(q.finish_sink(id,true),Err(Error::Stale));
+                                } else {
+                                    let (id,text)=q.take_sink().unwrap();
+                                    assert_eq!(Some(text),expected.pop_front());
+                                    assert_eq!(q.take_sink(),None);
+                                    active=Some(id);
+                                }
+                                assert!(rank(&q)<before);
+                                steps+=1;
+                            }
+                            assert!(expected.is_empty());
+                            assert_eq!(rank(&q),0);
+                            assert_eq!(q.accounting().accepted_bytes,0);
+                            assert_eq!(q.accounting().accepted_records,0);
+                            assert!(steps<=initial_rank && initial_rank<=2*cap);
+                            if !fail_active {assert_eq!(steps,initial_rank);}
+                            productive+=steps;
+                            histories+=1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(histories,800);
+        println!("STDIO_SEALED_DRAIN_RANK_PASS histories={histories} productive={productive}");
     }
 }
 

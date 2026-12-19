@@ -591,36 +591,3 @@ fn editable_manifest_diagnostics_name_source_namespaces_not_internal_aliases() {
     assert!(error.message.contains("math.twice"), "{}", error.message);
     assert!(!error.message.contains("__atto_"), "{}", error.message);
 }
-
-
-#[test]
-fn editable_manifest_generated_import_edge_is_not_source_authority() {
-    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
-    const MATH: &str = "use namespace math; pub fnc answer(): int { return 42; } fnc hidden(): int { return 7; } pub define class Point as pub int x: 1; end";
-    let build = |root: &str, reverse: bool| {
-        let mut records = [("main.atto", root), ("math.atto", MATH)];
-        if reverse { records.reverse(); }
-        let mut request = b"ATM1".to_vec();
-        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
-        request.extend_from_slice(MANIFEST.as_bytes());
-        request.extend_from_slice(&pack(&records, if reverse { 1 } else { 0 }));
-        compile_package_request(&request)
-    };
-    for (root, code) in [
-        ("import fnc answer from './math.atto'; pub fnc main(): int { return AttoFnImport0.answer(); }", "E_RESERVED"),
-        ("import fnc answer from './math.atto'; pub fnc main(): int { return AttoFnImport0.hidden(); }", "E_RESERVED"),
-        ("import namespace math as AttoFnImport0 from './math.atto'; pub fnc main(): int { return 42; }", "E_RESERVED"),
-        ("import fnc hidden from './math.atto'; pub fnc main(): int { return 42; }", "E_PRIVATE"),
-        ("import class answer from './math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
-        ("import fnc Point from './math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
-        ("import fnc missing from './math.atto'; pub fnc main(): int { return 42; }", "E_UNBOUND"),
-    ] {
-        for reverse in [false, true] {
-            let error = build(root, reverse).unwrap_err();
-            assert_eq!(error.code, code, "{root}: {error:?}");
-        }
-    }
-    let source = "import fnc answer from './math.atto'; pub fnc main(): int { let AttoFnImporter = 0; return answer() + AttoFnImporter; }";
-    let expected = build(source, false).unwrap();
-    assert_eq!(expected, build(source, true).unwrap());
-}

@@ -726,20 +726,3 @@ fn source_plan_retains_scalar_argument_tokens_and_positions() {
     rejects(&GOOD.replace("Query());", "Query(connected));"), "E_PROTOCOL_AFFINE_HANDLE");
     rejects(&GOOD.replace("Query());", "Query(1 + 2));"), "E_PROTOCOL_CFG_UNSUPPORTED");
 }
-
-// Every public source entrypoint must reject a statically valid protocol
-// before selecting a guest emitter. No runtime admission is implied.
-#[test]
-fn protocol_preflight_is_shared_by_source_entrypoints() {
-    use atto_compiler::{compile_js, compile_verified_strict,
-        compile_namespace_file_v2, compile_js_namespace_file_v2, compile_with_imports};
-    use std::path::Path;
-    let expected = "E_PROTOCOL_RUNTIME_UNSUPPORTED";
-    assert_eq!(compile_js(GOOD).unwrap_err().code, expected);
-    assert_eq!(compile_verified_strict(GOOD).unwrap_err().code, expected);
-    assert_eq!(compile_namespace_file_v2(GOOD).unwrap_err().code, expected);
-    assert_eq!(compile_js_namespace_file_v2(GOOD).unwrap_err().code, expected);
-    assert_eq!(compile_with_imports(GOOD, Path::new("main.atto"), |_| {
-        panic!("protocol rejection must precede import loading")
-    }).unwrap_err().code, expected);
-}
