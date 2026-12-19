@@ -94,6 +94,7 @@ pub mod generator_frame;
 pub mod lexer;
 /// Declaration-only architecture metadata preview; not executable admission.
 pub mod architecture_metadata_v1;
+mod pair_local_lower;
 mod js_scalar;
 pub mod library;
 pub mod io_shorthand;
@@ -617,6 +618,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if parser::Parser::has_named_stage(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // Flat Pair admission uses the original closed source, not linked tokens.
+    if pair_local_lower::present(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -815,6 +820,10 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    // Bounded local Pair sources take the ordinary checked lane (#1011).
+    if pair_local_lower::present(&tokens) {
+        return compile_prelexed_mode_with_direct(tokens, logical_path, javascript, output, capture, None, None);
+    }
     if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -1033,6 +1042,13 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     if direct.is_some() && parser::Parser::has_named_stage(&tokens) {
         return Err(Diagnostic::new(tokens[0].pos, "E_UNSUPPORTED", "named stages require a verified source identity census"));
     }
+    // Preserve the ordinary checker and emitter; do not enable unqualified
+    // alternate target, coverage or checked-IR export for the Pair profile.
+    let tokens = if pair_local_lower::present(&tokens) {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if output != WasmOutput::Plain || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
+        pair_local_lower::lower(tokens)?
+    } else { tokens };
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;
