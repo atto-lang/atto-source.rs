@@ -3062,10 +3062,6 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> R<Vec<Stmt>> {
-        self.parse_block_with_lambda_head(false)
-    }
-
-    fn parse_block_with_lambda_head(&mut self, kotlin_head: bool) -> R<Vec<Stmt>> {
         self.expect(Tok::LBrace, "'{'")?;
         self.parse_block_contents()
     }
