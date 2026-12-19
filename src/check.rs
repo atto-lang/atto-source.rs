@@ -18,6 +18,8 @@ use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
 
 mod generator_lower;
+mod binding_permissions;
+use binding_permissions::BindingPermissions;
 mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
@@ -638,7 +640,7 @@ struct Local {
     name: String,
     slot: u32,
     ty: Type,
-    mutable: bool,
+    permissions: BindingPermissions,
     /// `Some(payload)` for the `ActorMail<T>` parameter of receive
     mail: Option<Type>,
 }
@@ -3115,7 +3117,7 @@ fn body_check_with_return_origin(
             name: mail_name.to_string(),
             slot: 0,
             ty: Type::Int,
-            mutable: false,
+            permissions: BindingPermissions::legacy(false),
             mail: Some(payload),
         });
     } else {
@@ -3124,7 +3126,7 @@ fn body_check_with_return_origin(
                 name: n.to_string(),
                 slot: i as u32,
                 ty: *t,
-                mutable: *m,
+                permissions: BindingPermissions::legacy(*m),
                 mail: None,
             });
         }
@@ -3143,7 +3145,7 @@ fn body_check_with_return_origin(
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
             let role = if l.mail.is_some() { "mail" } else if l.name == "self" { "self" } else { "param" };
-            ix.bind(l.slot, &l.name, g.tn(l.ty), l.mutable, role, pos);
+            ix.bind(l.slot, &l.name, g.tn(l.ty), l.permissions.can_rebind(), role, pos);
         }
         cx.ix = Some(ix);
     }
@@ -3507,7 +3509,7 @@ impl<'a> FnCx<'a> {
             }
             let slot = self.temp(ty, *ppos)?;
             sets.push((slot, v));
-            bound.push(Local { name: name.clone(), slot, ty, mutable: false, mail: None });
+            bound.push(Local { name: name.clone(), slot, ty, permissions: BindingPermissions::legacy(false), mail: None });
         }
         Ok((sets, bound))
     }
@@ -3548,7 +3550,7 @@ impl<'a> FnCx<'a> {
         self.catch_views.iter().rev().find(|(binder, _)| binder == name)
             .map(|(_, slot)| *slot)
             .or_else(|| self.lookup(name)
-                .filter(|l| l.ty == Type::Error && !l.mutable && !self.moved.contains_key(&l.slot))
+                .filter(|l| l.ty == Type::Error && !l.permissions.can_rebind() && !self.moved.contains_key(&l.slot))
                 .map(|l| ErrorHandleSlot(l.slot)))
     }
 
@@ -3664,7 +3666,7 @@ impl<'a> FnCx<'a> {
         if let Some(previous) = self.scopes.last().unwrap().iter().rev().find(|l| l.name == name) {
             // A repeated ordinary scalar let gets a fresh lexical slot.
             // Keep parameters, capabilities, owned aggregates and live loans excluded.
-            let can_shadow = allow_scalar_let_shadow && mutable && previous.mutable
+            let can_shadow = allow_scalar_let_shadow && mutable && previous.permissions.can_rebind()
                 && previous.slot >= self.nparams && previous.mail.is_none()
                 && matches!(ty, Type::Int | Type::Bool)
                 && matches!(previous.ty, Type::Int | Type::Bool)
@@ -3693,7 +3695,7 @@ impl<'a> FnCx<'a> {
             name: name.to_string(),
             slot,
             ty,
-            mutable,
+            permissions: BindingPermissions::legacy(mutable),
             mail: None,
         });
         if self.ix.is_some() {
@@ -3789,7 +3791,7 @@ impl<'a> FnCx<'a> {
             return None;
         }
         self.scopes.first()?.iter().any(|local| {
-            local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
+            local.slot == *slot && local.ty == Type::Int && !local.permissions.can_rebind() && local.mail.is_none()
         }).then_some(*slot)
     }
 
@@ -3991,7 +3993,7 @@ impl<'a> FnCx<'a> {
                             };
                             self.reject_moved_error(source, inner.pos)?;
                             let owner = self.lookup(source).filter(|l| l.ty == Type::Error
-                                && !l.mutable && l.slot >= self.nparams)
+                                && !l.permissions.can_rebind() && l.slot >= self.nparams)
                                 .ok_or_else(|| Diagnostic::new(inner.pos, "E_ERROR_LOCAL_PROFILE",
                                     "Error take requires an immutable Error owner, not a catch view"))?;
                             let slot = owner.slot;
@@ -4082,7 +4084,7 @@ impl<'a> FnCx<'a> {
                         "'_' is a pattern wildcard, not an assignment target"));
                 }
                 let (slot, ty, mutable, mail) = match self.lookup(name) {
-                    Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
+                    Some(l) => (l.slot, l.ty, l.permissions.can_rebind(), l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
                 };
                 if !mutable || mail {
@@ -5106,8 +5108,8 @@ impl<'a> FnCx<'a> {
         // General aliases, protected state and reference-valued fields are
         // not admitted by this bounded browser/guest implementation.
         if let ExprKind::Var(name) = &target.kind {
-            if let Some((slot, Type::Class(c), mutable_binding)) =
-                self.lookup(name).map(|l| (l.slot, l.ty, l.mutable)) {
+            if let Some((slot, Type::Class(c), writable_referent)) =
+                self.lookup(name).map(|l| (l.slot, l.ty, l.permissions.can_write_referent())) {
                 if self.loans.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot mutate a field through a readonly borrowed handle"));
@@ -5122,7 +5124,7 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
-                if !mutable_binding || !self.fresh_class_roots.contains(&slot) {
+                if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
                 }
@@ -6470,7 +6472,7 @@ impl<'a> FnCx<'a> {
                 let (op, got) = self.suspend_op(value)?;
                 let local = self.lookup(name).ok_or_else(|| Diagnostic::new(*pos, "E_UNBOUND",
                     format!("assignment to unknown '{name}'")))?;
-                let (slot, ty, mutable) = (local.slot, local.ty, local.mutable);
+                let (slot, ty, mutable) = (local.slot, local.ty, local.permissions.can_rebind());
                 if !mutable {
                     return Err(Diagnostic::new(*pos, "E_IMMUTABLE", format!("'{name}' cannot be reassigned")));
                 }
