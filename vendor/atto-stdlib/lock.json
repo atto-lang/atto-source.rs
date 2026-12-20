@@ -20,8 +20,8 @@
     {
       "source": "stdlib/core/identity.atto",
       "output": "stdlib/core/identity.atto",
-      "module_wrap": true,
       "source_sha256": "bed9da0b8cc8c9bee0e6e7fe302df1a1b2734699fd220f59af8a52ac67c18688",
+      "module_wrap": true,
       "output_sha256": "e41b418d0bbd3ddcf7b1b72fbe0681eb9b04a95aeaac0d9a5dccd29c2074677c"
     },
     {
@@ -65,6 +65,19 @@
       "output": "stdlib/std/path_windows.atto",
       "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
       "output_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47"
+    },
+    {
+      "source": "stdlib/alloc/policy/arena_lifecycle.atto",
+      "output": "stdlib/policy/alloc/arena_lifecycle.atto",
+      "source_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723",
+      "output_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723"
+    },
+    {
+      "source": "stdlib/core/atomic.atto",
+      "output": "stdlib/core/policy/atomic.atto",
+      "source_sha256": "4ba6c7b4c1ff43bd753d2fbae4181df5a4e986e2d48e42bbca4be49b28b706ee",
+      "module_wrap": true,
+      "output_sha256": "0a2424842c1c0296585aad7684dc167e6a9eacb9edcd353f44ff4eee6d80318c"
     }
   ]
 }

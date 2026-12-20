@@ -4,7 +4,10 @@ on:
     paths:
       - 'stdlib/policy/core/arena_limits.atto'
       - 'stdlib/policy/alloc/arena_lifecycle.atto'
+      - 'stdlib/core/policy/atomic.atto'
+      - 'src/library.rs'
       - 'tests/arena-quota-lifecycle*'
+      - 'tests/atto_libraries/rs_shared_atomic_order_policy.atto'
       - 'tests/fixtures/arena-quota-lifecycle-guest.atto'
       - '.github/workflows/arena-quota-lifecycle-guest.yml'
   workflow_dispatch:
@@ -32,5 +35,7 @@ jobs:
           cargo +1.85.1 build --locked --release --bin attoc
           sha256sum target/release/attoc
       - run: node tests/arena-quota-lifecycle-guest.mjs
+      - name: Execute compiler-owned library imports
+        run: node tests/atto_libraries.mjs target/release/attoc
       - name: Verify original source remains unchanged
         run: git diff --exit-code
