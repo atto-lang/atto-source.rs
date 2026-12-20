@@ -847,6 +847,25 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
+    let tokens = if matches!(
+        tokens.first(),
+        Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
+    ) && tokens.windows(2).any(|pair| matches!((&pair[0].tok, &pair[1].tok),
+        (lexer::Tok::Ident(from), lexer::Tok::Str(path)) if from == "from"
+            && (path.starts_with("std/") || path.starts_with("atto.std/")
+                || path.starts_with("./") || path.starts_with("../")))) {
+        // The single-source/browser API can resolve compiler-owned .atto
+        // libraries, but NEVER implicit filesystem imports. Real relative
+        // source loading still requires compile_with_imports + a trusted loader.
+        import_link::lower(source, logical_path.unwrap_or(std::path::Path::new("main.atto")), |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "relative imports require a trusted project loader",
+            ))
+        })?
+    } else {
+        tokens
+    };
     compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
 }
 

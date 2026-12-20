@@ -145,7 +145,9 @@ impl Cursor<'_> {
             }
             return Ok(Source::Package(text));
         }
-        if text.starts_with("./") || text.starts_with("../") {
+        // The local linker resolves these exact aliases from embedded source only.
+        if crate::import_link::TEST_SCALAR_ALIASES.contains(&text.as_str())
+            || text.starts_with("./") || text.starts_with("../") {
             return Ok(Source::Local(text));
         }
         if let Some((layer, unit)) = crate::library::normalize(&text) {
@@ -155,6 +157,9 @@ impl Cursor<'_> {
                 crate::library::Layer::Std => "std",
             };
             return Ok(Source::Builtin(format!("{root}.{unit}")));
+        }
+        if text.starts_with("std/") || text.starts_with("atto.std/") {
+            return Err(self.err("E_UNSUPPORTED", "unknown compiler-owned standard library import"));
         }
         Err(self.err("E_IMPORT", "expected registered builtin spelling or relative source"))
     }
