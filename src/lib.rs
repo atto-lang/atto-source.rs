@@ -21,6 +21,8 @@ pub mod actor_send_effect_graph;
 pub mod egraph_reference;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod index_facts;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
