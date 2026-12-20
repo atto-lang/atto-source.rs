@@ -1,0 +1,31 @@
+name: Rust compiler bounded vision scalar Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'tests/vision-scalar-wasm.mjs'
+      - '.github/workflows/vision-scalar-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and build compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cargo build --locked --release --bin attoc
+      - name: Compile and run Wasm guests, including wrong oracle
+        run: |
+          set -euo pipefail
+          node tests/vision-scalar-wasm.mjs "$PWD/target/release/attoc" | tee "$RUNNER_TEMP/vision.log"
+          grep -Fx 'RUST_WASM_VISION_SCALAR_PASS cases=460 wrong_oracle=1' "$RUNNER_TEMP/vision.log"

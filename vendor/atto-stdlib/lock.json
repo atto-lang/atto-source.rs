@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "d01f0d18c96e534d2b1bc6c58adc48f1b057f7a8",
-    "tree": "9138cfa41b360b03dcc69fb6fd796c8c8daae239"
+    "commit": "f9980029fe59bc033af6a63bae41fa0cfd5dea35",
+    "tree": "8aa74ee6e377181858c9712739b38b35a1f7ee22"
   },
   "units": [
     {
@@ -16,6 +16,13 @@
       "output": "stdlib/core/cmp.atto",
       "source_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379",
       "output_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379"
+    },
+    {
+      "source": "stdlib/core/identity.atto",
+      "output": "stdlib/core/identity.atto",
+      "source_sha256": "bed9da0b8cc8c9bee0e6e7fe302df1a1b2734699fd220f59af8a52ac67c18688",
+      "module_wrap": true,
+      "output_sha256": "e41b418d0bbd3ddcf7b1b72fbe0681eb9b04a95aeaac0d9a5dccd29c2074677c"
     },
     {
       "source": "stdlib/core/mem.atto",

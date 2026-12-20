@@ -52,6 +52,7 @@ struct Unit {
 }
 
 const UNITS: &[Unit] = &[
+    Unit { layer: Layer::Core, name: "identity", os: OsFilter::Any, source: include_str!("../stdlib/core/identity.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
@@ -241,6 +242,22 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                 return Err(err(pos, "E_IMPORT_PATH",
                     "constant file import needs a project-relative ./ or ../ .atto path"));
             }
+            // A typed member import binds one public function from the same
+            // compiler-owned registry used by builtin tree imports.
+            if ident(body.get(1)) == Some("fnc") {
+                let raw = selector.as_deref().unwrap();
+                let (layer, name) = normalize(raw).ok_or_else(|| err(pos, "E_IMPORT", "invalid builtin function selector"))?;
+                let unit = find(layer, name, target_os()).ok_or_else(|| err(pos, "E_IMPORT", "unknown builtin function unit"))?;
+                let left = &body[2..at - 1];
+                let (member, alias) = match left {
+                    [member] => (binding_path(std::slice::from_ref(member), pos)?, binding_path(std::slice::from_ref(member), pos)?),
+                    [member, as_token, alias] if ident(Some(as_token)) == Some("as") =>
+                        (binding_path(std::slice::from_ref(member), pos)?, binding_path(std::slice::from_ref(alias), pos)?),
+                    _ => return Err(err(pos, "E_IMPORT_KIND", "typed builtin function import requires one member and optional alias")),
+                };
+                check_builtin_function(unit, &member, pos)?;
+                return Ok(Some(LibImport { binding: name.to_string(), member: Some(member), aliases: vec![alias], v2: true, selector: raw.to_string(), pos, start: 0, end: 0 }));
+            }
             let mut left = &body[1..at - 1];
             legacy_module = ident(left.first()) == Some("module");
             if legacy_module || ident(left.first()) == Some("namespace") { left = &left[1..]; }
@@ -308,6 +325,23 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
     Ok(None)
 }
 
+fn check_builtin_function(unit: &Unit, member: &str, pos: Pos) -> R<()> {
+    let tokens = lexer::lex(unit.source)?;
+    let mut depth = 0usize;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 && ident(Some(token)) == Some("fnc") && ident(tokens.get(i+1)) == Some(member) {
+            return if i > 0 && ident(tokens.get(i-1)) == Some("pub") { Ok(()) }
+                else { Err(err(pos, "E_PRIVATE", "private builtin function")) };
+        }
+    }
+    Err(err(pos, "E_UNBOUND", "unknown builtin function"))
+}
+
 /// Resolve tree leaves against the compiler-owned flat unit catalog, never
 /// against external files or caller-supplied declarations. The existing
 /// module lowerer independently enforces function visibility at calls.
@@ -338,25 +372,7 @@ fn builtin_tree(tokens: &[Token], start: usize, end: usize) -> R<Option<Vec<LibI
             if leaf.group_self || leaf.kind.is_some_and(|k|k!=Kind::Fnc) || leaf.binding.contains('.') {
                 return Err(err(pos,"E_IMPORT_KIND","builtin function leaf kind or alias mismatch"));
             }
-            let t=lexer::lex(unit.source)?;
-            let mut depth=0usize;
-            let mut found=None;
-            for (i,x) in t.iter().enumerate(){
-                match x.tok {
-                    Tok::LBrace=>depth+=1,
-                    Tok::RBrace=>depth=depth.saturating_sub(1),
-                    _=>{}
-                }
-                if depth==0 && ident(Some(x))==Some("fnc") && ident(t.get(i+1))==Some(parts[2]){
-                    found=Some(i>0 && ident(t.get(i-1))==Some("pub"));
-                    break;
-                }
-            }
-            match found{
-                Some(true)=>{},
-                Some(false)=>return Err(err(pos,"E_PRIVATE","private builtin function")),
-                None=>return Err(err(pos,"E_UNBOUND","unknown builtin function")),
-            }
+            check_builtin_function(unit, parts[2], pos)?;
             Some(parts[2].to_string())
         }else{
             if leaf.kind.is_some_and(|k|k!=Kind::Namespace){
@@ -377,6 +393,11 @@ pub(crate) fn builtin_bindings(tokens: &[Token], start: usize) -> R<Option<(Vec<
     let Some(body) = tokens.get(start..end) else { return Ok(None); };
     if tokens.get(end).is_some_and(|t|t.tok==Tok::Semi) {
         if let Some(imports)=builtin_tree(tokens,start,end)? {return Ok(Some((imports.into_iter().flat_map(|i|i.aliases).collect(),end+1)));}
+    }
+    if ident(body.get(1)) == Some("fnc") && tokens.get(end).is_some_and(|t| t.tok == Tok::Semi) {
+        if let Some(imp) = parse_builtin_clause(body)? {
+            return Ok(Some((imp.aliases, end + 1)));
+        }
     }
     // Preserve legacy syntax-only external and typed symbol admission. An
     // explicit pkg domain is never a builtin, even for reserved spellings.
@@ -676,6 +697,9 @@ fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str
         }
         let Some(name) = ident(Some(token)) else { i += 1; continue; };
         if !protected.contains(name) { i += 1; continue; }
+        if i > 0 && ident(tokens.get(i - 1)) == Some("fnc") {
+            return Err(err(token.pos, "E_DUPLICATE", "local function collides with builtin binding"));
+        }
         if i > 0 && tokens[i - 1].tok == Tok::Dot {
             return Err(err(token.pos, "E_UNSUPPORTED", "namespace binding cannot be a runtime object member"));
         }
