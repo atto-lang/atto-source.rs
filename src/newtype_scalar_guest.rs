@@ -165,7 +165,7 @@ pub fn try_lower(tokens:&[Token])->R<Option<Vec<Token>>>{
         };
         if !c.eat(Tok::Colon) && !c.eat(Tok::Arrow){return Ok(None);}
         let ret=c.ty(&admission.nominal)?;
-        if public!=(name=="main") ||
+        if (public && name!="main") ||
             (name=="main" && (param.is_some() || ret!="int")) ||
             (name!="main" && param.is_none()) {return Ok(None);}
         c.expect(Tok::LBrace)?;

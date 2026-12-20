@@ -281,7 +281,7 @@ fn helper(
     same(c, &Ty::I64, &parsed_arg_type)?;
     let arg = c.name()?;
     c.require(Tok::RParen)?;
-    c.require(Tok::Colon)?;
+    if !c.eat(Tok::Arrow) { c.require(Tok::Colon)?; }
     let ret = c.ty(types)?;
     let Some(nominal) = ret.checked_nominal().map(str::to_owned) else {
         return Err(c.err(
@@ -390,7 +390,7 @@ fn main_body(
 ) -> R<()> {
     c.require(Tok::LParen)?;
     c.require(Tok::RParen)?;
-    c.require(Tok::Colon)?;
+    if !c.eat(Tok::Arrow) { c.require(Tok::Colon)?; }
     let parsed_arg_type = c.ty(types)?;
     same(c, &Ty::I64, &parsed_arg_type)?;
     c.require(Tok::LBrace)?;
@@ -434,15 +434,20 @@ fn main_body(
     }
     let expression_match = c.eat_word("return");
     c.require_word("match")?;
-    let subject = c.name()?;
-    let type_of_subject = vars.get(&subject).ok_or_else(|| {
-        c.err(
-            "E_UNSUPPORTED",
-            "Result match must reference a checked Result binding",
-        )
-    })?;
-    let Some(nominal) = type_of_subject.checked_nominal() else {
+    // Reuse the typed constructor checker, evaluating a direct call once.
+    // Source identifiers cannot use the reserved __atto_ prefix.
+    let direct = matches!(c.tok(1), Some(Tok::LParen | Tok::Dot));
+    let checked = checked_expr(c, types, &vars, helpers)?;
+    let Some(nominal) = checked.ty.checked_nominal() else {
         return Err(c.err("E_NEWTYPE_MISMATCH", "match subject is not checked Result"));
+    };
+    let subject = if direct {
+        lowered.push_str(&format!(
+            "val __atto_match_result: Result<int,string> = {};\n", checked.lower
+        ));
+        "__atto_match_result".to_string()
+    } else {
+        checked.lower
     };
     c.require_word("over")?;
     let (first, second) = match c.word(1) {
@@ -511,7 +516,7 @@ pub fn try_lower(tokens: &[Token]) -> R<Option<Vec<Token>>> {
         if functions > MAX_FUNCS || main {
             return Ok(None);
         }
-        if public && name == "main" {
+        if name == "main" {
             main_body(&mut cur, &admitted.nominal, &helpers, &mut code)?;
             main = true;
         } else if !public && name != "main" {
@@ -546,4 +551,34 @@ pub fn try_lower(tokens: &[Token]) -> R<Option<Vec<Token>>> {
         ));
     }
     Ok(Some(lexer::lex(&constructors)?))
+}
+
+#[cfg(test)]
+mod shared_newtype_sources {
+    const DECL: &str = "define newtype Port(i64) where value gte 1 and value lte 65535; end";
+    const HELPER: &str = "fnc check_port(i64 raw) -> Result<Port, RangeError> { return Port.try_from(raw); }";
+
+    #[test]
+    fn private_entry_and_direct_subject() {
+        let program = format!("{DECL} {HELPER} fnc main() -> i64 {{
+            return match check_port(65536) over
+            on Err(_) -> 42, on Ok(_) -> 0, end; }}");
+        for subject in ["check_port(65536)", "Port.try_from(1)"] {
+            let wasm = crate::compile(&program.replace("check_port(65536)", subject)).unwrap();
+            assert!(wasm.starts_with(b"\0asm"));
+        }
+        for bad in ["unknown(1)", "check_port(missing)", "Port.try_from(1,2)"] {
+            assert!(crate::compile(&program.replace("check_port(65536)", bad)).is_err());
+        }
+        assert!(crate::compile(&program.replace("on Ok", "on Err")).is_err());
+        assert!(crate::compile(&program.replace("fnc check_port", "pub fnc check_port")).is_err());
+    }
+
+    #[test]
+    fn private_entry_does_not_relax_construction_or_exports() {
+        let source = format!("{DECL} fnc main() -> i64 {{ val Port p = Port.from_const(1); return p.to_base(); }}");
+        assert!(crate::compile(&source).is_ok());
+        assert_eq!(crate::compile(&source.replace("(1)", "(0)")).unwrap_err().code, "E_RANGE_INVALID");
+        assert!(crate::compile(&source.replace("-> i64", "-> Port")).is_err());
+    }
 }
