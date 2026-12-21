@@ -16,6 +16,8 @@ pub enum Tok {
     Int(Option<u64>),
     /// Float literal, stored as `f64::to_bits` so `Tok` stays `Eq`.
     Float(u64),
+    /// Duration literal in milliseconds (`250ms`, `2s`).
+    Duration(u64),
     Str(String),
     LParen,
     RParen,
@@ -28,8 +30,10 @@ pub enum Tok {
     Colon,
     ColonColon,
     Arrow,
-    /// Return-first callable delimiters `<-` and `•`; same parser token.
+    /// Return-first callable delimiter `<-`.
     LeftArrow,
+    /// Return-first callable delimiter `•` (bullet).
+    SignatureBullet,
     FatArrow,
     Dot,
     /// Exact contiguous `...` token. Interpretation is restricted to pattern context.
@@ -51,6 +55,8 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    /// Unicode negation `¬`.
+    UnicodeNot,
     Question,
     Pipe,
     PipeGt,
@@ -60,6 +66,8 @@ pub enum Tok {
     Caret,
     Tilde,
     At,
+    // Compiler-only marker; never emitted by lex.
+    CheckedFileExport,
     Eof,
 }
 
@@ -225,6 +233,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "imaginary literals are not supported by the browser compiler yet",
                 ));
             }
+            // Duration literal: decimal digits immediately followed by ms or s.
+            if !floating && i < chars.len() && (chars[i] == 'm' || chars[i] == 's') {
+                let unit_len = if chars[i] == 'm' && chars.get(i + 1) == Some(&'s') { 2 }
+                    else if chars[i] == 's' { 1 } else { 0 };
+                let after = i + unit_len;
+                if unit_len > 0 && !(after < chars.len() && (chars[after].is_alphanumeric() || chars[after] == '_')) {
+                    let scale: u64 = if unit_len == 2 { 1 } else { 1000 };
+                    let ms = digits.parse::<u64>().ok().and_then(|v| v.checked_mul(scale))
+                        .filter(|v| *v <= i64::MAX as u64)
+                        .ok_or_else(|| Diagnostic::new(pos, "E_INTEGER_RANGE", "duration literal out of range"))?;
+                    for _ in 0..unit_len { bump!(); }
+                    out.push(Token { tok: Tok::Duration(ms), pos });
+                    continue;
+                }
+            }
             if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_') {
                 return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL", "malformed integer literal"));
             }
@@ -344,13 +367,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('!', _) => (Tok::Bang, 1),
+            ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
             // '='. This also protects unspaced triple generic closers
             // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
             ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
                 (Tok::Lt, 1),
             ('<', Some('-')) => (Tok::LeftArrow, 2),
-            ('•', _) => (Tok::LeftArrow, 1),
+            ('•', _) => (Tok::SignatureBullet, 1),
             ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
