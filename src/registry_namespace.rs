@@ -557,7 +557,7 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
             }
             scope.bind_mixed(p.view(),&parsed).map_err(|d|at(d,pos))?;
             admitted.insert(p.name.as_str(),p);
-        } else if word(tokens.get(start),"namespace") && (start+1..end).any(|j| word(tokens.get(j),"from")) {
+        } else if (word(tokens.get(start),"namespace") || word(tokens.get(start),"ns")) && (start+1..end).any(|j| word(tokens.get(j),"from")) {
             let from=(start+1..end).find(|&j|word(tokens.get(j),"from"))
                 .ok_or_else(||Diagnostic::new(pos,"E_SYNTAX","expected namespace from pkg"))?;
             if !word(tokens.get(from+1),"pkg") || from+3!=end {

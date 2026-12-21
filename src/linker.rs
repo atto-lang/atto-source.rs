@@ -250,6 +250,7 @@ fn header(source: &str, file: &str) -> R<Header> {
     let mut member_bindings: Vec<(String, crate::import_v2::Kind, String, String, Pos)> = Vec::new();
     while word(&t, i, "import") {
         let pos = t[i].pos;
+
         // Spec v2 typed, homogeneous-list, aliased and mixed forms, e.g.
         //   import fnc double as d, one from './math.atto';
         //   import class Point as P from './point.atto';
@@ -264,10 +265,10 @@ fn header(source: &str, file: &str) -> R<Header> {
         // fnc/class selections and genuinely mixed lists use the v2 parser.
         let kind_led = ((word(&t, i + 1, "fnc") || word(&t, i + 1, "class"))
                 && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
-            || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
+            || (["module", "namespace", "ns"].iter().any(|k| word(&t, i + 1, k))
                 && crate::import_v2::is_mixed(&t, i + 1));
         let shorthand = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::Ident(s))
-                if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "pkg" | "const"
+                if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "ns" | "pkg" | "const"
                     | "actor" | "enum" | "type" | "trait" | "interface"))
             && (word(&t, i + 2, "from") || (word(&t, i + 2, "as") && word(&t, i + 4, "from")));
         if !braced_fnc && (delimited || kind_led || shorthand) {
@@ -321,6 +322,7 @@ fn header(source: &str, file: &str) -> R<Header> {
             spans.push(span(source, &t, i, end - 1)?);
             i = end;
             continue;
+
         }
         // `import fnc a, b from "./file.atto";` (braces optional): a hidden
         // namespace import; bare calls a(...) are rewritten to Hidden.a(...).
@@ -708,7 +710,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
         }
         let from = (i + 1..end).find(|at| word(&raw, *at, "from"));
         if let Some(from) = from.filter(|at| word(&raw, *at + 1, "pkg")) {
-            let explicit = word(&raw, i + 1, "namespace");
+            let explicit = word(&raw, i + 1, "namespace") || word(&raw, i + 1, "ns");
             let mut at = i + if explicit { 2 } else { 1 };
             if !explicit && matches!(raw.get(at).map(|t| &t.tok),
                 Some(Tok::Ident(kind)) if matches!(kind.as_str(),

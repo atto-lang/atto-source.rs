@@ -18,7 +18,7 @@ pub struct Selection {
     pub explicit_alias: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Source { Builtin(String), Local(String), Package(String) }
+pub enum Source { Builtin(String), Local(String), Package(String), ProjectRoot(String), Url(String) }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MixedImport { pub selectors: Vec<Selection>, pub source: Source }
 
@@ -37,9 +37,36 @@ pub(crate) fn obstructs(a: &Selection, b: &Selection) -> bool {
         && strict_prefix(&b.binding, &a.binding))
 }
 
+/// Validate a project-root source text including its leading `+`
+/// (atto-spec static-imports v2 §1/§2). Rejects legacy `+/` spellings,
+/// empty/`.`/`..` segments, trailing slashes and non-path characters.
+fn validate_project_root(text: &str) -> R<String> {
+    let path = text.strip_prefix('+').ok_or_else(|| Diagnostic::new(Pos::default(), "E_IMPORT_PATH", "project-root source must begin with '+'"))?;
+    if path.is_empty() || path.starts_with('/') || path.ends_with('/') || path.contains("//")
+        || !path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')) {
+        return Err(Diagnostic::new(Pos::default(), "E_IMPORT_PATH", "invalid project-root source"));
+    }
+    if path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(Diagnostic::new(Pos::default(), "E_IMPORT_PATH", "project-root source contains an empty, '.' or '..' segment"));
+    }
+    Ok(text.to_string())
+}
+
+/// Validate an absolute HTTPS URL source: credential-free authority only.
+/// No fetching or redirect handling occurs here; resolution stays fail-closed.
+fn validate_https(text: &str) -> R<()> {
+    let rest = text.strip_prefix("https://").ok_or_else(|| Diagnostic::new(Pos::default(), "E_IMPORT_PATH", "remote source requires HTTPS"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return Err(Diagnostic::new(Pos::default(), "E_IMPORT_PATH", "remote package requires HTTPS and a credential-free authority"));
+    }
+    Ok(())
+}
+
 struct Cursor<'a> { tokens: &'a [Token], i: usize }
 impl Cursor<'_> {
     fn tok(&self) -> &Tok { self.tokens.get(self.i).map_or(&Tok::Eof, |t| &t.tok) }
+    fn tok_ref(&self) -> Option<&Token> { self.tokens.get(self.i) }
     fn pos(&self) -> Pos { self.tokens.get(self.i).map_or(Pos::default(), |t| t.pos) }
     fn err(&self, code: &'static str, msg: &str) -> Diagnostic { Diagnostic::new(self.pos(), code, msg) }
     fn take(&mut self, t: &Tok) -> bool {
@@ -63,7 +90,7 @@ impl Cursor<'_> {
         let kind = match self.tok() {
             Tok::Ident(s) => match s.as_str() {
                 "class" => Kind::Class, "fnc" => Kind::Fnc, "module" => Kind::Module,
-                "const" => Kind::Const, "namespace" => Kind::Namespace, "actor" => Kind::Actor,
+                "const" => Kind::Const, "namespace" | "ns" => Kind::Namespace, "actor" => Kind::Actor,
                 "enum" => Kind::Enum, "type" => Kind::Type, "trait" => Kind::Trait,
                 "interface" => Kind::Interface,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -117,8 +144,33 @@ impl Cursor<'_> {
         if let Some(close) = self.opening_group() { self.group(kind, close, out) }
         else { self.selector(kind, out) }
     }
+    /// Parse one unquoted project-root segment (`src`, `my-lib`, `v1`).
+    fn project_segment(&mut self) -> R<String> {
+        let mut seg = match self.tok().clone() {
+            Tok::Ident(s) if !s.is_empty() && s.len() <= 64 && !s.starts_with("__atto_") => {
+                self.i += 1; s
+            }
+            Tok::Int(Some(n)) => { self.i += 1; n.to_string() }
+            _ => return Err(self.err("E_IMPORT_PATH", "invalid project-root path segment")),
+        };
+        while self.take(&Tok::Minus) {
+            match self.tok() {
+                Tok::Ident(s) if !s.is_empty() => { seg.push('-'); seg.push_str(s); self.i += 1; }
+                Tok::Int(Some(n)) => { seg.push('-'); seg.push_str(&n.to_string()); self.i += 1; }
+                _ => return Err(self.err("E_IMPORT_PATH", "invalid project-root path segment")),
+            }
+        }
+        Ok(seg)
+    }
+    fn unquoted_project_root(&mut self) -> R<Source> {
+        self.need(&Tok::Plus)?;
+        let mut path = self.project_segment()?;
+        while self.take(&Tok::Slash) { path.push('/'); path.push_str(&self.project_segment()?); }
+        validate_project_root(&format!("+{path}")).map(Source::ProjectRoot)
+    }
     fn source(&mut self) -> R<Source> {
         let package = self.word("pkg");
+        if !package && self.tok() == &Tok::Plus { return self.unquoted_project_root(); }
         let text = match self.tok() {
             Tok::Str(s) if !s.is_empty() => { let s = s.clone(); self.i += 1; s }
             _ if !package => self.path()?.join("."),
@@ -136,14 +188,13 @@ impl Cursor<'_> {
             if text.chars().any(char::is_whitespace) {
                 return Err(self.err("E_IMPORT_PATH", "package selector contains whitespace"));
             }
-            if text.contains("://") {
-                let authority = text.strip_prefix("https://").and_then(|rest|
-                    rest.split(['/', '?', '#']).next());
-                if authority.is_none_or(|host| host.is_empty() || host.contains('@')) {
-                    return Err(self.err("E_IMPORT_PATH", "remote package requires HTTPS and a credential-free authority"));
-                }
-            }
+            if text.contains("://") { validate_https(&text)?; }
             return Ok(Source::Package(text));
+        }
+        if text.starts_with('+') { return validate_project_root(&text).map(Source::ProjectRoot); }
+        if text.starts_with("https://") { validate_https(&text)?; return Ok(Source::Url(text)); }
+        if text.contains("://") {
+            return Err(self.err("E_IMPORT_PATH", "direct URL sources require HTTPS and a credential-free authority"));
         }
         if text.starts_with("./") || text.starts_with("../") {
             return Ok(Source::Local(text));
@@ -162,7 +213,7 @@ impl Cursor<'_> {
 
 fn kind_token(t: Option<&Token>) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
-        "class" | "fnc" | "module" | "const" | "namespace" | "actor" |
+        "class" | "fnc" | "module" | "const" | "namespace" | "ns" | "actor" |
         "enum" | "type" | "trait" | "interface"))
 }
 
@@ -172,10 +223,37 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
     if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::LParen | Tok::LBracket)) {
         return true;
     }
-    if !kind_token(tokens.get(start)) { return false; }
+    if !kind_token(tokens.get(start)) {
+        // Legacy `import pkg p from "+/pkg";` keeps its own lane.
+        if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(s)) if s == "pkg") { return false; }
+        // Unkinded namespace-default forms are mixed only for project-root
+        // and direct-URL sources; legacy `./` file imports keep their lane.
+        for i in start..tokens.len() {
+            match &tokens[i].tok {
+                Tok::Ident(s) if s == "from" => {
+                    return match tokens.get(i + 1).map(|t| &t.tok) {
+                        Some(Tok::Plus) => true,
+                        Some(Tok::Str(s)) => s.starts_with('+') || s.starts_with("https://"),
+                        _ => false,
+                    };
+                }
+                Tok::Semi | Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        return false;
+    }
     for i in start + 1..tokens.len() {
         match &tokens[i].tok {
-            Tok::Ident(s) if s == "from" => break,
+            Tok::Ident(s) if s == "from" => {
+                // Single kind selectors over project-root / direct-URL sources
+                // are mixed forms; builtin and relative sources keep their lanes.
+                return match tokens.get(i + 1).map(|t| &t.tok) {
+                    Some(Tok::Plus) => true,
+                    Some(Tok::Str(s)) => s.starts_with('+') || s.starts_with("https://"),
+                    _ => false,
+                };
+            }
             Tok::Semi | Tok::Eof => break,
             Tok::LParen | Tok::LBracket => return true,
             Tok::Comma if kind_token(tokens.get(i + 1)) => return true,
@@ -197,9 +275,21 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
     let close = if !delimited { None } else {
         Some(c.opening_group().ok_or_else(|| c.err("E_SYNTAX", "expected import list delimiter"))?)
     };
+    // Unkinded undelimited lists default to namespace (atto-spec §2):
+    // every selector is a namespace_spec; a kind token or group here is an error.
+    let unkinded_namespace = !delimited
+        && matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(_)))
+        && !kind_token(tokens.get(start));
     let mut selectors = Vec::new();
     loop {
-        c.item(&mut selectors)?;
+        if unkinded_namespace {
+            if kind_token(c.tok_ref()) || matches!(c.tok(), Tok::LParen | Tok::LBracket) {
+                return Err(c.err("E_SYNTAX", "unkinded namespace list cannot mix kinds or groups"));
+            }
+            c.selector(Kind::Namespace, &mut selectors)?;
+        } else {
+            c.item(&mut selectors)?;
+        }
         if let Some(close) = &close {
             if c.take(close) { break; }
             c.need(&Tok::Comma)?;
