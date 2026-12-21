@@ -7,8 +7,12 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+/// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
+pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+/// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
+pub mod actor_slab_heap;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
 pub mod actor_stack_bound;
 /// Recognize and reject unlowered named collection layouts before Wasm emission.
@@ -31,18 +35,26 @@ pub mod borrow_export;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
 pub mod check;
+/// Staged typed V2 call planning; not yet connected to executable lowering.
+pub mod call_presence_v2;
 pub mod diag;
+pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
+mod js_scalar;
 pub mod lexer;
 pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
+mod raw_pointer_slot;
+mod struct_value_guest;
+mod bounded_set_guest;
 /// Immutable profile-aware canonical names visible without explicit imports.
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
+mod contextual_specialization;
 /// Checked single-source module functions; external imports remain unlinked.
 pub mod module_lower;
 /// Bounded host-independent direct relative-file linker.
@@ -93,6 +105,8 @@ pub mod routine_lower;
 /// Bounded reference scheduler gate; not yet wired to guest Wasm execution.
 pub mod state_admission;
 pub mod target_syntax;
+/// Internal resolved-call effect closure; not guest continuation lowering.
+pub mod runtime_parking_effects;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 pub mod tuple_binding_admission;
@@ -100,6 +114,8 @@ pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
 pub mod tuple_ownership_ir;
 pub mod target_typed;
+/// Isolated coroutine codegen; only the narrow scoped-resource profile is gated in.
+pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
