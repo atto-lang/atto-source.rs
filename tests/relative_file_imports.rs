@@ -150,3 +150,36 @@ fn grouped_relative_preflight_denies_invalid_later_clauses_before_io() {
         assert_eq!(loads, 0, "{root}");
     }
 }
+
+#[test]
+fn single_source_relative_import_requires_loader_authority() {
+    let source = include_str!("fixtures/fail/36-import.atto");
+    let err = compile(source).unwrap_err();
+    assert_eq!(err.code, "E_IMPORT");
+    assert!(err.message.contains("PermissionDenied"), "{err}");
+    let mut calls = 0;
+    let guest = compile_with_imports(source, Path::new("project/main.atto"), |path| {
+        assert_eq!(path, Path::new("project/helper.atto"));
+        calls += 1;
+        Ok("pub fnc helper(): int { return 42; }".into())
+    }).unwrap();
+    assert_eq!(calls, 1);
+    assert!(guest.starts_with(b"\0asm\x01\0\0\0"));
+}
+
+#[test]
+fn scalar_module_aliases_and_invalid_paths_never_request_external_io() {
+    for path in ["std/testing_scalar", "std/testing_scalar.atto",
+                 "atto.std/testing_scalar", "atto.std/testing_scalar.atto",
+                 "std/testing_scalar.ores", "std/../testing_scalar", "std/unknown"] {
+        let source = format!("import fnc equal_int from \"{path}\"; pub fnc main(): int {{ return equal_int(1,1); }}");
+        let result = compile_with_imports(&source, Path::new("project/main.atto"), |_| {
+            panic!("unexpected ambient lookup for {path}")
+        });
+        match path {
+            "std/testing_scalar.ores" | "std/../testing_scalar" | "std/unknown" =>
+                assert_eq!(result.unwrap_err().code, "E_UNSUPPORTED"),
+            _ => assert!(result.unwrap().starts_with(b"\0asm\x01\0\0\0")),
+        }
+    }
+}

@@ -1,4 +1,5 @@
-// expect-error: E_UNSUPPORTED
+// expect-error: E_IMPORT
+// expect-line: 3
 // java: rejects
 import fnc helper from "./helper.atto";
 pub fnc main(): int {
