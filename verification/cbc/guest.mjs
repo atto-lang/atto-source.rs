@@ -37,3 +37,10 @@ for(const n of [-1,0,1,42,65535,65536]) {
     }`,n>0 && n<=65535?BigInt(n):-1n);
   console.log('PASS dynamic',n);
 }
+for(const id of ['bool','u64','string','f64','i32','String','Option','Array','Pointer','Arc','Mutex']) {
+  await check(`define newtype ${id}(i64); fnc main() -> i64 {
+      val ${id} x = ${id}.from_const(7); return x.to_base(); }`,'E_SYNTAX');
+  console.log('PASS reserved',id);
+}
+await check('define newtype ArrayId(i64); fnc main() -> i64 { val ArrayId x = ArrayId.from_const(7); return x.to_base(); }',7n);
+console.log('PASS distinct ArrayId');

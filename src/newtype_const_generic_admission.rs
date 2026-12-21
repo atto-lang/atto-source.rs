@@ -79,7 +79,9 @@ fn parse_newtype(t: &[Token], i: usize, result: &mut Admission) -> R<usize> {
     let name = ident(t, p).ok_or_else(||
         error(t, p, "E_SYNTAX", "newtype requires an identifier"))?.to_string();
     if name.len() > 128 || crate::parser::is_reserved(&name)
-        || matches!(name.as_str(), "int" | "i64" | "u64" | "usize")
+        || crate::parser::is_builtin_type_word(&name)
+        || matches!(name.as_str(), "usize" | "isize" | "Future" | "TaskFuture" | "ActorFuture"
+            | "RawPointer" | "ActorRef" | "RangeError")
     {
         return Err(error(t, p, "E_SYNTAX", "newtype name is invalid or reserved"));
     }

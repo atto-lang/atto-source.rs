@@ -228,6 +228,13 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
     Ok(())
 }
 
+// Nominal admission runs before parser lowering. Share the exact type vocabulary.
+pub(crate) fn is_builtin_type_word(name: &str) -> bool {
+    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
+        || UNSUPPORTED_TYPES.contains(&name)
+        || is_unlowered_ownership_intrinsic(name)
+}
+
 pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
@@ -448,10 +455,7 @@ impl Parser {
     // ---------------------------------------------------------------- types
 
     fn is_type_word(&self, n: usize) -> bool {
-        matches!(
-            self.word_at(n),
-            Some("int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
-        ) || self.word_at(n).is_some_and(|w| UNSUPPORTED_TYPES.contains(&w) || UNLOWERED_OWNERSHIP_TYPES.contains(&w))
+        self.word_at(n).is_some_and(is_builtin_type_word)
     }
 
     /// Parser-internal identity for generic argument interning. Type::Named
