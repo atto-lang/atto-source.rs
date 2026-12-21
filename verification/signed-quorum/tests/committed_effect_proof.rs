@@ -41,9 +41,12 @@ fn accept_frame(resource: u8, delta: i64, frame: &[u8], keys: &[VerifyingKey; 5]
         return false;
     }
     let proof: Vec<_> = frame.chunks_exact(65)
-        .map(|part| (part[0], part[1..].to_vec()))
+        .map(|part| Proof {
+            id: part[0],
+            sig: part[1..].try_into().expect("fixed 65-byte frame record"),
+        })
         .collect();
-    verify_effect(resource, 1, delta, &proof, keys)
+    verify(resource, 1, delta, &proof, keys)
 }
 
 #[test]

@@ -226,17 +226,17 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             if source.len() != 1 {
                 return Err(err(pos, "E_IMPORT", "malformed builtin selector"));
             }
-            // The embedded scalar module uses the typed file linker. Hand
-            // off only its closed alias set, never a package or a lookalike.
-            let raw = quoted.as_deref().unwrap();
-            if crate::import_link::TEST_SCALAR_ALIASES.contains(&raw) {
-                return Ok(None);
-            }
-            if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
-                && ident(body.get(1)) == Some("fnc")
-                && !normalize(raw).is_some_and(|(layer, name)| find(layer, name, target_os()).is_some())
-            {
-                return Err(err(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+            // These sources are compiled by the bounded embedded .atto linker.
+            // Never send an explicit package or an unknown path to a loader.
+            if let Some(raw) = quoted.as_deref() {
+                if crate::import_link::TEST_SCALAR_ALIASES.contains(&raw) {
+                    return Ok(None);
+                }
+                if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
+                    && normalize(raw).and_then(|(layer, unit)| find(layer, unit, target_os())).is_none()
+                {
+                    return Err(err(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+                }
             }
             selector = quoted;
         } else if bare_reserved {

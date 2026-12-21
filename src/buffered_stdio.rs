@@ -785,13 +785,12 @@ mod randomized_accounting_modelcheck {
                 match choice {
                     0 | 1 => { let _ = q.admit(owner, &text); }
                     2 => { let _ = q.try_admit_immediate(owner, &text); }
-                    3 => {
-                        if sink.is_none() {
-                            if let Some((ticket, _payload)) = q.take_sink() {
-                                sink = Some(ticket);
-                            }
+                    3 if sink.is_none() => {
+                        if let Some((ticket, _payload)) = q.take_sink() {
+                            sink = Some(ticket);
                         }
                     }
+                    3 => {}
                     4 => {
                         if let Some(ticket) = sink.take() {
                             let _ = q.finish_sink(ticket, true);
