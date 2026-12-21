@@ -39,7 +39,7 @@ impl Parser {
             if !adjacent(&self.toks[self.i-1],&self.toks[self.i],op.len() as u32)||
                !adjacent(&self.toks[self.i],&self.toks[self.i+1],2){return Err(err(pos))}
             via_call=self.word_at(1)==Some("call");
-            self.i+=2;marker=!via_call;
+            self.i += 2; marker = !via_call;
         }
         let mut width=if via_call{4}else if bang{1}else if marker{2}else{op.len() as u32};
         if !bang&&*self.peek()==Tok::Bang&&adjacent(&self.toks[self.i-1],&self.toks[self.i],width){
