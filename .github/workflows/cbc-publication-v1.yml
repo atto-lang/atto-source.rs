@@ -22,3 +22,30 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --locked --release --lib --target wasm32-unknown-unknown
       - run: timeout 30s node tests/cbc-publication-v1.mjs
+
+  recovery-candidate:
+    if: github.event.pull_request.number == 2298
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: controls
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 07c52ae9365497183cdaf7006eb3b25fb4220080
+          path: recovery
+      - name: Build isolated recovery revision for PR 2295
+        working-directory: recovery
+        run: |
+          test "$(git rev-parse HEAD)" = "07c52ae9365497183cdaf7006eb3b25fb4220080"
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --lib --target wasm32-unknown-unknown
+      - name: Test recovered compiler and emitted guest
+        run: timeout 30s node controls/tests/cbc-publication-v1.mjs recovery/target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Check native library on same revision
+        working-directory: recovery
+        run: cargo test --locked --lib
