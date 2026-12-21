@@ -207,7 +207,7 @@ fn header(source: &str, file: &str) -> R<Header> {
     }
     while word(&t, i, "import") {
         let pos = t[i].pos;
-        let namespace_import = word(&t, i + 1, "namespace");
+        let namespace_import = word(&t, i + 1, "namespace") || word(&t, i + 1, "ns");
         if !(namespace_import || word(&t, i + 1, "module")) || !word(&t, i + 3, "from") {
             return Err(err(pos, "E_SYNTAX",
                 "expected 'import module|namespace Name from \"./file.atto\";'"));
@@ -301,7 +301,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
         }
         let from = (i + 1..end).find(|at| word(&raw, *at, "from"));
         if let Some(from) = from.filter(|at| word(&raw, *at + 1, "pkg")) {
-            let explicit = word(&raw, i + 1, "namespace");
+            let explicit = word(&raw, i + 1, "namespace") || word(&raw, i + 1, "ns");
             let mut at = i + if explicit { 2 } else { 1 };
             if !explicit && matches!(raw.get(at).map(|t| &t.tok),
                 Some(Tok::Ident(kind)) if matches!(kind.as_str(),

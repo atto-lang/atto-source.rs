@@ -242,7 +242,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             }
             let mut left = &body[1..at - 1];
             legacy_module = ident(left.first()) == Some("module");
-            if legacy_module || ident(left.first()) == Some("namespace") { left = &left[1..]; }
+            if legacy_module || matches!(ident(left.first()), Some("namespace" | "ns")) { left = &left[1..]; }
             if let Some(at) = left.iter().position(|t| ident(Some(t)) == Some("as")) {
                 if legacy_module { return Err(err(pos, "E_IMPORT", "legacy module import does not accept aliases")); }
                 selected = Some(binding_path(&left[..at], pos)?);
@@ -254,7 +254,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
         }
     } else {
         let mut left = &body[1..];
-        if ident(left.first()) == Some("namespace") { left = &left[1..]; }
+        if matches!(ident(left.first()), Some("namespace" | "ns")) { left = &left[1..]; }
         if matches!(ident(left.first()), Some("core" | "alloc" | "std")) {
             direct = true;
             let as_at = left.iter().position(|t| matches!(&t.tok, Tok::Ident(s) if s == "as"));
@@ -263,7 +263,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             if let Some(at) = as_at {
                 explicit_alias = true;
                 requested = Some(binding_path(&left[at + 1..], pos)?);
-            } else if ident(body.get(1)) == Some("namespace") {
+            } else if matches!(ident(body.get(1)), Some("namespace" | "ns")) {
                 requested = selector.clone();
             }
         }
@@ -314,12 +314,12 @@ fn builtin_tree(tokens: &[Token], start: usize, end: usize) -> R<Option<Vec<LibI
     use crate::import_v2::Kind;
     let body=&tokens[start+1..end];
     if body.iter().any(|t| ident(Some(t))==Some("from")) {return Ok(None);}
-    let typed=matches!(ident(body.first()),Some("fnc"|"namespace"|"class"|"module"|"const"|"actor"|"enum"|"trait"|"interface"|"type"));
+    let typed=matches!(ident(body.first()),Some("fnc"|"namespace"|"ns"|"class"|"module"|"const"|"actor"|"enum"|"trait"|"interface"|"type"));
     let root=if typed {1}else{0};
     if !matches!(ident(body.get(root)),Some("core"|"alloc"|"std")) {return Ok(None);}
     let is_tree=body.iter().any(|t| t.tok==Tok::LBrace)
         || body.get(root+4).is_some_and(|_|body.get(root+3).is_some_and(|t|t.tok==Tok::Dot))
-        || (typed && ident(body.first())!=Some("namespace"));
+        || (typed && !matches!(ident(body.first()), Some("namespace" | "ns")));
     if !is_tree {return Ok(None);}
     let pos=tokens[start].pos;
     let (leaves,next)=crate::import_tree::parse(tokens,start+1)?;
