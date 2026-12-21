@@ -852,8 +852,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
         Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
     ) && tokens.windows(2).any(|pair| matches!((&pair[0].tok, &pair[1].tok),
         (lexer::Tok::Ident(from), lexer::Tok::Str(path)) if from == "from"
-            && (path.starts_with("std/") || path.starts_with("atto.std/")
-                || path.starts_with("./") || path.starts_with("../")))) {
+            && crate::import_link::TEST_SCALAR_ALIASES.contains(&path.as_str()))) {
         // The single-source/browser API can resolve compiler-owned .atto
         // libraries, but NEVER implicit filesystem imports. Real relative
         // source loading still requires compile_with_imports + a trusted loader.

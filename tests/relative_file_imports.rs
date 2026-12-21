@@ -108,7 +108,7 @@ fn compiler_owned_scalar_import_boundaries_are_fail_closed() {
         ("import fnc equal_int as alias, in_range_int as alias from \"std/testing_scalar\"; pub fnc main():int{return 0;}", "E_DUPLICATE"),
         ("import fnc equal_int from \"std/testing_scalar\"; pub fnc equal_int(int x,int y):int{return 1;} pub fnc main():int{return 0;}", "E_DUPLICATE"),
         ("import fnc equal_int from \"std/testing_scalar\"; pub fnc main():int{return __atto_file_import_0.equal_int(1,1);}", "E_RESERVED"),
-        ("import fnc equal_int from \"./stdlib/testing_scalar.atto\"; pub fnc main():int{return 0;}", "E_IMPORT"),
+        ("import fnc equal_int from \"./stdlib/testing_scalar.atto\"; pub fnc main():int{return 0;}", "E_UNSUPPORTED"),
     ] {
         let err = compile(entry).expect_err("invalid library import must never emit Wasm");
         assert_eq!(err.code, expected, "{entry}: unexpected compiler diagnostic");
