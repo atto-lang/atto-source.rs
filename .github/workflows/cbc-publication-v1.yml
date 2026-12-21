@@ -36,12 +36,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 07c52ae9365497183cdaf7006eb3b25fb4220080
+          ref: 4a2468ff36e7743f2563cc61494e765348576f3e
           path: recovery
       - name: Build isolated recovery revision for PR 2295
         working-directory: recovery
         run: |
-          test "$(git rev-parse HEAD)" = "07c52ae9365497183cdaf7006eb3b25fb4220080"
+          test "$(git rev-parse HEAD)" = "4a2468ff36e7743f2563cc61494e765348576f3e"
           rustup target add wasm32-unknown-unknown
           cargo build --locked --release --lib --target wasm32-unknown-unknown
       - name: Test recovered compiler and emitted guest
