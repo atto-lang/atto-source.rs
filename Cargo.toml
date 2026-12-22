@@ -566,3 +566,31 @@ path = "tests/named_static_call_v1.rs"
 [[test]]
 name = "actor_spawn_reservation"
 path = "tests/actor_spawn_reservation.rs"
+
+[[test]]
+name = "static_imports_v2"
+path = "tests/static_imports_v2.rs"
+
+[[test]]
+name = "import_tree"
+path = "tests/import_tree.rs"
+
+[[test]]
+name = "static_import_graph"
+path = "tests/static_import_graph.rs"
+
+[[test]]
+name = "registry_namespace"
+path = "tests/registry_namespace.rs"
+
+[[test]]
+name = "constant_import_syntax"
+path = "tests/constant_import_syntax.rs"
+
+[[test]]
+name = "core_namespace_import"
+path = "tests/core_namespace_import.rs"
+
+[[test]]
+name = "namespace_relative_function_imports"
+path = "tests/namespace_relative_function_imports.rs"

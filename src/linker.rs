@@ -293,9 +293,13 @@ fn header(source: &str, file: &str) -> R<Header> {
             } else {
                 crate::import_v2::parse_mixed(&t, i + 1)?
             };
-            let Source::Local(requested) = &parsed.source else {
-                return Err(err(pos, "E_UNSUPPORTED",
-                    "this project linker resolves only quoted relative './' or '../' source files"));
+            // Project-root sources (`"+core/slice.atto"`) resolve from the
+            // source root, exactly like the plain branch below; only
+            // relative and project-root file sources are linkable here.
+            let requested = match &parsed.source {
+                Source::Local(requested) | Source::ProjectRoot(requested) => requested,
+                _ => return Err(err(pos, "E_UNSUPPORTED",
+                    "this project linker resolves only quoted relative './' or '../' and project-root '+...' source files")),
             };
             let path = relative_path(file, requested, pos)?;
             for sel in &parsed.selectors {
