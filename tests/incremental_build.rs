@@ -386,3 +386,49 @@ fn incremental_cache_hit_with_whole_view_import() {
     assert_eq!(first, second);
     assert_eq!(compiler.stats().hits, 1);
 }
+
+#[test]
+fn disk_cache_hit_and_invalidation_on_source_change() {
+    use atto_compiler::incremental::DiskArtifactCache;
+    let dir = std::env::temp_dir().join(format!("atto-disk-cache-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let cache = DiskArtifactCache::new(&dir);
+    let units = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport module Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+    ];
+    let first = cache.compile("src/main.atto", &units).unwrap();
+    assert!(first.starts_with(b"\0asm\x01\0\0\0"));
+    // Second call is served from disk: same bytes, and the cache file exists.
+    let second = cache.compile("src/main.atto", &units).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // Changing a dependency changes the key: a new artifact is produced and
+    // the old entry is retained (different key, not overwritten).
+    let changed = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport module Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH_TRIPLE },
+    ];
+    let third = cache.compile("src/main.atto", &changed).unwrap();
+    assert_ne!(first, third);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    // Corrupting the cached file falls back to recompilation, not an error.
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        std::fs::write(entry.path(), b"not wasm").unwrap();
+    }
+    assert_eq!(cache.compile("src/main.atto", &units).unwrap(), first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disk_cache_rejects_url_sources_via_build_key() {
+    use atto_compiler::incremental::DiskArtifactCache;
+    let dir = std::env::temp_dir().join(format!("atto-disk-cache-url-{}", std::process::id()));
+    let units = vec![LinkUnit {
+        path: "src/main.atto", package: "acme@1.0.0",
+        source: "use namespace web;\nimport namespace demo from \"https://github.com/demo/demo\";\npub fnc main(): int { return 0; }",
+    }];
+    assert_eq!(DiskArtifactCache::new(&dir).compile("src/main.atto", &units).unwrap_err().code, "E_UNSUPPORTED");
+    let _ = std::fs::remove_dir_all(&dir);
+}

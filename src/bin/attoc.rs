@@ -30,6 +30,7 @@ fn main() -> ExitCode {
     let mut javascript = false;
     let mut owned_unwind = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
+    let mut cache_dir: Option<String> = None;
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
         if a == "--owned-unwind-v1" {
@@ -57,6 +58,14 @@ fn main() -> ExitCode {
                     eprintln!("unknown --target-os (expected linux|macos|freebsd|posix|windows)");
                     return ExitCode::from(2);
                 }
+            }
+            continue;
+        }
+        if a == "--cache-dir" {
+            if cache_dir.is_some() { return usage(); }
+            match it.next() {
+                Some(v) => cache_dir = Some(v),
+                None => return usage(),
             }
             continue;
         }
@@ -115,6 +124,9 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if cache_dir.is_some() && !matches!(&input, Input::Discovered(_) | Input::Package { .. } | Input::LockedPackage { .. }) {
+        return usage();
+    }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
     if strict && !matches!(&input, Input::Single(_) | Input::Check(_)) {
@@ -177,16 +189,29 @@ fn main() -> ExitCode {
         }
         Input::Discovered(path) => {
             let label = path.clone();
-            (label, atto_compiler::package_resolver::compile_discovered(Path::new(&path)))
+            let compiled = match &cache_dir {
+                Some(dir) => atto_compiler::package_resolver::compile_discovered_cached(Path::new(&path), Path::new(dir)),
+                None => atto_compiler::package_resolver::compile_discovered(Path::new(&path)),
+            };
+            (label, compiled)
         }
         Input::Package { root, entry } => {
             let label = format!("{root}/{entry}");
-            (label, atto_compiler::package_resolver::compile_package(Path::new(&root), &entry))
+            let compiled = match &cache_dir {
+                Some(dir) => atto_compiler::package_resolver::compile_package_cached(Path::new(&root), &entry, Path::new(dir)),
+                None => atto_compiler::package_resolver::compile_package(Path::new(&root), &entry),
+            };
+            (label, compiled)
         }
         Input::LockedPackage { root, entry, digest } => {
             let label = format!("{root}/{entry}");
-            (label, atto_compiler::package_resolver::compile_package_locked(
-                Path::new(&root), &entry, &digest))
+            let compiled = match &cache_dir {
+                Some(dir) => atto_compiler::package_resolver::compile_package_locked_cached(
+                    Path::new(&root), &entry, &digest, Path::new(dir)),
+                None => atto_compiler::package_resolver::compile_package_locked(
+                    Path::new(&root), &entry, &digest),
+            };
+            (label, compiled)
         }
     };
     if let Some(out) = &report_path {

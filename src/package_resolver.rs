@@ -246,10 +246,19 @@ fn checked_path(root: &Path, relative: &str) -> R<PathBuf> {
 /// Cross-package dependencies require an authenticated dependency lock and
 /// are deliberately not supported by this first host resolver.
 pub fn compile_package(root: &Path, entry: &str) -> R<Vec<u8>> {
-    compile_package_impl(root, entry, None)
+    compile_package_impl(root, entry, None, None)
 }
 
-fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) -> R<Vec<u8>> {
+/// Compile a package through the persistent content-addressed disk cache.
+/// The cache key covers the compiler version, ABI, target OS, entry and
+/// every reachable unit's path, package identity and source digest, so a
+/// hit is byte-identical to a cold build. Lock verification still runs
+/// before the cache is consulted.
+pub fn compile_package_cached(root: &Path, entry: &str, cache_dir: &Path) -> R<Vec<u8>> {
+    compile_package_impl(root, entry, None, Some(cache_dir))
+}
+
+fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>, cache_dir: Option<&Path>) -> R<Vec<u8>> {
     if !linker::path_ok(entry) {
         return Err(error("E_IMPORT_PATH", "entry path must be canonical and package-relative"));
     }
@@ -347,7 +356,10 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             package: &identity,
         })
         .collect();
-    linker::compile_linked(entry, &units)
+    match cache_dir {
+        Some(dir) => crate::incremental::DiskArtifactCache::new(dir).compile(entry, &units),
+        None => linker::compile_linked(entry, &units),
+    }
 }
 
 /// Discover the *nearest* package manifest above an entry file and return its
@@ -420,6 +432,12 @@ pub fn discover_package_root(entry: &Path) -> R<(PathBuf, String)> {
 pub fn compile_discovered(entry: &Path) -> R<Vec<u8>> {
     let (root, relative) = discover_package_root(entry)?;
     compile_package(&root, &relative)
+}
+
+/// Discover the nearest package and compile it through the disk cache.
+pub fn compile_discovered_cached(entry: &Path, cache_dir: &Path) -> R<Vec<u8>> {
+    let (root, relative) = discover_package_root(entry)?;
+    compile_package_cached(&root, &relative, cache_dir)
 }
 
 /// A small, non-registry, SHA-256-verified local source lock. Authenticity
@@ -514,7 +532,32 @@ pub fn compile_package_locked(root: &Path, entry: &str, expected_lock_sha256: &s
         return Err(error("E_LOCK_HASH", "source lockfile does not match trusted SHA-256"));
     }
     let pins = parse_source_lock(&lock_text)?;
-    compile_package_impl(root, entry, Some(&pins))
+    compile_package_impl(root, entry, Some(&pins), None)
+}
+
+/// Locked package build through the persistent disk cache. The trusted
+/// lock digest is verified before any cache lookup.
+pub fn compile_package_locked_cached(root: &Path, entry: &str, expected_lock_sha256: &str, cache_dir: &Path) -> R<Vec<u8>> {
+    if !valid_sha256(expected_lock_sha256) {
+        return Err(error("E_LOCK", "expected trusted lock digest must be a lowercase SHA-256"));
+    }
+    #[cfg(target_os = "linux")]
+    let lock_text = crate::secure_fs::LockedRoot::open(root)?.read(".atto.pkg.lock", MAX_MANIFEST * 4, "E_LOCK")?;
+    #[cfg(not(target_os = "linux"))]
+    let lock_text = {
+        let physical = fs::canonicalize(root).map_err(|e| io_error("cannot canonicalize lockfile root", e))?;
+        let file = physical.join(".atto.pkg.lock");
+        let meta = fs::symlink_metadata(&file).map_err(|e| io_error("cannot inspect lockfile", e))?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() as usize > MAX_MANIFEST * 4 {
+            return Err(error("E_LOCK", "source lockfile is not a regular bounded file"));
+        }
+        fs::read_to_string(file).map_err(|e| io_error("cannot read source lockfile", e))?
+    };
+    if crate::sha256::hex_digest(lock_text.as_bytes()) != expected_lock_sha256 {
+        return Err(error("E_LOCK_HASH", "source lockfile does not match trusted SHA-256"));
+    }
+    let pins = parse_source_lock(&lock_text)?;
+    compile_package_impl(root, entry, Some(&pins), Some(cache_dir))
 }
 
 /// Immutable source input supplied by a caller holding an authenticated lock.
