@@ -752,3 +752,40 @@ fn builtin_tree_validates_every_leaf_and_does_not_leak_unit_bindings() {
         "import core.num.{clamp as bound}; pub fnc main(): int {return bound;}",
     ] {assert!(compile(source).is_err(),"{source}");}
 }
+
+#[test]
+fn quoted_string_sources_are_canonical_for_every_file_path_domain() {
+    // Project-root: quoted deep path is canonical; unquoted is legacy-only
+    // but must normalize to the identical source.
+    let quoted = parse_v2("import namespace demo from \"+src/foo/bar\";");
+    assert_eq!(quoted.mixed_imports[0].source, Source::ProjectRoot("+src/foo/bar".into()));
+    assert_eq!(parse_v2("import demo from +src/foo/bar;").mixed_imports, quoted.mixed_imports);
+    assert_eq!(parse_v2("import ns demo from \"+src/foo/bar\";").mixed_imports, quoted.mixed_imports);
+    // Relative file paths are quoted strings in both lanes.
+    let local = parse_v2("import (fnc f) from \"./lib.atto\";");
+    assert_eq!(local.mixed_imports[0].source, Source::Local("./lib.atto".into()));
+    let parent = parse_v2("import (fnc f) from \"../lib.atto\";");
+    assert_eq!(parent.mixed_imports[0].source, Source::Local("../lib.atto".into()));
+    // Quoted built-in selectors denote the same builtin as dotted spelling.
+    let mixed = |src: &str| atto_compiler::import_v2::parse_mixed(&lex(src).unwrap(), 1).unwrap().0;
+    assert_eq!(mixed("import ns stdio from \"std.io\";").source, Source::Builtin("std.io".into()));
+    assert_eq!(mixed("import ns stdio from \"std.io\";"), mixed("import ns stdio from std.io;"));
+    assert_eq!(mixed("import ns num from \"core.num\";").source, Source::Builtin("core.num".into()));
+}
+
+#[test]
+fn dollar_interpolation_in_import_strings_is_rejected() {
+    // No mainstream language import syntax interpolates environment
+    // variables (Go, Rust, Python, JS, Java, C# all use static strings);
+    // shell/make `$VAR` expansion is a build-system feature, not a
+    // language import. Import strings are static and fail closed on `$`.
+    for src in [
+        "import namespace demo from \"$src/foo/bar\";",
+        "import namespace demo from \"${SRC}/foo/bar\";",
+        "import namespace demo from \"$HOME/foo\";",
+        "import (fnc f) from \"./$dir/lib.atto\";",
+        "import (fnc f) from pkg \"$PKG\";",
+    ] {
+        assert!(parse_target_declarations(&lex(src).unwrap()).is_err(), "{src}");
+    }
+}

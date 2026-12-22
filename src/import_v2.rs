@@ -181,6 +181,12 @@ impl Cursor<'_> {
         if text.chars().any(|ch| ch.is_control()) || text.contains('\\') {
             return Err(self.err("E_IMPORT_PATH", "import selector contains control or backslash"));
         }
+        // Import sources are static: no environment-variable interpolation.
+        // No mainstream language import syntax expands `$VAR` (shell/make
+        // expansion is a build-system feature, not a language import).
+        if text.contains('$') {
+            return Err(self.err("E_IMPORT_PATH", "import selector contains '$'; import sources are static and do not interpolate environment variables"));
+        }
         if package {
             if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
