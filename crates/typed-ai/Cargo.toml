@@ -1,0 +1,13 @@
+[package]
+name = "atto-typed-ai"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Bounded, allocation-free typed AI structured decoding (Forge reference port)"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 2
