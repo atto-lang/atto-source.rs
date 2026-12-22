@@ -6,16 +6,23 @@
 //! guarantees framing integrity and fail-closed decoding.
 //!
 //! Frame layout (all integers little-endian):
-//!   magic "ATTOENV1" (8 bytes) | version u8 (=1) | kind u8
+//!   magic "ATTOENV1" (8 bytes) | version u8 | kind u8
 //!   | epoch u64 | message_id u64 | sender_len u16 | sender bytes
-//!   | payload_len u32 | payload bytes | checksum u32 (FNV-1a over all
-//!   preceding bytes)
+//!   | payload_len u32 | payload bytes
+//!   | [version 2 only: auth_tag 32 bytes] | checksum u32 (FNV-1a over
+//!   all preceding bytes)
+//!
+//! Version 1 frames carry no authentication tag. Version 2 frames
+//! carry a host-issued signature (see `actor_auth`) over the sender,
+//! epoch, message id and payload; receivers that require authentication
+//! reject version 1 frames and any version 2 frame whose tag fails.
 //!
 //! Bounds: sender <= 256 bytes, payload <= 64 KiB, total frame <=
 //! 128 KiB. Any deviation — bad magic, unknown version/kind, truncated
 //! or over-long fields, checksum mismatch — is rejected, never repaired.
 
 pub const VERSION: u8 = 1;
+pub const AUTH_VERSION: u8 = 2;
 pub const MAX_SENDER_BYTES: usize = 256;
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_FRAME_BYTES: usize = 128 * 1024;
@@ -42,6 +49,8 @@ pub struct Envelope {
     pub message_id: u64,
     pub sender: String,
     pub payload: Vec<u8>,
+    /// Host-issued signature (P4). `None` on version 1 frames.
+    pub auth_tag: Option<[u8; 32]>,
 }
 
 fn fnv1a(bytes: &[u8]) -> u32 {
@@ -60,9 +69,9 @@ pub fn encode(envelope: &Envelope) -> Result<Vec<u8>, &'static str> {
     if envelope.payload.len() > MAX_PAYLOAD_BYTES {
         return Err("E_ENVELOPE_PAYLOAD");
     }
-    let mut out = Vec::with_capacity(8 + 1 + 1 + 8 + 8 + 2 + envelope.sender.len() + 4 + envelope.payload.len() + 4);
+    let mut out = Vec::with_capacity(8 + 1 + 1 + 8 + 8 + 2 + envelope.sender.len() + 4 + envelope.payload.len() + 32 + 4);
     out.extend_from_slice(b"ATTOENV1");
-    out.push(VERSION);
+    out.push(if envelope.auth_tag.is_some() { AUTH_VERSION } else { VERSION });
     out.push(envelope.kind.tag());
     out.extend_from_slice(&envelope.epoch.to_le_bytes());
     out.extend_from_slice(&envelope.message_id.to_le_bytes());
@@ -70,6 +79,9 @@ pub fn encode(envelope: &Envelope) -> Result<Vec<u8>, &'static str> {
     out.extend_from_slice(envelope.sender.as_bytes());
     out.extend_from_slice(&(envelope.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&envelope.payload);
+    if let Some(tag) = &envelope.auth_tag {
+        out.extend_from_slice(tag);
+    }
     let checksum = fnv1a(&out);
     out.extend_from_slice(&checksum.to_le_bytes());
     if out.len() > MAX_FRAME_BYTES {
@@ -99,7 +111,8 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
     if take(bytes, &mut offset, 8)? != b"ATTOENV1" {
         return Err("E_ENVELOPE_MAGIC");
     }
-    if take(bytes, &mut offset, 1)?[0] != VERSION {
+    let version = take(bytes, &mut offset, 1)?[0];
+    if version != VERSION && version != AUTH_VERSION {
         return Err("E_ENVELOPE_VERSION");
     }
     let kind = EnvelopeKind::from_tag(take(bytes, &mut offset, 1)?[0]).ok_or("E_ENVELOPE_KIND")?;
@@ -116,6 +129,11 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
         return Err("E_ENVELOPE_PAYLOAD");
     }
     let payload = take(bytes, &mut offset, payload_len)?.to_vec();
+    let auth_tag = if version == AUTH_VERSION {
+        Some(<[u8; 32]>::try_from(take(bytes, &mut offset, 32)?).unwrap())
+    } else {
+        None
+    };
     let checksum_offset = offset;
     let expected = u32::from_le_bytes(take(bytes, &mut offset, 4)?.try_into().unwrap());
     if offset != bytes.len() {
@@ -124,5 +142,5 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
     if fnv1a(&bytes[..checksum_offset]) != expected {
         return Err("E_ENVELOPE_CHECKSUM");
     }
-    Ok(Envelope { kind, epoch, message_id, sender, payload })
+    Ok(Envelope { kind, epoch, message_id, sender, payload, auth_tag })
 }

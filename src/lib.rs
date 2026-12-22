@@ -10,6 +10,7 @@ pub mod ast;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
+pub mod actor_auth;
 pub mod actor_envelope;
 pub mod actor_mailbox;
 pub mod actor_persistence;

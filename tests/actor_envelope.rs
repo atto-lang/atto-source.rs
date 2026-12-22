@@ -2,7 +2,7 @@
 use atto_compiler::actor_envelope::{decode, encode, Envelope, EnvelopeKind};
 
 fn sample() -> Envelope {
-    Envelope { kind: EnvelopeKind::Request, epoch: 42, message_id: 7, sender: "client-1".to_string(), payload: vec![1, 2, 3] }
+    Envelope { kind: EnvelopeKind::Request, epoch: 42, message_id: 7, sender: "client-1".to_string(), payload: vec![1, 2, 3], auth_tag: None }
 }
 
 #[test]

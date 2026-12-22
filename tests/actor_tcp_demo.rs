@@ -4,9 +4,14 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
 fn start_server(log: &str, crash_after: Option<u64>) -> (Child, u16) {
+    start_server_secret(log, crash_after, None)
+}
+
+fn start_server_secret(log: &str, crash_after: Option<u64>, secret: Option<&str>) -> (Child, u16) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_actor_demo"));
     cmd.arg("server").arg("--log").arg(log).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(n) = crash_after { cmd.arg("--crash-after").arg(n.to_string()); }
+    if let Some(s) = secret { cmd.arg("--secret").arg(s); }
     let mut child = cmd.spawn().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
@@ -16,9 +21,14 @@ fn start_server(log: &str, crash_after: Option<u64>) -> (Child, u16) {
 }
 
 fn client(port: u16, id: u64, delta: i64) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_actor_demo"))
-        .args(["client", "--addr", &format!("127.0.0.1:{port}"), "--id", &id.to_string(), "--delta", &delta.to_string()])
-        .output().unwrap()
+    client_secret(port, id, delta, None)
+}
+
+fn client_secret(port: u16, id: u64, delta: i64, secret: Option<&str>) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_actor_demo"));
+    cmd.args(["client", "--addr", &format!("127.0.0.1:{port}"), "--id", &id.to_string(), "--delta", &delta.to_string()]);
+    if let Some(s) = secret { cmd.arg("--secret").arg(s); }
+    cmd.output().unwrap()
 }
 
 #[test]
@@ -49,6 +59,23 @@ fn kill_during_state_change_recovers_from_durable_log() {
     let (mut server, port) = start_server(log.to_str().unwrap(), None);
     assert_eq!(String::from_utf8_lossy(&client(port, 1, 10).stdout), "total=10\n");
     assert_eq!(String::from_utf8_lossy(&client(port, 2, 5).stdout), "total=15\n");
+    server.kill().unwrap();
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn authenticated_transport_rejects_unsigned_and_wrong_secret() {
+    const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const WRONG: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let log = std::env::temp_dir().join(format!("atto-demo-{}-auth.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let (mut server, port) = start_server_secret(log.to_str().unwrap(), None, Some(SECRET));
+    // Unsigned and wrongly signed requests get no reply and change no state.
+    assert!(!client(port, 1, 10).status.success());
+    assert!(!client_secret(port, 1, 10, Some(WRONG)).status.success());
+    // Correctly signed request is admitted and applied exactly once.
+    assert_eq!(String::from_utf8_lossy(&client_secret(port, 1, 10, Some(SECRET)).stdout), "total=10\n");
+    assert_eq!(String::from_utf8_lossy(&client_secret(port, 1, 10, Some(SECRET)).stdout), "total=10\n");
     server.kill().unwrap();
     let _ = std::fs::remove_file(&log);
 }
