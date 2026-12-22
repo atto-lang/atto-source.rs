@@ -336,3 +336,53 @@ end"#;
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
 }
+
+#[test]
+fn import_graph_covers_quoted_project_root_ns_and_whole_view_forms() {
+    // Quoted project-root, `ns` synonym and `* as` whole-view imports all
+    // lower onto the same checked edges for incremental invalidation.
+    let main = |imp: &str| format!("use namespace web;\n{imp}\npub fnc main(): int {{ return Math.double(21); }}");
+    for imp in [
+        "import module Math from \"+lib/math.atto\";",
+        "import ns Math from \"+lib/math.atto\";",
+        "import namespace Math from \"+lib/math.atto\";",
+        "import * as Math from \"+lib/math.atto\";",
+        "import Math from \"+lib/math.atto\";",
+    ] {
+        let main_src = main(imp);
+        let units = vec![
+            LinkUnit { path: "src/main.atto", package: "acme@1.0.0", source: &main_src },
+            LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+        ];
+        let graph = ImportGraph::build(&units).unwrap_or_else(|d| panic!("{imp}: {d}"));
+        assert_eq!(graph.edges.get("src/main.atto").map(|v| v.as_slice()),
+            Some(&["lib/math.atto".to_string()][..]), "{imp}");
+        assert_eq!(graph.reachable("src/main.atto").unwrap(), set(&["src/main.atto", "lib/math.atto"]), "{imp}");
+    }
+}
+
+#[test]
+fn import_graph_rejects_url_sources_fail_closed() {
+    // URL dependencies are not local graph edges; the incremental graph
+    // must reject them (E_UNSUPPORTED) rather than silently dropping them.
+    let units = vec![LinkUnit {
+        path: "src/main.atto", package: "acme@1.0.0",
+        source: "use namespace web;\nimport namespace demo from \"https://github.com/demo/demo\";\npub fnc main(): int { return 0; }",
+    }];
+    assert_eq!(ImportGraph::build(&units).unwrap_err().code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn incremental_cache_hit_with_whole_view_import() {
+    let units = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport * as Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+    ];
+    let mut compiler = IncrementalCompiler::with_capacity(8).unwrap();
+    let first = compiler.compile("src/main.atto", &units).unwrap();
+    assert!(first.starts_with(b"\0asm\x01\0\0\0"));
+    let second = compiler.compile("src/main.atto", &units).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(compiler.stats().hits, 1);
+}
