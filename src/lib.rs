@@ -11,6 +11,7 @@ pub mod check;
 pub mod diag;
 pub mod lexer;
 pub mod parser;
+pub mod typed_ai;
 pub mod wasm;
 
 pub use diag::{Diagnostic, Pos};
