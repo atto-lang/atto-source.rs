@@ -43,6 +43,7 @@ fn signed_envelope_round_trips_as_version_2() {
         kind: EnvelopeKind::Request, epoch: 0, message_id: 3,
         sender: identity.id.clone(), payload: 21i64.to_le_bytes().to_vec(),
         auth_tag: Some(issuer.sign(&identity, 0, 3, &21i64.to_le_bytes())),
+        deadline_ms: None,
     };
     let bytes = encode(&envelope).unwrap();
     assert_eq!(bytes[8], 2);

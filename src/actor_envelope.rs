@@ -9,13 +9,19 @@
 //!   magic "ATTOENV1" (8 bytes) | version u8 | kind u8
 //!   | epoch u64 | message_id u64 | sender_len u16 | sender bytes
 //!   | payload_len u32 | payload bytes
-//!   | [version 2 only: auth_tag 32 bytes] | checksum u32 (FNV-1a over
-//!   all preceding bytes)
+//!   | [version 3 only: deadline_ms u64 | auth_present u8
+//!     | (auth_tag 32 bytes if auth_present)]
+//!   | [version 2 only: auth_tag 32 bytes]
+//!   | checksum u32 (FNV-1a over all preceding bytes)
 //!
-//! Version 1 frames carry no authentication tag. Version 2 frames
-//! carry a host-issued signature (see `actor_auth`) over the sender,
-//! epoch, message id and payload; receivers that require authentication
-//! reject version 1 frames and any version 2 frame whose tag fails.
+//! Version 1 frames carry no authentication tag and no deadline.
+//! Version 2 frames carry a host-issued signature (see `actor_auth`)
+//! over the sender, epoch, message id and payload; receivers that
+//! require authentication reject version 1 frames and any version 2
+//! frame whose tag fails. Version 3 frames add an absolute deadline
+//! (Unix epoch milliseconds); receivers reject expired frames at
+//! admission and re-check the deadline before applying in-flight work
+//! (P6). `deadline_ms` of `None` means no deadline.
 //!
 //! Bounds: sender <= 256 bytes, payload <= 64 KiB, total frame <=
 //! 128 KiB. Any deviation — bad magic, unknown version/kind, truncated
@@ -23,6 +29,7 @@
 
 pub const VERSION: u8 = 1;
 pub const AUTH_VERSION: u8 = 2;
+pub const DEADLINE_VERSION: u8 = 3;
 pub const MAX_SENDER_BYTES: usize = 256;
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_FRAME_BYTES: usize = 128 * 1024;
@@ -31,14 +38,15 @@ pub const MAX_FRAME_BYTES: usize = 128 * 1024;
 pub enum EnvelopeKind {
     Request,
     Reply,
+    Cancel,
 }
 
 impl EnvelopeKind {
     fn tag(self) -> u8 {
-        match self { Self::Request => 0, Self::Reply => 1 }
+        match self { Self::Request => 0, Self::Reply => 1, Self::Cancel => 2 }
     }
     fn from_tag(tag: u8) -> Option<Self> {
-        match tag { 0 => Some(Self::Request), 1 => Some(Self::Reply), _ => None }
+        match tag { 0 => Some(Self::Request), 1 => Some(Self::Reply), 2 => Some(Self::Cancel), _ => None }
     }
 }
 
@@ -51,6 +59,9 @@ pub struct Envelope {
     pub payload: Vec<u8>,
     /// Host-issued signature (P4). `None` on version 1 frames.
     pub auth_tag: Option<[u8; 32]>,
+    /// Absolute deadline in Unix epoch milliseconds (P6).
+    /// `None` means no deadline. Version 3 frames only.
+    pub deadline_ms: Option<u64>,
 }
 
 fn fnv1a(bytes: &[u8]) -> u32 {
@@ -69,9 +80,10 @@ pub fn encode(envelope: &Envelope) -> Result<Vec<u8>, &'static str> {
     if envelope.payload.len() > MAX_PAYLOAD_BYTES {
         return Err("E_ENVELOPE_PAYLOAD");
     }
-    let mut out = Vec::with_capacity(8 + 1 + 1 + 8 + 8 + 2 + envelope.sender.len() + 4 + envelope.payload.len() + 32 + 4);
+    let mut out = Vec::with_capacity(8 + 1 + 1 + 8 + 8 + 2 + envelope.sender.len() + 4 + envelope.payload.len() + 8 + 1 + 32 + 4);
     out.extend_from_slice(b"ATTOENV1");
-    out.push(if envelope.auth_tag.is_some() { AUTH_VERSION } else { VERSION });
+    out.push(if envelope.deadline_ms.is_some() { DEADLINE_VERSION }
+        else if envelope.auth_tag.is_some() { AUTH_VERSION } else { VERSION });
     out.push(envelope.kind.tag());
     out.extend_from_slice(&envelope.epoch.to_le_bytes());
     out.extend_from_slice(&envelope.message_id.to_le_bytes());
@@ -79,7 +91,13 @@ pub fn encode(envelope: &Envelope) -> Result<Vec<u8>, &'static str> {
     out.extend_from_slice(envelope.sender.as_bytes());
     out.extend_from_slice(&(envelope.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&envelope.payload);
-    if let Some(tag) = &envelope.auth_tag {
+    if let Some(deadline) = envelope.deadline_ms {
+        out.extend_from_slice(&deadline.to_le_bytes());
+        out.push(u8::from(envelope.auth_tag.is_some()));
+        if let Some(tag) = &envelope.auth_tag {
+            out.extend_from_slice(tag);
+        }
+    } else if let Some(tag) = &envelope.auth_tag {
         out.extend_from_slice(tag);
     }
     let checksum = fnv1a(&out);
@@ -112,7 +130,7 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
         return Err("E_ENVELOPE_MAGIC");
     }
     let version = take(bytes, &mut offset, 1)?[0];
-    if version != VERSION && version != AUTH_VERSION {
+    if version != VERSION && version != AUTH_VERSION && version != DEADLINE_VERSION {
         return Err("E_ENVELOPE_VERSION");
     }
     let kind = EnvelopeKind::from_tag(take(bytes, &mut offset, 1)?[0]).ok_or("E_ENVELOPE_KIND")?;
@@ -129,10 +147,22 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
         return Err("E_ENVELOPE_PAYLOAD");
     }
     let payload = take(bytes, &mut offset, payload_len)?.to_vec();
-    let auth_tag = if version == AUTH_VERSION {
-        Some(<[u8; 32]>::try_from(take(bytes, &mut offset, 32)?).unwrap())
+    let (deadline_ms, auth_tag) = if version == DEADLINE_VERSION {
+        let deadline = u64::from_le_bytes(take(bytes, &mut offset, 8)?.try_into().unwrap());
+        let present = take(bytes, &mut offset, 1)?[0];
+        if present > 1 {
+            return Err("E_ENVELOPE_AUTH_FLAG");
+        }
+        let tag = if present == 1 {
+            Some(<[u8; 32]>::try_from(take(bytes, &mut offset, 32)?).unwrap())
+        } else {
+            None
+        };
+        (Some(deadline), tag)
+    } else if version == AUTH_VERSION {
+        (None, Some(<[u8; 32]>::try_from(take(bytes, &mut offset, 32)?).unwrap()))
     } else {
-        None
+        (None, None)
     };
     let checksum_offset = offset;
     let expected = u32::from_le_bytes(take(bytes, &mut offset, 4)?.try_into().unwrap());
@@ -142,5 +172,5 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
     if fnv1a(&bytes[..checksum_offset]) != expected {
         return Err("E_ENVELOPE_CHECKSUM");
     }
-    Ok(Envelope { kind, epoch, message_id, sender, payload, auth_tag })
+    Ok(Envelope { kind, epoch, message_id, sender, payload, auth_tag, deadline_ms })
 }

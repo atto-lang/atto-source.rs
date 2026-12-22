@@ -2,7 +2,7 @@
 use atto_compiler::actor_envelope::{decode, encode, Envelope, EnvelopeKind};
 
 fn sample() -> Envelope {
-    Envelope { kind: EnvelopeKind::Request, epoch: 42, message_id: 7, sender: "client-1".to_string(), payload: vec![1, 2, 3], auth_tag: None }
+    Envelope { kind: EnvelopeKind::Request, epoch: 42, message_id: 7, sender: "client-1".to_string(), payload: vec![1, 2, 3], auth_tag: None, deadline_ms: None }
 }
 
 #[test]
@@ -35,4 +35,16 @@ fn rejects_truncation_trailing_and_oversize() {
     assert_eq!(encode(&huge).unwrap_err(), "E_ENVELOPE_PAYLOAD");
     let long_sender = Envelope { sender: "x".repeat(257), ..sample() };
     assert_eq!(encode(&long_sender).unwrap_err(), "E_ENVELOPE_SENDER");
+}
+
+#[test]
+fn version_3_round_trips_deadline_with_and_without_auth() {
+    let with_deadline = Envelope { deadline_ms: Some(1_700_000_000_000), ..sample() };
+    let bytes = encode(&with_deadline).unwrap();
+    assert_eq!(bytes[8], 3);
+    assert_eq!(decode(&bytes).unwrap(), with_deadline);
+    let with_both = Envelope { deadline_ms: Some(42), auth_tag: Some([7u8; 32]), ..sample() };
+    assert_eq!(decode(&encode(&with_both).unwrap()).unwrap(), with_both);
+    let cancel = Envelope { kind: EnvelopeKind::Cancel, payload: vec![], ..sample() };
+    assert_eq!(decode(&encode(&cancel).unwrap()).unwrap(), cancel);
 }
