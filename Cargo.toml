@@ -24,6 +24,10 @@ strip = true
 name = "attoc"
 path = "src/bin/attoc.rs"
 
+[[bin]]
+name = "actor_demo"
+path = "src/bin/actor_demo.rs"
+
 # Opt-in host compiler development builds; release settings remain unchanged.
 [profile.dev-fast]
 inherits = "dev"

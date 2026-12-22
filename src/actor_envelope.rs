@@ -1,0 +1,128 @@
+//! Bounded, versioned binary message envelope for actor transport (P5).
+//!
+//! Host-side wire format only: no guest lowering, no fetching, no
+//! authentication beyond the sender identity carried in the frame.
+//! Authentication of the sender (P4) is a transport concern; this codec
+//! guarantees framing integrity and fail-closed decoding.
+//!
+//! Frame layout (all integers little-endian):
+//!   magic "ATTOENV1" (8 bytes) | version u8 (=1) | kind u8
+//!   | epoch u64 | message_id u64 | sender_len u16 | sender bytes
+//!   | payload_len u32 | payload bytes | checksum u32 (FNV-1a over all
+//!   preceding bytes)
+//!
+//! Bounds: sender <= 256 bytes, payload <= 64 KiB, total frame <=
+//! 128 KiB. Any deviation — bad magic, unknown version/kind, truncated
+//! or over-long fields, checksum mismatch — is rejected, never repaired.
+
+pub const VERSION: u8 = 1;
+pub const MAX_SENDER_BYTES: usize = 256;
+pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_FRAME_BYTES: usize = 128 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvelopeKind {
+    Request,
+    Reply,
+}
+
+impl EnvelopeKind {
+    fn tag(self) -> u8 {
+        match self { Self::Request => 0, Self::Reply => 1 }
+    }
+    fn from_tag(tag: u8) -> Option<Self> {
+        match tag { 0 => Some(Self::Request), 1 => Some(Self::Reply), _ => None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub kind: EnvelopeKind,
+    pub epoch: u64,
+    pub message_id: u64,
+    pub sender: String,
+    pub payload: Vec<u8>,
+}
+
+fn fnv1a(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+pub fn encode(envelope: &Envelope) -> Result<Vec<u8>, &'static str> {
+    if envelope.sender.len() > MAX_SENDER_BYTES || !envelope.sender.is_ascii() {
+        return Err("E_ENVELOPE_SENDER");
+    }
+    if envelope.payload.len() > MAX_PAYLOAD_BYTES {
+        return Err("E_ENVELOPE_PAYLOAD");
+    }
+    let mut out = Vec::with_capacity(8 + 1 + 1 + 8 + 8 + 2 + envelope.sender.len() + 4 + envelope.payload.len() + 4);
+    out.extend_from_slice(b"ATTOENV1");
+    out.push(VERSION);
+    out.push(envelope.kind.tag());
+    out.extend_from_slice(&envelope.epoch.to_le_bytes());
+    out.extend_from_slice(&envelope.message_id.to_le_bytes());
+    out.extend_from_slice(&(envelope.sender.len() as u16).to_le_bytes());
+    out.extend_from_slice(envelope.sender.as_bytes());
+    out.extend_from_slice(&(envelope.payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&envelope.payload);
+    let checksum = fnv1a(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    if out.len() > MAX_FRAME_BYTES {
+        return Err("E_ENVELOPE_FRAME");
+    }
+    Ok(out)
+}
+
+fn take<'a>(bytes: &'a [u8], offset: &mut usize, count: usize) -> Result<&'a [u8], &'static str> {
+    let end = offset.checked_add(count).ok_or("E_ENVELOPE_TRUNCATED")?;
+    if end > bytes.len() {
+        return Err("E_ENVELOPE_TRUNCATED");
+    }
+    let slice = &bytes[*offset..end];
+    *offset = end;
+    Ok(slice)
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err("E_ENVELOPE_FRAME");
+    }
+    if bytes.len() < 8 + 1 + 1 + 8 + 8 + 2 + 4 + 4 {
+        return Err("E_ENVELOPE_TRUNCATED");
+    }
+    let mut offset = 0usize;
+    if take(bytes, &mut offset, 8)? != b"ATTOENV1" {
+        return Err("E_ENVELOPE_MAGIC");
+    }
+    if take(bytes, &mut offset, 1)?[0] != VERSION {
+        return Err("E_ENVELOPE_VERSION");
+    }
+    let kind = EnvelopeKind::from_tag(take(bytes, &mut offset, 1)?[0]).ok_or("E_ENVELOPE_KIND")?;
+    let epoch = u64::from_le_bytes(take(bytes, &mut offset, 8)?.try_into().unwrap());
+    let message_id = u64::from_le_bytes(take(bytes, &mut offset, 8)?.try_into().unwrap());
+    let sender_len = usize::from(u16::from_le_bytes(take(bytes, &mut offset, 2)?.try_into().unwrap()));
+    if sender_len > MAX_SENDER_BYTES {
+        return Err("E_ENVELOPE_SENDER");
+    }
+    let sender_bytes = take(bytes, &mut offset, sender_len)?;
+    let sender = std::str::from_utf8(sender_bytes).map_err(|_| "E_ENVELOPE_SENDER")?.to_string();
+    let payload_len = u32::from_le_bytes(take(bytes, &mut offset, 4)?.try_into().unwrap()) as usize;
+    if payload_len > MAX_PAYLOAD_BYTES {
+        return Err("E_ENVELOPE_PAYLOAD");
+    }
+    let payload = take(bytes, &mut offset, payload_len)?.to_vec();
+    let checksum_offset = offset;
+    let expected = u32::from_le_bytes(take(bytes, &mut offset, 4)?.try_into().unwrap());
+    if offset != bytes.len() {
+        return Err("E_ENVELOPE_TRAILING");
+    }
+    if fnv1a(&bytes[..checksum_offset]) != expected {
+        return Err("E_ENVELOPE_CHECKSUM");
+    }
+    Ok(Envelope { kind, epoch, message_id, sender, payload })
+}
