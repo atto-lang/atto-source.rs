@@ -766,6 +766,12 @@ pub struct Predicted {
 }
 
 impl Predicted {
+    /// Wrap a record already decoded by [`Request::finish`]. This is the
+    /// lowest assurance level; escalation still requires [`validate`].
+    pub fn from_record(record: Record) -> Self {
+        Predicted { record }
+    }
+
     pub fn record(&self) -> &Record {
         &self.record
     }
