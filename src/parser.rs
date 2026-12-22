@@ -446,6 +446,20 @@ fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Syntax-only scheduling clause (`with { ... }` / `with (policy)` / `with name`).
+#[derive(Clone, Debug)]
+pub enum PlacementSyntax {
+    Fields(Vec<(PlacementField, Expr)>),
+    Policy(Expr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementField {
+    Affinity,
+    Telemetry,
+    MaxParallelism,
+}
+
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
@@ -1319,7 +1333,7 @@ impl Parser {
             if mutable_receiver {
                 out.mutable_methods.push(out.methods.len());
             }
-            out.methods.push(Method { name, pos, public, is_static: false, params, ret, body });
+            out.methods.push(Method { name, pos, public, is_static: false, override_member: false, params, ret, body });
         } else {
             return Err(self.expected("an attached constructor or mtd"));
         }
@@ -1345,6 +1359,8 @@ impl Parser {
             pos,
             public,
             state_container: false,
+            bases: Vec::new(),
+            implements: Vec::new(),
             fields: m.fields,
             ctor: m.ctor,
             methods: m.methods,
@@ -1439,6 +1455,7 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_STATE", "protected state requires at least one scalar field"));
         }
         Ok(ClassDecl { name, pos, public, state_container: true,
+            bases: Vec::new(), implements: Vec::new(),
             fields, ctor: None, methods })
     }
 
@@ -1470,6 +1487,8 @@ impl Parser {
             kind,
             persistence,
             persistence_hooks: m.persistence_hooks,
+            receives: None,
+            sends: None,
             fields: m.fields,
             receive: m.receive,
             methods: m.methods,
@@ -2061,6 +2080,7 @@ impl Parser {
             pos,
             public,
             is_static,
+            override_member: false,
             params,
             ret,
             body,
@@ -6222,7 +6242,7 @@ impl Parser {
         if self.eat(&Tok::LBrace) {
             self.expect(Tok::Arrow, "'->' after '{' in nullary lambda")?;
             let body = LambdaBody::Block(self.parse_block_contents()?);
-            return Ok(ExprKind::Lambda { params: Vec::new(), return_type: None, body });
+            return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None, body });
         }
         // Preserve the contiguous Rust-style double-pipe token for omitted
         // arrows; an ordinary explicit empty parameter list is unchanged.
@@ -6254,7 +6274,8 @@ impl Parser {
                     "omitted lambda arrow requires a contiguous '||' head"));
             }
             let body = LambdaBody::Block(self.parse_block()?);
-            return Ok(ExprKind::Lambda { params, return_type: None, body });
+            let parameter_types = vec![None; params.len()];
+            return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
         }
         let mut return_type = if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
@@ -6360,7 +6381,8 @@ impl Parser {
                     "duplicate lambda return type annotation"));
             }
         }
-        Ok(ExprKind::Lambda { params, return_type, body })
+        let parameter_types = vec![None; params.len()];
+        Ok(ExprKind::Lambda { params, parameter_types, return_type, body })
     }
 
     fn parse_array_literal(&mut self) -> R<ExprKind> {

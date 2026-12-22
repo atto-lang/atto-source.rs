@@ -108,7 +108,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Str => Some(I64),
         Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
-        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) => unreachable!("types are resolved or rejected by the checker"),
+        Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::Error => unreachable!("types are resolved or rejected by the checker"),
     }
 }
 
@@ -898,11 +898,33 @@ impl Emit<'_> {
             TExpr::Builtin(b, x, y) => {
                 self.expr(x);
                 self.expr(y);
-                self.op(match b {
-                    Builtin::And => 0x71,
-                    Builtin::Or => 0x72,
-                    Builtin::Xor => 0x73,
-                });
+                match b {
+                    Builtin::And => self.op(0x71),
+                    Builtin::Or => self.op(0x72),
+                    Builtin::Xor => self.op(0x73),
+                    Builtin::IntRem => self.op(0x6F), // i64.rem_s
+                    Builtin::IntMod => {
+                        // Euclidean modulo: rem_s, then if r < 0 add |y|.
+                        // Operands are pure TE, so re-emitting them inside
+                        // the branches is safe and avoids a scratch local.
+                        let rem = |s: &mut Self| { s.expr(x); s.expr(y); s.op(0x6F); };
+                        rem(self);
+                        self.i64c(0); self.op(0x53); // r < 0
+                        self.open(0x04, I64, Frame::Other);
+                        rem(self);
+                        self.expr(y); self.i64c(0); self.op(0x53); // y < 0
+                        self.open(0x04, I64, Frame::Other);
+                        self.i64c(-1);
+                        self.op(0x05);
+                        self.i64c(1);
+                        self.close();
+                        self.op(0x7C); // i64.mul -> |y|
+                        self.op(0x7C); // i64.add -> r + |y|
+                        self.op(0x05);
+                        rem(self);
+                        self.close();
+                    }
+                }
             }
             TExpr::Print { value, newline } => {
                 self.expr(value);

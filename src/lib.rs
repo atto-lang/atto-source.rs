@@ -8,6 +8,7 @@
 
 pub mod ast;
 pub mod index_export;
+pub mod browser_project_v1;
 pub mod project_body_origin;
 pub mod incremental_declaration_id;
 pub mod left_right_metadata;
@@ -183,6 +184,46 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let tokens = import_link::lower(&source, logical_path, load)?;
     compile_prelexed(tokens, Some(logical_path))
+}
+
+/// Compile a project entry with a trusted loader, tracking which source
+/// file a link-time diagnostic came from in `origin`. On a successful link
+/// `origin` is cleared before checking; on a link error it names the file
+/// being processed when the error was raised.
+pub(crate) fn compile_with_import_origin<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    *origin = Some(logical_path.to_owned());
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
+            format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
+    }
+    let source = library::expand_for_file_linker(source)?;
+    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut load)? {
+        *origin = None;
+        return compile_prelexed(tokens, Some(logical_path));
+    }
+    let mut return_origins = import_link::ReturnOrigins::new();
+    let mut body_origins = project_body_origin::Bodies::new();
+    let tokens = import_link::lower_with_origin(
+        &source, logical_path, load, origin, &mut return_origins, &mut body_origins)?;
+    *origin = None;
+    compile_prelexed(tokens, Some(logical_path))
+}
+
+/// Modeled entry used by the browser project compiler. The current
+/// checker has no return-origin attribution, so `javascript`, `coverage`,
+/// `capture` and `return_origin` are accepted for signature compatibility
+/// and the plain checked lane is used; `checked_origin` is left unset.
+pub(crate) fn compile_prelexed_mode(
+    tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>,
+    _javascript: bool, _coverage: bool,
+    _capture: Option<&mut Option<check::TProgram>>,
+    _return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>,
+) -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed(tokens, logical_path)
 }
 
 fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
