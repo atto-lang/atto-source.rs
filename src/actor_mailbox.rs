@@ -76,9 +76,61 @@ pub struct MailboxStats {
     pub rejected_future_epoch: u64,
 }
 
+/// Ownership epoch fence (P3). The fence is the only authority that may
+/// move a receiver's epoch, and it only ever moves forward: a strictly
+/// greater epoch is required, so revoked authority can never become
+/// current again. Messages stamped with any epoch other than the
+/// current one are rejected at admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EpochFence {
+    current: u64,
+}
+
+impl EpochFence {
+    pub fn new(initial: u64) -> Self {
+        Self { current: initial }
+    }
+
+    pub fn current(&self) -> u64 {
+        self.current
+    }
+
+    /// Advance the fence. Only a strictly greater epoch is accepted;
+    /// fencing never moves backwards.
+    pub fn advance_to(&mut self, new_epoch: u64) -> Result<(), &'static str> {
+        if new_epoch <= self.current {
+            return Err("E_EPOCH_NOT_MONOTONIC");
+        }
+        self.current = new_epoch;
+        Ok(())
+    }
+
+    /// Check a message's epoch against the fence. `Ok(())` only when the
+    /// message is stamped with the current epoch.
+    pub fn check(&self, epoch: u64) -> Result<(), RejectReason> {
+        if epoch < self.current {
+            Err(RejectReason::StaleEpoch)
+        } else if epoch > self.current {
+            Err(RejectReason::FutureEpoch)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn is_current(&self, epoch: u64) -> bool {
+        epoch == self.current
+    }
+}
+
+impl Default for EpochFence {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 pub struct Mailbox {
     limits: MailboxLimits,
-    epoch: u64,
+    fence: EpochFence,
     queue: VecDeque<Message>,
     queued_bytes: usize,
     stats: MailboxStats,
@@ -86,36 +138,32 @@ pub struct Mailbox {
 
 impl Mailbox {
     pub fn new(limits: MailboxLimits) -> Self {
-        Self { limits, epoch: 0, queue: VecDeque::new(), queued_bytes: 0, stats: MailboxStats::default() }
+        Self { limits, fence: EpochFence::default(), queue: VecDeque::new(), queued_bytes: 0, stats: MailboxStats::default() }
     }
 
-    pub fn epoch(&self) -> u64 { self.epoch }
+    pub fn epoch(&self) -> u64 { self.fence.current() }
     pub fn len(&self) -> usize { self.queue.len() }
     pub fn is_empty(&self) -> bool { self.queue.is_empty() }
     pub fn queued_bytes(&self) -> usize { self.queued_bytes }
     pub fn stats(&self) -> MailboxStats { self.stats }
 
-    /// Advance the ownership epoch. Only a strictly greater epoch is
-    /// accepted; fencing never moves backwards, so revoked authority
-    /// cannot become current again. Messages stamped with the old epoch
-    /// are rejected from now on.
+    /// Advance the ownership epoch via the fence. Only a strictly
+    /// greater epoch is accepted; fencing never moves backwards, so
+    /// revoked authority cannot become current again. Messages stamped
+    /// with the old epoch are rejected from now on.
     pub fn fence(&mut self, new_epoch: u64) -> Result<(), &'static str> {
-        if new_epoch <= self.epoch {
-            return Err("E_EPOCH_NOT_MONOTONIC");
-        }
-        self.epoch = new_epoch;
-        Ok(())
+        self.fence.advance_to(new_epoch)
     }
 
     /// Non-parking admission: decide immediately, never wait for room.
     pub fn try_enqueue(&mut self, message: Message) -> Admission {
-        if message.epoch < self.epoch {
-            self.stats.rejected_stale_epoch += 1;
-            return Admission::Rejected(RejectReason::StaleEpoch);
-        }
-        if message.epoch > self.epoch {
-            self.stats.rejected_future_epoch += 1;
-            return Admission::Rejected(RejectReason::FutureEpoch);
+        if let Err(reason) = self.fence.check(message.epoch) {
+            match reason {
+                RejectReason::StaleEpoch => self.stats.rejected_stale_epoch += 1,
+                RejectReason::FutureEpoch => self.stats.rejected_future_epoch += 1,
+                _ => unreachable!("fence only reports epoch reasons"),
+            }
+            return Admission::Rejected(reason);
         }
         if self.queue.len() >= self.limits.max_messages {
             self.stats.rejected_messages += 1;
@@ -182,5 +230,58 @@ impl SharedMailbox {
     }
     pub fn len(&self) -> usize {
         self.inner.lock().expect("mailbox lock poisoned").len()
+    }
+}
+
+/// Host admission port (P2): the single boundary through which every
+/// sender — TCP transport, future guest host imports, or a local
+/// scheduler — must pass before a message may enter a receiver's
+/// mailbox. Adapters (`Mailbox`, `SharedMailbox`) implement it; the
+/// contract is fixed here so no sender can bypass admission:
+///
+/// - Admission is a decision, not processing: `admit` returns
+///   immediately with a typed rejection and never parks on capacity.
+/// - Epoch fencing (P3) is enforced inside `admit`: only messages
+///   stamped with the current epoch are admitted.
+/// - Rejections are typed (`RejectReason`) and counted, so admission,
+///   processing and abandonment stay distinguishable.
+pub trait AdmissionPort {
+    /// Non-parking admission decision for one message.
+    fn admit(&mut self, message: Message) -> Admission;
+    /// Advance the receiver's ownership epoch (monotonic only).
+    fn fence(&mut self, new_epoch: u64) -> Result<(), &'static str>;
+    /// The receiver's current ownership epoch.
+    fn current_epoch(&self) -> u64;
+    /// Admission/processing accounting for this port.
+    fn stats(&self) -> MailboxStats;
+}
+
+impl AdmissionPort for Mailbox {
+    fn admit(&mut self, message: Message) -> Admission {
+        self.try_enqueue(message)
+    }
+    fn fence(&mut self, new_epoch: u64) -> Result<(), &'static str> {
+        Mailbox::fence(self, new_epoch)
+    }
+    fn current_epoch(&self) -> u64 {
+        self.epoch()
+    }
+    fn stats(&self) -> MailboxStats {
+        self.stats()
+    }
+}
+
+impl AdmissionPort for SharedMailbox {
+    fn admit(&mut self, message: Message) -> Admission {
+        self.try_enqueue(message)
+    }
+    fn fence(&mut self, new_epoch: u64) -> Result<(), &'static str> {
+        SharedMailbox::fence(self, new_epoch)
+    }
+    fn current_epoch(&self) -> u64 {
+        self.inner.lock().expect("mailbox lock poisoned").epoch()
+    }
+    fn stats(&self) -> MailboxStats {
+        self.stats()
     }
 }
