@@ -17,6 +17,7 @@ use crate::diag::{Diagnostic, Pos};
 use crate::linker::{self, LinkUnit};
 use crate::sha256;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -366,6 +367,95 @@ impl IncrementalCompiler {
         }
         self.last_digests = now;
         changed
+    }
+}
+
+
+/// Persistent on-disk artifact cache for production package builds.
+///
+/// The file name is the hex `build_key`, which already covers the compiler
+/// version, ABI version, target OS, entry path and every supplied unit's
+/// path, package identity and SHA-256 source digest. A hit therefore needs
+/// no re-validation of the import graph: any change to any input, including
+/// an unreachable unit, changes the key. Only successful Wasm artifacts are
+/// stored (diagnostics are not persisted across processes). A stored file
+/// that fails the Wasm magic check is treated as corrupt and recompiled.
+///
+/// Writes are atomic (temp file in the same directory, then rename) and
+/// bounded: a single artifact over `MAX_DISK_ARTIFACT` is never stored, and
+/// before storing, oldest entries are evicted until the directory is under
+/// `max_bytes`. Cache I/O failures never change compiler semantics: a
+/// read failure is a miss, a write failure still returns the artifact.
+pub const DEFAULT_DISK_CACHE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_DISK_ARTIFACT: usize = 32 * 1024 * 1024;
+
+pub struct DiskArtifactCache {
+    dir: PathBuf,
+    max_bytes: usize,
+}
+
+impl DiskArtifactCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into(), max_bytes: DEFAULT_DISK_CACHE_BYTES }
+    }
+    pub fn with_max_bytes(dir: impl Into<PathBuf>, max_bytes: usize) -> Self {
+        Self { dir: dir.into(), max_bytes: max_bytes.max(1) }
+    }
+    fn path_for(&self, key: &BuildKey) -> PathBuf {
+        self.dir.join(format!("{}.wasm", key.hex()))
+    }
+    fn is_wasm(bytes: &[u8]) -> bool {
+        bytes.starts_with(b"\0asm\x01\0\0\0")
+    }
+    /// Compile `entry` from `units`, serving a byte-identical artifact from
+    /// the disk cache when the content-addressed key matches.
+    pub fn compile(&self, entry: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
+        let key = build_key(entry, units)?;
+        let path = self.path_for(&key);
+        if let Ok(bytes) = std::fs::read(&path) {
+            if Self::is_wasm(&bytes) && bytes.len() <= MAX_DISK_ARTIFACT {
+                return Ok(bytes);
+            }
+            // Corrupt or oversized entry: fall through and overwrite.
+        }
+        let result = linker::compile_linked(entry, units)?;
+        if result.len() <= MAX_DISK_ARTIFACT {
+            self.store(&key, &result);
+        }
+        Ok(result)
+    }
+    fn store(&self, key: &BuildKey, bytes: &[u8]) {
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        self.evict_until_room(bytes.len());
+        let tmp = self.dir.join(format!(".tmp-{}-{}.wasm", key.hex(), std::process::id()));
+        if std::fs::write(&tmp, bytes).is_err() {
+            return;
+        }
+        let _ = std::fs::rename(&tmp, self.path_for(key));
+    }
+    fn evict_until_room(&self, incoming: usize) {
+        let mut entries: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+        let mut total: u64 = 0;
+        let Ok(read) = std::fs::read_dir(&self.dir) else { return };
+        for entry in read.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() || !entry.file_name().to_string_lossy().ends_with(".wasm") {
+                continue;
+            }
+            total = total.saturating_add(meta.len());
+            entries.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), entry.path(), meta.len()));
+        }
+        entries.sort_by_key(|(modified, _, _)| *modified);
+        for (_, path, len) in entries {
+            if total.saturating_add(incoming as u64) <= self.max_bytes as u64 {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
     }
 }
 

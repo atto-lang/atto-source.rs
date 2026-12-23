@@ -31,6 +31,9 @@ struct Import {
     pos: Pos,
     /// Explicit namespace import is never an ambient package or host lookup.
     namespace: bool,
+    /// Whole-view alias (`import * as Name`): bind the file's entire public
+    /// export view, whether the file declares a module or a namespace.
+    whole_view: bool,
 }
 
 struct Header {
@@ -207,7 +210,69 @@ fn header(source: &str, file: &str) -> R<Header> {
     }
     while word(&t, i, "import") {
         let pos = t[i].pos;
-        let namespace_import = word(&t, i + 1, "namespace");
+        // Whole-view alias: `import * as Name from "quoted";` binds the
+        // entire public export view of the resolved file as a namespace.
+        if t.get(i + 1).map(|x| &x.tok) == Some(&Tok::Star) && word(&t, i + 2, "as") {
+            let name = ident(&t, i + 3)?;
+            if !word(&t, i + 4, "from") {
+                return Err(err(pos, "E_SYNTAX", "expected 'from' in whole-view import"));
+            }
+            let path = match t.get(i + 5).map(|x| &x.tok) {
+                Some(Tok::Str(s)) => relative_path(file, s, pos)?,
+                _ => return Err(err(pos, "E_SYNTAX", "whole-view import requires a quoted relative or project-root path")),
+            };
+            if t.get(i + 6).map(|x| &x.tok) != Some(&Tok::Semi) {
+                return Err(err(pos, "E_SYNTAX", "whole-view import must end with a semicolon"));
+            }
+            if imports.len() >= MAX_IMPORTS {
+                return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
+            }
+            if imports.iter().any(|x: &Import| x.name == name || x.path == path) {
+                return Err(err(pos, "E_DUPLICATE", "duplicate imported module alias or path"));
+            }
+            imports.push(Import { name, path, pos, namespace: true, whole_view: true });
+            spans.push(span(source, &t, i, i + 6)?);
+            i += 7;
+            continue;
+        }
+        // Spec v2 forms (mixed lists, `ns`, unkinded namespace-default and
+        // unquoted project-root sources) lower onto the same checked
+        // module/namespace edges. Only namespace/module selections over
+        // local or project-root files are linkable in projects; URL,
+        // package and built-in sources fail closed here.
+        if crate::import_v2::is_mixed(&t, i + 1) {
+            use crate::import_v2::{Kind, Source};
+            let (parsed, end) = crate::import_v2::parse_mixed(&t, i + 1)?;
+            let requested = match &parsed.source {
+                Source::Local(requested) | Source::ProjectRoot(requested) => requested,
+                _ => return Err(err(pos, "E_UNSUPPORTED",
+                    "this project linker resolves only quoted relative './' or '../' and project-root '+...' source files")),
+            };
+            let path = relative_path(file, requested, pos)?;
+            for sel in &parsed.selectors {
+                if sel.path.contains('.') || sel.binding.contains('.') {
+                    return Err(err(pos, "E_UNSUPPORTED", "dotted import selectors and aliases are not linked yet"));
+                }
+                match sel.kind {
+                    Kind::Namespace | Kind::Module => {
+                        if imports.len() >= MAX_IMPORTS {
+                            return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
+                        }
+                        if imports.iter().any(|x: &Import| x.name == sel.binding || x.path == path) {
+                            return Err(err(pos, "E_DUPLICATE", "duplicate imported module alias or path"));
+                        }
+                        imports.push(Import { name: sel.binding.clone(), path: path.clone(), pos,
+                            namespace: sel.kind == Kind::Namespace, whole_view: false });
+                    }
+                    _ => return Err(err(pos, "E_UNSUPPORTED",
+                        "only namespace and module selections are linked in projects")),
+                }
+            }
+            spans.push(span(source, &t, i, end - 1)?);
+            i = end;
+            continue;
+        }
+        let namespace_import = word(&t, i + 1, "namespace") || word(&t, i + 1, "ns");
         if !(namespace_import || word(&t, i + 1, "module")) || !word(&t, i + 3, "from") {
             return Err(err(pos, "E_SYNTAX",
                 "expected 'import module|namespace Name from \"./file.atto\";'"));
@@ -226,7 +291,7 @@ fn header(source: &str, file: &str) -> R<Header> {
         if imports.iter().any(|x: &Import| x.name == name || x.path == path) {
             return Err(err(pos, "E_DUPLICATE", "duplicate imported module alias or path"));
         }
-        imports.push(Import { name, path, pos, namespace: namespace_import });
+        imports.push(Import { name, path, pos, namespace: namespace_import, whole_view: false });
         spans.push(span(source, &t, i, i + 5)?);
         i += 6;
     }
@@ -301,7 +366,7 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
         }
         let from = (i + 1..end).find(|at| word(&raw, *at, "from"));
         if let Some(from) = from.filter(|at| word(&raw, *at + 1, "pkg")) {
-            let explicit = word(&raw, i + 1, "namespace");
+            let explicit = word(&raw, i + 1, "namespace") || word(&raw, i + 1, "ns");
             let mut at = i + if explicit { 2 } else { 1 };
             if !explicit && matches!(raw.get(at).map(|t| &t.tok),
                 Some(Tok::Ident(kind)) if matches!(kind.as_str(),
@@ -411,6 +476,22 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
 
 fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
     let hdr = header(dependency.source, dependency.path)?;
+    if imp.whole_view {
+        // Whole-view over a module file takes the module lane; over a
+        // namespace file there is no module declaration, so re-dispatch
+        // as a namespace import.
+        let tokens = lexer::lex(&hdr.body)?;
+        let visible = visibility_lower::lower(tokens)?;
+        let lowered = module_lower::lower_with_manifest(visible.tokens)?;
+        let mut next = imp.clone();
+        next.whole_view = false;
+        if lowered.modules.len() == 1 && lowered.modules[0].name == imp.name {
+            next.namespace = false;
+            return imported_module(&next, dependency, entry_package);
+        }
+        next.namespace = true;
+        return imported_module(&next, dependency, entry_package);
+    }
     if imp.namespace {
         // A namespace is a file-scoped source declaration, not an implicit
         // importable module and not ambient authority over sibling files.
@@ -466,6 +547,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
             path: imp.path.clone(),
             pos: imp.pos,
             namespace: false,
+            whole_view: false,
         };
         return imported_module(&synthetic_import, &synthetic_unit, entry_package);
     }
@@ -639,6 +721,7 @@ fn visit<'a>(
             path: path.to_string(),
             pos: declared.map(|m| m.pos).unwrap_or_default(),
             namespace,
+            whole_view: false,
         };
         ordered.push((path.to_string(), imported_module(&synthetic, unit, unit.package)?));
     }

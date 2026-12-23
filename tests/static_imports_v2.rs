@@ -644,6 +644,96 @@ fn builtin_tree_namespace_and_direct_function_leaves_compile() {
     ] {assert_eq!(compile(source).unwrap(),baseline,"{source}");}
 }
 #[test]
+fn namespace_default_ns_synonym_and_project_root_sources_are_equivalent() {
+    let expected = parse_v2("import namespace demo from +src/common;");
+    assert_eq!(expected.mixed_imports[0].source, Source::ProjectRoot("+src/common".into()));
+    assert_eq!(expected.mixed_imports[0].selectors[0].kind, Kind::Namespace);
+    for src in [
+        "import demo from +src/common;",
+        "import ns demo from +src/common;",
+        "import namespace demo from \"+src/common\";",
+        "import demo from \"+src/common\";",
+        "import ns demo from \"+src/common\";",
+    ] {
+        assert_eq!(parse_v2(src).mixed_imports, expected.mixed_imports, "{src}");
+    }
+    // Hyphenated and numeric project-root segments normalize identically.
+    assert_eq!(parse_v2("import ns mylib from +src/my-lib/v1;").mixed_imports[0].source,
+        Source::ProjectRoot("+src/my-lib/v1".into()));
+    // services equivalence from atto-spec PR #928.
+    assert_eq!(parse_v2("import services from +src/services;").mixed_imports,
+        parse_v2("import ns services from +src/services;").mixed_imports);
+    // stdio from std.io: mixed-parser level (the builtin lane stays strict
+    // about natural/full names per spec §2.3; arbitrary names need `as`).
+    let mixed = |src: &str| atto_compiler::import_v2::parse_mixed(&lex(src).unwrap(), 1).unwrap().0;
+    assert_eq!(mixed("import stdio from std.io;"), mixed("import ns stdio from std.io;"));
+    assert_eq!(mixed("import ns stdio from std.io;").source, Source::Builtin("std.io".into()));
+    assert_eq!(mixed("import ns stdio from std.io;").selectors[0].kind, Kind::Namespace);
+    // module is a distinct kind, never a namespace synonym.
+    let module = parse_v2("import module demo from +src/common;");
+    assert_eq!(module.mixed_imports[0].selectors[0].kind, Kind::Module);
+    assert_ne!(module.mixed_imports, expected.mixed_imports);
+    assert_eq!(mixed("import module stdio from std.io;").selectors[0].kind, Kind::Module);
+}
+
+#[test]
+fn direct_https_url_sources_match_pkg_url_identity_and_fail_closed() {
+    let direct = parse_v2("import namespace demo from \"https://github.com/demo/demo\";");
+    assert_eq!(direct.mixed_imports[0].source, Source::Url("https://github.com/demo/demo".into()));
+    assert_eq!(parse_v2("import demo from \"https://github.com/demo/demo\";").mixed_imports, direct.mixed_imports);
+    assert_eq!(parse_v2("import ns demo from \"https://github.com/demo/demo\";").mixed_imports, direct.mixed_imports);
+    assert_eq!(parse_v2("import namespace services from \"https://github.com/services1/services\";").mixed_imports[0].source,
+        Source::Url("https://github.com/services1/services".into()));
+    assert_eq!(parse_v2("import namespace myio from \"https://github.com/my/io\";").mixed_imports[0].source,
+        Source::Url("https://github.com/my/io".into()));
+    // pkg spelling carries the same URL text (identity), in the Package domain
+    // (mixed-parser level; single namespace-from-pkg is a registry-lane form).
+    assert_eq!(atto_compiler::import_v2::parse_mixed(
+        &lex("import namespace demo from pkg 'https://github.com/demo/demo';").unwrap(), 1).unwrap().0.source,
+        Source::Package("https://github.com/demo/demo".into()));
+    for src in [
+        "import demo from http://github.com/demo/demo;",
+        "import demo from \"https://user:pass@github.com/demo/demo\";",
+        "import demo from \"https://\";",
+        "import demo from \"https:///demo\";",
+        "import demo from \"file:///tmp/lib.atto\";",
+        "import demo from \"+/src/common\";",
+        "import demo from \"+src/../common\";",
+        "import demo from \"+src//common\";",
+        "import demo from \"+src/\";",
+        "import demo from +src/../common;",
+        "import demo from +src//common;",
+        "import demo, fnc f from +src/common;",
+        "import (demo) from +src/common;",
+    ] {
+        assert!(parse_target_declarations(&lex(src).unwrap()).is_err(), "{src}");
+    }
+    // Unresolved project-root / URL imports never invoke a loader or emit wasm.
+    for src in [
+        "import demo from +src/common; pub fnc main(): int { return 42; }",
+        "import namespace demo from \"https://github.com/demo/demo\"; pub fnc main(): int { return 42; }",
+    ] {
+        let mut calls = 0;
+        assert_eq!(compile_with_imports(src, Path::new("main.atto"), |_| {
+            calls += 1; Ok(String::new())
+        }).unwrap_err().code, "E_UNSUPPORTED", "{src}");
+        assert_eq!(calls, 0, "{src}");
+    }
+}
+
+#[test]
+fn ns_builtin_spellings_compile_like_namespace() {
+    let baseline = compile("import namespace num from core.num; pub fnc main(): int { return num.clamp(42, 0, 100); }").unwrap();
+    for src in [
+        "import ns num from core.num; pub fnc main(): int { return num.clamp(42, 0, 100); }",
+        "import ns core.num; pub fnc main(): int { return core.num.clamp(42, 0, 100); }",
+        "import ns num as math from core.num; pub fnc main(): int { return math.clamp(42, 0, 100); }",
+    ] {
+        assert_eq!(compile(src).unwrap(), baseline, "{src}");
+    }
+}
+
+#[test]
 fn builtin_tree_validates_every_leaf_and_does_not_leak_unit_bindings() {
     for (source,code) in [
         ("import core.num.{clamp, absent};","E_UNBOUND"),
@@ -661,4 +751,41 @@ fn builtin_tree_validates_every_leaf_and_does_not_leak_unit_bindings() {
         "import core.num.{clamp as bound}; define alias a = bound; pub fnc main(): int {return 42;}",
         "import core.num.{clamp as bound}; pub fnc main(): int {return bound;}",
     ] {assert!(compile(source).is_err(),"{source}");}
+}
+
+#[test]
+fn quoted_string_sources_are_canonical_for_every_file_path_domain() {
+    // Project-root: quoted deep path is canonical; unquoted is legacy-only
+    // but must normalize to the identical source.
+    let quoted = parse_v2("import namespace demo from \"+src/foo/bar\";");
+    assert_eq!(quoted.mixed_imports[0].source, Source::ProjectRoot("+src/foo/bar".into()));
+    assert_eq!(parse_v2("import demo from +src/foo/bar;").mixed_imports, quoted.mixed_imports);
+    assert_eq!(parse_v2("import ns demo from \"+src/foo/bar\";").mixed_imports, quoted.mixed_imports);
+    // Relative file paths are quoted strings in both lanes.
+    let local = parse_v2("import (fnc f) from \"./lib.atto\";");
+    assert_eq!(local.mixed_imports[0].source, Source::Local("./lib.atto".into()));
+    let parent = parse_v2("import (fnc f) from \"../lib.atto\";");
+    assert_eq!(parent.mixed_imports[0].source, Source::Local("../lib.atto".into()));
+    // Quoted built-in selectors denote the same builtin as dotted spelling.
+    let mixed = |src: &str| atto_compiler::import_v2::parse_mixed(&lex(src).unwrap(), 1).unwrap().0;
+    assert_eq!(mixed("import ns stdio from \"std.io\";").source, Source::Builtin("std.io".into()));
+    assert_eq!(mixed("import ns stdio from \"std.io\";"), mixed("import ns stdio from std.io;"));
+    assert_eq!(mixed("import ns num from \"core.num\";").source, Source::Builtin("core.num".into()));
+}
+
+#[test]
+fn dollar_interpolation_in_import_strings_is_rejected() {
+    // No mainstream language import syntax interpolates environment
+    // variables (Go, Rust, Python, JS, Java, C# all use static strings);
+    // shell/make `$VAR` expansion is a build-system feature, not a
+    // language import. Import strings are static and fail closed on `$`.
+    for src in [
+        "import namespace demo from \"$src/foo/bar\";",
+        "import namespace demo from \"${SRC}/foo/bar\";",
+        "import namespace demo from \"$HOME/foo\";",
+        "import (fnc f) from \"./$dir/lib.atto\";",
+        "import (fnc f) from pkg \"$PKG\";",
+    ] {
+        assert!(parse_target_declarations(&lex(src).unwrap()).is_err(), "{src}");
+    }
 }

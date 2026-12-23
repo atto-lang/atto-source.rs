@@ -742,3 +742,19 @@ fn manifest_aliases_with_shared_qualified_prefixes_and_multiline_comments() {
     f.write("src/main.atto", "import http as api.web, c as api.calc from pkg '@org/project/package';\n// café\npub fnc main(): int { return api /* alias */ .web.answer() + api.\ncalc.answer(); }");
     assert!(compile_package(f.root(), "src/main.atto").unwrap().starts_with(b"\0asm"));
 }
+
+#[test]
+fn cached_package_build_is_byte_identical_and_reuses_disk_entry() {
+    use atto_compiler::package_resolver::compile_package_cached;
+    let fixture = Fixture::new();
+    fixture.with_graph();
+    let cache = std::env::temp_dir().join(format!("atto-pkg-cache-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let cold = compile_package(fixture.root(), "src/main.atto").unwrap();
+    let first = compile_package_cached(fixture.root(), "src/main.atto", &cache).unwrap();
+    assert_eq!(first, cold);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    // Second cached build is served from disk and byte-identical.
+    assert_eq!(compile_package_cached(fixture.root(), "src/main.atto", &cache).unwrap(), cold);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&cache);
+}

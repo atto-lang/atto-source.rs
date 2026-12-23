@@ -44,6 +44,10 @@ fn import_path(source_file: &Path, value: &str, pos: Pos) -> R<PathBuf> {
     if !(value.starts_with("./") || value.starts_with("../")) || value.contains('\\') || value.contains('\0') {
         return Err(diagnostic(pos, "E_IMPORT_PATH", "file import requires a relative ./ or ../ path"));
     }
+    // Import sources are static: no environment-variable interpolation.
+    if value.contains('$') {
+        return Err(diagnostic(pos, "E_IMPORT_PATH", "import path contains '$'; import sources are static and do not interpolate environment variables"));
+    }
     let mut path = PathBuf::new();
     for c in source_file.parent().unwrap_or_else(|| Path::new("")).components()
         .chain(Path::new(value).components()) {

@@ -336,3 +336,99 @@ end"#;
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
 }
+
+#[test]
+fn import_graph_covers_quoted_project_root_ns_and_whole_view_forms() {
+    // Quoted project-root, `ns` synonym and `* as` whole-view imports all
+    // lower onto the same checked edges for incremental invalidation.
+    let main = |imp: &str| format!("use namespace web;\n{imp}\npub fnc main(): int {{ return Math.double(21); }}");
+    for imp in [
+        "import module Math from \"+lib/math.atto\";",
+        "import ns Math from \"+lib/math.atto\";",
+        "import namespace Math from \"+lib/math.atto\";",
+        "import * as Math from \"+lib/math.atto\";",
+        "import Math from \"+lib/math.atto\";",
+    ] {
+        let main_src = main(imp);
+        let units = vec![
+            LinkUnit { path: "src/main.atto", package: "acme@1.0.0", source: &main_src },
+            LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+        ];
+        let graph = ImportGraph::build(&units).unwrap_or_else(|d| panic!("{imp}: {d}"));
+        assert_eq!(graph.edges.get("src/main.atto").map(|v| v.as_slice()),
+            Some(&["lib/math.atto".to_string()][..]), "{imp}");
+        assert_eq!(graph.reachable("src/main.atto").unwrap(), set(&["src/main.atto", "lib/math.atto"]), "{imp}");
+    }
+}
+
+#[test]
+fn import_graph_rejects_url_sources_fail_closed() {
+    // URL dependencies are not local graph edges; the incremental graph
+    // must reject them (E_UNSUPPORTED) rather than silently dropping them.
+    let units = vec![LinkUnit {
+        path: "src/main.atto", package: "acme@1.0.0",
+        source: "use namespace web;\nimport namespace demo from \"https://github.com/demo/demo\";\npub fnc main(): int { return 0; }",
+    }];
+    assert_eq!(ImportGraph::build(&units).unwrap_err().code, "E_UNSUPPORTED");
+}
+
+#[test]
+fn incremental_cache_hit_with_whole_view_import() {
+    let units = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport * as Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+    ];
+    let mut compiler = IncrementalCompiler::with_capacity(8).unwrap();
+    let first = compiler.compile("src/main.atto", &units).unwrap();
+    assert!(first.starts_with(b"\0asm\x01\0\0\0"));
+    let second = compiler.compile("src/main.atto", &units).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(compiler.stats().hits, 1);
+}
+
+#[test]
+fn disk_cache_hit_and_invalidation_on_source_change() {
+    use atto_compiler::incremental::DiskArtifactCache;
+    let dir = std::env::temp_dir().join(format!("atto-disk-cache-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let cache = DiskArtifactCache::new(&dir);
+    let units = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport module Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH },
+    ];
+    let first = cache.compile("src/main.atto", &units).unwrap();
+    assert!(first.starts_with(b"\0asm\x01\0\0\0"));
+    // Second call is served from disk: same bytes, and the cache file exists.
+    let second = cache.compile("src/main.atto", &units).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // Changing a dependency changes the key: a new artifact is produced and
+    // the old entry is retained (different key, not overwritten).
+    let changed = vec![
+        LinkUnit { path: "src/main.atto", package: "acme@1.0.0",
+            source: "use namespace web;\nimport module Math from \"+lib/math.atto\";\npub fnc main(): int { return Math.double(21); }" },
+        LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: MATH_TRIPLE },
+    ];
+    let third = cache.compile("src/main.atto", &changed).unwrap();
+    assert_ne!(first, third);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    // Corrupting the cached file falls back to recompilation, not an error.
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        std::fs::write(entry.path(), b"not wasm").unwrap();
+    }
+    assert_eq!(cache.compile("src/main.atto", &units).unwrap(), first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disk_cache_rejects_url_sources_via_build_key() {
+    use atto_compiler::incremental::DiskArtifactCache;
+    let dir = std::env::temp_dir().join(format!("atto-disk-cache-url-{}", std::process::id()));
+    let units = vec![LinkUnit {
+        path: "src/main.atto", package: "acme@1.0.0",
+        source: "use namespace web;\nimport namespace demo from \"https://github.com/demo/demo\";\npub fnc main(): int { return 0; }",
+    }];
+    assert_eq!(DiskArtifactCache::new(&dir).compile("src/main.atto", &units).unwrap_err().code, "E_UNSUPPORTED");
+    let _ = std::fs::remove_dir_all(&dir);
+}
