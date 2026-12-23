@@ -48,3 +48,17 @@ fn version_3_round_trips_deadline_with_and_without_auth() {
     let cancel = Envelope { kind: EnvelopeKind::Cancel, payload: vec![], ..sample() };
     assert_eq!(decode(&encode(&cancel).unwrap()).unwrap(), cancel);
 }
+
+#[test]
+fn reject_kind_round_trips_with_reason_payload() {
+    use atto_compiler::actor_envelope::{parse_reject_payload, reject_payload, REJECT_CAPACITY_MESSAGES};
+    let envelope = Envelope {
+        kind: EnvelopeKind::Reject, epoch: 1, message_id: 9, sender: "server".to_string(),
+        payload: reject_payload(REJECT_CAPACITY_MESSAGES, 50),
+        auth_tag: None, deadline_ms: None,
+    };
+    let decoded = decode(&encode(&envelope).unwrap()).unwrap();
+    assert_eq!(decoded, envelope);
+    assert_eq!(parse_reject_payload(&decoded.payload), Some((REJECT_CAPACITY_MESSAGES, 50)));
+    assert_eq!(parse_reject_payload(&[0, 1]), None);
+}

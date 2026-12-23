@@ -39,14 +39,16 @@ pub enum EnvelopeKind {
     Request,
     Reply,
     Cancel,
+    /// Admission rejection (P7): payload is `reject_payload`.
+    Reject,
 }
 
 impl EnvelopeKind {
     fn tag(self) -> u8 {
-        match self { Self::Request => 0, Self::Reply => 1, Self::Cancel => 2 }
+        match self { Self::Request => 0, Self::Reply => 1, Self::Cancel => 2, Self::Reject => 3 }
     }
     fn from_tag(tag: u8) -> Option<Self> {
-        match tag { 0 => Some(Self::Request), 1 => Some(Self::Reply), 2 => Some(Self::Cancel), _ => None }
+        match tag { 0 => Some(Self::Request), 1 => Some(Self::Reply), 2 => Some(Self::Cancel), 3 => Some(Self::Reject), _ => None }
     }
 }
 
@@ -173,4 +175,27 @@ pub fn decode(bytes: &[u8]) -> Result<Envelope, &'static str> {
         return Err("E_ENVELOPE_CHECKSUM");
     }
     Ok(Envelope { kind, epoch, message_id, sender, payload, auth_tag, deadline_ms })
+}
+
+/// Wire reason codes for `EnvelopeKind::Reject` payloads (P7).
+pub const REJECT_CAPACITY_MESSAGES: u8 = 0;
+pub const REJECT_CAPACITY_BYTES: u8 = 1;
+pub const REJECT_STALE_EPOCH: u8 = 2;
+pub const REJECT_FUTURE_EPOCH: u8 = 3;
+
+/// Encode a rejection payload: reason code u8 | retry_after_ms u32 LE.
+/// `retry_after_ms` is advisory: the sender may retry after that delay.
+pub fn reject_payload(reason: u8, retry_after_ms: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5);
+    out.push(reason);
+    out.extend_from_slice(&retry_after_ms.to_le_bytes());
+    out
+}
+
+/// Decode a rejection payload. Returns `None` for malformed payloads.
+pub fn parse_reject_payload(payload: &[u8]) -> Option<(u8, u32)> {
+    if payload.len() != 5 {
+        return None;
+    }
+    Some((payload[0], u32::from_le_bytes(payload[1..5].try_into().ok()?)))
 }

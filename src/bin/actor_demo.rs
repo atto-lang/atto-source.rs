@@ -22,8 +22,14 @@
 //! the delay, before the state change is applied.
 
 use atto_compiler::actor_auth::Issuer;
-use atto_compiler::actor_envelope::{decode, encode, Envelope, EnvelopeKind};
-use atto_compiler::actor_mailbox::{Admission, MailboxLimits, Message, SharedMailbox};
+use atto_compiler::actor_envelope::{
+    decode, encode, parse_reject_payload, reject_payload, Envelope, EnvelopeKind,
+    REJECT_CAPACITY_BYTES, REJECT_CAPACITY_MESSAGES, REJECT_FUTURE_EPOCH, REJECT_STALE_EPOCH,
+};
+use atto_compiler::actor_mailbox::{Admission, MailboxLimits, Message, RejectReason, SharedMailbox};
+
+/// Advisory retry delay sent with every `Reject` reply (P7).
+const RETRY_AFTER_MS: u32 = 50;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -33,7 +39,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: actor_demo server --log PATH [--port PORT] [--crash-after N] [--secret HEX] [--process-delay-ms N]\n       actor_demo client --addr 127.0.0.1:PORT --id N --delta D [--secret HEX] [--ttl-ms N] [--deadline-ms N]\n       actor_demo client --addr 127.0.0.1:PORT --cancel N [--secret HEX]");
+    eprintln!("usage: actor_demo server --log PATH [--port PORT] [--crash-after N] [--secret HEX] [--process-delay-ms N] [--mailbox-capacity N] [--mailbox-bytes N]\n       actor_demo client --addr 127.0.0.1:PORT --id N --delta D [--secret HEX] [--ttl-ms N] [--deadline-ms N] [--retries N] [--retry-delay-ms N]\n       actor_demo client --addr 127.0.0.1:PORT --cancel N [--secret HEX]");
     ExitCode::from(2)
 }
 
@@ -135,13 +141,33 @@ fn handle_connection(
                     sender: envelope.sender.clone(), epoch: envelope.epoch,
                     payload: envelope.payload.clone(),
                 };
-                if mailbox.try_enqueue(message) != Admission::Admitted { break; }
-                let Some(_message) = mailbox.dequeue() else { break };
-                // In-flight work: deadlines and cancellations are
+                // P7: admission rejection is a typed reply, not a
+                // dropped connection; the sender may retry after the
+                // advisory delay. The connection stays open.
+                if let Admission::Rejected(reason) = mailbox.try_enqueue(message) {
+                    let code = match reason {
+                        RejectReason::CapacityMessages => REJECT_CAPACITY_MESSAGES,
+                        RejectReason::CapacityBytes => REJECT_CAPACITY_BYTES,
+                        RejectReason::StaleEpoch => REJECT_STALE_EPOCH,
+                        RejectReason::FutureEpoch => REJECT_FUTURE_EPOCH,
+                    };
+                    let reject = Envelope {
+                        kind: EnvelopeKind::Reject, epoch: envelope.epoch,
+                        message_id: envelope.message_id, sender: "server".to_string(),
+                        payload: reject_payload(code, RETRY_AFTER_MS),
+                        auth_tag: None, deadline_ms: None,
+                    };
+                    if write_frame(&mut stream, &encode(&reject).unwrap()).is_err() { break; }
+                    continue;
+                }
+                // In-flight work: the message stays queued while the
+                // delay elapses, so concurrent senders see real
+                // backpressure; deadlines and cancellations are
                 // honoured before the state change is applied.
                 if process_delay_ms > 0 {
                     std::thread::sleep(Duration::from_millis(process_delay_ms));
                 }
+                let Some(_message) = mailbox.dequeue() else { break };
                 let mut guard = state.lock().unwrap();
                 if guard.seen.contains(&envelope.message_id) {
                     // Duplicate of a committed operation: reply with the
@@ -192,6 +218,8 @@ fn run_server(args: &[String]) -> ExitCode {
     let port: u16 = arg(args, "--port").and_then(|v| v.parse().ok()).unwrap_or(0);
     let crash_after: Option<u64> = arg(args, "--crash-after").and_then(|v| v.parse().ok());
     let process_delay_ms: u64 = arg(args, "--process-delay-ms").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mailbox_capacity: usize = arg(args, "--mailbox-capacity").and_then(|v| v.parse().ok()).unwrap_or(64);
+    let mailbox_bytes: usize = arg(args, "--mailbox-bytes").and_then(|v| v.parse().ok()).unwrap_or(64 * 1024);
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => { eprintln!("bind: {e}"); return ExitCode::from(1); }
@@ -202,7 +230,9 @@ fn run_server(args: &[String]) -> ExitCode {
         Ok(s) => Arc::new(Mutex::new(s)),
         Err(e) => { eprintln!("replay: {e}"); return ExitCode::from(1); }
     };
-    let mailbox = Arc::new(SharedMailbox::new(MailboxLimits::new(64, 64 * 1024).unwrap()));
+    let mailbox = Arc::new(SharedMailbox::new(
+        MailboxLimits::new(mailbox_capacity, mailbox_bytes).unwrap_or(MailboxLimits::new(64, 64 * 1024).unwrap()),
+    ));
     let log = Arc::new(PathBuf::from(log));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -252,35 +282,63 @@ fn run_client(args: &[String]) -> ExitCode {
     let (Some(id), Some(delta)) =
         (arg(args, "--id").and_then(|v| v.parse::<u64>().ok()), arg(args, "--delta").and_then(|v| v.parse::<i64>().ok()))
         else { return usage(); };
-    let deadline_ms = arg(args, "--deadline-ms").and_then(|v| v.parse().ok())
-        .or_else(|| arg(args, "--ttl-ms").and_then(|v| v.parse::<u64>().ok()).map(|ttl| now_ms().saturating_add(ttl)));
+    let explicit_deadline = arg(args, "--deadline-ms").and_then(|v| v.parse::<u64>().ok());
+    let ttl_ms = arg(args, "--ttl-ms").and_then(|v| v.parse::<u64>().ok());
+    let retries: u32 = arg(args, "--retries").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let retry_delay_ms: u64 = arg(args, "--retry-delay-ms").and_then(|v| v.parse().ok()).unwrap_or(u64::from(RETRY_AFTER_MS));
     let mut issuer = arg(args, "--secret").and_then(|v| Issuer::from_hex(v).ok());
     let (sender, auth_tag) = match &mut issuer {
         Some(issuer) => ("client#1".to_string(), Some(sign(issuer, 0, id, &delta.to_le_bytes()))),
         None => ("client".to_string(), None),
     };
-    let request = Envelope {
-        kind: EnvelopeKind::Request, epoch: 0, message_id: id, sender,
-        payload: delta.to_le_bytes().to_vec(), auth_tag, deadline_ms,
-    };
-    if write_frame(&mut stream, &encode(&request).unwrap()).is_err() {
-        eprintln!("send failed");
-        return ExitCode::from(1);
+    // P7: retry the same message id on a typed Reject, with backoff.
+    // Re-sending the same id is safe: the server deduplicates.
+    for attempt in 0..=retries {
+        let deadline_ms = explicit_deadline.or_else(|| ttl_ms.map(|ttl| now_ms().saturating_add(ttl)));
+        let request = Envelope {
+            kind: EnvelopeKind::Request, epoch: 0, message_id: id, sender: sender.clone(),
+            payload: delta.to_le_bytes().to_vec(), auth_tag, deadline_ms,
+        };
+        let mut stream = match TcpStream::connect(addr) {
+            Ok(s) => s,
+            Err(e) => { eprintln!("connect: {e}"); return ExitCode::from(1); }
+        };
+        if write_frame(&mut stream, &encode(&request).unwrap()).is_err() {
+            eprintln!("send failed");
+            return ExitCode::from(1);
+        }
+        match read_frame(&mut stream) {
+            Ok(Some(frame)) => match decode(&frame) {
+                Ok(reply) if reply.kind == EnvelopeKind::Cancel => {
+                    println!("cancelled");
+                    return ExitCode::SUCCESS;
+                }
+                Ok(reply) if reply.kind == EnvelopeKind::Reply && reply.payload.len() == 8 => {
+                    println!("total={}", i64::from_le_bytes(reply.payload.try_into().unwrap()));
+                    return ExitCode::SUCCESS;
+                }
+                Ok(reply) if reply.kind == EnvelopeKind::Reject => {
+                    let (code, _advisory) = parse_reject_payload(&reply.payload).unwrap_or((u8::MAX, 0));
+                    let name = match code {
+                        REJECT_CAPACITY_MESSAGES => "capacity_messages",
+                        REJECT_CAPACITY_BYTES => "capacity_bytes",
+                        REJECT_STALE_EPOCH => "stale_epoch",
+                        REJECT_FUTURE_EPOCH => "future_epoch",
+                        _ => "unknown",
+                    };
+                    if attempt < retries {
+                        std::thread::sleep(Duration::from_millis(retry_delay_ms));
+                        continue;
+                    }
+                    println!("rejected:{name}");
+                    return ExitCode::from(1);
+                }
+                _ => { eprintln!("bad reply"); return ExitCode::from(1); }
+            },
+            _ => { eprintln!("no reply"); return ExitCode::from(1); }
+        }
     }
-    match read_frame(&mut stream) {
-        Ok(Some(frame)) => match decode(&frame) {
-            Ok(reply) if reply.kind == EnvelopeKind::Cancel => {
-                println!("cancelled");
-                ExitCode::SUCCESS
-            }
-            Ok(reply) if reply.kind == EnvelopeKind::Reply && reply.payload.len() == 8 => {
-                println!("total={}", i64::from_le_bytes(reply.payload.try_into().unwrap()));
-                ExitCode::SUCCESS
-            }
-            _ => { eprintln!("bad reply"); ExitCode::from(1) }
-        },
-        _ => { eprintln!("no reply"); ExitCode::from(1) }
-    }
+    ExitCode::from(1)
 }
 
 fn main() -> ExitCode {

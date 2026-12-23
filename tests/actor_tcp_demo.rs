@@ -69,6 +69,28 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
+fn start_server_capacity(log: &str, capacity: usize, delay_ms: u64) -> (Child, u16) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_actor_demo"));
+    cmd.arg("server").arg("--log").arg(log)
+        .arg("--process-delay-ms").arg(delay_ms.to_string())
+        .arg("--mailbox-capacity").arg(capacity.to_string())
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("LISTENING ").unwrap().trim().parse().unwrap();
+    (child, port)
+}
+
+fn client_retry(port: u16, id: u64, delta: i64, retries: u32, retry_delay_ms: u64) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_actor_demo"))
+        .args(["client", "--addr", &format!("127.0.0.1:{port}"), "--id", &id.to_string(),
+               "--delta", &delta.to_string(), "--retries", &retries.to_string(),
+               "--retry-delay-ms", &retry_delay_ms.to_string()])
+        .output().unwrap()
+}
+
 #[test]
 fn two_processes_transfer_state_over_tcp() {
     let log = std::env::temp_dir().join(format!("atto-demo-{}-basic.log", std::process::id()));
@@ -161,6 +183,44 @@ fn cancel_in_flight_work_prevents_state_change() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "cancelled\n");
     // The cancelled operation never applied.
     assert_eq!(String::from_utf8_lossy(&client(port, 2, 3).stdout), "total=3\n");
+    server.kill().unwrap();
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn backpressure_rejection_is_typed_and_state_unchanged() {
+    let log = std::env::temp_dir().join(format!("atto-demo-{}-pressure.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let (mut server, port) = start_server_capacity(log.to_str().unwrap(), 1, 400);
+    // First request occupies the single mailbox slot for 400 ms.
+    let first = std::thread::spawn(move || client(port, 1, 10));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Second request is rejected with a typed reason, not a dropped socket.
+    let out = client(port, 2, 20);
+    assert!(!out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "rejected:capacity_messages\n");
+    assert_eq!(String::from_utf8_lossy(&first.join().unwrap().stdout), "total=10\n");
+    // The rejected delta never applied.
+    assert_eq!(String::from_utf8_lossy(&client(port, 3, 5).stdout), "total=15\n");
+    server.kill().unwrap();
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn client_retries_after_rejection_and_applies_once() {
+    let log = std::env::temp_dir().join(format!("atto-demo-{}-retry.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let (mut server, port) = start_server_capacity(log.to_str().unwrap(), 1, 400);
+    let first = std::thread::spawn(move || client(port, 1, 10));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Attempts at ~100 ms and ~300 ms are rejected; the third, at
+    // ~500 ms, lands after the first request drains the mailbox.
+    let out = client_retry(port, 2, 20, 3, 200);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "total=30\n");
+    assert_eq!(String::from_utf8_lossy(&first.join().unwrap().stdout), "total=10\n");
+    // Resending id 2 is deduplicated, not double-applied.
+    assert_eq!(String::from_utf8_lossy(&client(port, 2, 20).stdout), "total=30\n");
     server.kill().unwrap();
     let _ = std::fs::remove_file(&log);
 }
