@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: actor_demo server --log PATH [--port PORT] [--crash-after N] [--secret HEX] [--process-delay-ms N] [--mailbox-capacity N] [--mailbox-bytes N]\n       actor_demo client --addr 127.0.0.1:PORT --id N --delta D [--secret HEX] [--ttl-ms N] [--deadline-ms N] [--retries N] [--retry-delay-ms N]\n       actor_demo client --addr 127.0.0.1:PORT --cancel N [--secret HEX]");
+    eprintln!("usage: actor_demo server --log PATH [--port PORT] [--crash-after N] [--secret HEX] [--process-delay-ms N] [--mailbox-capacity N] [--mailbox-bytes N] [--epoch N]\n       actor_demo client --addr 127.0.0.1:PORT --id N --delta D [--secret HEX] [--ttl-ms N] [--deadline-ms N] [--retries N] [--retry-delay-ms N] [--epoch N]\n       actor_demo client --addr 127.0.0.1:PORT --cancel N [--secret HEX]");
     ExitCode::from(2)
 }
 
@@ -220,6 +220,10 @@ fn run_server(args: &[String]) -> ExitCode {
     let process_delay_ms: u64 = arg(args, "--process-delay-ms").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mailbox_capacity: usize = arg(args, "--mailbox-capacity").and_then(|v| v.parse().ok()).unwrap_or(64);
     let mailbox_bytes: usize = arg(args, "--mailbox-bytes").and_then(|v| v.parse().ok()).unwrap_or(64 * 1024);
+    // Failover: this instance owns the receiver at `epoch`. Fencing the
+    // mailbox to it rejects writes stamped with any older (stale-owner)
+    // or newer epoch at admission.
+    let epoch: u64 = arg(args, "--epoch").and_then(|v| v.parse().ok()).unwrap_or(0);
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => { eprintln!("bind: {e}"); return ExitCode::from(1); }
@@ -233,6 +237,10 @@ fn run_server(args: &[String]) -> ExitCode {
     let mailbox = Arc::new(SharedMailbox::new(
         MailboxLimits::new(mailbox_capacity, mailbox_bytes).unwrap_or(MailboxLimits::new(64, 64 * 1024).unwrap()),
     ));
+    if epoch > 0 && mailbox.fence(epoch).is_err() {
+        eprintln!("invalid --epoch {epoch}");
+        return ExitCode::from(1);
+    }
     let log = Arc::new(PathBuf::from(log));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -286,9 +294,12 @@ fn run_client(args: &[String]) -> ExitCode {
     let ttl_ms = arg(args, "--ttl-ms").and_then(|v| v.parse::<u64>().ok());
     let retries: u32 = arg(args, "--retries").and_then(|v| v.parse().ok()).unwrap_or(0);
     let retry_delay_ms: u64 = arg(args, "--retry-delay-ms").and_then(|v| v.parse().ok()).unwrap_or(u64::from(RETRY_AFTER_MS));
+    // Failover: stamp requests with the epoch of the owner the client
+    // believes is current (default 0, the primary).
+    let epoch: u64 = arg(args, "--epoch").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut issuer = arg(args, "--secret").and_then(|v| Issuer::from_hex(v).ok());
     let (sender, auth_tag) = match &mut issuer {
-        Some(issuer) => ("client#1".to_string(), Some(sign(issuer, 0, id, &delta.to_le_bytes()))),
+        Some(issuer) => ("client#1".to_string(), Some(sign(issuer, epoch, id, &delta.to_le_bytes()))),
         None => ("client".to_string(), None),
     };
     // P7: retry the same message id on a typed Reject, with backoff.
@@ -296,7 +307,7 @@ fn run_client(args: &[String]) -> ExitCode {
     for attempt in 0..=retries {
         let deadline_ms = explicit_deadline.or_else(|| ttl_ms.map(|ttl| now_ms().saturating_add(ttl)));
         let request = Envelope {
-            kind: EnvelopeKind::Request, epoch: 0, message_id: id, sender: sender.clone(),
+            kind: EnvelopeKind::Request, epoch, message_id: id, sender: sender.clone(),
             payload: delta.to_le_bytes().to_vec(), auth_tag, deadline_ms,
         };
         let mut stream = match TcpStream::connect(addr) {

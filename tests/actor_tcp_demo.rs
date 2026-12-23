@@ -224,3 +224,47 @@ fn client_retries_after_rejection_and_applies_once() {
     server.kill().unwrap();
     let _ = std::fs::remove_file(&log);
 }
+
+fn start_server_epoch(log: &str, epoch: u64) -> (Child, u16) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_actor_demo"));
+    cmd.arg("server").arg("--log").arg(log).arg("--epoch").arg(epoch.to_string())
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("LISTENING ").unwrap().trim().parse().unwrap();
+    (child, port)
+}
+
+fn client_epoch(port: u16, id: u64, delta: i64, epoch: u64) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_actor_demo"))
+        .args(["client", "--addr", &format!("127.0.0.1:{port}"), "--id", &id.to_string(),
+               "--delta", &delta.to_string(), "--epoch", &epoch.to_string()])
+        .output().unwrap()
+}
+
+#[test]
+fn failover_standby_takes_over_after_primary_killed() {
+    let log = std::env::temp_dir().join(format!("atto-demo-{}-failover.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    // Primary owns epoch 0 and commits one operation.
+    let (mut primary, port) = start_server_epoch(log.to_str().unwrap(), 0);
+    assert_eq!(String::from_utf8_lossy(&client_epoch(port, 1, 10, 0).stdout), "total=10\n");
+    // Kill the primary; the standby (epoch 1) takes over the same log.
+    primary.kill().unwrap();
+    let _ = primary.wait();
+    let (mut standby, port) = start_server_epoch(log.to_str().unwrap(), 1);
+    // Replay rebuilt total=10 and deduplicates the committed id 1.
+    assert_eq!(String::from_utf8_lossy(&client_epoch(port, 1, 10, 1).stdout), "total=10\n");
+    // New work under the standby's epoch applies on top of replayed state.
+    assert_eq!(String::from_utf8_lossy(&client_epoch(port, 2, 5, 1).stdout), "total=15\n");
+    // A stale-owner write stamped with the old epoch is fenced out.
+    let stale = client_epoch(port, 3, 100, 0);
+    assert!(!stale.status.success());
+    assert_eq!(String::from_utf8_lossy(&stale.stdout), "rejected:stale_epoch\n");
+    // And the fenced write changed nothing.
+    assert_eq!(String::from_utf8_lossy(&client_epoch(port, 4, 1, 1).stdout), "total=16\n");
+    standby.kill().unwrap();
+    let _ = std::fs::remove_file(&log);
+}
