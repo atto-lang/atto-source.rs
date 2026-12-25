@@ -100,6 +100,7 @@ function executeGuest(bytes, expected, trace, label) {
 }
 const main = body => 'pub fnc main(): int { ' + body + ' }';
 const positives = [
+  ['dead-divisor', main('^? false ? 1 / 0 : 42; return 7;'), 42, ''],
   ['short-default', main('^? 0; ^? -42; return 1;'), -42, ''],
   ['long-default', main('return? 0; return? 42; return 1;'), 42, ''],
   ['short-explicit-zero', main('^?=0 42; ^?=0 0; return 1;'), 0, ''],
@@ -118,7 +119,7 @@ const positives = [
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
-  'val x = ^? 42; return x;', '^?; return 42;', '^? false ? 1 / 0 : 42; return 7;'];
+  'val x = ^? 42; return x;', '^?; return 42;', '^? true ? 1 / 0 : 42; return 7;'];
 const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
 const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
 assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
@@ -145,7 +146,7 @@ if(includeShared) {
   for(const c of shared.filter(c=>c.expect==='accept')) positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
   for(const c of shared.filter(c=>c.expect==='reject')) rejectSources.push({id:'shared-reject-'+c.id,source:c.source});
 }
-assert.equal(positives.length,includeShared?338:24);
+assert.equal(positives.length,includeShared?339:25);
 assert.equal(rejectSources.length,includeShared?27:23);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
