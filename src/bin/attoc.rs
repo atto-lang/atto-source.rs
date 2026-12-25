@@ -104,6 +104,7 @@ enum Input {
 fn usage() -> ExitCode {
     eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
+    eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     ExitCode::from(2)
 }
 
@@ -210,7 +211,7 @@ fn main() -> ExitCode {
             Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
         };
     }
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
@@ -223,6 +224,7 @@ fn main() -> ExitCode {
             "--hosted-dual-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile(&source),
             "--hosted-triple-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile_triple(&source),
             "--typed-overflow-recovery-v1" => atto_compiler::typed_overflow_wasm_v1::compile(&source),
+            "--private-scalar-memory-v1" => atto_compiler::compile_private_scalar_memory_v1(&source),
             "--checked-task-wakes-v1" => atto_compiler::compile_checked_task_wakes(&source),
             "--host-backed-task-v1" => atto_compiler::compile_host_backed_task_v1(&source),
             "--growing-array-host-backed-v1" => atto_compiler::compile_growing_array_host_backed_v1(&source),
