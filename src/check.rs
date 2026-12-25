@@ -7649,7 +7649,7 @@ fn exits_anywhere(body: &[TStmt]) -> bool {
 }
 
 /// Whether any statement in `body` (recursively) satisfies `f`.
-fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
+pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
     body.iter().any(|s| f(s) || match s {
         TStmt::If(arms, other) => arms.iter().any(|(_, b)| stmt_exists(b, f))
             || other.as_ref().is_some_and(|b| stmt_exists(b, f)),
