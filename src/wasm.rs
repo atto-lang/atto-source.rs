@@ -1645,16 +1645,35 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, None, false, false)
+    emit_inner(p, false, false, None, None, false, false, false)
 }
 
 /// Only called after the compiler's narrow checked mobile admission (#1199).
 pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
-    emit_inner(p, false, false, None, Some(index), false, false)
+    emit_inner(p, false, false, None, Some(index), false, false, false)
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, None, false, true)
+    emit_inner(p, false, false, None, None, false, true, false)
+}
+
+/// Closed synchronous scalar ABI with an explicitly provisioned, fixed 64 KiB
+/// private memory. No allocator, imports, actor/task ABI or source rewriting.
+pub(crate) fn emit_private_scalar_memory_v1(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.funcs.is_empty() || p.main as usize >= p.funcs.len()
+        || p.heap || p.strings || !p.data.is_empty() || !p.globals.is_empty()
+        || !p.actors.is_empty() || !p.generators.is_empty() || !p.tasks.is_empty()
+        || p.task_main || p.guest_eh || p.raise_tag || p.catch_depth
+        || !p.imports.is_empty() {
+        return Err("closed synchronous scalar program required");
+    }
+    let entry = &p.funcs[p.main as usize];
+    if !entry.params.is_empty() || entry.ret != Type::Int {
+        return Err("entry must be () -> int");
+    }
+    let bytes = emit_inner(p, false, false, None, None, false, false, true);
+    if bytes.len() > MAX_OUTPUT { return Err("artifact exceeds output limit"); }
+    Ok(bytes)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1663,12 +1682,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), None, false, false)
+    emit_inner(p, true, false, Some(2), None, false, false, false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, None, false, false)
+    emit_inner(p, true, false, None, None, false, false, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1684,7 +1703,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, None, false, false);
+    let bytes = emit_inner(p, false, true, None, None, false, false, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1755,9 +1774,9 @@ fn verified_class_getter(f: &crate::check::TFunc) -> Option<(Type, Type, u32)> {
 }
 
 pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
-    emit_inner(p,false,false,None,None,true,false)
+    emit_inner(p,false,false,None,None,true,false, false)
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>, host_task:bool, checked_wakes: bool) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>, host_task:bool, checked_wakes: bool, private_scalar_memory: bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -2123,7 +2142,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
+    let has_memory = private_scalar_memory || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
@@ -2186,7 +2205,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2208,9 +2227,14 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp, layout.func(index) as u64);
     }
-    name(&mut exp, "panic_code");
-    exp.push(0x03);
-    uleb(&mut exp, 0);
+    // Core i64 host permits only entry and memory exports. Panic still writes
+    // the internal global and traps; this profile deliberately omits its
+    // diagnostic export (#1597). Ordinary compilation retains it.
+    if !private_scalar_memory {
+        name(&mut exp, "panic_code");
+        exp.push(0x03);
+        uleb(&mut exp, 0);
+    }
     if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
