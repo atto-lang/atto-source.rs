@@ -1,5 +1,7 @@
 //! Bridge the actual source preflight plan to the actual host ledger.
 //! Test-only, no payload lowering, scheduler, guest execution or authority API.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/protocol_session_ledger_v1.rs"]
 mod protocol_session_ledger_v1;
 use atto_compiler::actor_protocol_typestate::{inspect_source, Response, SessionBindings, SessionOperation};

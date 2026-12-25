@@ -14,6 +14,13 @@ const MAX_FILES: usize = 16;
 const MAX_BINDINGS: usize = 256;
 const MAX_TOKENS: usize = 32768;
 
+const BUILTIN_TEST_SCALAR_KEY: &str = "__atto_compiler_owned_testing_scalar";
+const BUILTIN_TEST_SCALAR_SOURCE: &str = include_str!("../stdlib/testing_scalar.atto");
+pub(crate) const TEST_SCALAR_ALIASES: [&str; 4] = [
+    "std/testing_scalar", "std/testing_scalar.atto",
+    "atto.std/testing_scalar", "atto.std/testing_scalar.atto"
+];
+
 fn word(t: Option<&Token>, name: &str) -> bool {
     matches!(t.map(|x| &x.tok), Some(Tok::Ident(s)) if s == name)
 }
@@ -41,6 +48,14 @@ fn token(tok: Tok, pos: Pos) -> Token { Token { tok, pos } }
 fn ident(s: &str, pos: Pos) -> Token { token(Tok::Ident(s.to_owned()), pos) }
 
 fn import_path(source_file: &Path, value: &str, pos: Pos) -> R<PathBuf> {
+    // A synthetic path with no .atto suffix cannot collide with any
+    // filesystem import (all relative file imports require .atto).
+    if TEST_SCALAR_ALIASES.contains(&value) {
+        return Ok(PathBuf::from(BUILTIN_TEST_SCALAR_KEY));
+    }
+    if value.starts_with("std/") || value.starts_with("atto.std/") {
+        return Err(diagnostic(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+    }
     // New canonical built-in roots are pkg-free: "std.fs", "core.result",
     // "alloc.arena". Never reinterpret these as ordinary source files.
     // A relative-file linker must not impersonate built-ins; a real
@@ -106,14 +121,6 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     while word(toks.get(i), "import") {
         let pos = toks[i].pos;
         i += 1;
-        // Canonical package shorthand is NOT a file import. The bounded
-        // relative-file linker must not try a host filesystem lookup.
-        // This explicit rejection precedes generic selected-name parsing.
-        if word(toks.get(i), "pkg")
-            && toks.get(i + 1).is_some_and(|t| matches!(&t.tok, Tok::Str(_))) {
-            return Err(diagnostic(pos, "E_UNSUPPORTED",
-                "package namespace imports require a verified package-export resolver"));
-        }
         // Single explicit function selectors share the checked typed linker.
         // Preserve ordinary natural-name imports (including contextual names
         // followed by from/as). Nominal selectors parse but do not gain a
@@ -122,14 +129,22 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
         if explicit_selector || crate::import_v2::is_mixed(toks, i) {
-            let (typed, end) = crate::import_v2::parse_mixed(toks, i)?;
-            if !crate::import_v2::local_function_group(&typed) {
-                return Err(diagnostic(pos, "E_UNSUPPORTED", "only local direct function selectors are linked; class/module linking is not implemented"));
+            let (mut typed, end) = crate::import_v2::parse_mixed(toks, i)?;
+            if !crate::import_v2::local_file_view_group(&typed) {
+                return Err(diagnostic(pos, "E_UNSUPPORTED", "only flat local direct-function selections and one file namespace view are linked"));
             }
             let crate::import_v2::Source::Local(value) = &typed.source else { unreachable!() };
             let path = import_path(logical, value, pos)?;
+            // A local file is one static public view. Keep its namespace
+            // binding distinct from direct function selectors. Only real
+            // parsed function declarations participate in typed export lookup.
+            let namespace = typed.selectors.iter()
+                .find(|s| s.kind == crate::import_v2::Kind::Namespace)
+                .map(|s| s.binding.clone());
+            typed.selectors.retain(|s| s.kind == crate::import_v2::Kind::Fnc);
             let names = typed.selectors.iter().map(|s| (s.path.clone(), s.binding.clone())).collect();
-            result.push(Import { path, namespace: None, names, typed: Some(typed), pos });
+            let typed = if typed.selectors.is_empty() { None } else { Some(typed) };
+            result.push(Import { path, namespace, names, typed, pos });
             if result.len() > MAX_BINDINGS { return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations")); }
             i = end;
             continue;
@@ -140,6 +155,20 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             i += 1;
             require_word(toks, &mut i, "as", pos)?;
             namespace = Some(take_ident(toks, &mut i, pos)?);
+        } else if word(toks.get(i), "namespace")
+            && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
+                if name != "from" && name != "as") {
+            // A direct source file exposes its checked public namespace view.
+            // Keep declared module/class kinds distinct; do not manufacture
+            // those declarations or extend the existing file resolver's authority.
+            i += 1;
+            let requested = take_ident(toks, &mut i, pos)?;
+            namespace = Some(if word(toks.get(i), "as") {
+                i += 1;
+                take_ident(toks, &mut i, pos)?
+            } else {
+                requested
+            });
         } else {
             loop {
                 if names.len() >= MAX_BINDINGS {
@@ -350,8 +379,12 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             if units.len() >= MAX_FILES {
                 return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "too many imported files"));
             }
-            let text = load(&imp.path).map_err(|e| diagnostic(imp.pos, "E_IMPORT",
-                format!("cannot load source {}: {:?}", imp.path.display(), e.kind())))?;
+            let text = if imp.path == Path::new(BUILTIN_TEST_SCALAR_KEY) {
+                BUILTIN_TEST_SCALAR_SOURCE.to_owned()
+            } else {
+                load(&imp.path).map_err(|e| diagnostic(imp.pos, "E_IMPORT",
+                    format!("cannot load source {}: {:?}", imp.path.display(), e.kind())))?
+            };
             if text.len() > crate::SOURCE_CAP {
                 return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "imported file exceeds 64 KiB"));
             }

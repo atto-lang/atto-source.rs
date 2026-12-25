@@ -106,7 +106,7 @@ mod tests {
     impl Oracle {
         fn ready_at(&self, t: i64) -> bool {
             (self.cfg.limit == 0 || self.times.len() < self.cfg.limit as usize)
-                && self.times.last().map_or(true, |last| t - *last >= self.cfg.cooldown)
+                && self.times.last().is_none_or(|last| t - *last >= self.cfg.cooldown)
                 && (self.cfg.rate == 0 || self.times.iter().filter(|&&x| t - x < self.cfg.period).count() < self.cfg.rate as usize)
                 && (self.cfg.burst == 0 || (self.credit + self.cfg.rate * (t-self.now)).min(self.cfg.burst*self.cfg.period) >= self.cfg.period)
         }

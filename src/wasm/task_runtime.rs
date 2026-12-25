@@ -6,7 +6,7 @@
 //! ```text
 //!   0 i32 task type      4 i32 resume PC      8 i32 state
 //!  12 i32 generation    16 i64 result        24 i64 request
-//!  32 i32 free link     36 i32 wake epoch (checked profile), otherwise reserved
+//!  32 i32 free link     36 i32 optional checked wake epoch
 //!  40 .. 40+8*64 frame slots (params, then locals)
 //! ```
 //!
@@ -20,19 +20,38 @@
 //! 0 DONE, 1 CALL, 2 AWAIT, 3 SPAWN, 4 DETACH, 5 SLEEP, 6 COOPERATE.
 use super::*;
 use crate::check::{TSuspend, TTask, TTaskStep};
-use crate::check::MAX_TASK_SLOTS;
+use crate::check::{MAX_TASK_SLOTS, task_slot_offset};
 
 pub const PANIC_TASK: i32 = 7;
-const SLOTS: u32 = 40;
-pub(super) const TASK_FRAME_BYTES: i32 = 40 + 8 * MAX_TASK_SLOTS as i32;
+fn slot_offset(index: usize) -> u32 {
+    task_slot_offset(index).expect("typed task frame slot in bounds")
+}
+// One bit per eight-byte-aligned address in the original 1 MiB memory.
+// Reserve the tail from ALL bump allocations in task modules, including
+// strings/classes. Static literals are capped at 32 KiB by the checker.
+const TASK_BITMAP_BYTES: i32 = (HEAP_PAGES as i32 * 65536) / 64;
+pub(super) const TASK_HEAP_LIMIT: i32 = HEAP_PAGES as i32 * 65536 - TASK_BITMAP_BYTES;
+
+fn bitmap_addr(e: &mut Emit, ptr: u32) {
+    e.get(ptr); e.i32c(6); e.op(0x76); // ptr >>u 6
+    e.i32c(TASK_HEAP_LIMIT); e.op(0x6A);
+}
+fn bitmap_mask(e: &mut Emit, ptr: u32) {
+    e.i32c(1); e.get(ptr); e.i32c(3); e.op(0x76);
+    e.i32c(7); e.op(0x71); e.op(0x74); // 1 << ((ptr >>u 3) & 7)
+}
+fn bitmap_load(e: &mut Emit) { e.op(0x2D); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
+fn bitmap_store(e: &mut Emit) { e.op(0x3A); uleb(&mut e.code, 0); uleb(&mut e.code, 0); }
+pub(super) const TASK_FRAME_BYTES: i32 = crate::check::TASK_FRAME_BYTES as i32;
 const LIVE: i32 = 1;
 const RUNNING: i32 = 2;
 const DONE: i32 = 3;
 const CLOSED: i32 = 5;
+// Internal close-only PC; no normal step graph can reach it.
+const CLOSE_CLEANUP_PC: i32 = -1;
 const WAKE_EPOCH_OFFSET: u32 = 36;
 /// Back-edge budget per turn before a task cooperates (status 6).
 const FUEL_PER_TURN: i32 = 4096;
-/// Number of runtime functions appended by [`bodies`].
 pub(super) const RT_NEW: u32 = 0;
 pub(super) const RT_CHECK: u32 = 1;
 pub(super) const RT_HANDLE: u32 = 2;
@@ -110,22 +129,52 @@ pub(super) fn max_child_args(task: &TTask) -> usize {
     }).max().unwrap_or(0)
 }
 
+// All admitted persistent sites are top-level and statically ordered.
+// Consume the persisted activation before calling a trusted observer.
+// A host trap leaves RUNNING, which cannot be recycled by the close ABI.
+fn task_defers(e: &mut Emit, body: &[TStmt], fp: u32) {
+    for stmt in body.iter().rev() {
+        if let TStmt::Defer { flag, args, body, .. } = stmt {
+            e.get(*flag);
+            e.open(0x04, 0x40, Frame::Other);
+            e.i32c(0); e.set(*flag);
+            e.get(fp); e.i64c(0); e.store_i64(slot_offset(*flag as usize));
+            e.stmts(body);
+            for (slot, _) in args.iter().rev() {
+                e.get(fp); e.i64c(0); e.store_i64(slot_offset(*slot as usize));
+            }
+            e.close();
+        }
+    }
+}
 
+fn has_task_defers(body: &[TStmt]) -> bool {
+    body.iter().any(|s| matches!(s, TStmt::Defer { .. }))
+}
 
 /// Emit the body of `resume_k` for one planned task. `slots` are the frame
 /// slot types (callable params then locals).
 pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Type], r: ResumeLocals) {
-    let (frame, wake, _, _) = e.l.task_globals.expect("task globals");
+    let (frame, wake, _) = e.l.task_globals.expect("task globals");
     let save = |e: &mut Emit| {
         e.get(r.fp); e.get(r.pc); e.store_i32(4);
         for (i, t) in slots.iter().enumerate() {
-            e.get(r.fp); e.get(i as u32); slot_store(e, *t, SLOTS + 8 * i as u32);
+            e.get(r.fp); e.get(i as u32); slot_store(e, *t, slot_offset(i));
         }
     };
     e.global_get(frame); e.set(r.fp);
     e.get(r.fp); e.load_i32(4); e.set(r.pc);
     for (i, t) in slots.iter().enumerate() {
-        e.get(r.fp); slot_load(e, *t, SLOTS + 8 * i as u32); e.set(i as u32);
+        e.get(r.fp); slot_load(e, *t, slot_offset(i)); e.set(i as u32);
+    }
+    let body = &p.funcs[task.function as usize].body;
+    let cleanup = has_task_defers(body);
+    if cleanup {
+        e.get(r.pc); e.i32c(CLOSE_CLEANUP_PC); e.op(0x46);
+        e.open(0x04, 0x40, Frame::Other);
+        task_defers(e, body, r.fp);
+        e.i32c(0); e.op(0x0F);
+        e.close();
     }
     e.i32c(FUEL_PER_TURN); e.set(r.fuel);
     e.open(0x03, 0x40, Frame::Task);
@@ -159,13 +208,6 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                 }
                 next(e, *to);
             }
-            TTaskStep::ReadyInt { value, dest } => {
-                e.expr(value);
-                if let Some(slot) = dest { e.set(*slot); } else { e.op(0x1A); }
-                e.i32c(pc as i32 + 1); e.set(r.pc);
-                save(e);
-                e.i32c(6); e.op(0x0F); // COOPERATE, no host payload
-            }
             TTaskStep::Suspend(op) => {
                 let status = match op {
                     TSuspend::Call { function, args } | TSuspend::Spawn { function, args, .. } => {
@@ -193,7 +235,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                                 I64 => {},
                                 _ => e.op(0xBF), // f64.reinterpret_i64
                             }
-                            slot_store(e, a.ty, SLOTS + 8 * j as u32);
+                            slot_store(e, a.ty, slot_offset(j));
                         }
                         e.get(r.fp);
                         e.get(r.child); e.call(rt(e.l, RT_HANDLE));
@@ -206,7 +248,6 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     }
                     TSuspend::Await(v) => { e.get(r.fp); e.expr(v); e.store_i64(24); 2 }
                     TSuspend::Sleep(v) => { e.get(r.fp); e.expr(v); e.store_i64(24); 5 }
-                    TSuspend::ReadyInt(_) => unreachable!("ready integer planned as its own step"),
                 };
                 e.i32c(pc as i32 + 1); e.set(r.pc);
                 save(e);
@@ -225,6 +266,7 @@ pub(super) fn resume_body(e: &mut Emit, p: &TProgram, task: &TTask, slots: &[Typ
                     if vt(v.ty) == Some(I32) { e.op(0xAD); } // i64.extend_i32_u
                     e.store_i64(16);
                 }
+                if cleanup { task_defers(e, body, r.fp); }
                 e.i32c(0); e.op(0x0F); // DONE
             }
             TTaskStep::Unreachable => task_panic(e),
@@ -253,7 +295,7 @@ fn run_turn(e: &mut Emit<'_>, p: &TProgram, ptr: u32, status: u32, frame: u32, w
 }
 
 pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig, Vec<u8>)> {
-    let (frame, wake, free, frontier) = l.task_globals.expect("task globals");
+    let (frame, wake, free) = l.task_globals.expect("task globals");
     let mut out = Vec::with_capacity(runtime_names(checked_wakes).len());
     let make = |locals: &[Type]| Emit {
         l,
@@ -274,9 +316,9 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     let clear = |e: &mut Emit, ptr: u32| {
         e.get(ptr); e.i64c(0); e.store_i64(16);
         e.get(ptr); e.i64c(0); e.store_i64(24);
-        e.get(ptr); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET);
+        if checked_wakes { e.get(ptr); e.i32c(0); e.store_i32(WAKE_EPOCH_OFFSET); }
         for n in 0..MAX_TASK_SLOTS as u32 {
-            e.get(ptr); e.i64c(0); e.store_i64(SLOTS + 8 * n);
+            e.get(ptr); e.i64c(0); e.store_i64(slot_offset(n as usize));
         }
     };
 
@@ -284,15 +326,13 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     let mut e = make(&[Type::Bool, Type::Bool]);
     e.global_get(free); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other);
-    // The task arena grows downward in fixed strides from the memory end;
-    // other objects grow upward. Check remaining capacity before subtraction.
-    e.global_get(1); e.global_get(frontier); e.op(0x4B);
-    e.open(0x04, 0x40, Frame::Other); panic(&mut e.code, PANIC_HEAP); e.close();
-    e.global_get(frontier); e.global_get(1); e.op(0x6B);
-    e.i32c(TASK_FRAME_BYTES); e.op(0x49);
-    e.open(0x04, 0x40, Frame::Other); panic(&mut e.code, PANIC_HEAP); e.close();
-    e.global_get(frontier); e.i32c(TASK_FRAME_BYTES); e.op(0x6B); e.set(1);
-    e.get(1); e.global_set(frontier);
+    // 8-byte align the shared bump allocator, then take a fresh frame.
+    e.global_get(1); e.i32c(7); e.op(0x6A); e.i32c(-8); e.op(0x71); e.global_set(1);
+    e.i32c(TASK_FRAME_BYTES); e.call(l.helper(H_ALLOC)); e.set(1);
+    // Mark an actual fresh allocation. The bit survives close/reuse; state
+    // and generation remain separate guards. No scan of prior allocations.
+    bitmap_addr(&mut e, 1); bitmap_addr(&mut e, 1); bitmap_load(&mut e);
+    bitmap_mask(&mut e, 1); e.op(0x72); bitmap_store(&mut e);
     e.i32c(1); e.set(2);
     e.op(0x05);
     e.global_get(free); e.set(1);
@@ -302,7 +342,8 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     e.get(2); e.i32c(-1); e.op(0x46);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close(); // no generation wrap
     e.get(2); e.i32c(1); e.op(0x6A); e.set(2);
-    // Do not unlink until all generation admission checks succeed.
+    // Do not unlink a closed frame before all reuse admission checks pass.
+    // Generation exhaustion remains a terminal admission failure.
     e.get(1); e.load_i32(32); e.global_set(free);
     e.close();
     e.get(1); e.get(0); e.store_i32(0);
@@ -310,7 +351,6 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     e.get(1); e.i32c(LIVE); e.store_i32(8);
     e.get(1); e.get(2); e.store_i32(12);
     e.get(1); e.i32c(0); e.store_i32(32);
-    e.get(1); e.i32c(0); e.store_i32(36);
     clear(&mut e, 1);
     e.get(1);
     e.op(0x0B);
@@ -321,16 +361,16 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     e.get(0); e.op(0xA7); e.set(1);
     e.get(1); e.i32c(8); e.op(0x49);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.get(1); e.i32c(HEAP_PAGES as i32 * 65536 - TASK_FRAME_BYTES); e.op(0x4B);
+    e.get(1); e.i32c(TASK_HEAP_LIMIT - TASK_FRAME_BYTES); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(1); e.i32c(7); e.op(0x71);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    // Membership is exact: frontier <= ptr <= end-frame and
-    // (end - ptr) % frame == 0. No allocation-count-dependent traversal.
-    e.get(1); e.global_get(frontier); e.op(0x49);
+    e.get(1); e.i32c(TASK_FRAME_BYTES); e.op(0x6A); e.global_get(1); e.op(0x4B);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
-    e.i32c(HEAP_PAGES as i32 * 65536); e.get(1); e.op(0x6B);
-    e.i32c(TASK_FRAME_BYTES); e.op(0x70); // i32.rem_u
+    // Exact allocation-start membership, constant number of instructions.
+    // Bounds and alignment above ensure the bitmap byte index is in range.
+    bitmap_addr(&mut e, 1); bitmap_load(&mut e);
+    bitmap_mask(&mut e, 1); e.op(0x71); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
     e.get(0); e.i64c(32); e.op(0x88); e.op(0xA7); e.set(2);
     e.get(2); e.op(0x45);
@@ -403,6 +443,20 @@ pub(super) fn bodies(p: &TProgram, l: &Layout, checked_wakes: bool) -> Vec<(Sig,
     e.get(1); e.load_i32(8); e.i32c(DONE); e.op(0x46);
     e.op(0x72); e.op(0x45);
     e.open(0x04, 0x40, Frame::Other); task_panic(&mut e); e.close();
+    // For the admitted persistent scalar slice, closing a LIVE frame is
+    // a trusted cancellation turn after the host has quiesced its callbacks.
+    // A never-started frame has no active flags; DONE has already drained.
+    for (ty, task) in p.tasks.iter().enumerate() {
+        if !has_task_defers(&p.funcs[task.function as usize].body) { continue; }
+        e.get(1); e.load_i32(8); e.i32c(LIVE); e.op(0x46);
+        e.get(1); e.load_i32(0); e.i32c(ty as i32); e.op(0x46); e.op(0x71);
+        e.open(0x04, 0x40, Frame::Other);
+        e.get(1); e.i32c(RUNNING); e.store_i32(8);
+        e.get(1); e.i32c(CLOSE_CLEANUP_PC); e.store_i32(4);
+        e.get(1); e.global_set(frame);
+        e.call(l.func(task.function)); e.op(0x1A); // close-only branch returns DONE
+        e.close();
+    }
     clear(&mut e, 1);
     e.get(1); e.i32c(0); e.store_i32(4);
     e.get(1); e.i32c(CLOSED); e.store_i32(8);

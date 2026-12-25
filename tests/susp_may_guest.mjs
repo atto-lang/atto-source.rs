@@ -79,9 +79,7 @@ try {
  assert.deepEqual(WebAssembly.Module.imports(readyModule),[]);
  const api=new WebAssembly.Instance(readyModule,{}).exports;
  const h=api.atto_task_main();
- // COOPERATE is an explicit local turn, not a host I/O request.
- assert.equal(api.atto_task_resume(h,0n),6,'ready-int await cooperates exactly once');
- assert.equal(api.atto_task_resume(h,0n),0,'ready-int await finishes on the next turn without host suspension');
+ assert.equal(api.atto_task_resume(h,0n),0,'immediately-ready integer must not request host suspension');
  assert.equal(api.atto_task_result(h),42n);
  api.atto_task_close(h);
  assert.equal(api.panic_code.value,0);
@@ -91,6 +89,6 @@ try {
  assert.ifError(reject.error);assert.equal(reject.signal,null);assert.equal(reject.status,1,reject.stderr);
  assert.match(reject.stderr,/\bE_(?:SUSPEND|EFFECT)\b/);
  assert.equal(existsSync(unmarkedOut),false);
- console.log('SUSP_MAY_READY_INT PASS result=42 cooperative_turns=1 external_request=0 unmarked_rejected=1');
+ console.log('SUSP_MAY_READY_INT PASS result=42 external_request=0 unmarked_rejected=1');
 
 }finally{rmSync(work,{recursive:true,force:true});}
