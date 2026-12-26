@@ -21,10 +21,12 @@ jobs:
           import {readFileSync,writeFileSync,existsSync,mkdtempSync} from 'node:fs';
           import assert from 'node:assert/strict';
           const base=mkdtempSync('/tmp/atto-');
+          const seen=new Set();
           let passed=0, rejected=0;
           for(const row of readFileSync('tests/callable-v1/cases.tsv','utf8').trimEnd().split('\n')){
             const [id,expected,src]=row.split('\t');
             assert.match(id,/^[a-z0-9_]+$/);
+            assert.ok(!seen.has(id));seen.add(id);
             const path=base+'/'+id;
             writeFileSync(path+'.atto',src);
             const r=spawnSync('./target/debug/attoc',[path+'.atto','-o',path+'.wasm'],{encoding:'utf8',timeout:10000});
@@ -39,8 +41,15 @@ jobs:
             const {instance}=await WebAssembly.instantiate(bytes,{});
             assert.equal(instance.exports.main(),BigInt(expected),id);
             console.log('GUEST',id,bytes.length);
+            writeFileSync('guest-'+id+'.wasm',bytes);
             passed++;
           }
-          assert.deepEqual([passed,rejected],[75,22]);
+          assert.deepEqual([passed,rejected],[77,25]);
           console.log({passed,rejected});
           NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: callable-guests
+          path: guest-*.wasm
+          if-no-files-found: error
+          retention-days: 1
