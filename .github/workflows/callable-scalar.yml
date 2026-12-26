@@ -1,7 +1,7 @@
 name: Callable scalar guest parity
 on:
   pull_request:
-    paths: ['src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
+    paths: ['Cargo.toml', 'src/wasm.rs', 'src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: cargo build --bin attoc
+      - run: cargo build --bin attoc && cp target/debug/attoc target/attoc-browser
+      - run: cargo build --bin attoc --features isolated-scalar-abi
       - name: Compile and execute actual Wasm
         run: |
           node --input-type=module <<'NODE'
@@ -37,8 +38,15 @@ jobs:
               continue;
             }
             assert.equal(r.status,0,id+' '+r.stderr);
+            const original=spawnSync('./target/attoc-browser',[path+'.atto','-o',path+'.browser.wasm']);
+            assert.equal(original.status,0,id);
+            const browser=await WebAssembly.instantiate(readFileSync(path+'.browser.wasm'),{});
+            assert.equal(browser.instance.exports.main(),BigInt(expected));
+            assert.ok(browser.instance.exports.panic_code instanceof WebAssembly.Global);
             const bytes=readFileSync(path+'.wasm');
             const {instance}=await WebAssembly.instantiate(bytes,{});
+            assert.deepEqual(Object.keys(instance.exports).sort(),['main','memory']);
+            assert.equal(instance.exports.memory.buffer.byteLength,65536);
             assert.equal(instance.exports.main(),BigInt(expected),id);
             console.log('GUEST',id,bytes.length);
             writeFileSync('guest-'+id+'.wasm',bytes);
