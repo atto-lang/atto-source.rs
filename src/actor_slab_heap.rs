@@ -303,8 +303,7 @@ impl ActorSlabHeap {
         let first = self.high_water;
         let end = needed * PAGE_BYTES;
         let target = if end <= self.mem.len() { self.mem.len() } else {
-            (((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-                .min(self.reserve as u64) as usize).min(self.budget)
+            rounded_commit_target(end, self.granule, self.reserve).min(self.budget)
         };
         let mut remaining = cap.checked_sub(self.aggregate_backing_capacity_bytes().ok_or(SlabError::BudgetExceeded)?)
             .ok_or(SlabError::BudgetExceeded)?;
@@ -509,8 +508,7 @@ impl ActorSlabHeap {
         if end > self.reserve {
             return Err(SlabError::OutOfMemory);
         }
-        let mut target = ((end as u64).div_ceil(self.granule as u64) * self.granule as u64)
-            .min(self.reserve as u64) as usize;
+        let mut target = rounded_commit_target(end, self.granule, self.reserve);
         if target > self.budget {
             if end > self.budget {
                 return Err(SlabError::BudgetExceeded);

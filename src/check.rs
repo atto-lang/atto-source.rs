@@ -6567,8 +6567,6 @@ impl<'a> FnCx<'a> {
             ExprKind::Spread(..) =>
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "spread arguments and collection spread are parsed but not yet lowered to browser Wasm")),
-            ExprKind::Array(_) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "array literals are parsed but not yet lowered to browser Wasm")),
             ExprKind::Lambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "lambdas are parsed but closure typing, captures, and browser Wasm lowering are not implemented")),
         })
