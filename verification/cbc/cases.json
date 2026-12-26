@@ -1,0 +1,62 @@
+{
+  "repository": "atto-lang/atto-platform-conformance",
+  "commit": "dc8b73ea4c743b82ed24a3ef81463263653b3fb6",
+  "cases": [
+    {
+      "id": "nominal-user-id",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/pass/nominal-user-id.atto",
+      "kind": "PASS",
+      "expected_exit": 42,
+      "source": "define newtype UserId(i64);\ndefine newtype OrderId(i64);\nfnc accept_user(UserId id) -> i64 { return 42; }\nfnc main() -> i64 {\n  val UserId id = UserId.from_const(7);\n  return accept_user(id);\n}\n"
+    },
+    {
+      "id": "closed-port-boundaries",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/pass/closed-port-boundaries.atto",
+      "kind": "PASS",
+      "expected_exit": 42,
+      "source": "define newtype Port(i64)\n  where value gte 1 and value lte 65535;\nend\nfnc main() -> i64 {\n  val Port low = Port.from_const(1);\n  val Port high = Port.from_const(65535);\n  return 42;\n}\n"
+    },
+    {
+      "id": "dynamic-port-try-from",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/pass/dynamic-port-try-from.atto",
+      "kind": "PASS",
+      "expected_exit": 42,
+      "source": "define newtype Port(i64)\n  where value gte 1 and value lte 65535;\nend\nfnc check_port(i64 raw) -> Result<Port, RangeError> {\n  return Port.try_from(raw);\n}\nfnc main() -> i64 {\n  return match check_port(65536) over\n    on Err(_) -> 42,\n    on Ok(_) -> 0,\n  end;\n}\n"
+    },
+    {
+      "id": "nominal-mix",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/fail/nominal-mix.atto",
+      "kind": "REJECT",
+      "expected_error": "E_NEWTYPE_MISMATCH",
+      "source": "define newtype UserId(i64);\ndefine newtype OrderId(i64);\nfnc accept_user(UserId id) -> i64 { return 42; }\nfnc main() -> i64 {\n  val OrderId order = OrderId.from_const(7);\n  return accept_user(order);\n}\n"
+    },
+    {
+      "id": "raw-base-assignment",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/fail/raw-base-assignment.atto",
+      "kind": "REJECT",
+      "expected_error": "E_NEWTYPE_CONSTRUCTION",
+      "source": "define newtype UserId(i64);\nfnc main() -> i64 {\n  val UserId id = 7;\n  return 42;\n}\n"
+    },
+    {
+      "id": "invalid-port-zero",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/fail/invalid-port-zero.atto",
+      "kind": "REJECT",
+      "expected_error": "E_RANGE_INVALID",
+      "source": "define newtype Port(i64)\n  where value gte 1 and value lte 65535;\nend\nfnc main() -> i64 {\n  val Port invalid = Port.from_const(0);\n  return 42;\n}\n"
+    },
+    {
+      "id": "empty-range",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/fail/empty-range.atto",
+      "kind": "REJECT",
+      "expected_error": "E_RANGE_INVALID",
+      "source": "define newtype Broken(i64)\n  where value gte 10 and value lte 9;\nend\nfnc main() -> i64 { return 42; }\n"
+    },
+    {
+      "id": "unproven-predicate",
+      "path": "fixtures/opaque-newtypes-bounds-const-generics-v1/fail/unproven-predicate.atto",
+      "kind": "REJECT",
+      "expected_error": "E_RANGE_UNPROVEN",
+      "source": "define newtype Prime(i64)\n  where is_prime(value);\nend\nfnc main() -> i64 { return 42; }\n"
+    }
+  ]
+}

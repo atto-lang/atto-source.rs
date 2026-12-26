@@ -3842,7 +3842,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Unary(op, inner) => self.unary(*op, inner, e.pos),
             ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
-            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.pos),
+            ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
@@ -3957,11 +3957,40 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
-    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, pos: Pos) -> R<TE> {
+    // Visit operands left to right without keeping an expr/value/binary
+    // stack frame for every operator. Combine at the original AST node so
+    // grouping, source positions, type conversions and error order survive.
+    fn binary_tree(&mut self, root: &Expr) -> R<TE> {
+        enum Work<'a> {
+            Visit(&'a Expr),
+            Combine(BinOp, Pos),
+        }
+        let mut work = vec![Work::Visit(root)];
+        let mut values = Vec::new();
+        while let Some(step) = work.pop() {
+            match step {
+                Work::Visit(node) => match &node.kind {
+                    ExprKind::Binary(op, left, right) => {
+                        work.push(Work::Combine(*op, node.pos));
+                        work.push(Work::Visit(right));
+                        work.push(Work::Visit(left));
+                    }
+                    _ => values.push(self.value(node)?),
+                },
+                Work::Combine(op, pos) => {
+                    // Both children completed or the visitor already returned Err.
+                    let right = values.pop().expect("checked right operand");
+                    let left = values.pop().expect("checked left operand");
+                    values.push(self.binary_values(op, left, right, pos)?);
+                }
+            }
+        }
+        Ok(values.pop().expect("checked binary root"))
+    }
+
+    fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
         let op = &op;
         Ok({
-            let a = self.value(l)?;
-            let b = self.value(r)?;
             if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr) {
                 if a.ty != Type::Int || b.ty != Type::Int {
