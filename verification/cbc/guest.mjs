@@ -44,3 +44,8 @@ for(const id of ['bool','u64','string','f64','i32','String','Option','Array','Po
 }
 await check('define newtype ArrayId(i64); fnc main() -> i64 { val ArrayId x = ArrayId.from_const(7); return x.to_base(); }',7n);
 console.log('PASS distinct ArrayId');
+for(const [expr,want] of [
+  ['20 - 5 - 3',12n],['20 - (5 - 3)',18n],['3 + 4 * 5',23n],
+  [Array(250).fill('1').join(' + '),250n]
+]) await check('pub fnc main(): int { return '+expr+'; }',want);
+console.log('PASS grouping, precedence and long operator chain');

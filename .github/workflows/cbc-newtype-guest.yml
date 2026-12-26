@@ -33,3 +33,9 @@ jobs:
           rustc --edition=2021 --crate-name atto_compiler --crate-type rlib src/lib.rs -o "$RUNNER_TEMP/libatto_compiler.rlib"
           rustc --edition=2021 verification/cbc/compile.rs --extern atto_compiler="$RUNNER_TEMP/libatto_compiler.rlib" -o "$RUNNER_TEMP/cbc-bridge"
           node verification/cbc/guest.mjs "$RUNNER_TEMP/cbc-bridge"
+      - name: Check long chains on the default test thread stack
+        run: |
+          set -eu
+          rustc --edition=2021 --test tests/fixtures.rs --extern atto_compiler="$RUNNER_TEMP/libatto_compiler.rlib" -o "$RUNNER_TEMP/cbc-fixtures"
+          "$RUNNER_TEMP/cbc-fixtures" --exact long_operator_and_elif_chains_fail_closed_instead_of_overflowing | tee "$RUNNER_TEMP/chains.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/chains.log"
