@@ -595,9 +595,7 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         }
         ExprKind::Slice { base, start, end, step } => {
             rewrite_expr(base, d)?;
-            for part in [start, end, step] {
-                if let Some(expr) = part { rewrite_expr(expr, d)?; }
-            }
+            for expr in [start, end, step].into_iter().flatten() { rewrite_expr(expr, d)?; }
             Ok(())
         }
         ExprKind::Spread(source) => rewrite_expr(source, d),

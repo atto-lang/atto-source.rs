@@ -1645,16 +1645,16 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, None, false, false, false)
+    emit_inner(p, EmitProfile::default())
 }
 
 /// Only called after the compiler's narrow checked mobile admission (#1199).
 pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
-    emit_inner(p, false, false, None, Some(index), false, false, false)
+    emit_inner(p, EmitProfile { mobile_counter: Some(index), ..Default::default() })
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, None, false, true, false)
+    emit_inner(p, EmitProfile { checked_wakes: true, ..Default::default() })
 }
 
 /// Closed synchronous scalar ABI with an explicitly provisioned, fixed 64 KiB
@@ -1671,7 +1671,7 @@ pub(crate) fn emit_private_scalar_memory_v1(p: &TProgram) -> Result<Vec<u8>, &'s
     if !entry.params.is_empty() || entry.ret != Type::Int {
         return Err("entry must be () -> int");
     }
-    let bytes = emit_inner(p, false, false, None, None, false, false, true);
+    let bytes = emit_inner(p, EmitProfile { private_scalar_memory: true, ..Default::default() });
     if bytes.len() > MAX_OUTPUT { return Err("artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1682,12 +1682,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), None, false, false, false)
+    emit_inner(p, EmitProfile { quantity_division: true, sequence_runner: Some(2), ..Default::default() })
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, None, false, false, false)
+    emit_inner(p, EmitProfile { quantity_division: true, ..Default::default() })
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1703,7 +1703,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, None, false, false, false);
+    let bytes = emit_inner(p, EmitProfile { function_coverage: true, ..Default::default() });
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1774,9 +1774,22 @@ fn verified_class_getter(f: &crate::check::TFunc) -> Option<(Type, Type, u32)> {
 }
 
 pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
-    emit_inner(p,false,false,None,None,true,false, false)
+    emit_inner(p, EmitProfile { host_task: true, ..Default::default() })
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, mobile_counter: Option<u32>, host_task:bool, checked_wakes: bool, private_scalar_memory: bool) -> Vec<u8> {
+/// Opt-in emission profile; the default is the ordinary browser artifact.
+#[derive(Default)]
+struct EmitProfile {
+    quantity_division: bool,
+    function_coverage: bool,
+    sequence_runner: Option<u32>,
+    mobile_counter: Option<u32>,
+    host_task: bool,
+    checked_wakes: bool,
+    private_scalar_memory: bool,
+}
+
+fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
+    let EmitProfile { quantity_division, function_coverage, sequence_runner, mobile_counter, host_task, checked_wakes, private_scalar_memory } = profile;
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.

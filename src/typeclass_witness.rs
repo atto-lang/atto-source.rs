@@ -207,10 +207,9 @@ fn concrete_signatures(tokens: &[Token]) -> Result<BTreeMap<String, (Vec<String>
                     if tok(tokens, j, Tok::RParen) && tok(tokens, j+1, Tok::Colon)
                         && tok(tokens, j+3, Tok::LBrace) {
                         if let Some(ret) = word(tokens, j+2) {
-                            if scalar(ret) || ret == "void" {
-                                if defs.insert(name, (params, ret.to_string())).is_some() {
-                                    return Err(error(tokens[i].pos, "E_WITNESS_AMBIGUOUS", "target overloading is not allowed"));
-                                }
+                            if (scalar(ret) || ret == "void")
+                                && defs.insert(name, (params, ret.to_string())).is_some() {
+                                return Err(error(tokens[i].pos, "E_WITNESS_AMBIGUOUS", "target overloading is not allowed"));
                             }
                         }
                     }
@@ -293,7 +292,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
             }
         }
     }
-    for ((name, _), _) in &impls {
+    for (name, _) in impls.keys() {
         if !classes.contains_key(name) {
             return Err(error(tokens[0].pos, "E_WITNESS_ORPHAN", "implementation needs a source-owned typeclass"));
         }
@@ -377,7 +376,7 @@ mod tests {
             (DECL.replace("fnc add(Self, Self): Output;", "fnc Output(Self, Self): Output;"), "E_WITNESS_AMBIGUOUS"),
             (format!("{DECL} let add_int = 7;"), "E_WITNESS_AMBIGUOUS"),
         ] {
-            let err = lower(lex(&src).unwrap()).err().expect(&src);
+            let err = lower(lex(&src).unwrap()).expect_err(&src);
             assert_eq!(err.code, expected, "{src}");
         }
     }

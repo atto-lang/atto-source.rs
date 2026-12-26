@@ -74,7 +74,7 @@ fn spread_only_parses_in_collection_and_call_contexts() {
         matches!(&args[0].kind, ExprKind::Spread(..))));
 }
 #[test]
-fn Unicode_scalar_slice_is_recognized_without_claiming_execution() {
+fn unicode_scalar_slice_is_recognized_without_claiming_execution() {
     let stmts = parse_body("val text = \"héllo\"; val a = text[1]; val b = text[:2];").unwrap();
     assert!(matches!(init(&stmts, "a"), ExprKind::Index(..)));
     assert!(matches!(init(&stmts, "b"), ExprKind::Slice { .. }));

@@ -52,12 +52,12 @@ pub fn inspect(tokens: &[Token]) -> Result<Vec<TypeCandidate>, Diagnostic> {
         let begin = i + 2;
         let mut end = None;
         let mut commas = 0usize;
-        for j in begin..tokens.len() {
-            match &tokens[j].tok {
+        for (j, token) in tokens.iter().enumerate().skip(begin) {
+            match &token.tok {
                 Tok::Lt => {
                     depth += 1;
                     if depth > MAX_STREAM_GENERIC_NESTING {
-                        return Err(error(tokens[j].pos, "E_STREAM_TYPE",
+                        return Err(error(token.pos, "E_STREAM_TYPE",
                             "iterator generic nesting exceeds 128"));
                     }
                 }
