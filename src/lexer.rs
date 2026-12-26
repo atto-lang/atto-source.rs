@@ -34,7 +34,7 @@ pub enum Tok {
     Colon,
     ColonColon,
     Arrow,
-    /// Exact contiguous return-first callable delimiter `<-`.
+    /// Return-first callable delimiters `<-` and `•`; same parser token.
     LeftArrow,
     /// U+2022 return-first signature delimiter, never a binding transfer.
     SignatureBullet,
