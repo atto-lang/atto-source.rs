@@ -251,7 +251,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             // Keep != and exact !eq comparison token boundaries unchanged, and
             // keep the blocked trap!? candidate separate (spec #468).
             if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
-                | "take" | "move" | "borrow" | "share" | "mut" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand")
+                | "take" | "move" | "borrow" | "share" | "mut" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand"
+                | "checkpoint" | "fork" | "migrate" | "hibernate" | "restore"
+                | "suspend" | "resume" | "terminate")
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(s == "trap" && chars.get(i + 1) == Some(&'?'))
