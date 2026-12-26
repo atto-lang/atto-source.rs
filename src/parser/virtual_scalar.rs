@@ -46,7 +46,8 @@ impl Parser {
             loop{
                 if args.len()>=MAX_PARAMS||(!parens&&self.pos().line!=pos.line){return Err(err(self.pos()))}
                 let at=self.pos();
-                if matches!(op.as_str(),"partial"|"curry")&&self.eat(&Tok::Dollar){
+                if (matches!(op.as_str(),"partial"|"curry")&&self.eat(&Tok::Dollar)) ||
+                    (op=="partial"&&self.eat(&Tok::ColonColon)){
                     args.push(Expr{kind:ExprKind::Var(HOLE.into()),pos:at});
                 }else{args.push(self.parse_expr()?);}
                 if !self.eat(&Tok::Comma){break}
@@ -75,6 +76,14 @@ pub(super) fn lower(p:&mut Program)->R<()>{
         sig.entry(f.name.clone()).and_modify(|n|*n=None).or_insert(ok.then_some(f.params.len()));
     }
     for f in &mut p.funcs{
+        if let [Stmt::Return(Some(e),_)]=f.body.as_mut_slice(){
+            if let Some((r,"arity",args))=selection(e){
+                let name=var(r)?;
+                if !args.is_empty()||f.params.iter().any(|a|a.name==name){return Err(err(e.pos))}
+                let n=sig.get(name).copied().flatten().ok_or_else(||err(e.pos))?;
+                e.kind=ExprKind::Int(Some(n as u64));
+            }
+        }
         let Some(Stmt::Bind{init,..})=f.body.first() else{continue};
         if selection(init).is_none(){continue}
         let pos=f.pos;
