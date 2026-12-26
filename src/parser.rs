@@ -256,6 +256,9 @@ fn reject_intrinsic_type_name(name: &str, pos: Pos) -> R<()> {
 pub(crate) const APPLY_TUPLE_LITERAL_NAME: &str = "$atto_apply_tuple_literal";
 // Alternating static string labels and expression operands; consumed only by checked callable lowering.
 pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
+// Internal binding name cannot be lexed from source.
+pub(crate) const SCALAR_SET_TEMP_PREFIX: &str = "$atto_set_value_";
+const NESTED_SET_MARKER: &str = "$atto_nested_set";
 
 // Shared with Tuple preprocessing: the token boundary rule must never
 // disagree about which commas belong to a grouped bare invocation.
@@ -335,6 +338,9 @@ pub struct Parser {
     pattern_type_spellings: std::collections::BTreeMap<String, Pos>,
     pattern_type_aliases: std::collections::BTreeMap<String, Vec<Type>>,
     pattern_alias_uses: std::collections::BTreeSet<usize>,
+    // Enabled only while reading an ordinary direct binding/return expression.
+    nested_set_enabled: bool,
+    nested_set_seen: usize,
     implicit_local_loan_profile: bool,
     warnings: Vec<Diagnostic>,
     // Opt-in host exporter provenance; never needed for guest lowering.
@@ -503,6 +509,8 @@ impl Parser {
             implicit_local_loan_profile: false,
             warnings: Vec::new(),
             return_clause_sites: None,
+            nested_set_enabled: false,
+            nested_set_seen: 0,
         }
     }
 
@@ -3092,7 +3100,7 @@ impl Parser {
                         "explicit/end callable bodies cannot contain comma-separated items"));
                 }
                 let start = self.i;
-                body.push(self.parse_stmt()?);
+                self.parse_stmt_into(&mut body)?;
                 if self.i == start {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "explicit/end body statement did not consume source"));
@@ -3416,6 +3424,52 @@ impl Parser {
     }
 
     fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) -> R<()> {
+        if self.nested_set_enabled {
+            // Nested callable statement lists have their own marker scope.
+            // Restore the outer count on every return, including errors.
+            let outer_count = self.nested_set_seen;
+            self.nested_set_enabled = false;
+            let result = self.parse_stmt_into(out);
+            self.nested_set_enabled = true;
+            self.nested_set_seen = outer_count;
+            return result;
+        }
+        // Explicit scalar set initializers and returns are staged (#2109).
+        let nested_set = !self.in_generator && self.nested_set_ahead();
+        if matches!(self.word_at(0), Some("val" | "const" | "let")) {
+            // Only a binding initialized by an explicit scalar set is staged;
+            // every other binding keeps the ordinary parser (transfer,
+            // directional and bare-root initializers).
+            let start = self.i;
+            if let Ok((kind, name, ty, pos, explicit_mut)) = self.parse_binding_head() {
+                if self.explicit_scalar_set_at(0) {
+                    let init = self.stage_scalar_set(out)?;
+                    self.terminator()?;
+                    out.push(self.finish_binding(kind, name, ty, init, pos, explicit_mut));
+                    return Ok(());
+                }
+                if nested_set && !matches!(self.word_at(0), Some("match" | "switch" | "loop")) {
+                    let init = self.parse_scalar_value_expr(out)?;
+                    self.terminator()?;
+                    out.push(self.finish_binding(kind, name, ty, init, pos, explicit_mut));
+                    return Ok(());
+                }
+            }
+            self.i = start;
+        }
+        if self.is_word("return") && (self.explicit_scalar_set_at(1)
+            || (nested_set && !matches!(self.word_at(1), Some("match" | "switch" | "loop")))) {
+            let pos = self.pos();
+            self.advance();
+            let value = if self.explicit_scalar_set_at(0) {
+                self.stage_scalar_set(out)?
+            } else {
+                self.parse_scalar_value_expr(out)?
+            };
+            self.terminator()?;
+            out.push(Stmt::Return(Some(value), pos));
+            return Ok(());
+        }
         let int_match_type_first = self.is_word("val")
             && self.word_at(1) == Some("int")
             && matches!(self.peek_at(2), Tok::Ident(_))
@@ -3616,6 +3670,12 @@ impl Parser {
                 self.advance();
                 self.advance();
                 self.parse_state_critical_stmt()
+            }
+            Some("set") if self.explicit_scalar_set_at(0) => {
+                let mut staged = Vec::new();
+                let _ = self.stage_scalar_set(&mut staged)?;
+                self.terminator()?;
+                Ok(Stmt::Block(staged))
             }
             Some(name) if self.state_method && Self::is_state_intrinsic(name) && *self.peek_at(1) == Tok::LParen =>
                 self.parse_state_critical_stmt(),
@@ -4222,7 +4282,8 @@ impl Parser {
         self.parse_binding_with_initializer(None)
     }
 
-    fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>) -> R<Stmt> {
+    /// Qualifier, optional type and name: everything before the initializer.
+    fn parse_binding_decl(&mut self) -> R<(BindKind, String, Option<Type>, Pos, bool)> {
         let pos = self.pos();
         let prefix_ty = if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String"))
             && *self.peek_at(1) == Tok::At
@@ -4280,6 +4341,25 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
+        Ok((kind, name, ty, pos, explicit_mut))
+    }
+
+    /// Declaration head plus '=' for a staged explicit scalar set initializer (#2109).
+    fn parse_binding_head(&mut self) -> R<(BindKind, String, Option<Type>, Pos, bool)> {
+        let head = self.parse_binding_decl()?;
+        if *self.peek() != Tok::Assign {
+            return Err(Diagnostic::new(
+                self.pos(),
+                "E_UNINITIALIZED",
+                format!("binding '{}' needs an initializer", head.1),
+            ));
+        }
+        self.advance();
+        Ok(head)
+    }
+
+    fn parse_binding_with_initializer(&mut self, incoming: Option<Expr>) -> R<Stmt> {
+        let (kind, name, ty, pos, explicit_mut) = self.parse_binding_decl()?;
         let directional = incoming.is_some() || self.double_angle(&Tok::Lt);
         let transfer = !directional && kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
         let mut init = if let Some(value) = incoming {
@@ -4315,12 +4395,271 @@ impl Parser {
             }
             Expr { kind: ExprKind::Ascribe(Box::new(init), Type::Int, false), pos }
         } else { init };
+        Ok(self.finish_binding(kind, name, ty, init, pos, explicit_mut))
+    }
+
+    fn finish_binding(&mut self, kind: BindKind, name: String, ty: Option<Type>,
+                      init: Expr, pos: Pos, explicit_mut: bool) -> Stmt {
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() {
                 bindings.push(pos);
             }
         }
-        Ok(Stmt::Bind { kind, name, ty, init, pos })
+        Stmt::Bind { kind, name, ty, init, pos }
+    }
+
+    // Narrow staged lowering for explicit integer-local mutation. Keep existing
+    // statement checking and all ownership/borrow checks on the actual write.
+    // General nested mutation expressions need their own typed effectful IR.
+    fn explicit_scalar_set_at(&self, n: usize) -> bool {
+        self.word_at(n) == Some("set") &&
+            matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
+    }
+
+    fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
+        let pos = self.pos();
+        if self.in_suspending || self.in_generator || self.state_method {
+            return Err(unsupported(pos, "explicit scalar set in suspension, generator or protected state"));
+        }
+        self.expect_word("set")?;
+        let prefix = if self.eat(&Tok::PlusPlus) {
+            Some(BinOp::Add)
+        } else if self.eat(&Tok::MinusMinus) {
+            Some(BinOp::Sub)
+        } else { None };
+        let (name, _) = self.ident("a writable scalar local")?;
+        let one = || Expr { kind: ExprKind::Int(Some(1)), pos };
+        if let Some(op) = prefix {
+            return Ok((name, Some(op), one(), false, pos));
+        }
+        if self.eat(&Tok::PlusPlus) {
+            return Ok((name, Some(BinOp::Add), one(), true, pos));
+        }
+        if self.eat(&Tok::MinusMinus) {
+            return Ok((name, Some(BinOp::Sub), one(), true, pos));
+        }
+        let op = if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
+            None
+        } else if self.eat(&Tok::PlusAssign) {
+            Some(BinOp::Add)
+        } else {
+            let op = match self.peek() {
+                Tok::Minus => BinOp::Sub,
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
+                    "explicit scalar set requires a local and ++, --, <-, =, +=, -=, *= or /=")),
+            };
+            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
+                return Err(self.expected("a contiguous compound assignment operator"));
+            }
+            self.advance();
+            self.advance();
+            Some(op)
+        };
+        // Account for the compiler-generated ascriptions and binary parent.
+        self.grow(3)?;
+        let result = self.parse_expr();
+        self.height -= 3;
+        Ok((name, op, result?, false, pos))
+    }
+
+    fn set_int(expr: Expr) -> Expr {
+        let pos = expr.pos;
+        Expr { kind: ExprKind::Ascribe(Box::new(expr), Type::Int, false), pos }
+    }
+
+    fn scalar_set_var(name: &str, pos: Pos) -> Expr {
+        Expr { kind: ExprKind::Var(name.to_owned()), pos }
+    }
+
+    fn scalar_set_value(name: &str, op: Option<BinOp>, rhs: Expr, pos: Pos) -> Expr {
+        let rhs = Self::set_int(rhs);
+        match op {
+            Some(op) => Expr { kind: ExprKind::Binary(op,
+                Box::new(Self::set_int(Self::scalar_set_var(name, pos))), Box::new(rhs)), pos },
+            None => rhs,
+        }
+    }
+
+    // Only direct binding initializers and direct returns in ordinary
+    // statement lists are staged here. A source-inexpressible name (the
+    // lexer cannot emit '$') captures the old/new int without a second
+    // load from the source destination. Lexical installation follows the
+    // checked store; a same-name let initializer uses the preceding binding.
+    fn stage_scalar_set(&mut self, out: &mut Vec<Stmt>) -> R<Expr> {
+        let marker = self.i;
+        let (name, op, rhs, postfix, pos) = self.parse_scalar_set()?;
+        Ok(Self::stage_scalar_set_parts(out, name, op, rhs, postfix, pos,
+            format!("{SCALAR_SET_TEMP_PREFIX}{marker}")))
+    }
+
+    fn stage_scalar_set_parts(out: &mut Vec<Stmt>, name: String, op: Option<BinOp>,
+                              rhs: Expr, postfix: bool, pos: Pos, temporary: String) -> Expr {
+        let (init, value) = if postfix {
+            (Self::set_int(Self::scalar_set_var(&name, pos)),
+             Self::scalar_set_value(&temporary, op, rhs, pos))
+        } else {
+            (Self::scalar_set_value(&name, op, rhs, pos),
+             Self::scalar_set_var(&temporary, pos))
+        };
+        out.push(Stmt::Bind { kind: BindKind::Val, name: temporary.clone(),
+            ty: Some(Type::Int), init, pos });
+        out.push(Stmt::Assign { name, value, pos });
+        Self::scalar_set_var(&temporary, pos)
+    }
+
+    // Temporary syntax marker is consumed before any AST leaves this parser
+    // path. No user-spellable name or compiler call is synthesized.
+    fn parse_nested_set_marker(&mut self) -> R<Expr> {
+        let pos = self.pos();
+        self.expect(Tok::LParen, "'('")?;
+        let previous = self.nested_set_enabled;
+        self.nested_set_enabled = false; // no nested mutation on an update RHS
+        let parsed = self.parse_scalar_set();
+        self.nested_set_enabled = previous;
+        let (name, op, rhs, postfix, _) = parsed?;
+        self.expect(Tok::RParen, "')' after explicit mutation")?;
+        let code = match (op, postfix) {
+            (None, false) => 0,
+            (Some(BinOp::Add), false) => 1,
+            (Some(BinOp::Sub), false) => 2,
+            (Some(BinOp::Mul), false) => 3,
+            (Some(BinOp::Div), false) => 4,
+            (Some(BinOp::Add), true) => 5,
+            (Some(BinOp::Sub), true) => 6,
+            _ => return Err(unsupported(pos, "nested explicit mutation operator")),
+        };
+        self.nested_set_seen += 1;
+        Ok(Expr { kind: ExprKind::Call(NESTED_SET_MARKER.to_owned(), vec![
+            Self::scalar_set_var(&name, pos),
+            Expr { kind: ExprKind::Int(Some(code)), pos }, rhs]), pos })
+    }
+
+    fn nested_set_pure_rhs(e: &Expr, depth: usize) -> bool {
+        if depth >= 48 { return false; }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Var(_) => true,
+            ExprKind::Unary(UnOp::Neg | UnOp::Plus, a) =>
+                Self::nested_set_pure_rhs(a, depth + 1),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
+                Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1),
+            _ => false,
+        }
+    }
+
+    // Lower a closed scalar expression into ordered checked statements.
+    // Capture each left operand before staging any right-operand effects.
+    // Branch bodies own their staging; an untaken branch cannot write.
+    // This is a bounded ANF bridge, not a general-purpose mutation IR.
+    fn lower_nested_set(e: Expr, out: &mut Vec<Stmt>, anchor: usize,
+                        serial: &mut usize, seen: &mut usize, depth: usize) -> R<Expr> {
+        let pos = e.pos;
+        if depth >= 48 || *serial >= 128 {
+            return Err(unsupported(pos, "nested scalar mutation exceeds staging budget"));
+        }
+        *serial += 1;
+        let id = *serial;
+        let tmp = format!("$atto_set_operand_{anchor}_{id}");
+        let value = match e.kind {
+            ExprKind::Int(n) => Expr { kind: ExprKind::Int(n), pos },
+            ExprKind::Bool(b) => return Ok(Expr { kind: ExprKind::Bool(b), pos }),
+            ExprKind::Var(n) => return Ok(Self::scalar_set_var(&n, pos)),
+            ExprKind::Call(name, mut args) if name == NESTED_SET_MARKER && args.len() == 3 => {
+                let rhs = args.pop().unwrap();
+                let code = args.pop().unwrap();
+                let dest = args.pop().unwrap();
+                let (ExprKind::Var(name), ExprKind::Int(Some(code))) = (dest.kind, code.kind)
+                    else { return Err(unsupported(pos, "invalid internal mutation marker")); };
+                if !Self::nested_set_pure_rhs(&rhs, 0) {
+                    return Err(unsupported(pos, "nested mutation RHS requires a pure scalar expression"));
+                }
+                let (op, post) = match code {
+                    0 => (None, false), 1 => (Some(BinOp::Add), false),
+                    2 => (Some(BinOp::Sub), false), 3 => (Some(BinOp::Mul), false),
+                    4 => (Some(BinOp::Div), false), 5 => (Some(BinOp::Add), true),
+                    6 => (Some(BinOp::Sub), true),
+                    _ => return Err(unsupported(pos, "invalid internal mutation operation")),
+                };
+                *seen += 1;
+                return Ok(Self::stage_scalar_set_parts(out, name, op, rhs, post, pos,
+                    format!("{SCALAR_SET_TEMP_PREFIX}{anchor}_{id}")));
+            }
+            ExprKind::Unary(op @ (UnOp::Neg | UnOp::Plus), a) => {
+                // Preserve the existing literal -2^63 special case.
+                let a = if matches!(a.kind, ExprKind::Int(None)) { *a } else {
+                    Self::set_int(Self::lower_nested_set(*a, out, anchor, serial, seen, depth + 1)?)
+                };
+                Expr { kind: ExprKind::Unary(op, Box::new(a)), pos }
+            }
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul |
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) => {
+                let left = Self::lower_nested_set(*a, out, anchor, serial, seen, depth + 1)?;
+                out.push(Stmt::Bind { kind: BindKind::Val, name: tmp.clone(),
+                    ty: Some(Type::Int), init: Self::set_int(left), pos });
+                let right = Self::lower_nested_set(*b, out, anchor, serial, seen, depth + 1)?;
+                return Ok(Expr { kind: ExprKind::Binary(op,
+                    Box::new(Self::scalar_set_var(&tmp, pos)), Box::new(Self::set_int(right))), pos });
+            }
+            ExprKind::Ternary(c, a, b) => {
+                let cond = Self::lower_nested_set(*c, out, anchor, serial, seen, depth + 1)?;
+                // Only int-valued branches admitted by this bridge.
+                let mut yes = Vec::new();
+                let mut no = Vec::new();
+                let y = Self::lower_nested_set(*a, &mut yes, anchor, serial, seen, depth + 1)?;
+                let n = Self::lower_nested_set(*b, &mut no, anchor, serial, seen, depth + 1)?;
+                yes.push(Stmt::Assign { name: tmp.clone(), value: Self::set_int(y), pos });
+                no.push(Stmt::Assign { name: tmp.clone(), value: Self::set_int(n), pos });
+                out.push(Stmt::Bind { kind: BindKind::Let, name: tmp.clone(), ty: Some(Type::Int),
+                    init: Expr { kind: ExprKind::Int(Some(0)), pos }, pos });
+                out.push(Stmt::If { arms: vec![(cond, yes)], otherwise: Some(no), pos });
+                return Ok(Self::scalar_set_var(&tmp, pos));
+            }
+            _ => return Err(unsupported(pos, "nested explicit set requires a closed scalar expression")),
+        };
+        Ok(value)
+    }
+
+    /// Whether this binding or return contains a parenthesized explicit set
+    /// before its terminator. All other statements keep their ordinary path.
+    fn nested_set_ahead(&self) -> bool {
+        if !matches!(self.word_at(0), Some("val" | "const" | "let" | "return")) { return false; }
+        let mut depth = 0usize;
+        for (n, token) in self.toks[self.i..].iter().enumerate() {
+            match token.tok {
+                Tok::LParen if self.explicit_scalar_set_at(n + 1) => return true,
+                Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBrace | Tok::RBracket => {
+                    if depth == 0 { return false; }
+                    depth -= 1;
+                }
+                Tok::Semi if depth == 0 => return false,
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn parse_scalar_value_expr(&mut self, out: &mut Vec<Stmt>) -> R<Expr> {
+        // Nested callable bodies parsed while reading an expression must not
+        // consume or hide a marker from their outer source expression.
+        if self.nested_set_enabled { return self.parse_expr(); }
+        let anchor = self.i;
+        let before = self.nested_set_seen;
+        self.nested_set_enabled = true;
+        let parsed = self.parse_expr();
+        self.nested_set_enabled = false;
+        let expr = parsed?;
+        let expected = self.nested_set_seen - before;
+        if expected == 0 { return Ok(expr); }
+        let mut serial = 0;
+        let mut seen = 0;
+        let value = Self::lower_nested_set(expr, out, anchor, &mut serial, &mut seen, 0)?;
+        if seen != expected {
+            return Err(unsupported(value.pos, "unconsumed nested explicit mutation marker"));
+        }
+        Ok(value)
     }
 
     /// Both guard spellings use exactly the same early-exit lowering:
@@ -5938,6 +6277,10 @@ impl Parser {
         let update_end = if paren { Tok::RParen } else { Tok::LBrace };
         let update = if *self.peek() == update_end || (!paren && self.is_word("do")) {
             None
+        } else if self.explicit_scalar_set_at(0) {
+            let mut staged = Vec::new();
+            let _ = self.stage_scalar_set(&mut staged)?;
+            Some(Box::new(Stmt::Block(staged)))
         } else {
             let upos = self.pos();
             let (name, _) = self.ident("a loop variable")?;
@@ -6740,6 +7083,10 @@ impl Parser {
 
     fn parse_unary_inner(&mut self) -> R<Expr> {
         let pos = self.pos();
+        if self.nested_set_enabled && *self.peek() == Tok::LParen &&
+            self.explicit_scalar_set_at(1) {
+            return self.parse_nested_set_marker();
+        }
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
