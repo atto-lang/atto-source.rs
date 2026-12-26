@@ -1,0 +1,9 @@
+// expect-exit: 42
+fnc extension(int n): int {
+    return n + 1;
+}
+
+pub fnc main(): int {
+    val value = 41;
+    return extension(value);
+}

@@ -1,0 +1,9 @@
+// expect-error: E_TYPE:5
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+fnc check(Option<int> n): bool { return n.is_even(); }
+
+pub fnc main(): int {
+    return 0;
+}

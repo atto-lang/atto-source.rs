@@ -1,0 +1,6 @@
+// expect-error: E_TYPE:2
+extension mtd (int self) bad(): int { return self.value; }
+
+pub fnc main(): int {
+    return 0;
+}

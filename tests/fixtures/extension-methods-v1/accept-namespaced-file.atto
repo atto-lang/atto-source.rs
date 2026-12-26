@@ -1,0 +1,11 @@
+// expect-exit: 1
+use namespace numbers;
+
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+pub fnc main(): int {
+    if 8.is_even() { return 1; }
+    return 0;
+}

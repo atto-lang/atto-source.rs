@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_RECEIVER:2
+extension mtd (mut self: int) bump(): void { }
+
+pub fnc main(): int {
+    return 0;
+}
