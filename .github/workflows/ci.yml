@@ -139,6 +139,12 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-browser-compiler.mjs
+      - name: Execute memoryless checked arithmetic with native and wasm32 compilers
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/allocation_guarantees_checked_arithmetic_guest.mjs
+          node tests/allocation_guarantees_checked_arithmetic_guest.mjs
       - name: Execute default-only procedural select via native and wasm32 compilers
         env:
           ATTOC: target/release/attoc
