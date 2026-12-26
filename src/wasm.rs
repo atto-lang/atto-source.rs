@@ -1650,7 +1650,12 @@ pub fn emit(p: &TProgram) -> Vec<u8> {
 
 /// Only called after the compiler's narrow checked mobile admission (#1199).
 pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
-    emit_inner(p, EmitProfile { mobile_counter: Some(index), ..Default::default() })
+    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_counter_step_v1", index)), ..Default::default() })
+}
+
+/// Called only after the closed scalar mobile profile admission (#1185).
+pub(crate) fn emit_mobile_step(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_step_v1", index)), ..Default::default() })
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
@@ -1782,14 +1787,15 @@ struct EmitProfile {
     quantity_division: bool,
     function_coverage: bool,
     sequence_runner: Option<u32>,
-    mobile_counter: Option<u32>,
+    /// Single admitted scalar step callable, exported under a versioned name.
+    mobile_export: Option<(&'static str, u32)>,
     host_task: bool,
     checked_wakes: bool,
     private_scalar_memory: bool,
 }
 
 fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
-    let EmitProfile { quantity_division, function_coverage, sequence_runner, mobile_counter, host_task, checked_wakes, private_scalar_memory } = profile;
+    let EmitProfile { quantity_division, function_coverage, sequence_runner, mobile_export, host_task, checked_wakes, private_scalar_memory } = profile;
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -2218,7 +2224,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_counter.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_export.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2235,8 +2241,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
     }
-    if let Some(index) = mobile_counter {
-        name(&mut exp, "atto_mobile_counter_step_v1");
+    if let Some((export, index)) = mobile_export {
+        name(&mut exp, export);
         exp.push(0x00);
         uleb(&mut exp, layout.func(index) as u64);
     }
