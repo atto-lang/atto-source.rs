@@ -224,6 +224,8 @@ pub mod v2;
 pub mod type_declarations;
 pub mod wasm;
 pub mod mobile_counter_abi_v1;
+/// Opt-in closed two-argument mobile scalar guest profile.
+pub mod mobile_step_v1;
 
 pub use diag::{Diagnostic, Pos};
 
