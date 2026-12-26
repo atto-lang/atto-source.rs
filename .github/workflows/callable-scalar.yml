@@ -1,0 +1,46 @@
+name: Callable scalar guest parity
+on:
+  pull_request:
+    paths: ['src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: cargo build --bin attoc
+      - name: Compile and execute actual Wasm
+        run: |
+          node --input-type=module <<'NODE'
+          import {spawnSync} from 'node:child_process';
+          import {readFileSync,writeFileSync,existsSync,mkdtempSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const base=mkdtempSync('/tmp/atto-');
+          let passed=0, rejected=0;
+          for(const row of readFileSync('tests/callable-v1/cases.tsv','utf8').trimEnd().split('\n')){
+            const [id,expected,src]=row.split('\t');
+            assert.match(id,/^[a-z0-9_]+$/);
+            const path=base+'/'+id;
+            writeFileSync(path+'.atto',src);
+            const r=spawnSync('./target/debug/attoc',[path+'.atto','-o',path+'.wasm'],{encoding:'utf8',timeout:10000});
+            assert.ifError(r.error);
+            if(expected==='reject'){
+              assert.ok(r.status>0 && r.status!==101 && !existsSync(path+'.wasm') && r.stderr.trim(),id);
+              rejected++;
+              continue;
+            }
+            assert.equal(r.status,0,id+' '+r.stderr);
+            const bytes=readFileSync(path+'.wasm');
+            const {instance}=await WebAssembly.instantiate(bytes,{});
+            assert.equal(instance.exports.main(),BigInt(expected),id);
+            console.log('GUEST',id,bytes.length);
+            passed++;
+          }
+          assert.deepEqual([passed,rejected],[75,22]);
+          console.log({passed,rejected});
+          NODE
