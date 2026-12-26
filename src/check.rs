@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::*;
 use crate::actor_send_effect_graph::{audit_effect, EffectNode};
 use crate::diag::{Diagnostic, Pos};
+use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
 mod binding_permissions;
@@ -727,6 +728,8 @@ struct FnCx<'a> {
     nll_fuel: usize,
     /// Borrowed class locals keyed by their own slot.
     loans: BTreeMap<u32, ScopedLoan>,
+    /// Proven typed compile-time scalar bindings only; ordinary locals never enter.
+    const_scalars: BTreeMap<u32, ConstScalar>,
     /// Compiler-issued lexical protected state permissions.
     state_write_scope: bool,
     state_read_scope: bool,
@@ -2655,6 +2658,9 @@ fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, import
             ),
         ));
     }
+    if !actor && f.binding == FieldBinding::Const {
+        let _ = checked_const_i64::evaluate(&v, &BTreeMap::new(), init.pos)?;
+    }
     Ok(Some(v))
 }
 
@@ -3517,6 +3523,7 @@ impl<'a> FnCx<'a> {
             borrowed_slots: BTreeSet::new(),
             nll_fuel: NLL_WORK_BUDGET,
             loans: BTreeMap::new(),
+            const_scalars: BTreeMap::new(),
             state_write_scope: false,
             state_read_scope: false,
             imports,
@@ -3822,6 +3829,7 @@ impl<'a> FnCx<'a> {
                 self.moved.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
                 self.borrowed_slots.remove(&l.slot);
+                self.const_scalars.remove(&l.slot);
             }
         }
     }
@@ -4179,7 +4187,18 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(*pos, "E_GENERATOR_OWNERSHIP",
                         "generator handles must be consumed by for-in until owned bindings support close"));
                 }
+                // Only an explicit const context may turn provable arithmetic
+                // overflow into E_CONST_OVERFLOW. Ordinary val/let/return
+                // expressions must compile to the checked Wasm trap helpers (#439).
+                let constant = if *kind == BindKind::Const {
+                    checked_const_i64::evaluate(&v, &self.const_scalars, init.pos)?
+                } else {
+                    None
+                };
                 let slot = self.declare_local(name, v.ty, *kind == BindKind::Let, *pos, true)?;
+                if let Some(constant) = constant {
+                    self.const_scalars.insert(slot, constant);
+                }
                 // A verified generated flat-class copier allocates a new root,
                 // just like direct construction. Check the actual lowered call
                 // index, not merely the spelling of a user-defined function.
