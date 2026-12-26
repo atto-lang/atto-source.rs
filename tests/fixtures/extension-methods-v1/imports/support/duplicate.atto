@@ -1,0 +1,2 @@
+pub extension mtd (int self) twice(): int { return 1; }
+pub extension mtd (bool self) twice(): int { return 2; }

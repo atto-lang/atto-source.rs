@@ -9,7 +9,7 @@ pub(crate) const MAX_ITEMS: usize = 256;
 const MAX_PATH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface }
+pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Extension }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub kind: Kind,
@@ -66,6 +66,7 @@ impl Cursor<'_> {
                 "const" => Kind::Const, "namespace" => Kind::Namespace, "actor" => Kind::Actor,
                 "enum" => Kind::Enum, "type" => Kind::Type, "trait" => Kind::Trait,
                 "interface" => Kind::Interface,
+                "extension" if extension_kind(self.tokens, self.i) => Kind::Extension,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
             },
             _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -88,7 +89,9 @@ impl Cursor<'_> {
         let binding = if explicit_alias {
             if kind == Kind::Namespace { self.path()?.join(".") } else { self.ident()? }
         } else if kind == Kind::Namespace { parts.join(".") } else { parts.last().unwrap().clone() };
-        if out.iter().any(|s| s.binding == binding) {
+        // Extension names live in their own table (atto-spec S-64, I5).
+        if out.iter().any(|s| s.binding == binding
+            && (s.kind == Kind::Extension) == (kind == Kind::Extension)) {
             return Err(self.err("E_DUPLICATE", "duplicate mixed import binding"));
         }
         let selection = Selection { kind, path: parts.join("."), binding, explicit_alias };
@@ -165,8 +168,19 @@ impl Cursor<'_> {
     }
 }
 
-fn kind_token(t: Option<&Token>) -> bool {
-    matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
+/// `extension` is contextual: a kind only before a name or a group, so
+/// `import extension from "./x.atto"` still names a namespace.
+pub(crate) fn extension_kind(tokens: &[Token], i: usize) -> bool {
+    matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if s == "extension")
+        && match tokens.get(i + 1).map(|t| &t.tok) {
+            Some(Tok::Ident(s)) => !matches!(s.as_str(), "from" | "as"),
+            Some(Tok::LParen | Tok::LBracket) => true,
+            _ => false,
+        }
+}
+
+fn kind_token(tokens: &[Token], i: usize) -> bool {
+    extension_kind(tokens, i) || matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
         "class" | "fnc" | "module" | "const" | "namespace" | "actor" |
         "enum" | "type" | "trait" | "interface"))
 }
@@ -177,13 +191,13 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
     if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::LParen | Tok::LBracket)) {
         return true;
     }
-    if !kind_token(tokens.get(start)) { return false; }
+    if !kind_token(tokens, start) { return false; }
     for i in start + 1..tokens.len() {
         match &tokens[i].tok {
             Tok::Ident(s) if s == "from" => break,
             Tok::Semi | Tok::Eof => break,
             Tok::LParen | Tok::LBracket => return true,
-            Tok::Comma if kind_token(tokens.get(i + 1)) => return true,
+            Tok::Comma if kind_token(tokens, i + 1) => return true,
             _ => {}
         }
     }
@@ -221,7 +235,7 @@ pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
     // from source;` keeps one leading kind for every comma item. Only when the
     // clause has no group delimiter and no second kind; otherwise it is a
     // mixed list where every item must carry its own kind.
-    if kind_token(tokens.get(start)) && !is_mixed(tokens, start) {
+    if kind_token(tokens, start) && !is_mixed(tokens, start) {
         let mut c = Cursor { tokens, i: start };
         let kind = c.kind()?;
         let mut selectors = Vec::new();
@@ -262,7 +276,7 @@ pub fn preflight(source: &str) -> R<()> { preflight_with_local(source, false) }
 
 pub(crate) fn local_function_group(import: &MixedImport) -> bool {
     matches!(&import.source, Source::Local(_)) && import.selectors.iter().all(|s|
-        s.kind == Kind::Fnc && !s.path.contains('.') && !s.binding.contains('.'))
+        matches!(s.kind, Kind::Fnc | Kind::Extension) && !s.path.contains('.') && !s.binding.contains('.'))
 }
 
 // One flat namespace view of an explicitly supplied local file can coexist
@@ -275,7 +289,7 @@ pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
             || (matches!(&import.source, Source::Local(_))
                 && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() == 1
                 && import.selectors.iter().all(|s|
-                    matches!(s.kind, Kind::Fnc | Kind::Namespace)
+                    matches!(s.kind, Kind::Fnc | Kind::Extension | Kind::Namespace)
                         && !s.path.contains('.') && !s.binding.contains('.'))))
 }
 

@@ -1,0 +1,12 @@
+// expect-error: E_TYPE
+// The entry file's extension must not reach a dependency that lacks it.
+import fnc leak from "./support/uses_undeclared.atto";
+
+extension mtd (int self) is_even(): bool {
+    return true;
+}
+
+pub fnc main(): int {
+    if leak(1) { return 1; }
+    return 0;
+}

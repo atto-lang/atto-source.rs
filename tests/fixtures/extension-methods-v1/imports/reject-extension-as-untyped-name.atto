@@ -1,0 +1,6 @@
+// expect-error: E_IMPORT_KIND:2
+import is_even from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

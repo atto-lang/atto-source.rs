@@ -1,0 +1,6 @@
+// expect-exit: 8
+import extension a_method_name_that_uses_all_sixty_four_characters_allowed_here_x from "./support/long_name.atto";
+
+pub fnc main(): int {
+    return 8.a_method_name_that_uses_all_sixty_four_characters_allowed_here_x();
+}

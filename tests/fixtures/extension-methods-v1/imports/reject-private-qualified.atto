@@ -1,0 +1,6 @@
+// expect-error: E_PRIVATE:5
+import namespace ints from "./support/ints.atto";
+
+pub fnc main(): int {
+    return ints.half(4);
+}

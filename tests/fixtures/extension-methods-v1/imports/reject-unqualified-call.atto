@@ -1,0 +1,7 @@
+// expect-error: E_UNBOUND:5
+import extension is_even from "./support/ints.atto";
+
+pub fnc main(): int {
+    if is_even(4) { return 1; }
+    return 0;
+}

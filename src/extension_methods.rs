@@ -7,12 +7,15 @@
 //! resolves `value.name(...)` against that name after ordinary members fail,
 //! and every later analysis sees a plain direct call.
 //!
-//! `import extension` is not implemented. Imported files admit only `fnc`
-//! declarations, so a dependency cannot activate an extension here.
+//! Extensions are active per source file: in the file that declares them and in
+//! files that name them with `import extension`. The file linker flattens its
+//! units into one token stream, so it records each import as an [`Activation`]
+//! and the checker looks names up in the scope of the function being checked.
+//! Other linkers do not resolve `import extension` and reject it.
 use crate::ast::{Func, Program, Type};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -41,8 +44,80 @@ pub(crate) fn callable_name(receiver: Type, method: &str) -> Option<String> {
 }
 
 /// The source spelling of a generated name, e.g. `is_even`.
-fn method_name(generated: &str) -> Option<&str> {
+pub(crate) fn method_name(generated: &str) -> Option<&str> {
     generated.strip_prefix(PREFIX)?.split_once('.').map(|(_, m)| m)
+}
+
+/// Is this one of the names this pass generates? Lexed source cannot spell one.
+pub(crate) fn is_generated(name: &str) -> bool { name.starts_with(PREFIX) }
+
+/// One `import extension` binding: in file `scope` (a linker module, or empty
+/// for the entry file), the generated `name` calls the declaration `symbol`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Activation { pub scope: String, pub name: String, pub symbol: String }
+
+const ACTIVATION: &str = "extension import";
+
+impl Activation {
+    /// Linked programs travel as tokens. Like the generated names, this
+    /// identifier contains characters that lexed source cannot produce.
+    fn token(&self, pos: Pos) -> Token {
+        Token { tok: Tok::Ident([ACTIVATION, &self.scope, &self.name, &self.symbol].join("\0")), pos }
+    }
+
+    fn from_token(token: &Token) -> Option<Self> {
+        let Tok::Ident(text) = &token.tok else { return None };
+        let mut parts = text.strip_prefix(ACTIVATION)?.strip_prefix('\0')?.split('\0').map(str::to_owned);
+        Some(Self { scope: parts.next()?, name: parts.next()?, symbol: parts.next()? })
+    }
+}
+
+/// The extension a file's inventory exports under this source name.
+pub(crate) fn find<'a>(funcs: &'a BTreeMap<String, bool>, name: &str) -> Option<(&'a str, bool)> {
+    funcs.iter().find(|(f, _)| method_name(f) == Some(name)).map(|(f, public)| (f.as_str(), *public))
+}
+
+/// Names a file has already made callable, keyed by receiver and method.
+pub(crate) fn declared<'a>(funcs: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    funcs.into_iter().filter(|name| method_name(name).is_some()).cloned().collect()
+}
+
+/// Bind one `import extension` selection list for the file `scope` against the
+/// inventory of the file it names. `active` holds that file's extensions so far.
+pub(crate) fn activate(scope: &str, module: &str, exports: &BTreeMap<String, bool>,
+    selections: &[(String, String)], active: &mut BTreeSet<String>, pos: Pos) -> R<Vec<Token>> {
+    let mut out = Vec::with_capacity(selections.len());
+    for (export, local) in selections {
+        let Some((generated, public)) = find(exports, export) else {
+            return Err(if exports.contains_key(export) {
+                Diagnostic::new(pos, "E_IMPORT_KIND", format!("'{export}' is a function, not an extension method"))
+            } else {
+                Diagnostic::new(pos, "E_UNBOUND", format!("unknown exported extension method '{export}'"))
+            });
+        };
+        if !public {
+            return Err(Diagnostic::new(pos, "E_PRIVATE", format!("private imported extension method '{export}'")));
+        }
+        require_free_member_name(local, pos)?;
+        let receiver = &generated[..generated.len() - export.len()];
+        let name = format!("{receiver}{local}");
+        if !active.insert(name.clone()) {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", format!(
+                "extension method '{local}' is already active for {} in this file",
+                receiver.trim_start_matches(PREFIX).trim_end_matches('.'))));
+        }
+        let symbol = crate::module_lower::member_name(module, generated);
+        out.push(Activation { scope: scope.to_owned(), name, symbol }.token(pos));
+    }
+    Ok(out)
+}
+
+fn require_free_member_name(name: &str, pos: Pos) -> R<()> {
+    if matches!(name, "call" | "apply" | "init" | "receive") {
+        return Err(Diagnostic::new(pos, "E_EXTENSION_SHADOWS_MEMBER",
+            format!("'{name}' is a compiler-owned member name")));
+    }
+    Ok(())
 }
 
 /// Kinds of the nominal types declared in this file.
@@ -58,6 +133,16 @@ fn declared_types(t: &[Token]) -> BTreeMap<&str, &str> {
 
 fn receiver_error(pos: Pos, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(pos, "E_EXTENSION_RECEIVER", message)
+}
+
+/// Take the linker's activation records out of a linked token stream.
+pub(crate) fn take_activations(tokens: &mut Vec<Token>) -> Vec<Activation> {
+    let mut found = Vec::new();
+    tokens.retain(|t| match Activation::from_token(t) {
+        Some(activation) => { found.push(activation); false }
+        None => true,
+    });
+    found
 }
 
 /// Rewrite every `extension mtd` header. Returns the generated names so the
@@ -148,10 +233,7 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
         return Err(Diagnostic::new(at(i), "E_RESERVED",
             format!("'{name}' is a reserved word and cannot be used as an extension method name")));
     }
-    if matches!(name, "call" | "apply" | "init" | "receive") {
-        return Err(Diagnostic::new(at(i), "E_EXTENSION_SHADOWS_MEMBER",
-            format!("'{name}' is a compiler-owned member name")));
-    }
+    require_free_member_name(name, at(i))?;
     if is(t, i + 1, &Tok::Lt) {
         return Err(Diagnostic::new(at(i), "E_UNSUPPORTED", "generic extension methods are not supported yet"));
     }

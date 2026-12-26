@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_SHADOWS_MEMBER:2
+import extension is_even as call from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

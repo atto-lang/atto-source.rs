@@ -1,0 +1,6 @@
+// expect-error: E_UNBOUND
+import extension is_even from "std/testing_scalar";
+
+pub fnc main(): int {
+    return 0;
+}

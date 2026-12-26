@@ -1,0 +1,10 @@
+// expect-error: E_DUPLICATE:2
+import extension is_even from "./support/ints.atto";
+
+extension mtd (int self) is_even(): bool {
+    return true;
+}
+
+pub fnc main(): int {
+    return 0;
+}
