@@ -255,11 +255,11 @@ impl<'a> CheckedPlacement<'a> {
     pub fn is_actor(&self) -> bool { self.actor }
 }
 
-pub fn check_placement<'a>(
-    syntax: &'a crate::parser::PlacementSyntax,
+pub fn check_placement(
+    syntax: &crate::parser::PlacementSyntax,
     actor: bool,
     mut resolve: impl FnMut(&crate::ast::Expr) -> Option<PlacementKind>,
-) -> Result<CheckedPlacement<'a>, PlacementTypingError> {
+) -> Result<CheckedPlacement<'_>, PlacementTypingError> {
     use crate::parser::{PlacementField, PlacementSyntax};
     use PlacementKind as K;
     use PlacementTypingError as E;

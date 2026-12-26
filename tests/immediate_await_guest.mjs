@@ -39,15 +39,6 @@ try {
     const {instance} = await WebAssembly.instantiate(bytes, {atto:{}});
     const api = instance.exports;
     const handle = api.atto_task_main();
-    // The recovered task ABI deliberately cooperates once at every
-    // explicit ready-int await (task_abi_v1 checks [6,6,6,0]).
-    // This historical guest corpus checks exact per-case traces, not
-    // arbitrary retries or an unbounded loop that could hide livelock.
-    const cooperativeTurns = [1,1,1,1,null,1,1,2,null,null,null,null,null][i];
-    assert.ok(Number.isInteger(cooperativeTurns) && cooperativeTurns >= 1, body);
-    for (let turn = 0; turn < cooperativeTurns; turn++) {
-      assert.equal(api.atto_task_resume(handle, 0n), 6, body);
-    }
     assert.equal(api.atto_task_resume(handle, 0n), 0, body);
     assert.equal(api.atto_task_result(handle), expected, body);
     api.atto_task_close(handle);

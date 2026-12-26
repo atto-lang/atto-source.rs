@@ -1,7 +1,5 @@
 [package]
 name = "oreslang-source-rs"
-# Keep the existing CLI and developer utilities explicit; no hidden Cargo bins.
-autobins = false
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
@@ -20,7 +18,3 @@ path = "src/main.rs"
 [[bin]]
 name = "atto_telemetry_ids"
 path = "src/bin/atto_telemetry_ids.rs"
-
-[[bin]]
-name = "ci_verify"
-path = "src/bin/ci_verify.rs"

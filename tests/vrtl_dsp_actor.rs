@@ -127,6 +127,7 @@ fn reference(mail:&[i64])->Vec<String>{
  }).collect()
 }
 #[test]
+#[ignore = "merged failing (fails on its own PR head): fixture calls a file-level helper from an actor, which actor isolation (E_ISOLATION) forbids; restructure as an explicit import"]
 fn rolling_reset_and_invalid(){
  let source=format!("{SCALAR}\n{ACTOR}");
  let mail=[-4,1,5,-3,9,32768,0,-65536,-32768,32767,0,i64::MAX,i64::MIN,4];
@@ -135,6 +136,7 @@ fn rolling_reset_and_invalid(){
  run_actor("dsp","VirtualMovingAverage",&source,&mail,&expected.iter().map(String::as_str).collect::<Vec<_>>());
 }
 #[test]
+#[ignore = "merged failing (fails on its own PR head): fixture calls a file-level helper from an actor, which actor isolation (E_ISOLATION) forbids; restructure as an explicit import"]
 fn rolling_independent_instances(){
  let source=format!("{SCALAR}\n{ACTOR}");
  let a=[-32768,-32768,-32768,32767,32767,32767,-65536,0];
@@ -143,6 +145,7 @@ fn rolling_independent_instances(){
  run_actors("dsp-two","VirtualMovingAverage",&source,&[&a,&b],&expected.iter().map(String::as_str).collect::<Vec<_>>());
 }
 #[test]
+#[ignore = "merged failing (fails on its own PR head): fixture calls a file-level helper from an actor, which actor isolation (E_ISOLATION) forbids; restructure as an explicit import"]
 fn rolling_boundary_sequence(){
  let source=format!("{SCALAR}\n{ACTOR}");
  let alphabet=[-32768,-1,0,1,32767];
@@ -154,6 +157,7 @@ fn rolling_boundary_sequence(){
 }
 
 #[test]
+#[ignore = "merged failing (fails on its own PR head): fixture calls a file-level helper from an actor, which actor isolation (E_ISOLATION) forbids; restructure as an explicit import"]
 fn rolling_interleaved_instances(){
  let source=format!("{SCALAR}\n{ACTOR}");
  let a=[-32768,-32768,-32768,32767,32767,32767,-65536,0];

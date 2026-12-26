@@ -121,15 +121,22 @@ fn stateful_policy_targets_fail_closed_until_checked_lowering() {
 }
 
 #[test]
-fn bare_select_reports_unused_future_with_working_await_control() {
-    let control = "pub susp fnc main(): int { await select<int> { default: -> 7 }; return 42; }";
-    assert!(compile(control).unwrap().starts_with(b"\0asm"));
+fn only_nb_select_is_retired_nb_channel_operations_remain() {
     for source in [
-        "pub susp fnc main(): int { select<int> { default: -> 7 }; return 42; }",
-        "pub susp fnc main(): int { select<int> over default: -> 7 end; return 42; }",
-        "pub susp fnc main(): int { select<void> { default: -> {} }; return 42; }",
+        "pub susp fnc main(): int { return nb select<int> { default: -> 42 }; }",
+        "pub fnc main(): int { nb select { default: -> { return 1; } } return 42; }",
+        "pub fnc main(): int { do nb select { default: -> { return 1; } } return 42; }",
     ] {
-        let d = compile(source).unwrap_err().to_string();
-        assert!(d.contains("E_SELECT_UNUSED"), "{d}");
+        assert_eq!(atto_compiler::compile(source).unwrap_err().code, "E_SELECT_RETIRED", "{source}");
+    }
+    // nb readch / nb writech are kept: still recognized, still fail closed
+    // until their non-blocking lowering lands, and never reported as retired.
+    for source in [
+        "pub fnc main(): void { nb writech foo, \"hi\"; }",
+        "pub fnc main(): void { val pending = nb readch foo; }",
+    ] {
+        let error = atto_compiler::compile(source).unwrap_err();
+        assert_eq!(error.code, "E_UNSUPPORTED", "{source}: {error}");
+        assert!(!error.message.contains("retired"), "{source}: {error}");
     }
 }
