@@ -139,6 +139,12 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/select_default_guest.mjs
+      - name: Execute owned Dyn interface guest and native-vs-browser compiler parity
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/dyn_owned_guest_execution.mjs
+          node tests/dyn_owned_guest_execution.mjs
       - name: Compile exact bitwise preview inside browser Wasm compiler and compare native guest bytes
         env:
           ATTOC: target/release/attoc
