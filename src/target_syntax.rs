@@ -88,6 +88,8 @@ pub struct TargetHeaders {
     pub class_ends: Vec<usize>,
     /// Receiver declaration and body token offsets, in receivers order.
     pub receiver_sites: Vec<ReceiverSite>,
+    /// Opening impl token and matching closing end, excluding method spans.
+    pub impl_blocks: Vec<(usize, usize)>,
     /// Real concrete actor syntax trees parsed by the production parser.
     /// Bodies are parsed but NOT typechecked for the new out-of-line profile.
     pub definitions: Vec<ActorDecl>,
@@ -371,6 +373,11 @@ impl Cursor<'_> {
             (owner, false)
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
+        self.receiver_tail(pos, public, owner, mutable)
+    }
+
+    fn receiver_tail(&mut self, pos: Pos, public: bool, owner: String, mutable: bool)
+        -> R<(ReceiverHeader, usize, usize, usize)> {
         let method_start = self.i;
         let return_first = self.return_first_header();
         let prefix_type = if return_first {
@@ -823,18 +830,50 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
             saw_declaration = true;
             let declaration_start = c.i;
             let public = c.take_word("pub");
-            if c.take_word("mtd") {
-                let (method, start, end, method_start) = c.receiver(pos, public)?;
-                if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
-                    && m.name == method.name && m.arity == method.arity) {
-                    return Err(Diagnostic::new(pos, "E_DUPLICATE",
-                        "duplicate receiver signature (owner/name/arity)"));
+            let grouped = !public && c.word() == Some("impl")
+                && matches!(toks.get(c.i + 2).map(|t| &t.tok), Some(Tok::Ident(w)) if w == "as");
+            if grouped || c.word() == Some("mtd") {
+                let owner = if grouped {
+                    c.expect_word("impl")?;
+                    let name = c.ident()?;
+                    c.expect_word("as")?;
+                    Some(name)
+                } else { None };
+                let mut owner_bytes = 0usize;
+                loop {
+                    let (declaration_start, pos, public) = if grouped {
+                        (c.i, c.pos(), c.take_word("pub"))
+                    } else { (declaration_start, pos, public) };
+                    c.expect_word("mtd")?;
+                    let (method, start, end, method_start) = if let Some(name) = &owner {
+                        owner_bytes = owner_bytes.saturating_add(name.len());
+                        if owner_bytes > 1_048_576 {
+                            return Err(c.err("E_SOURCE_LIMIT", "expanded impl owner names exceed 1 MiB"));
+                        }
+                        c.receiver_tail(pos, public, name.clone(), false)?
+                    } else {
+                        c.receiver(pos, public)?
+                    };
+                    if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
+                        && m.name == method.name && m.arity == method.arity) {
+                        return Err(Diagnostic::new(pos, "E_DUPLICATE",
+                            "duplicate receiver signature (owner/name/arity)"));
+                    }
+                    spans.push((out.receivers.len(), start, end));
+                    out.receiver_sites.push(ReceiverSite {
+                        declaration_start, method_start, end,
+                    });
+                    out.receivers.push(method);
+                    if !grouped || c.word() == Some("end") { break; }
+                    decls += 1;
+                    if decls >= MAX_FUNCS {
+                        return Err(c.err("E_SOURCE_LIMIT", "too many target declarations"));
+                    }
                 }
-                spans.push((out.receivers.len(), start, end));
-                out.receiver_sites.push(ReceiverSite {
-                    declaration_start, method_start, end,
-                });
-                out.receivers.push(method);
+                if grouped {
+                    out.impl_blocks.push((declaration_start, c.i));
+                    c.expect_word("end")?;
+                }
             } else if c.take_word("constructor") {
                 let site = c.constructor_site(pos, public, declaration_start, v2)?;
                 if out.constructors.iter().any(|prev| prev.owner == site.owner) {
@@ -883,6 +922,15 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHea
         if blocked_prefix || nominal_collision || function_names.contains(import_name) || out.constants.contains(import_name) {
             return Err(Diagnostic::new(*import_pos, "E_DUPLICATE",
                 format!("import binding '{import_name}' conflicts with a local declaration")));
+        }
+    }
+    for &(open, _) in &out.impl_blocks {
+        if let Tok::Ident(owner) = &toks[open + 1].tok {
+            if !out.classes.contains(owner) && !out.class_forwards.contains(owner)
+                && !out.struct_forwards.contains(owner) {
+                return Err(Diagnostic::new(toks[open].pos, "E_UNBOUND",
+                    "impl needs a local class or struct owner"));
+            }
         }
     }
     for receiver in &out.receivers {
@@ -974,6 +1022,18 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
     // Validate *all* source ranges before the first semantic self/effect
     // scan. A forged overlapping ledger must be E_SYNTAX, never be interpreted
     // as a receiver body that can accidentally read another declaration.
+    for &(open, close) in &headers.impl_blocks {
+        let word = |i: usize, name: &str| matches!(toks.get(i).map(|t| &t.tok),
+            Some(Tok::Ident(w)) if w == name);
+        if close >= toks.len() || close.saturating_sub(open) <= 3 ||
+            !word(open, "impl") || !word(open + 2, "as") || !word(close, "end") {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid impl delimiters"));
+        }
+        for i in [open, open + 1, open + 2, close] {
+            if omitted[i] { return Err(Diagnostic::new(pos, "E_SYNTAX", "overlapping impl")); }
+            omitted[i] = true;
+        }
+    }
     for (start, end) in &headers.class_forward_sites {
         if *start >= *end || *end > toks.len() {
             return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid class forward source span"));
