@@ -29,6 +29,8 @@ const positives = [
   ['shadow', 'let mut x = 10; let x = set x++; return x;', 10n],
   ['direct-return', 'let mut x = 42; return set x++;', 42n],
   ['compound-self', 'let mut x = 21; let y = set x += x; return y * 100 + x;', 4242n],
+  // A standalone set reinitializes a moved local; consuming its value does not.
+  ['moved-reinitialized', 'let mut x = 1; val old = take! x; set x <- 42; return x;', 42n],
   ['legacy-assignment', 'let x = 41; x += 1; return x;', 42n],
   ['nested-multiply', 'let mut x = 10; let y = (set x++) * 2; return y * 100 + x;', 2011n],
   ['nested-postfix-pair', 'let mut x = 10; let y = (set x++) * 100 + (set x++); return y * 100 + x;', 101112n],
@@ -50,7 +52,6 @@ const negatives = [
   ['float', 'let mut x = 1.5; let y = set x += 1; return 0;', 'E_TYPE'],
   ['rhs-bool', 'let mut x = 1; let y = set x *= true; return y;', 'E_TYPE'],
   ['moved-arrow', 'let mut x = 1; val old = take! x; let y = set x <- 2; return y;', 'E_MOVED'],
-  ['moved-standalone', 'let mut x = 1; val old = take! x; set x <- 2; return x;', 'E_MOVED'],
   ['rhs-moves-target', 'let mut x = 1; let y = set x <- take! x; return y;', 'E_MOVED'],
   ['arrow-bool', 'let mut x = true; let y = set x <- 1; return y;', 'E_TYPE'],
   ['zero-divisor', 'let mut x = 10; let y = set x /= 0; return y;', 'E_UNSUPPORTED'],

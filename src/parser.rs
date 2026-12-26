@@ -1006,13 +1006,14 @@ impl Parser {
                 // Actor kind is an explicit scheduling/isolation contract.
                 // The checker rejects unavailable isolation modes; syntax must
                 // never silently downgrade a declared untrusted actor.
-                (Some("define"), Some("serial" | "shared" | "untrusted")) => {
+                (Some("define"), Some("serial" | "shared" | "isolated" | "untrusted")) => {
                     if public {
                         return Err(unsupported(start, "'pub' actors"));
                     }
                     let kind = match self.word_at(at + 1) {
                         Some("serial") => ActorKind::Serial,
                         Some("shared") => ActorKind::Shared,
+                        Some("isolated") => ActorKind::Isolated,
                         _ => ActorKind::Untrusted,
                     };
                     self.i += at + 2;
@@ -3464,6 +3465,7 @@ impl Parser {
             // every other binding keeps the ordinary parser (transfer,
             // directional and bare-root initializers).
             let start = self.i;
+            let warned = self.warnings.len();
             if let Ok((kind, name, ty, pos, explicit_mut)) = self.parse_binding_head() {
                 if self.explicit_scalar_set_at(0) {
                     let init = self.stage_scalar_set(out)?;
@@ -3479,6 +3481,7 @@ impl Parser {
                 }
             }
             self.i = start;
+            self.warnings.truncate(warned);
         }
         if self.is_word("return") && (self.explicit_scalar_set_at(1)
             || (nested_set && !matches!(self.word_at(1), Some("match" | "switch" | "loop")))) {
@@ -3699,7 +3702,10 @@ impl Parser {
                 self.advance();
                 self.parse_state_critical_stmt()
             }
-            Some("set") if self.explicit_scalar_set_at(0) => {
+            // Plain `<-` and '=' keep the ordinary checked assignment arms below
+            // (move origins, self-move denial, index lineage).
+            Some("set") if self.explicit_scalar_set_at(0)
+                && !matches!(self.peek_at(2), Tok::LeftArrow | Tok::Assign) => {
                 let mut staged = Vec::new();
                 let _ = self.stage_scalar_set(&mut staged)?;
                 self.terminator()?;
@@ -3924,6 +3930,9 @@ impl Parser {
             Some("do") if self.word_at(1) == Some("maybe") => {
                 Err(unsupported(pos, "'do maybe' value matching"))
             }
+            // A bare select statement discards the produced Future (#2232).
+            Some("select") if self.in_suspending => Err(Diagnostic::new(pos, "E_SELECT_UNUSED",
+                "unused select Future; bind it, explicitly await it, or use supervised do select")),
             Some("do") if self.word_at(1) == Some("select") => {
                 Err(unsupported(pos, "supervised detached 'do select' (legacy lexical block retired)"))
             }
@@ -5074,6 +5083,7 @@ impl Parser {
             ));
         }
         let mut arms = Vec::new();
+        let mut constrained_literals = std::collections::BTreeSet::new();
         loop {
             let done = if braced { *self.peek() == Tok::RBrace } else { self.is_word("end") };
             if done || *self.peek() == Tok::Eof {
@@ -5084,6 +5094,7 @@ impl Parser {
             let membership = over && self.eat_word("in");
             let type_test = over && self.is_word("is");
             let prefixed = over && !membership && !type_test && self.eat_word("on");
+            let mut constraint = None;
             let pattern = if membership {
                 self.parse_int_membership()?
             } else if !over && self.eat_word("else") {
@@ -5091,9 +5102,16 @@ impl Parser {
             } else if over && !prefixed && !type_test {
                 self.parse_direct_pattern_arm()?
             } else {
-                self.parse_pattern()?
+                let (pattern, implied) = self.parse_pattern_with_constraint(&mut constrained_literals)?;
+                constraint = implied;
+                pattern
             };
-            let guard = if self.eat_word("when") { Some(self.parse_expr()?) } else { None };
+            let guard = if self.eat_word("when") {
+                if constraint.is_some() {
+                    return Err(unsupported(self.pos(), "additional guard on constrained payload capture"));
+                }
+                Some(self.parse_expr()?)
+            } else { constraint };
             if *self.peek() == Tok::Assign && *self.peek_at(1) == Tok::Gt {
                 return Err(Diagnostic::new(
                     self.pos(),
@@ -5466,6 +5484,7 @@ impl Parser {
         let (subject, _) = self.parse_standalone_match_subject()?;
         self.expect_word("over")?;
         let mut arms = Vec::new();
+        let mut constrained_literals = std::collections::BTreeSet::new();
         let mut named = false;
         let mut range_seen = false;
         let mut intervals = Vec::new();
@@ -5475,6 +5494,7 @@ impl Parser {
             }
             self.grow(1)?;
             let apos = self.pos();
+            let mut constraint = None;
             let mut interval = None;
             let pattern = if switch {
                 if self.eat_word("default") {
@@ -5527,7 +5547,9 @@ impl Parser {
             } else if self.is_word("is") {
                 self.parse_static_type_pattern()?
             } else if self.eat_word("on") {
-                self.parse_pattern()?
+                let (pattern, implied) = self.parse_pattern_with_constraint(&mut constrained_literals)?;
+                constraint = implied;
+                pattern
             } else {
                 self.parse_direct_pattern_arm()?
             };
@@ -5535,10 +5557,11 @@ impl Parser {
             // matches. A guarded catch-all does not prove exhaustiveness.
             // The existing match type checker enforces these properties.
             let guard = if self.eat_word("when") {
+                if constraint.is_some() {
+                    return Err(unsupported(self.pos(), "additional guard on constrained payload capture"));
+                }
                 Some(self.parse_expr()?)
-            } else {
-                None
-            };
+            } else { constraint };
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
@@ -5828,6 +5851,74 @@ impl Parser {
             self.expect(Tok::RParen, "')' after named pattern input")?;
             Ok(interval)
         }
+    }
+
+    // A bounded scalar constrained capture is syntactic sugar for an
+    // immutable ADT binder with a pure typed equality guard. The existing
+    // checker checks the variant before reading payload, requires same-type
+    // equality, and treats a guard as conditional for exhaustiveness.
+    fn parse_pattern_with_constraint(
+        &mut self,
+        literals: &mut std::collections::BTreeSet<(String, i64)>,
+    ) -> R<(Pattern, Option<Expr>)> {
+        let pos = self.pos();
+        let variant = match self.word_at(0) {
+            Some("Some" | "Ok" | "Err") => self.word_at(0).unwrap().to_owned(),
+            _ => return Ok((self.parse_pattern()?, None)),
+        };
+        let dotted = *self.peek_at(1) == Tok::Dot && *self.peek_at(2) == Tok::LParen
+            && matches!(self.peek_at(3), Tok::Int(_) | Tok::Minus);
+        let keyword = self.word_at(1) == Some("of")
+            && matches!(self.peek_at(2), Tok::Int(_) | Tok::Minus);
+        if !dotted && !keyword {
+            return Ok((self.parse_pattern()?, None));
+        }
+        self.advance(); // variant
+        if dotted {
+            self.expect(Tok::Dot, "'.' before structural payload")?;
+            self.expect(Tok::LParen, "'(' after structural dot")?;
+        } else {
+            self.expect_word("of")?;
+        }
+        let at = self.pos();
+        let negative = self.eat(&Tok::Minus);
+        let Tok::Int(magnitude) = self.peek().clone() else {
+            return Err(self.expected("an integer literal payload constraint"));
+        };
+        let key = match (negative, magnitude) {
+            (true, None) => i64::MIN,
+            (false, None) => return Err(Diagnostic::new(at, "E_INTEGER_RANGE", "positive integer payload constraint exceeds int")),
+            (true, Some(n)) => -(n as i64),
+            (false, Some(n)) => n as i64,
+        };
+        self.advance();
+        let operand = Expr { kind: ExprKind::Int(magnitude), pos: at };
+        let operand = if negative {
+            Expr { kind: ExprKind::Unary(UnOp::Neg, Box::new(operand)), pos: at }
+        } else { operand };
+        if dotted {
+            self.expect(Tok::Arrow, "'->' after constrained payload")?;
+        } else {
+            self.expect_word("as")?;
+        }
+        // Integer equality forces a scalar int payload; explicit local
+        // const and ordinary immutable scalar capture have the same
+        // checked authority. Do not admit unqualified object const here.
+        if !self.eat(&Tok::At) { self.eat_word("const"); }
+        let (name, binder_pos) = self.ident("a constrained payload binding name")?;
+        if name == "_" {
+            return Err(Diagnostic::new(binder_pos, "E_SYNTAX", "capture requires a named binding"));
+        }
+        if dotted { self.expect(Tok::RParen, "')' after constrained payload")?; }
+        if !literals.insert((variant.clone(), key)) {
+            return Err(Diagnostic::new(pos, "E_MATCH", "duplicate constrained payload pattern"));
+        }
+        let left = Expr { kind: ExprKind::Var(name.clone()), pos: binder_pos };
+        let guard = Expr {
+            kind: ExprKind::Binary(BinOp::Eq, Box::new(left), Box::new(operand)),
+            pos: at,
+        };
+        Ok((Pattern::Adt(variant, Some(name)), Some(guard)))
     }
 
     fn parse_direct_pattern_arm(&mut self) -> R<Pattern> {
@@ -6215,6 +6306,22 @@ impl Parser {
                 }
                 "Some" | "Ok" | "Err" => {
                     self.advance();
+                    // Binding-free variant identity tests never project payloads.
+                    if matches!(self.peek(), Tok::Arrow | Tok::LBrace) || self.word_at(0) == Some("when") {
+                        return Ok(Pattern::Adt(w, None));
+                    }
+                    if self.eat(&Tok::Dot) {
+                        self.expect(Tok::LParen, "'(' after structural pattern dot")?;
+                        let bind = if self.eat_word("_") { None } else {
+                            self.expect(Tok::Arrow, "'->' for explicit payload capture")?;
+                            Some(self.ident("a payload binding name")?.0)
+                        };
+                        self.expect(Tok::RParen, "')' after payload binding")?;
+                        return Ok(Pattern::Adt(w, bind));
+                    }
+                    if self.eat_word("as") {
+                        return Ok(Pattern::Adt(w, Some(self.ident("a payload binding name")?.0)));
+                    }
                     self.expect(Tok::LParen, "'(' after payload variant")?;
                     // Discard patterns are distinct from value constructors.
                     let bind = if self.eat(&Tok::RParen) {
@@ -6468,7 +6575,8 @@ impl Parser {
     fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
         let pos = self.pos();
         let receiver = match self.peek() {
-            Tok::Ident(name) if !is_reserved(name) => name.clone(),
+            // Fused bang keywords (`trap!`) are operators, never bare callees.
+            Tok::Ident(name) if !is_reserved(name) && !name.ends_with('!') => name.clone(),
             _ => return self.parse_expr(),
         };
         if self.erlang_body && !grouped {

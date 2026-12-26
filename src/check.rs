@@ -716,8 +716,8 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
-    /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
-    return_divisor: Option<u32>,
+    /// Immutable integer parameters proved strictly positive on this path.
+    positive_divisor_params: BTreeSet<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
@@ -3517,7 +3517,7 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
-            return_divisor: None,
+            positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
@@ -3862,31 +3862,45 @@ impl<'a> FnCx<'a> {
         checked
     }
 
-    // This is deliberately not general flow-sensitive range analysis. Only a
-    // typed single-arm terminal guard on an immutable parameter can provide
-    // a fact, and only to the immediately following direct return statement.
-    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
-        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
-            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
-            || self.suspending || self.unwind.is_some() || self.cleanup_depth != 0
-        {
-            return None;
+    // Only checked source conditions on immutable, by-value scalar parameters
+    // can refine a divisor. The typed statement has already been admitted.
+    // Walk a bounded OR spine iteratively; a false conjunction gives no fact.
+    fn note_false_positive_guard(&mut self, cond: &Expr) {
+        let mut work = vec![cond];
+        let mut fuel = 1024;
+        while let Some(expr) = work.pop() {
+            if fuel == 0 { break; }
+            fuel -= 1;
+            match &expr.kind {
+                ExprKind::Binary(BinOp::Or, a, b) => {
+                    work.push(a);
+                    work.push(b);
+                }
+                // The production parser lowers lazy || to c ? true : rhs.
+                // A false result implies both c and rhs were false. This
+                // implication also holds for an explicitly written ternary
+                // of the same shape, after the checker has typed it.
+                ExprKind::Ternary(c, yes, no)
+                    if matches!(&yes.kind, ExprKind::Bool(true)) => {
+                    work.push(c);
+                    work.push(no);
+                }
+                ExprKind::Binary(BinOp::Le, a, b)
+                    if matches!(&b.kind, ExprKind::Int(Some(0))) => {
+                    if let ExprKind::Var(name) = &a.kind {
+                        if let Some(l) = self.lookup(name) {
+                            if l.slot < self.nparams && !l.permissions.can_rebind()
+                                && l.ty == Type::Int && l.mail.is_none()
+                            {
+                                let slot = l.slot;
+                                self.positive_divisor_params.insert(slot);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
-        let TStmt::If(arms, None) = prior? else { return None; };
-        let [(condition, body)] = arms.as_slice() else { return None; };
-        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
-            return None;
-        }
-        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
-        let TExpr::Local(slot) = &left.e else { return None; };
-        if left.ty != Type::Int || right.ty != Type::Int
-            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
-        {
-            return None;
-        }
-        self.scopes.first()?.iter().any(|local| {
-            local.slot == *slot && local.ty == Type::Int && !local.permissions.can_rebind() && local.mail.is_none()
-        }).then_some(*slot)
     }
 
     // A parser-generated scalar mutation is one source operation, even
@@ -3914,6 +3928,13 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
+        let inherited = self.positive_divisor_params.clone();
+        let result = self.stmts_with_positive_guards(body);
+        self.positive_divisor_params = inherited;
+        result
+    }
+
+    fn stmts_with_positive_guards(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         if let Some(r)=self.loan_census.as_mut(){if self.scopes.len()!=2||self.cleanup_depth!=0{r.valid=false;}}
         let mut checked = Vec::with_capacity(body.len());
         // A syntactic future-use witness is stable within this immutable body.
@@ -3943,12 +3964,21 @@ impl<'a> FnCx<'a> {
                 }
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
-            let fact = self.positive_parameter_after(checked.last(), stmt);
-            let previous = std::mem::replace(&mut self.return_divisor, fact);
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
-            let result = self.stmt(stmt);
-            self.return_divisor = previous;
-            let typed = result?;
+            let typed = self.stmt(stmt)?;
+            // A direct, unconditional return is deliberately narrower than
+            // the general returns() predicate (which also includes unwind).
+            // No fact escapes this statement list or either branch.
+            if self.scopes.len() == 2 && matches!(self.owner, Owner::TopLevel)
+                && !self.suspending && self.unwind.is_none() && self.cleanup_depth == 0 {
+                if let Stmt::If { arms, otherwise: None, .. } = stmt {
+                    if let [(condition, arm)] = arms.as_slice() {
+                        if matches!(arm.as_slice(), [Stmt::Return(..)]) {
+                            self.note_false_positive_guard(condition);
+                        }
+                    }
+                }
+            }
             if let Some(ix) = self.ix.as_mut() {
                 let unique = |class: &str, pos: Pos| {
                     let mut matches = (new_start..ix.checked_new_sites.len()).filter(|j|
@@ -6248,7 +6278,7 @@ impl<'a> FnCx<'a> {
                         // executable expression or grant dynamic division.
                         let safe = match proven_closed_i64(&b, &mut 64) {
                             Some(0) => false,
-                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
+                            None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
                             Some(-1) => proven_closed_i64(&a, &mut 64)
                                 .is_some_and(|n| n != i64::MIN),
                             Some(_) => true,
