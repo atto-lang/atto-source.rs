@@ -59,6 +59,7 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    Dollar,
     UnicodeNot,
     Question,
     Pipe,
@@ -518,6 +519,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', Some('>')) => (Tok::FatArrow, 2),
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
+            ('$', _) => (Tok::Dollar, 1),
             ('!', _) => (Tok::Bang, 1),
             ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from

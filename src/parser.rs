@@ -5,6 +5,7 @@
 //! subset are recognised and rejected with `E_UNSUPPORTED` rather than being
 //! mis-parsed or silently approximated.
 
+mod virtual_scalar;
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -1070,6 +1071,7 @@ impl Parser {
         prog.funcs.append(&mut self.named_stage_helpers);
         prog.type_names = std::mem::take(&mut self.type_names);
         prog.array_types = std::mem::take(&mut self.array_types);
+        virtual_scalar::lower(&mut prog)?;
         Ok(prog)
     }
 
@@ -5935,6 +5937,9 @@ impl Parser {
             Tok::Ident(name) if !is_reserved(name) => name.clone(),
             _ => return self.parse_expr(),
         };
+        if !self.erlang_body || grouped {
+            if let Some(e)=self.virtual_root(&receiver, grouped)? { return Ok(e); }
+        }
         if (self.erlang_body && !grouped) || *self.peek_at(1) != Tok::Dot
             || self.word_at(2) != Some("call") {
             return self.parse_expr();
