@@ -91,6 +91,39 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
+/// Checks a root-relative import before it is opened. Every component must match
+/// its directory entry exactly: macOS and Windows open `Lib.atto` for `lib.atto`,
+/// and the same source would then fail on Linux. A folder with its own manifest
+/// is another package, which a file import may not enter.
+fn require_portable_source(root: &Path, path: &Path) -> std::io::Result<()> {
+    let denied = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
+    let mut directory = root.to_path_buf();
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        let name = component.as_os_str();
+        let next = directory.join(name);
+        std::fs::symlink_metadata(&next)?;
+        let mut exact = false;
+        for entry in std::fs::read_dir(&directory)? {
+            if entry?.file_name() == name { exact = true; break; }
+        }
+        if !exact {
+            return Err(denied(format!("import spelling differs in case from '{}' on disk",
+                name.to_string_lossy())));
+        }
+        if components.peek().is_some() {
+            for marker in [".atto.pkg.toml", ".ores.pkg.toml"] {
+                if std::fs::symlink_metadata(next.join(marker)).is_ok() {
+                    return Err(denied(format!("import enters the nested package '{}'",
+                        name.to_string_lossy())));
+                }
+            }
+        }
+        directory = next;
+    }
+    Ok(())
+}
+
 enum Input {
     Single(String),
     Check(String),
@@ -475,6 +508,7 @@ fn main() -> ExitCode {
                                 "index v1 requires a closed source unit; linked dependency facts unsupported"));
                         }
                         // Restrict file imports to canonical paths inside this project root.
+                        require_portable_source(&root, path)?;
                         let resolved = root.join(path).canonicalize()?;
                         if !resolved.starts_with(&root) {
                             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
