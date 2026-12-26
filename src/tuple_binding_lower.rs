@@ -402,6 +402,8 @@ fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R
     while i < tokens.len() {
         if tokens[i].tok != Tok::LParen
             || !(i > 0 && (word(&tokens[i-1], "return") || tokens[i-1].tok == Tok::Assign))
+            // `fnc name = (int x): int -> ...` opens a parameter list, not a tuple.
+            || (i > 2 && tokens[i-1].tok == Tok::Assign && word(&tokens[i-3], "fnc"))
         {
             i += 1;
             continue;
