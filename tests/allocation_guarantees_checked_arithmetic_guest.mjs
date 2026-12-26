@@ -115,12 +115,16 @@ try {
   assert.equal(new WebAssembly.Instance(verifyMemoryless(recovered),{}).exports.main(),42n);
   assert.equal(denied.result.status,1,denied.result.stderr);
   assert.ok(!existsSync(denied.output),'denial emitted an artifact');
-  // Default linked CLI must still reject annotations before any provider load.
-  const linked=compile('@noalloc\npub fnc main():int { return 42; }',[]);
+  // A source with no import is a closed unit under the default CLI too.
+  const closed=compile('@noalloc\npub fnc main():int { return 42; }',[]);
+  assert.equal(closed.result.status,0,closed.result.stderr);
+  verifyMemoryless(readFileSync(closed.output));
+  // Linked sources must still reject annotations before any provider load.
+  writeFileSync(join(dir,'config.atto'),'define pub const int x = 42;');
+  const linked=compile('import const x from "./config.atto";\n@noalloc\npub fnc main():int { return x; }',[]);
   assert.equal(linked.result.status,1,linked.result.stderr);
   assert.match(linked.result.stderr,/E_ANNOTATION_LINK_UNVERIFIED/);
   assert.ok(!existsSync(linked.output));
-  writeFileSync(join(dir,'config.atto'),'define pub const int x = 42;');
   const relative='import const x from "./config.atto"; pub fnc main():int { return x; }';
   const standalone=compile(relative);
   assert.equal(standalone.result.status,1,standalone.result.stderr);
