@@ -47,14 +47,25 @@ fn newer_actor_persistence_qualifiers_survive_typed_receiver_merge() {
 
 #[test]
 fn unproved_shared_or_isolated_actors_cannot_lower_to_browser_wasm() {
-    for source in [
-        "define isoactor Guest as receive(msg: int): void { return; } end",
-        "define shared actor Guest as receive(msg: int): void { return; } end",
-        "define untrusted actor Guest as receive(msg: int): void { return; } end",
+    for (source, kind) in [
+        ("define isolated actor Guest as receive(msg: int): void { return; } end", ActorKind::Isolated),
+        ("define shared actor Guest as receive(msg: int): void { return; } end", ActorKind::Shared),
+        ("define untrusted actor Guest as receive(msg: int): void { return; } end", ActorKind::Untrusted),
     ] {
-        let p=parse(&format!("{source}\npub fnc main(): int {{ return 0; }}"));
-        let e=check::check(&p).expect_err("unproved actor isolation must fail closed");
-        assert_eq!(e.code,"E_UNSUPPORTED");
+        let source = format!("{source}\npub fnc main(): int {{ return 0; }}");
+        let p = parse(&source);
+        assert_eq!(p.actors[0].kind, kind);
+        let e = check::check(&p).expect_err("unproved actor isolation must fail closed");
+        assert_eq!(e.code, "E_UNSUPPORTED");
+        assert_eq!(atto_compiler::compile(&source).unwrap_err().code, "E_UNSUPPORTED");
+    }
+    // Mixed modifiers and obsolete spellings cannot downgrade to ordinary actors.
+    for declaration in [
+        "define shared isolated actor Guest as receive(msg: int): void { return; } end",
+        "define isoactor Guest as receive(msg: int): void { return; } end",
+    ] {
+        let source = format!("{declaration}\npub fnc main(): int {{ return 0; }}");
+        assert!(atto_compiler::compile(&source).is_err());
     }
 }
 
