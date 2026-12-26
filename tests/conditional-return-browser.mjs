@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { selectorCases } from './fixtures/conditional-return-selector-corpus.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const compilerPath = process.env.ATTO_RUST_WASM_COMPILER ??
