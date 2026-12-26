@@ -258,3 +258,39 @@ fn lexical_tokens_prevent_fake_state_reads_from_comments_or_strings() {
             self.handle_state(critical-write |s| -> {s.count = 1;});
         }");
 }
+
+#[test]
+fn recovered_import_headers_preserve_function_spans() {
+    use atto_compiler::lexer::Tok;
+    let source = r#"import pkg "example.math" as math_pkg;
+import module vecs from pkg "example.vecs";
+import * as core_math from "core.math";
+fnc helper(): int { return 41; }
+pub fnc main(): int { return helper()+1; }"#;
+    let tokens = lex(source).unwrap();
+    let headers = parse_target_declarations(&tokens).unwrap();
+    assert_eq!(headers.imports, vec!["math_pkg", "vecs", "core_math"]);
+    assert_eq!(headers.function_sites.len(), 2);
+    let helper = &headers.function_sites[0];
+    let main = &headers.function_sites[1];
+    for site in [&helper, &main] {
+        assert!(site.declaration_start < site.body_start);
+        assert!(site.body_start < site.end);
+        assert!(site.end <= tokens.len());
+        assert_eq!(tokens[site.body_start].tok, Tok::LBrace);
+        assert_eq!(tokens[site.end-1].tok, Tok::RBrace);
+    }
+    assert!(helper.end <= main.declaration_start);
+}
+
+#[test]
+fn recovered_import_header_guards_remain_fail_closed() {
+    for identity in ["", "../escape", "example..math", "/absolute", "example."] {
+        reject(&format!("import pkg \"{identity}\" as pkg_alias;"), "E_SYNTAX");
+    }
+    for identity in ["core..math", "alloc.9bad", "std."] {
+        reject(&format!("import * as lib_alias from \"{identity}\";"), "E_SYNTAX");
+    }
+    reject("import pkg \"example.math\" as helper; fnc helper(): int { return 42; }", "E_DUPLICATE");
+    reject("import pkg \"example.math\" as lib_alias; import * as lib_alias from \"core.math\";", "E_DUPLICATE");
+}

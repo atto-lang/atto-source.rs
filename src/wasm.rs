@@ -148,6 +148,7 @@ const STRING_HELPERS: u32 = 8;
 
 struct Layout {
     imports: Vec<Import>,
+    class_getters: Vec<Option<(Type, Type, u32)>>,
     helpers: u32,
     named_remainder: Option<u32>,
     quantity_div: Option<u32>,
@@ -958,12 +959,21 @@ impl Emit<'_> {
                 self.close();
             }
             TExpr::Call(f, args) => {
-                for a in args {
-                    self.expr(a);
+                if let Some((owner, result, offset)) = self.l.class_getters
+                    .get(*f as usize).copied().flatten()
+                    .filter(|(owner, result, _)| args.len() == 1 && args[0].ty == *owner
+                        && v.ty == *result && matches!(&args[0].e, TExpr::Local(_))) {
+                    debug_assert_eq!(args[0].ty, owner);
+                    self.expr(&args[0]);
+                    field_op(&mut self.code, result, offset, false);
+                } else {
+                    for a in args {
+                        self.expr(a);
+                    }
+                    let at = self.code.len();
+                    self.call(self.l.func(*f));
+                    self.calls.push((at, self.code.len(), *f));
                 }
-                let at = self.code.len();
-                self.call(self.l.func(*f));
-                self.calls.push((at, self.code.len(), *f));
             }
             TExpr::Builtin(b, x, y) => {
                 self.expr(x);
@@ -1635,11 +1645,40 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false, false)
+    emit_inner(p, EmitProfile::default())
+}
+
+/// Only called after the compiler's narrow checked mobile admission (#1199).
+pub(crate) fn emit_mobile_counter(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_counter_step_v1", index)), ..Default::default() })
+}
+
+/// Called only after the closed scalar mobile profile admission (#1185).
+pub(crate) fn emit_mobile_step(p: &TProgram, index: u32) -> Vec<u8> {
+    emit_inner(p, EmitProfile { mobile_export: Some(("atto_mobile_step_v1", index)), ..Default::default() })
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false, true)
+    emit_inner(p, EmitProfile { checked_wakes: true, ..Default::default() })
+}
+
+/// Closed synchronous scalar ABI with an explicitly provisioned, fixed 64 KiB
+/// private memory. No allocator, imports, actor/task ABI or source rewriting.
+pub(crate) fn emit_private_scalar_memory_v1(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.funcs.is_empty() || p.main as usize >= p.funcs.len()
+        || p.heap || p.strings || !p.data.is_empty() || !p.globals.is_empty()
+        || !p.actors.is_empty() || !p.generators.is_empty() || !p.tasks.is_empty()
+        || p.task_main || p.guest_eh || p.raise_tag || p.catch_depth
+        || !p.imports.is_empty() {
+        return Err("closed synchronous scalar program required");
+    }
+    let entry = &p.funcs[p.main as usize];
+    if !entry.params.is_empty() || entry.ret != Type::Int {
+        return Err("entry must be () -> int");
+    }
+    let bytes = emit_inner(p, EmitProfile { private_scalar_memory: true, ..Default::default() });
+    if bytes.len() > MAX_OUTPUT { return Err("artifact exceeds output limit"); }
+    Ok(bytes)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1648,12 +1687,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), false, false)
+    emit_inner(p, EmitProfile { quantity_division: true, sequence_runner: Some(2), ..Default::default() })
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, false, false)
+    emit_inner(p, EmitProfile { quantity_division: true, ..Default::default() })
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1669,7 +1708,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, false, false);
+    let bytes = emit_inner(p, EmitProfile { function_coverage: true, ..Default::default() });
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1720,10 +1759,43 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&[0x0b,0x20,0,0x0b]);
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
-pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
-    emit_inner(p,false,false,None,true,false)
+// First current-main forward-port slice: no checker or ownership semantic
+// changes. A completed typed ordinary class getter is a nonrecursive leaf;
+// it cannot allocate, write, escape, throw, park or issue a host call.
+// A legacy consuming formal is still consumed by the checker, even though
+// its machine-level transfer is elided. Existing checked method receivers
+// are also eligible. Do not infer borrowed/default ownership from this proof.
+fn verified_class_getter(f: &crate::check::TFunc) -> Option<(Type, Type, u32)> {
+    let [owner @ Type::Class(_)] = f.params.as_slice() else { return None };
+    if !f.locals.is_empty() || !matches!(f.ret, Type::Int | Type::Bool | Type::Float) {
+        return None;
+    }
+    let [TStmt::Return(Some(TE { e: TExpr::FieldGet { obj, offset }, ty }))] =
+        f.body.as_slice() else { return None };
+    if *ty != f.ret || obj.ty != *owner || !matches!(&obj.e, TExpr::Local(0)) {
+        return None;
+    }
+    Some((*owner, *ty, *offset))
 }
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task:bool, checked_wakes: bool) -> Vec<u8> {
+
+pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
+    emit_inner(p, EmitProfile { host_task: true, ..Default::default() })
+}
+/// Opt-in emission profile; the default is the ordinary browser artifact.
+#[derive(Default)]
+struct EmitProfile {
+    quantity_division: bool,
+    function_coverage: bool,
+    sequence_runner: Option<u32>,
+    /// Single admitted scalar step callable, exported under a versioned name.
+    mobile_export: Option<(&'static str, u32)>,
+    host_task: bool,
+    checked_wakes: bool,
+    private_scalar_memory: bool,
+}
+
+fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
+    let EmitProfile { quantity_division, function_coverage, sequence_runner, mobile_export, host_task, checked_wakes, private_scalar_memory } = profile;
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -1752,6 +1824,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
     let layout = Layout {
         imports: p.imports.clone(),
+        class_getters: if p.actors.is_empty() && p.generators.is_empty() && !p.guest_eh {
+            p.funcs.iter().map(verified_class_getter).collect()
+        } else {
+            vec![None; p.funcs.len()]
+        },
         helpers: after_quantity + 2 * u32::from(uses_named),
         named_remainder: uses_named.then_some(after_quantity),
         quantity_div: quantity_division.then_some(base_helpers),
@@ -2084,7 +2161,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
+    let has_memory = private_scalar_memory || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
@@ -2147,7 +2224,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_export.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2164,9 +2241,19 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
     }
-    name(&mut exp, "panic_code");
-    exp.push(0x03);
-    uleb(&mut exp, 0);
+    if let Some((export, index)) = mobile_export {
+        name(&mut exp, export);
+        exp.push(0x00);
+        uleb(&mut exp, layout.func(index) as u64);
+    }
+    // Core i64 host permits only entry and memory exports. Panic still writes
+    // the internal global and traps; this profile deliberately omits its
+    // diagnostic export (#1597). Ordinary compilation retains it.
+    if !private_scalar_memory {
+        name(&mut exp, "panic_code");
+        exp.push(0x03);
+        uleb(&mut exp, 0);
+    }
     if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
@@ -2375,3 +2462,91 @@ mod cleanup_activation_tests {
 
 // Explicit isolated continuation ABI; ordinary emission remains unchanged.
 pub(crate) mod owned_unwind_v1;
+
+#[cfg(test)]
+mod class_getter_current_main_tests {
+    const S: &str = "define class Parcel as pub let int pad = 99; pub let int value = 42; pub get(): int { return self.value; } end\npub fnc main(): int { let p = new Parcel(); return p.get(); }";
+    #[test]
+    fn checked_method_receiver_matches_direct_field_bytes() {
+        let direct = S.replace("return p.get();", "return p.value;");
+        assert_eq!(crate::compile(S).expect("getter"), crate::compile(&direct).expect("field"));
+    }
+    #[test]
+    fn checked_getter_effectful_or_computed_receiver_is_not_elided() {
+        let effect = S.replace("return self.value;", "stdio.print(1); return self.value;");
+        assert_ne!(crate::compile(&effect).expect("effect"), crate::compile(&effect.replace("return p.get();", "return p.value;")).expect("direct"));
+        let computed = S.replace("return p.get();", "return new Parcel().get();");
+        let local = S.replace("return p.get();", "let q = new Parcel(); return q.value;");
+        assert_ne!(crate::compile(&computed).expect("computed"), crate::compile(&local).expect("local"));
+    }
+    #[test]
+    fn legacy_consumption_is_not_relaxed_by_physical_elision() {
+        let s = "define class Parcel as pub let int value = 42; end\nfnc get(Parcel p): int { return p.value; }\npub fnc main(): int { let p = new Parcel(); return get(p) + p.value; }";
+        assert!(crate::compile(s).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod tooling_counter_boundary_tests {
+    use super::{coverage_hit, name, section, sleb, uleb};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // Exercise the actual emitted hit instruction sequence at the unsigned
+    // i32 boundary. Synthetic initial state is test-only: no production
+    // setter or mutable export is introduced.
+    #[test]
+    fn emitted_hit_saturates_and_instances_are_isolated() {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut module, 1, vec![2, 0x60, 0, 0, 0x60, 0, 1, 0x7f]);
+        section(&mut module, 3, vec![2, 0, 1]);
+        let mut globals = vec![1, 0x7f, 1, 0x41];
+        sleb(&mut globals, -3);
+        globals.push(0x0b);
+        section(&mut module, 6, globals);
+        let mut exports = vec![2];
+        name(&mut exports, "hit");
+        exports.extend([0, 0]);
+        name(&mut exports, "get");
+        exports.extend([0, 1]);
+        section(&mut module, 7, exports);
+        let mut hit = vec![0];
+        coverage_hit(&mut hit, 0);
+        hit.push(0x0b);
+        let getter = [0, 0x23, 0, 0x0b];
+        let mut bodies = vec![2];
+        uleb(&mut bodies, hit.len() as u64);
+        bodies.extend(hit);
+        uleb(&mut bodies, getter.len() as u64);
+        bodies.extend(getter);
+        section(&mut module, 10, bodies);
+        let script = r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const m = new WebAssembly.Module(fs.readFileSync(0));
+assert.deepEqual(WebAssembly.Module.exports(m), [
+  {name:'hit',kind:'function'}, {name:'get',kind:'function'}
+]);
+const a = new WebAssembly.Instance(m).exports;
+const b = new WebAssembly.Instance(m).exports;
+const read = e => e.get() >>> 0;
+assert.equal(read(a), 0xfffffffd);
+assert.equal(read(b), 0xfffffffd);
+for (const expected of [0xfffffffe,0xffffffff,0xffffffff,0xffffffff]) {
+  a.hit();
+  assert.equal(read(a), expected);
+  assert.equal(read(b), 0xfffffffd);
+}
+b.hit();
+assert.equal(read(b), 0xfffffffe);
+assert.equal(read(a), 0xffffffff);
+"#;
+        let mut child = Command::new("node").arg("-e").arg(script)
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(Stdio::piped()).spawn().expect("Node required");
+        child.stdin.take().unwrap().write_all(&module).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+}

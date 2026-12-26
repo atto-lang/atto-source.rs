@@ -25,3 +25,29 @@ fn value_arms_and_procedural_fallthrough_remain_admitted() {
     // #2201 retired the lexical-block `do select` form.
     assert!(compile("pub fnc main(): int { do select { default: -> { return 7; } } return 42; }").is_err());
 }
+
+#[test]
+fn retired_lexical_do_select_cannot_return_from_caller() {
+    let source = "pub fnc main(): int { do select { default: -> { return 7; } } return 42; }";
+    let error = compile(source).expect_err("legacy lexical select must not emit an artifact");
+    assert_eq!(error.code, "E_UNSUPPORTED");
+    assert!(error.message.contains("legacy lexical block retired"), "{error}");
+}
+
+#[test]
+fn braced_if_preserves_keyword_delimiter_ownership() {
+    for source in [
+        "pub fnc main(): int { if true { return 42; } else { return 1; } }",
+        "pub fnc main(): int { if true do if true { return 42; } else { return 1; } fi return 2; }",
+        "pub fnc main(): int { if true { return 42; } else { return 1; } fi }",
+    ] {
+        assert!(compile(source).is_ok(), "{source}: {:?}", compile(source).err());
+    }
+    for source in [
+        "pub fnc main(): int { if true do return 42; }",
+        "pub fnc main(): int { if 1 { return 42; } else { return 1; } }",
+        "pub fnc main(): int { if true { return 42; } else { return 1; } fi fi }",
+    ] {
+        assert!(compile(source).is_err(), "unexpected acceptance: {source}");
+    }
+}

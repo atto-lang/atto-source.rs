@@ -1261,6 +1261,11 @@ impl Parser {
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
+        // Consume a run of identity prefixes iteratively. The existing
+        // token budget bounds work without introducing recursive stack use.
+        while self.peek() == Some(Kind::Plus) {
+            self.expect(Kind::Plus)?;
+        }
         if self.primary_depth >= MAX_PRIMARY_DEPTH {
             return Err(ParseError {
                 offset: self.pos(),

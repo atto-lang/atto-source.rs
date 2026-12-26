@@ -129,6 +129,9 @@ pub struct TypedCallable {
 }
 impl TypedCallable {
     pub fn checked(signature: CallableSignature, target: CallableTarget, pos: Pos) -> R<Self> {
+        // A public descriptor may be constructed without the scalar factory.
+        // Revalidate at the checked admission boundary before sealing it.
+        let signature = CallableSignature::scalar(signature.params, signature.result, pos)?;
         match target {
             CallableTarget::Direct { function_index }
                 if function_index < crate::parser::MAX_FUNCS as u32 =>

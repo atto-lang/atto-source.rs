@@ -6,6 +6,7 @@
 //!   relative input path; it is never used as the project root.
 //! Report-only bounded scalar arithmetic: attoc --verify-audit-scalar-v1 FILE UNIT CALLABLE
 //! Partial escape evidence: attoc --escape-new-seed-v1 FILE UNIT
+//! Explicit package linkage: --link=static (single linked guest); dynamic/hybrid unsupported.
 //! Syntax check: attoc --check input.atto
 //! Linked package: attoc --package-root DIR --entry src/main.atto [-o out.wasm]
 //! Discovered package: attoc --package path/to/main.atto [-o out.wasm]
@@ -18,6 +19,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+mod attoc_publish;
 
 fn root_error(code: &'static str, message: impl Into<String>) -> atto_compiler::Diagnostic {
     atto_compiler::Diagnostic::new(atto_compiler::Pos { line: 1, col: 1 }, code, message)
@@ -100,7 +102,11 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
+    eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
+    eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
+    eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -191,7 +197,23 @@ fn main() -> ExitCode {
         return write_diagnostic_report(result);
     }
     if raw.first().is_some_and(|s|s=="--diagnostic-format=jsonl"){return json_check(&raw);} 
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
+    if raw.first().is_some_and(|s|s=="--mobile-counter-wasm-v1"){
+        if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
+        if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()){return ExitCode::from(2);}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::mobile_counter_abi_v1::compile(&source){
+            Ok(bytes)=>{
+                use std::io::Write;
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&raw[3]){
+                    Ok(mut f)=>if f.write_all(&bytes).and_then(|_|f.sync_all()).is_ok(){ExitCode::SUCCESS}else{drop(f);let _=std::fs::remove_file(&raw[3]);ExitCode::from(2)},
+                    Err(e)=>{eprintln!("{e}");ExitCode::from(2)}
+                }
+            },
+            Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
+        };
+    }
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
@@ -204,6 +226,7 @@ fn main() -> ExitCode {
             "--hosted-dual-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile(&source),
             "--hosted-triple-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile_triple(&source),
             "--typed-overflow-recovery-v1" => atto_compiler::typed_overflow_wasm_v1::compile(&source),
+            "--private-scalar-memory-v1" => atto_compiler::compile_private_scalar_memory_v1(&source),
             "--checked-task-wakes-v1" => atto_compiler::compile_checked_task_wakes(&source),
             "--host-backed-task-v1" => atto_compiler::compile_host_backed_task_v1(&source),
             "--growing-array-host-backed-v1" => atto_compiler::compile_growing_array_host_backed_v1(&source),
@@ -288,21 +311,79 @@ fn main() -> ExitCode {
         [policy, flag, entry]
             if policy == "--permission-check=runtime" && flag == "--check" && !entry.starts_with('-')
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s == "--return-clause-report") {
+        use std::io::Write;
+        if raw.len() != 6 || !raw[1].ends_with(".atto") { return usage(); }
+        let input = match std::fs::File::open(&raw[1]) {
+            Ok(f) => f,
+            Err(e) => { eprintln!("return clause source: {e}"); return ExitCode::from(2); }
+        };
+        let mut bytes = Vec::new();
+        const LIMIT: usize = 64 * 1024;
+        if input.take((LIMIT + 1) as u64).read_to_end(&mut bytes).is_err() || bytes.len() > LIMIT {
+            eprintln!("return clause source exceeds budget or could not be read");
+            return ExitCode::from(2);
+        }
+        let source = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => { eprintln!("return clause source must be UTF-8"); return ExitCode::from(2); }
+        };
+        // Identity is caller-declared. This check-only report path never
+        // emits executable code or writes a workspace artifact.
+        match atto_compiler::index_facts::emit_return_clause_report(
+            &source, &raw[2], &raw[3], &raw[4], &raw[5]) {
+            Ok(report) => {
+                if writeln!(std::io::stdout().lock(), "{report}").is_err() {
+                    return ExitCode::from(1);
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => { eprintln!("{e}"); return ExitCode::from(1); }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s=="--index-facts") {
+        use std::io::Write;
+        if raw.len()!=3 || !raw[1].ends_with(".atto") { return usage(); }
+        let input=match std::fs::File::open(&raw[1]) {Ok(f)=>f,Err(e)=>{eprintln!("index source: {e}");return ExitCode::from(2);}};
+        let mut bytes=Vec::new();
+        if input.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>atto_compiler::SOURCE_CAP {return ExitCode::from(2);}
+        let source=match String::from_utf8(bytes){Ok(s)=>s,Err(_)=>return ExitCode::from(2)};
+        match atto_compiler::index_facts::emit(&source,&raw[2]) {
+            Ok(facts)=>{if writeln!(std::io::stdout().lock(),"{facts}").is_err(){return ExitCode::from(1);} return ExitCode::SUCCESS;}
+            Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
+        }
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut javascript = false;
     let mut owned_unwind = false;
     let mut coverage = false;
+    let mut explicit_linkage = false;
+    let mut dependency_evidence = false;
+    let mut mobile_step = false;
+    let mut single_source = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--mobile-step-v1" {
+            if mobile_step { return usage(); }
+            mobile_step = true;
+            continue;
+        }
         if let Some(mode) = a.strip_prefix("--coverage=") {
             if mode != "functions" || coverage {
                 eprintln!("E_COVERAGE_UNSUPPORTED: only --coverage=functions is implemented");
                 return ExitCode::from(2);
             }
             coverage = true;
+            continue;
+        }
+        if a == "--index-dependency-evidence" {
+            if dependency_evidence { return usage(); }
+            dependency_evidence = true;
             continue;
         }
         if a == "--owned-unwind-v1" {
@@ -315,9 +396,35 @@ fn main() -> ExitCode {
             javascript = true;
             continue;
         }
+        if a == "--single-source" {
+            if single_source { return usage(); }
+            single_source = true;
+            continue;
+        }
         if a == "--verify=strict" {
             if strict { return usage(); }
             strict = true;
+            continue;
+        }
+        if let Some(mode) = a.strip_prefix("--link=") {
+            if explicit_linkage {
+                eprintln!("E_LINK_MODE: duplicate --link selection");
+                return ExitCode::from(2);
+            }
+            explicit_linkage = true;
+            match mode {
+                // Existing source linker emits one linked guest Wasm artifact.
+                // This is not independently cached object emission or OS static linkage.
+                "static" => {},
+                "dynamic" | "hybrid" => {
+                    eprintln!("E_LINK_MODE_UNSUPPORTED: {mode} package linkage requires a verified separate-module ABI");
+                    return ExitCode::from(2);
+                }
+                _ => {
+                    eprintln!("E_LINK_MODE: expected static|dynamic|hybrid");
+                    return ExitCode::from(2);
+                }
+            }
             continue;
         }
         if let Some(os) = a.strip_prefix("--target-os=") {
@@ -347,6 +454,7 @@ fn main() -> ExitCode {
             None => return usage(),
         }
     }
+    if mobile_step && (coverage || owned_unwind || javascript || strict || report_path.is_some() || compiler_sha.is_some() || case.is_some() || index_path.is_some() || index_unit.is_some()) { return usage(); }
     if coverage && (owned_unwind || javascript || strict || report_path.is_some()) {
         eprintln!("coverage cannot be combined with alternate emitters or borrow reports");
         return ExitCode::from(2);
@@ -356,6 +464,7 @@ fn main() -> ExitCode {
         eprintln!("JavaScript output is single-source only and cannot be combined with strict or borrow reports");
         return ExitCode::from(2);
     }
+    if single_source && (strict || javascript || coverage || owned_unwind || mobile_step) { return usage(); }
     if strict && (report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
         eprintln!("strict verification cannot be combined with borrow reports");
         return ExitCode::from(2);
@@ -381,7 +490,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -409,6 +518,11 @@ fn main() -> ExitCode {
             (Input::LockedPackage { root: root.clone(), entry: entry.clone(), digest: digest.clone() }, Some(out.clone())),
         _ => return usage(),
     };
+    if dependency_evidence && (index_path.is_none() || !matches!(&input, Input::Check(_))) {
+        eprintln!("--index-dependency-evidence requires --check SOURCE --index NEW_FILE");
+        return ExitCode::from(2);
+    }
+    if mobile_step && !matches!(&input, Input::Single(_)) { return usage(); }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
     if javascript && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -431,6 +545,10 @@ fn main() -> ExitCode {
     // Set when a single source compiled without a manifest, so its root was
     // only the file's own directory: path errors then get a migration hint.
     let mut no_manifest_root = false;
+    if single_source && !matches!(&input, Input::Single(_) | Input::Check(_)) {
+        eprintln!("--single-source cannot be combined with package linking");
+        return ExitCode::from(2);
+    }
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -442,7 +560,9 @@ fn main() -> ExitCode {
                 }
             };
             if report_path.is_some() || index_path.is_some() { report_source = Some(source.as_bytes().to_vec()); }
-            if coverage {
+            if mobile_step {
+                (path, atto_compiler::mobile_step_v1::compile(&source))
+            } else if coverage {
                 (path, atto_compiler::compile_function_coverage(&source))
             } else if owned_unwind {
                 (path, atto_compiler::compile_owned_unwind_v1(&source))
@@ -450,6 +570,10 @@ fn main() -> ExitCode {
                 (path, atto_compiler::compile_js(&source).map(String::into_bytes))
             } else if strict {
                 (path, atto_compiler::compile_verified_strict(&source))
+            } else if single_source {
+                // Same closed-source entry as the browser compiler. No filesystem
+                // import resolver, no downgrade after linked-source denial.
+                (path, atto_compiler::compile(&source))
             } else {
             // A root-relative logical path enables use default namespace(N)
             // without leaking the host's absolute directory into symbol IDs.
@@ -538,7 +662,22 @@ fn main() -> ExitCode {
         // the diagnostic header, but keep provisional function prefixes out
         // of the cross-backend CLI evidence stream.
         let published = if compiled.is_ok() { records.as_slice() } else { &[] };
-        if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
+        if dependency_evidence {
+            use std::io::Write;
+            let bundle=match atto_compiler::index_export::dependency_evidence(published,&ctx) {
+                Ok(bundle)=>bundle,
+                Err(reason)=>{
+                    eprintln!("E_INDEX_DEPENDENCY_EVIDENCE: {reason}");
+                    return ExitCode::from(1);
+                }
+            };
+            let write=std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .and_then(|mut file|file.write_all(bundle.as_bytes()));
+            if write.is_err() {
+                eprintln!("{out}: cannot create dependency evidence bundle");
+                return ExitCode::from(2);
+            }
+        } else if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
@@ -576,8 +715,8 @@ fn main() -> ExitCode {
         Ok(bytes) => {
             if check_only { return ExitCode::SUCCESS; }
             if let Some(output) = output {
-                if std::fs::write(&output, &bytes).is_err() {
-                    eprintln!("{output}: cannot write compiler output");
+                if let Err(error) = attoc_publish::publish_artifact(&output, &bytes) {
+                    eprintln!("{output}: E_ARTIFACT_PUBLICATION: {error}");
                     return ExitCode::from(2);
                 }
             } else {

@@ -47,7 +47,7 @@ try{
   assert.equal(guest.exports.panic_code.value,0);
   console.log('WASM_SWITCH_MEMORYLESS_PASS calls=1000000 dispatches=3000000 checksum='+checksum+' sections='+ids.join(','));
   for(const [bad,diagnostic] of [
-    ['@noalloc\nfnc f(int x):int { do switch x over case 1: return x + 1; default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
+    ['@noalloc\nfnc f(int x):int { do switch x over case 1: return x / 2; default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
     ['@noalloc\nfnc f(int x):int { do switch x over case 1: return f(x); default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
     ['@noalloc\npub fnc main():int { do switch 1 over case 1: return 42; default: return 1 / 0; end; }',/E_UNSUPPORTED: checked integer division/]
   ]){

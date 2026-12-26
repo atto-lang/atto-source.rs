@@ -36,6 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git hash-object src/copy_graph_v1.rs)" = "c167fe483abed0d38d5c8a25777e529d705ba48c"
           echo "CANONICAL_COPY_GRAPH_SHA_VERIFIED=c167fe483abed0d38d5c8a25777e529d705ba48c"
+      - name: Execute endpoint pipe reference-model contract (not guest transport)
+        run: node --test tests/endpoint_pipe_oracle.mjs
       - name: Install pinned Rust toolchain and Wasm target
         run: |
           rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
@@ -83,6 +85,10 @@ jobs:
         run: |
           node --check tests/constant_import_guest.mjs
           node tests/constant_import_guest.mjs
+      - name: Verify const-overflow admission versus checked guest traps
+        env:
+          ATTOC: target/release/attoc
+        run: node --test tests/checked-const-overflow-guest.mjs
       - name: Execute AOT closed-world guests and reject runtime compilation fallbacks
         env:
           ATTOC: target/release/attoc
@@ -113,10 +119,18 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/immediate_await_guest.mjs
+      - name: Execute directional scalar declaration guests
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/directional_scalar_guest.mjs
       - name: Execute bitwise operators in native-generated Wasm guests
         env:
           ATTOC: target/release/attoc
         run: node tests/bitwise_guest.mjs
+      - name: Execute typed lambda Wasm guests and reject invalid annotations
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/typed_lambda_guest.mjs
       - name: Build actual Wasm compiler
         run: |
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
@@ -125,10 +139,22 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-browser-compiler.mjs
+      - name: Execute memoryless checked arithmetic with native and wasm32 compilers
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/allocation_guarantees_checked_arithmetic_guest.mjs
+          node tests/allocation_guarantees_checked_arithmetic_guest.mjs
       - name: Execute default-only procedural select via native and wasm32 compilers
         env:
           ATTOC: target/release/attoc
         run: node tests/select_default_guest.mjs
+      - name: Execute owned Dyn interface guest and native-vs-browser compiler parity
+        env:
+          ATTOC: target/release/attoc
+        run: |
+          node --check tests/dyn_owned_guest_execution.mjs
+          node tests/dyn_owned_guest_execution.mjs
       - name: Compile exact bitwise preview inside browser Wasm compiler and compare native guest bytes
         env:
           ATTOC: target/release/attoc
@@ -163,6 +189,11 @@ jobs:
           ATTOC: target/release/attoc
         run: node --test tests/shared-scalar-v1.test.mjs
 
+      - name: Execute default-stack arithmetic guest and native-vs-wasm binary parity
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/default_stack_binary_guest.mjs
+
       - name: Execute five callable forms and class mtd guest with negative no-artifact proofs
         env:
           ATTOC: target/release/attoc
@@ -195,6 +226,9 @@ jobs:
 
       - name: Target-only actor receiver Wasm ABI rejects unsupported code
         run: node tests/target_syntax_wasm.mjs
+
+      - name: Execute real Wasm state ticket terminal-boundary controls
+        run: node --test tests/state-runtime.test.mjs tests/state-turn.test.mjs
 
       - name: Real Chromium browser and worker E2E
         run: |

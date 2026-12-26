@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -273,6 +274,58 @@ pub fnc main(): int {
       }`,
     stdout: 'prior cleanup\ncapture failed\n', value: 61n,
   },
+
+
+  {
+    name: 'canonical throw bang typed Error reaches catch and finally',
+    src: `fnc fail(): int throws(Error) { throw! Error("bang throw"); }
+      pub fnc main(): int {
+        try { return fail(); }
+        catch (Error e) { stdio.println("caught bang"); return 7; }
+        finally { stdio.println("finally"); }
+      }`,
+    stdout: 'caught bang\nfinally\n', value: 7n,
+  },
+  {
+    name: 'canonical raise bang bypasses catch and reaches recover',
+    src: `fnc fail(): int raises(Error) { raise! Error("bang raise"); }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          return 9;
+        };
+        try { return fail(); }
+        catch (Error e) { stdio.println("UNEXPECTED catch"); return -1; }
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'bang raise\n', value: 9n,
+  },
+  {
+    name: 'braceless direct call delays operands; bound factory evaluates once at registration',
+    src: `fnc seed(): int { stdio.println("factory"); return 5; }
+      fnc later(): int { stdio.println("operand"); return 2; }
+      fnc cleanup(int n): void { stdio.println(n); }
+      pub fnc main(): int {
+        defer cleanup(later());
+        defer (|int value| -> || -> { stdio.println(value); })(seed());
+        defer stdio.println("last");
+        stdio.println("body");
+        return 42;
+      }`,
+    stdout: 'factory\nbody\nlast\n5\noperand\n2\n', value: 42n,
+  },
+  {
+    name: 'fallible cleanup result is not silently discarded',
+    src: `fnc cleanup(): Result<int,string> { return Ok(42); }
+      pub fnc main(): int { defer cleanup(); return 40; }`,
+    reject: 'E_UNWIND_EFFECT',
+  },
+  {
+    name: 'unlowered await in braceless cleanup emits no artifact',
+    src: `pub fnc main(): int { defer await 42; return 40; }`,
+    reject: 'E_SUSPEND',
+  },
+
 
 
   {
@@ -772,6 +825,14 @@ try {
     const out = join(work, `case${i}.wasm`);
     await writeFile(src, c.src);
     const built = spawnSync(attoc, [src, '-o', out], { encoding: 'utf8', timeout: 30_000 });
+    if (c.reject) {
+      // Fail-closed cases: a diagnostic with the expected code and no artifact.
+      assert.notEqual(built.status, 0, c.name + ': unexpectedly compiled');
+      assert.ok(built.stderr.includes(c.reject), c.name + ': expected ' + c.reject + ', got ' + built.stderr);
+      assert.ok(!existsSync(out), c.name + ': rejected source published an artifact');
+      console.log('PASS unwind guest:', c.name);
+      continue;
+    }
     assert.equal(built.status, 0, c.name + ': attoc failed: ' + built.stderr);
     const r = runGuest(await readFile(out));
     assert.equal(r.stdout, c.stdout, c.name + ': stdout');

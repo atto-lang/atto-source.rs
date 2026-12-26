@@ -1,6 +1,29 @@
 //! Compatibility behavior must not change while local permissions are split.
 use atto_compiler::compile;
 
+const DECL: &str = r#"
+define class Cell as
+    pub let int value = 40;
+    pub final int fixed = 7;
+end
+"#;
+fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+    compile(&format!("{DECL}\npub fnc main(): int {{ {body} }}"))
+}
+#[test]
+fn existing_legacy_binding_behavior_is_preserved() {
+    assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());
+    assert!(check("let c = new Cell(); c = new Cell(); return c.value;").is_ok());
+    assert_eq!(check("val c = new Cell(); c = new Cell(); return c.value;").unwrap_err().code, "E_IMMUTABLE");
+    assert_eq!(check("val c = new Cell(); c.value = 42; return c.value;").unwrap_err().code, "E_OWNERSHIP");
+}
+#[test]
+fn permissions_do_not_replace_owner_and_field_checks() {
+    assert_eq!(check("let c = new Cell(); c.fixed = 42; return c.value;").unwrap_err().code, "E_IMMUTABLE");
+    assert_eq!(check("let c = new Cell(); val r = borrow! c; c.value = 42; return r.value;").unwrap_err().code, "E_BORROW");
+    assert_eq!(check("let c = new Cell(); val d = take! c; c.value = 42; return d.value;").unwrap_err().code, "E_MOVED");
+}
+
 #[test]
 fn const_sigil_is_exact_existing_const_admission() {
     for (short, full) in [
@@ -57,5 +80,65 @@ fn local_alias_v2_rejects_fixed_root_and_context_escape() {
         "mut @x=42;", "@ mut x;", "val mut mut x=42;", "@ x=42; return @x;"] {
         let src=format!("pub fnc main(): int {{ {decl} return x; }}");
         assert!(compile(&src).is_err(),"{src}");
+    }
+}
+
+#[test]
+fn explicit_unary_pattern_capture_matches_legacy_checked_wasm() {
+    let source = |p| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> n, on None -> 0 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+    let expected = compile(&source("Some(n)")).unwrap();
+    for p in ["Some.(-> n)", "Some as n"] {
+        assert_eq!(compile(&source(p)).unwrap(), expected, "{p}");
+    }
+    for p in ["Some.(n)", "Some.(42 -> n)", "Some.(-> mut n)", "Some.(-> @n)", "Some.(-> const n)", "Some.(Ok.(-> n))"] {
+        assert!(compile(&source(p)).is_err(), "{p}");
+    }
+}
+
+#[test]
+fn constrained_scalar_capture_matches_existing_typed_guard() {
+    let source = |pattern: &str| format!("fnc pick(Option<int> x): int {{ return match x over on {pattern} -> v, on Some(n) -> n, on None -> 7 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+    for literal in ["42", "-1", "0", "-9223372036854775808", "9223372036854775807"] {
+        let guard = source(&format!("Some(v) when v eq {literal}"));
+        let expected = compile(&guard).unwrap_or_else(|e| panic!("{guard}: {e}"));
+        for pattern in [
+            format!("Some.({literal} -> v)"),
+            format!("Some.({literal} -> @v)"),
+            format!("Some.({literal} -> const v)"),
+            format!("Some of {literal} as @v"),
+        ] {
+            let new = source(&pattern);
+            let actual = compile(&new).unwrap_or_else(|e| panic!("{new}: {e}"));
+            assert_eq!(actual, expected, "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn constrained_capture_denies_uncovered_wrong_typed_duplicate_and_escaping_patterns() {
+    for arms in [
+        "on Some.(42 -> v) -> v, on None -> 7",
+        "on Some(n) -> n, on Some.(42 -> v) -> v, on None -> 7",
+        "on Some.(42 -> v) -> v, on Some.(42 -> w) -> w, on Some(n) -> n, on None -> 7",
+        "on Some.(42 -> v) -> v, on Some(n) -> v, on None -> 7",
+        "on Some.(42 -> mut v) -> v, on Some(n) -> n, on None -> 7",
+        "on Some.(9223372036854775808 -> v) -> v, on Some(n) -> n, on None -> 7",
+        "on Some.(42 -> v) when true -> v, on Some(n) -> n, on None -> 7",
+    ] {
+        let source = format!("fnc pick(Option<int> x): int {{ return match x over {arms} end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+        assert!(compile(&source).is_err(), "{source}");
+    }
+    let wrong_type = "fnc pick(Result<int,string> x): int { return match x over on Err.(42 -> @v) -> 42, on Err(e) -> 7, on Ok(n) -> n end; } pub fnc main(): int { return pick(Err(\"error\")); }";
+    assert!(compile(wrong_type).is_err());
+}
+
+#[test]
+fn binding_free_adt_variant_matches_compile_without_payload_binding() {
+    let src = |p: &str| format!("fnc pick(Option<int> x): int {{ return match x over on {p} -> 42, on None -> 7 end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+    let bare = compile(&src("Some")).unwrap();
+    assert_eq!(compile(&src("Some.(_)")).unwrap(), bare);
+    for arms in ["on Some -> 42", "on Some -> 1, on Some.(_) -> 2, on None -> 0", "on Some -> n, on None -> 0", "on Ok -> 1, on Err -> 0"] {
+        let source = format!("fnc pick(Option<int> x): int {{ return match x over {arms} end; }} pub fnc main(): int {{ return pick(Some(42)); }}");
+        assert!(compile(&source).is_err(), "{source}");
     }
 }

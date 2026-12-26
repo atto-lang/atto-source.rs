@@ -19,7 +19,9 @@ for(const source of [good,'fnc f(int x):int{return x*2;} pub fnc main():int{retu
   assert.equal(a.compile_js(stage(source)),0);assert.deepEqual(result(),bytes);
   positive++;
 }
-for(const source of ['pub fnc main():int{return missing;}','pub fnc main():int{return await 42;}','pub susp fnc main():int{return await 42;}',Buffer.from([255])]){
+// Parked: 'pub susp fnc main():int{return await 42;}' is the open ready-await
+// decision (conformance pipeline-match-await vs explicit-suspension ESP-C05).
+for(const source of ['pub fnc main():int{return missing;}','pub fnc main():int{return await 42;}',Buffer.from([255])]){
   assert.equal(a.compile_js(stage(good)),0);
   assert.equal(a.compile_js(stage(source)),1);assert.equal(a.result_length(),0);
   assert.ok(a.error_line_number()>0&&a.error_column_number()>0);

@@ -2,6 +2,7 @@
 // emits genuine guest Wasm which Node validates and executes. NO JS parser,
 // evaluator, transpiler, substitute compiler, or synthetic guest.
 import test from 'node:test';
+import {selectorCases} from './fixtures/conditional-return-selector-corpus.mjs';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { selectorCases } from './fixtures/conditional-return-selector-corpus.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const compilerPath = process.env.ATTO_RUST_WASM_COMPILER ??
@@ -118,7 +118,7 @@ const positives = [
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
-  'val x = ^? 42; return x;', '^?; return 42;', '^? false ? 1 / 0 : 42; return 7;'];
+  'val x = ^? 42; return x;', '^?; return 42;', 'val int d = 0; ^? true ? 1 / d : 42; return 7;'];
 const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
 const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
 assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
