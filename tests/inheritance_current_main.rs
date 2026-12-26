@@ -73,3 +73,42 @@ fn conflicting_trait_defaults_require_explicit_resolution() {
         pub fnc main(): int { return 0; }
     "#, "E_AMBIGUOUS_MEMBER");
 }
+
+#[test]
+fn inheritance_and_deferred_final_are_composed_not_alternative_frontends() {
+    compile_guest(r#"
+        define trait Answer as pub answer(): int { return 42; } end
+        define class Ticket implements Answer as
+            pub final int id;
+            constructor(int initial) {
+                if initial eq 42 then self.id = initial; else self.id = 0; fi
+            }
+        end
+        pub fnc main(): int {
+            val t = new Ticket(42);
+            return t.id;
+        }
+    "#);
+    rejects(r#"
+        define trait Answer as pub answer(): int { return 42; } end
+        define class Ticket implements Answer as
+            pub final int id;
+            constructor(int initial) {
+                if initial eq 42 then self.id = initial; fi
+            }
+        end
+        pub fnc main(): int { val t = new Ticket(42); return t.id; }
+    "#, "E_INIT");
+}
+
+#[test]
+fn inherited_constructor_authority_is_not_implicit() {
+    rejects(r#"
+        define class Parent as
+            pub final int id;
+            constructor(int initial) { self.id = initial; }
+        end
+        define class Child extends Parent as end
+        pub fnc main(): int { return 0; }
+    "#, "E_UNSUPPORTED");
+}
