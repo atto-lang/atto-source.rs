@@ -2084,7 +2084,15 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
+    // Opt-in isolated core ABI for pure scalar entry modules only. Keep the
+    // internal trap global and ordinary browser export surface otherwise.
+    let core_scalar = cfg!(feature = "isolated-scalar-abi")
+        && !has_tasks && !p.task_main && !host_task && !has_actors
+        && p.imports.is_empty() && p.data.is_empty() && !p.heap && !p.strings
+        && p.generators.is_empty() && !p.catch_depth && guest_error_tag_type.is_none()
+        && p.funcs[p.main as usize].ret == Type::Int
+        && p.funcs[p.main as usize].params.is_empty();
+    let has_memory = core_scalar || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
@@ -2147,7 +2155,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 - u64::from(core_scalar) }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2164,9 +2172,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
     }
-    name(&mut exp, "panic_code");
-    exp.push(0x03);
-    uleb(&mut exp, 0);
+    if !core_scalar {
+        name(&mut exp, "panic_code");
+        exp.push(0x03);
+        uleb(&mut exp, 0);
+    }
     if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);
