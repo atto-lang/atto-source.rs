@@ -59,6 +59,7 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    Dollar,
     UnicodeNot,
     Question,
     Pipe,
@@ -518,6 +519,151 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', Some('>')) => (Tok::FatArrow, 2),
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
+            (' (Tok::Bang, 1),
+            ('¬', _) => (Tok::UnicodeNot, 1),
+            // Keep the last bracket of '<<<=' / '>>>=' separate from
+            // '='. This also protects unspaced triple generic closers
+            // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
+            ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
+                (Tok::Lt, 1),
+            ('<', Some('-')) => (Tok::LeftArrow, 2),
+            ('•', _) => (Tok::SignatureBullet, 1),
+            ('<', Some('|')) => (Tok::PipeLt, 2),
+            ('<', Some('=')) => (Tok::Le, 2),
+            ('<', _) => (Tok::Lt, 1),
+            ('>', Some('=')) if i >= 2 && chars[i - 1] == '>' && chars[i - 2] == '>' =>
+                (Tok::Gt, 1),
+            ('>', Some('=')) => (Tok::Ge, 2),
+            ('>', _) => (Tok::Gt, 1),
+            ('*', _) => (Tok::Star, 1),
+            ('/', _) => (Tok::Slash, 1),
+            ('%', _) => {
+                return Err(Diagnostic::new(
+                    pos,
+                    "E_UNSUPPORTED",
+                    "removed arithmetic operator is not part of AttoLang",
+                ));
+            }
+            ('^', _) => (Tok::Caret, 1),
+            ('~', _) => (Tok::Tilde, 1),
+            ('?', _) => (Tok::Question, 1),
+            ('|', Some('>')) => (Tok::PipeGt, 2),
+            ('|', _) => (Tok::Pipe, 1),
+            ('&', _) => (Tok::Amp, 1),
+            ('@', _) => (Tok::At, 1),
+            ('`', _) => {
+                return Err(Diagnostic::new(
+                    pos,
+                    "E_UNSUPPORTED",
+                    "template strings are not supported by the browser compiler yet",
+                ))
+            }
+            ('#', _) => {
+                return Err(Diagnostic::new(
+                    pos,
+                    "E_UNSUPPORTED",
+                    "Symbols are not supported by the browser compiler yet",
+                ))
+            }
+            _ => return Err(Diagnostic::new(pos, "E_TOKEN", "unexpected character")),
+        };
+        for _ in 0..len {
+            bump!();
+        }
+        out.push(Token { tok, pos });
+    }
+    out.push(Token {
+        tok: Tok::Eof,
+        pos: Pos { line, col },
+    });
+    reject_unsafe_guest_tokens(&out)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod suspension_alias_lex_tests {
+    use super::*;
+    #[test]
+    fn exact_aliases_share_the_existing_effect_word() {
+        for spelling in ["suspends", "susp", "⧖", "∂"] {
+            let source = format!("{spelling} fnc");
+            let tokens = lex(&source).expect("valid alias");
+            assert_eq!(tokens[0].tok, Tok::Ident("suspends".into()));
+            assert_eq!(tokens[1].tok, Tok::Ident("fnc".into()));
+            assert_eq!(tokens[0].pos.col, 1);
+            assert_eq!(tokens[1].pos.col, spelling.chars().count() as u32 + 2);
+        }
+        let tokens = lex("suspension susp2 π \"⧖ ∂ susp\" // ⧖ ∂").unwrap();
+        for (i, name) in ["suspension", "susp2", "π"].iter().enumerate() {
+            assert_eq!(tokens[i].tok, Tok::Ident((*name).into()));
+        }
+        assert_eq!(tokens[3].tok, Tok::Str("⧖ ∂ susp".into()));
+        assert_eq!(tokens[4].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod ownership_arrow_lex_tests {
+    use super::*;
+
+    #[test]
+    fn bullet_and_contiguous_arrow_are_distinct() {
+        let tokens = lex("<- • < - -> <=").unwrap();
+        let actual: Vec<_> = tokens.into_iter().map(|t| t.tok).collect();
+        assert_eq!(actual, vec![Tok::LeftArrow, Tok::SignatureBullet, Tok::Lt, Tok::Minus, Tok::Arrow, Tok::Le, Tok::Eof]);
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_produce_arrows() {
+        let tokens = lex("\"<- •\" // <- •\n42").unwrap();
+        assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(tokens[2].tok, Tok::Eof);
+    }
+}
+
+
+#[cfg(test)]
+mod pipe_template_admission_tests {
+    use super::*;
+
+    #[test]
+    fn static_pipe_templates_publish_only_value_tokens() {
+        for (source, value) in [("@|x|", "x"), ("@@333|A | B333|", "A | B"), ("@@EOF|α😀 EOF|", "α😀 ")] {
+            assert!(matches!(&lex(source).unwrap()[0].tok, Tok::PipeStr(s) if s == value));
+        }
+        assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
+        assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
+        // The source-wide bidirectional-control gate runs before template admission.
+        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_SOURCE_BIDI");
+        assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
+        assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
+        assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
+        assert!(lex("/* @@bad tag| */ 7").is_ok());
+        assert!(matches!(&lex("\"@@EOF| @|\"").unwrap()[0].tok, Tok::Str(s) if s == "@@EOF| @|"));
+    }
+}
+
+#[cfg(test)]
+mod removed_rt_fail_v1_tests {
+    use super::*;
+    #[test]
+    fn rejects_removed_operation_across_trivia_and_unreachable_source() {
+        for source in ["rt fail", "rt\tfail", "rt\nfail", "rt /* outer /* nested */ */ fail",
+                       "rt // comment\n fail", "return 42; rt fail"] {
+            let diagnostic = lex(source).expect_err(source);
+            assert_eq!(diagnostic.code, "E_REMOVED_RT_FAIL", "{source}");
+        }
+    }
+    #[test]
+    fn preserves_comments_literals_identifiers_and_punctuation() {
+        for source in ["// rt fail\n42", "/* rt fail /* nested */ */ 42", "\"rt fail\"",
+                       "rt_failure", "fail", "rt + fail", "rt /* fail */ other"] {
+            assert!(lex(source).is_ok(), "{source}");
+        }
+    }
+}
+, _) => (Tok::Dollar, 1),
             ('!', _) => (Tok::Bang, 1),
             ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
