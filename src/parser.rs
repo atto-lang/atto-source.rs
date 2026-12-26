@@ -6490,6 +6490,12 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
+        self.parse_expr_with_result_boundary(false)
+    }
+
+    // A lambda's outer expression stops before its `as <T>` result clause.
+    // Nested expressions still parse normally, so parentheses keep their scope.
+    fn parse_expr_with_result_boundary(&mut self, result_boundary: bool) -> R<Expr> {
         self.enter()?;
         let saved = self.cond;
         self.cond = 0;
@@ -6498,14 +6504,18 @@ impl Parser {
             let mut links = 0u32;
             loop {
                 let pos = self.pos();
+                let angle_ascription = self.is_word("as") && *self.peek_at(1) == Tok::Lt;
+                if result_boundary && angle_ascription { break; }
                 let is_cast = if self.eat_word("as") {
-                    true
+                    !angle_ascription
                 } else if self.ascription_colon && self.eat(&Tok::Colon) {
                     false
                 } else {
                     break;
                 };
+                if angle_ascription { self.expect(Tok::Lt, "'<' before ascription type")?; }
                 let want = self.parse_type()?;
+                if angle_ascription { self.expect(Tok::Gt, "'>' after ascription type")?; }
                 if want == Type::Void {
                     return Err(Diagnostic::new(pos, "E_TYPE", "a value expression cannot be ascribed void"));
                 }
@@ -7852,6 +7862,9 @@ impl Parser {
             let body = LambdaBody::Block(self.parse_block_contents()?);
             return Ok(ExprKind::Lambda { params: Vec::new(), parameter_types: Vec::new(), return_type: None, body });
         }
+        // Only the contiguous Rust-style `||` head may omit its arrow (#895).
+        let contiguous_empty_head = *self.peek() == Tok::Pipe
+            && *self.peek_at(1) == Tok::Pipe && self.joined_at(0);
         let prefix_arrow = self.eat(&Tok::Arrow);
         let mut params = Vec::new();
         let mut parameter_types = Vec::new();
@@ -7889,6 +7902,10 @@ impl Parser {
             }
         }
         if leading_result.is_none() && !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
+            if !contiguous_empty_head {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "omitted lambda arrow requires a contiguous '||' head"));
+            }
             let body = LambdaBody::Block(self.parse_block()?);
             return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
         }
@@ -7900,6 +7917,20 @@ impl Parser {
         } else if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
+        if !prefix_arrow && *self.peek() == Tok::LParen
+            && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+        {
+            // Grouped `(: T)` / `(=> T)` result clause after a complete pipe
+            // head (atto-spec unified-result-clauses-v1). Once selected, a
+            // malformed clause fails instead of becoming a different body.
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+            self.advance();
+            self.advance();
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::RParen, "')' after lambda return clause")?;
+        }
         if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
@@ -7966,8 +7997,23 @@ impl Parser {
             }
             LambdaBody::Statement(Box::new(Stmt::Return(value, pos)))
         } else {
-            LambdaBody::Expression(Box::new(self.parse_expr()?))
+            LambdaBody::Expression(Box::new(self.parse_expr_with_result_boundary(true)?))
         };
+        if !matches!(&body, LambdaBody::Statement(_))
+            && self.is_word("as") && *self.peek_at(1) == Tok::Lt
+        {
+            // Trailing `body as <T>` result clause.
+            if return_type.is_some() {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+            self.advance();
+            self.advance();
+            return_type = Some(self.parse_lambda_type()?);
+            self.expect(Tok::Gt, "'>' after lambda result ascription")?;
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
+            }
+        }
         Ok(ExprKind::Lambda { params, parameter_types, return_type, body })
     }
 
