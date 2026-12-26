@@ -1806,3 +1806,5 @@ pub mod stdin_descriptor_broker;
 pub mod proxy_receipt_gate_v1;
 /// Host-only bounded per-mail scheduler receipt model; not compiled guest IPC.
 pub mod proxy_mailbox_ticket_v1;
+/// Bounded finite positive ontology host candidate; no guest or authority claim.
+pub mod finite_ontology_v1;
