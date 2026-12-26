@@ -20,6 +20,12 @@ pub(crate) fn member_name(owner: &str, name: &str) -> String {
     format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
 }
 
+/// The module a generated symbol belongs to, if it is one.
+pub(crate) fn member_owner(symbol: &str) -> Option<&str> {
+    let (len, rest) = symbol.strip_prefix(PREFIX)?.split_once('_')?;
+    rest.get(..len.parse().ok()?)
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
@@ -51,7 +57,8 @@ fn ident(tokens: &[Token], i: usize, what: &str) -> R<String> {
         Some(Token {
             tok: Tok::Ident(s),
             pos: _,
-        }) if !s.is_empty() && s.len() <= MAX_NAME && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
+        }) if !s.is_empty()
+            && (s.len() <= MAX_NAME || crate::extension_methods::is_generated(s)) && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
             Ok(s.clone())
         }
         Some(token) => Err(Diagnostic::new(

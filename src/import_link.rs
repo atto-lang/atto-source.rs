@@ -1,6 +1,6 @@
 //! Bounded first executable relative-file import profile.
 //! File loading is caller supplied, without compiler network or filesystem access.
-//! Only one-hop braced functions are admitted; all other imports fail closed.
+//! Only one-hop braced functions and extension methods are admitted; all other imports fail closed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -97,6 +97,8 @@ struct Import {
     path: PathBuf,
     namespace: Option<String>,
     names: Vec<(String, String)>,
+    /// `import extension` selections. They never enter the binding table.
+    extensions: Vec<(String, String)>,
     typed: Option<crate::import_v2::MixedImport>,
     pos: Pos,
 }
@@ -108,6 +110,56 @@ struct FileUnit {
 struct Binding {
     module: String,
     export: Option<String>,
+}
+
+/// The linked file a function was declared in, for per-file name activation:
+/// empty for the entry file, `None` for a lifted lambda.
+pub(crate) fn file_scope(symbol: &str) -> Option<String> {
+    if symbol.starts_with('$') { return None; }
+    Some(crate::module_lower::member_owner(symbol)
+        .filter(|owner| owner.starts_with(RESERVED)).unwrap_or_default().to_owned())
+}
+
+/// A file's parsed declarations as a typed export view.
+fn export_view(source: &str, funcs: &BTreeMap<String, bool>) -> R<crate::static_import_graph::ExportView> {
+    use crate::import_v2::Kind;
+    let mut view = crate::static_import_graph::ExportView::new(
+        crate::static_import_graph::Origin::Local(source.to_owned()));
+    for (name, public) in funcs {
+        match crate::extension_methods::method_name(name) {
+            Some(method) => view.add(method, method, Kind::Extension, *public)?,
+            None => view.add(name, name, Kind::Fnc, *public)?,
+        }
+    }
+    Ok(view)
+}
+
+/// An imported function must exist, be a function and be public.
+fn require_function(funcs: &BTreeMap<String, bool>, export: &str, pos: Pos) -> R<()> {
+    match funcs.get(export) {
+        Some(true) => Ok(()),
+        Some(false) => Err(diagnostic(pos, "E_PRIVATE", format!("private imported function '{export}'"))),
+        None if crate::extension_methods::find(funcs, export).is_some() => Err(diagnostic(pos, "E_IMPORT_KIND",
+            format!("'{export}' is an extension method; use 'import extension {export}'"))),
+        None => Err(diagnostic(pos, "E_UNBOUND", format!("unknown exported function '{export}'"))),
+    }
+}
+
+/// `alias.member(...)` reaches a function, or an extension that takes its
+/// receiver as the first argument. Returns the declared name and visibility.
+fn namespace_member<'a>(funcs: &'a BTreeMap<String, bool>, member: &str) -> Option<(&'a str, bool)> {
+    funcs.get_key_value(member).map(|(name, public)| (name.as_str(), *public))
+        .or_else(|| crate::extension_methods::find(funcs, member))
+}
+
+/// Source name under which a namespace exposes a declared function.
+fn exposed_name(name: &str) -> &str { crate::extension_methods::method_name(name).unwrap_or(name) }
+
+/// In `value.name(...)`, `name` may be an active extension even when an
+/// unrelated import binds the same word.
+fn active_member(active: &BTreeSet<String>, tokens: &[Token], i: usize, name: &str) -> bool {
+    i > 0 && tokens[i - 1].tok == Tok::Dot
+        && active.iter().any(|f| crate::extension_methods::method_name(f) == Some(name))
 }
 fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     let mut result = Vec::new();
@@ -125,7 +177,8 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         // Preserve ordinary natural-name imports (including contextual names
         // followed by from/as). Nominal selectors parse but do not gain a
         // class/module linker merely because their syntax is recognized.
-        let explicit_selector = (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
+        let explicit_selector = crate::import_v2::extension_kind(toks, i)
+            || (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
         if explicit_selector || crate::import_v2::is_mixed(toks, i) {
@@ -141,10 +194,13 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             let namespace = typed.selectors.iter()
                 .find(|s| s.kind == crate::import_v2::Kind::Namespace)
                 .map(|s| s.binding.clone());
+            let select = |kind| typed.selectors.iter().filter(|s| s.kind == kind)
+                .map(|s| (s.path.clone(), s.binding.clone())).collect();
+            let names = select(crate::import_v2::Kind::Fnc);
+            let extensions = select(crate::import_v2::Kind::Extension);
             typed.selectors.retain(|s| s.kind == crate::import_v2::Kind::Fnc);
-            let names = typed.selectors.iter().map(|s| (s.path.clone(), s.binding.clone())).collect();
             let typed = if typed.selectors.is_empty() { None } else { Some(typed) };
-            result.push(Import { path, namespace, names, typed, pos });
+            result.push(Import { path, namespace, names, extensions, typed, pos });
             if result.len() > MAX_BINDINGS { return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations")); }
             i = end;
             continue;
@@ -201,14 +257,17 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             return Err(diagnostic(pos, "E_SYNTAX", "expected ';' after file import"));
         }
         i += 1;
-        result.push(Import { path, namespace, names, typed: None, pos });
+        result.push(Import { path, namespace, names, extensions: Vec::new(), typed: None, pos });
         if result.len() > MAX_BINDINGS {
             return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations"));
         }
     }
     // Validate the complete binding inventory before any loader invocation.
     let mut names = BTreeSet::new();
+    let mut extensions = 0;
     for imp in &result {
+        extensions += imp.extensions.len();
+        if extensions > MAX_BINDINGS { return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "too many extension imports")); }
         for name in imp.namespace.iter().chain(imp.names.iter().map(|(_, local)| local)) {
             if !names.insert(name) { return Err(diagnostic(imp.pos, "E_DUPLICATE", "duplicate file import binding")); }
             if names.len() > MAX_BINDINGS { return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "too many file import bindings")); }
@@ -284,6 +343,7 @@ pub(crate) fn functions(tokens: &[Token]) -> R<(BTreeMap<String, bool>, BTreeSet
         || !program.actors.is_empty() || !program.enums.is_empty() {
         return Err(diagnostic(tokens[0].pos, "E_UNSUPPORTED", "imported source is not a direct-function module"));
     }
+    crate::extension_methods::check_declarations(&program.funcs)?;
     Ok((funcs, heads))
 }
 fn reject_forged_names(tokens: &[Token]) -> R<()> {
@@ -336,9 +396,10 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     // an illegal `import ...; use namespace late;` would be laundered into
     // a first-position header by the import linker.
     let lexed = crate::namespace::normalize(&lexer::lex(source)?, Some(logical))?;
-    let (imports, root) = imports(&lexed, logical)?;
+    let (imports, mut root) = imports(&lexed, logical)?;
     if imports.is_empty() { return Ok(lexed); }
     reject_forged_names(&root)?;
+    let extension_headers = crate::extension_methods::lower(&mut root)?;
     // The validated namespace header is file identity, not a declaration:
     // analyze the root's functions without it (it stays in the output).
     let declarations = if word(root.first(), "use") && word(root.get(1), "namespace") {
@@ -351,6 +412,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     if !program.classes.is_empty() || !program.actors.is_empty() || !program.enums.is_empty() {
         return Err(diagnostic(imports[0].pos, "E_UNSUPPORTED", "file linking currently supports direct functions only"));
     }
+    crate::extension_methods::require_file_scope(&program, &extension_headers)?;
     let root_names: BTreeSet<_> = program.funcs.iter().map(|f| f.name.clone()).collect();
     // Root functions retain their original symbol. For overloads, a bare
     // symbol is not a sufficient identity; leave them unattributed.
@@ -373,6 +435,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     let mut units = Vec::<FileUnit>::new();
     let mut by_path = BTreeMap::<PathBuf, usize>::new();
     let mut bound = BTreeMap::<String, Binding>::new();
+    let mut active = crate::extension_methods::declared(&root_names);
+    let mut activations = Vec::new();
 
     for imp in &imports {
         let id = if let Some(id) = by_path.get(&imp.path) { *id } else {
@@ -391,7 +455,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             *origin = Some(imp.path.clone());
             let lexed = lexer::lex(&text)?;
             reject_forged_names(&lexed)?;
-            let toks = imported_function_tokens(&lexed, &imp.path)?;
+            let mut toks = imported_function_tokens(&lexed, &imp.path)?;
+            crate::extension_methods::lower(&mut toks)?;
             let (funcs, heads) = functions(&toks)?;
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
@@ -436,13 +501,12 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         };
         let file = &units[id];
         if let Some(typed) = &imp.typed {
-            use crate::static_import_graph::{ExportView, Origin, Scope};
-            use crate::import_v2::{Kind, Source};
+            use crate::static_import_graph::Scope;
+            use crate::import_v2::Source;
             let Source::Local(requested) = &typed.source else { unreachable!() };
             // Actual parsed file declarations, not caller-supplied export metadata.
             // The existing trusted loader authorizes the canonical relative path.
-            let mut view = ExportView::new(Origin::Local(requested.clone()));
-            for (name, public) in &file.funcs { view.add(name, name, Kind::Fnc, *public).map_err(|mut d| { d.pos = imp.pos; d })?; }
+            let view = export_view(requested, &file.funcs).map_err(|mut d| { d.pos = imp.pos; d })?;
             Scope::new().bind_mixed(&view, typed).map_err(|mut d| { d.pos = imp.pos; d })?;
         }
         let mut add = |local: String, export: Option<String>| -> R<()> {
@@ -454,12 +518,11 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         };
         if let Some(alias) = &imp.namespace { add(alias.clone(), None)?; }
         for (export, local) in &imp.names {
-            match file.funcs.get(export) {
-                None => return Err(diagnostic(imp.pos, "E_UNBOUND", format!("unknown exported function '{export}'"))),
-                Some(false) => return Err(diagnostic(imp.pos, "E_PRIVATE", format!("private imported function '{export}'"))),
-                Some(true) => add(local.clone(), Some(export.clone()))?,
-            }
+            require_function(&file.funcs, export, imp.pos)?;
+            add(local.clone(), Some(export.clone()))?;
         }
+        activations.extend(crate::extension_methods::activate(
+            "", &file.module, &file.funcs, &imp.extensions, &mut active, imp.pos)?);
     }
     // Derive permitted call rewrites from the same validated binding table
     // that authorizes token rewriting. Never infer a target from a name prefix.
@@ -471,7 +534,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         } else if let Some(unit) = units.iter().find(|u| u.module == binding.module) {
             for (member,public) in &unit.funcs {
                 if *public {
-                    root_calls.qualified.insert((alias.clone(),member.clone()), crate::module_lower::member_name(&binding.module, member));
+                    root_calls.qualified.insert((alias.clone(),exposed_name(member).to_owned()), crate::module_lower::member_name(&binding.module, member));
                 }
             }
         }
@@ -486,10 +549,15 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         root.iter().position(|t| t.tok == Tok::Semi)
             .ok_or_else(|| diagnostic(root[0].pos, "E_SYNTAX", "unterminated namespace header"))? + 1
     } else { 0 };
+    let mut qualified_member = None;
     for (i, t) in root.iter().enumerate() {
         if i < header_len { rewritten_root.push(t.clone()); continue; }
+        if let Some((_, declared)) = qualified_member.take_if(|(at, _)| *at == i) {
+            rewritten_root.push(ident(declared, t.pos));
+            continue;
+        }
         if let Tok::Ident(name) = &t.tok {
-            if let Some(binding) = bound.get(name) {
+            if let Some(binding) = bound.get(name).filter(|_| !active_member(&active, &root, i, name)) {
                 if let Some(export) = &binding.export {
                     if root.get(i + 1).is_none_or(|next| next.tok != Tok::LParen)
                         || (i > 0 && root[i - 1].tok == Tok::Dot) {
@@ -506,10 +574,10 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                     };
                     let file = units.iter().find(|f| f.module == binding.module)
                         .expect("internal import binding references existing file");
-                    match file.funcs.get(member) {
+                    match namespace_member(&file.funcs, member) {
                         None => return Err(diagnostic(t.pos, "E_UNBOUND", format!("unknown namespace function '{}.{member}'", name))),
-                        Some(false) => return Err(diagnostic(t.pos, "E_PRIVATE", format!("private namespace function '{}.{member}'", name))),
-                        Some(true) => {}
+                        Some((_, false)) => return Err(diagnostic(t.pos, "E_PRIVATE", format!("private namespace function '{}.{member}'", name))),
+                        Some((declared, true)) => qualified_member = Some((i + 2, declared)),
                     }
                     rewritten_root.push(ident(&binding.module, t.pos));
                 }
@@ -536,6 +604,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         all.push(ident("end", pos));
     }
     all.extend(rewritten_root);
+    all.extend(activations);
     all.push(token(Tok::Eof, root.last().map_or(Pos::default(), |t| t.pos)));
     if all.len() > MAX_TOKENS {
         return Err(diagnostic(imports[0].pos, "E_SOURCE_LIMIT", "linked source token budget exceeded"));
@@ -629,7 +698,7 @@ fn build_project_graph(
             let parsed = (|| -> R<Unit> {
                 let tokens = crate::namespace::normalize(&lexer::lex(source)?, Some(Path::new(path)))?;
                 reject_forged_names(&tokens)?;
-                let (edges, body) = imports(&tokens, Path::new(path))?;
+                let (edges, mut body) = imports(&tokens, Path::new(path))?;
                 // Import bindings are identifiers, not contextual keywords.
                 // Check even unused aliases, before entering the graph or
                 // rewriting tokens. Preserve the legacy one-hop API.
@@ -641,7 +710,8 @@ fn build_project_graph(
                         }
                     }
                 }
-                let body = imported_function_tokens(&body, Path::new(path))?;
+                body = imported_function_tokens(&body, Path::new(path))?;
+                crate::extension_methods::lower(&mut body)?;
                 // This opt-in direct-function graph cannot grant cross-file
                 // annotation or library expansion authority.
                 if crate::allocation_guarantees::present(&body) {
@@ -669,6 +739,7 @@ fn build_project_graph(
             // Copy only bounded import metadata; source and tokens are never
             // joined, and each canonical unit is parsed at most once.
             let edges = self.units[&id].imports.clone();
+            let mut active = crate::extension_methods::declared(self.units[&id].funcs.keys());
             for imp in edges {
                 if self.edges.len() >= MAX_EDGES {
                     return Err(located(id, diagnostic(imp.pos,"E_SOURCE_LIMIT","project graph edge limit")));
@@ -686,22 +757,17 @@ fn build_project_graph(
                 // Validate EVERY immediate edge, including edges to already
                 // completed units. A prior importer never grants visibility.
                 if let Some(typed) = &imp.typed {
-                    use crate::static_import_graph::{ExportView, Origin, Scope};
-                    use crate::import_v2::{Kind, Source};
+                    use crate::static_import_graph::Scope;
+                    use crate::import_v2::Source;
                     let Source::Local(requested) = &typed.source else { unreachable!() };
-                    let mut view = ExportView::new(Origin::Local(requested.clone()));
-                    for (name, public) in &unit.funcs {
-                        view.add(name,name,Kind::Fnc,*public).map_err(|mut d| { d.pos=imp.pos; located(id,d) })?;
-                    }
+                    let view = export_view(requested, &unit.funcs).map_err(|mut d| { d.pos=imp.pos; located(id,d) })?;
                     Scope::new().bind_mixed(&view,typed).map_err(|mut d| { d.pos=imp.pos; located(id,d) })?;
                 }
                 for (export,_) in &imp.names {
-                    match unit.funcs.get(export) {
-                        Some(true) => {}
-                        Some(false) => return Err(located(id,diagnostic(imp.pos,"E_PRIVATE",format!("private imported function '{export}'")))),
-                        None => return Err(located(id,diagnostic(imp.pos,"E_UNBOUND",format!("unknown exported function '{export}'")))),
-                    }
+                    require_function(&unit.funcs, export, imp.pos).map_err(|d| located(id,d))?;
                 }
+                crate::extension_methods::activate("", "", &unit.funcs, &imp.extensions, &mut active, imp.pos)
+                    .map_err(|d| located(id,d))?;
                 self.edges.push(ProjectEdge { importer:id, dependency:dep, pos:imp.pos });
                 if self.states.get(&dep) != Some(&2) { self.visit(target,text,dep)?; }
             }
@@ -721,12 +787,14 @@ fn build_project_graph(
             .filter(|(_,file)| **file != id)
             .map(|(n,file)| (*file,format!("{RESERVED}{n}"))).collect();
         let mut combined = Vec::new();
+        let mut activations = Vec::new();
         let mut bodies = crate::project_body_origin::Bodies::new();
         let entry_names = &plan.units[&id].funcs;
         for file in &plan.postorder {
             let unit = &plan.units[file];
             let own_module = modules.get(file);
             let mut bound = BTreeMap::<String, Binding>::new();
+            let mut active = crate::extension_methods::declared(unit.funcs.keys());
             let mut calls = crate::project_body_origin::CallBindings::default();
             for name in unit.funcs.keys() {
                 let symbol = own_module.map_or_else(|| name.clone(),
@@ -746,7 +814,7 @@ fn build_project_graph(
                     bound.insert(alias.clone(),Binding { module:module.clone(),export:None });
                     for (member,public) in &plan.units[&dep].funcs {
                         if *public {
-                            calls.qualified.insert((alias.clone(),member.clone()),
+                            calls.qualified.insert((alias.clone(),exposed_name(member).to_owned()),
                                 crate::module_lower::member_name(module,member));
                         }
                     }
@@ -755,6 +823,9 @@ fn build_project_graph(
                     bound.insert(local.clone(),Binding { module:module.clone(),export:Some(export.clone()) });
                     calls.direct.insert(local.clone(),crate::module_lower::member_name(module,export));
                 }
+                activations.extend(crate::extension_methods::activate(own_module.map_or("", String::as_str),
+                    module, &plan.units[&dep].funcs, &imp.extensions, &mut active, imp.pos)
+                    .map_err(|d| located(*file,d))?);
             }
             let calls = std::sync::Arc::new(calls);
             let original = Parser::new(unit.tokens.clone()).parse_program()
@@ -775,7 +846,7 @@ fn build_project_graph(
                 if let Tok::Ident(name) = &t.tok {
                     let after_dot = i > 0 && unit.tokens[i-1].tok == Tok::Dot;
                     let next_call = unit.tokens.get(i+1).is_some_and(|t| t.tok == Tok::LParen);
-                    if let Some(binding) = bound.get(name) {
+                    if let Some(binding) = bound.get(name).filter(|_| !active_member(&active, &unit.tokens, i, name)) {
                         if after_dot || unit.heads.contains(&i) {
                             return Err(located(*file,diagnostic(t.pos,"E_UNSUPPORTED","import binding cannot be a member or declaration")));
                         }
@@ -793,13 +864,12 @@ fn build_project_graph(
                         };
                         let dep = modules.iter().find(|(_,m)| **m == binding.module)
                             .map(|(id,_)| *id).expect("validated module");
-                        match plan.units[&dep].funcs.get(member) {
-                            Some(true) => {}
-                            Some(false) => return Err(located(*file,diagnostic(t.pos,"E_PRIVATE","private imported namespace function"))),
+                        let declared = match namespace_member(&plan.units[&dep].funcs, member) {
+                            Some((declared, true)) => declared,
+                            Some((_, false)) => return Err(located(*file,diagnostic(t.pos,"E_PRIVATE","private imported namespace function"))),
                             None => return Err(located(*file,diagnostic(t.pos,"E_UNBOUND","unknown imported namespace function"))),
-                        }
-                        combined.push(ident(&binding.module,t.pos));
-                        combined.extend_from_slice(&unit.tokens[i+1..i+3]);
+                        };
+                        combined.extend([ident(&binding.module,t.pos),unit.tokens[i+1].clone(),ident(declared,unit.tokens[i+2].pos)]);
                         i+=3; continue;
                     }
                     if !after_dot && next_call && !unit.heads.contains(&i) {
@@ -822,6 +892,7 @@ fn build_project_graph(
                 return Err(ProjectDiagnostic::from(diagnostic(Pos::default(),"E_SOURCE_LIMIT","linked project token budget exceeded")));
             }
         }
+        combined.extend(activations);
         combined.push(token(Tok::Eof,Pos::default()));
         if combined.len() > MAX_TOKENS {
             return Err(ProjectDiagnostic::from(diagnostic(Pos::default(),"E_SOURCE_LIMIT","linked project token budget exceeded")));

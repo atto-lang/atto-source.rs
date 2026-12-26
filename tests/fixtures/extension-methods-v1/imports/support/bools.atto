@@ -1,0 +1,9 @@
+// Same method name as ints.atto, for another receiver.
+pub extension mtd (bool self) is_even(): bool {
+    return !self;
+}
+
+pub extension mtd (bool self) to_int(): int {
+    if self { return 1; }
+    return 0;
+}

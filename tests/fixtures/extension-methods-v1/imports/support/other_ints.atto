@@ -1,0 +1,4 @@
+// Competes with ints.atto for (int, is_even).
+pub extension mtd (int self) is_even(): bool {
+    return false;
+}

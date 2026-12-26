@@ -97,6 +97,8 @@ pub struct Program {
     pub type_names: Vec<(String, Pos)>,
     /// Interned Array specializations shared by all ordinary declarations.
     pub array_types: Vec<ArrayType>,
+    /// `import extension` bindings resolved by the file linker.
+    pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
 }
 
 

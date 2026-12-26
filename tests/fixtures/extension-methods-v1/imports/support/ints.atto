@@ -1,0 +1,18 @@
+// Extensions on int, with a private helper extension and a free function.
+use namespace ints;
+
+pub extension mtd (int self) is_even(): bool {
+    return self.half() * 2 == self;
+}
+
+pub extension mtd (int self) add_twice(int amount): int {
+    return self + double(amount);
+}
+
+extension mtd (int self) half(): int {
+    return self / 2;
+}
+
+pub fnc double(int n): int {
+    return n * 2;
+}

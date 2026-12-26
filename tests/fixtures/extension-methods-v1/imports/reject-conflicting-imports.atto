@@ -1,0 +1,7 @@
+// expect-error: E_DUPLICATE:3
+import extension is_even from "./support/ints.atto";
+import extension is_even from "./support/other_ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

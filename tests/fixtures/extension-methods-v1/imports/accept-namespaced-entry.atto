@@ -1,0 +1,7 @@
+// expect-exit: 42
+use namespace app;
+import extension add_twice from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 20.add_twice(11);
+}

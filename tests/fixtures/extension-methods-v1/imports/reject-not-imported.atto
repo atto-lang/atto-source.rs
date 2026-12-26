@@ -1,0 +1,7 @@
+// expect-error: E_TYPE:5
+import namespace ints from "./support/ints.atto";
+
+pub fnc main(): int {
+    if 4.is_even() { return ints.double(1); }
+    return 0;
+}
