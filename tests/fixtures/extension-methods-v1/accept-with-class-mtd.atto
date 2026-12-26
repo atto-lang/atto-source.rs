@@ -1,0 +1,19 @@
+// expect-exit: 5
+// An ordinary attached method and an extension share a file.
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+define class Counter as
+    int value: 4;
+end
+
+pub mtd (self: Counter) next() -> int ::
+    self.value + 1
+end
+
+pub fnc main(): int {
+    val counter = new Counter();
+    if 4.is_even() { return counter.next(); }
+    return 0;
+}

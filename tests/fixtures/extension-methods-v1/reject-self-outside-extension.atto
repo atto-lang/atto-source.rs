@@ -1,0 +1,9 @@
+// expect-error: E_UNBOUND:5
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+fnc leak(): int { return self; }
+
+pub fnc main(): int {
+    return 0;
+}

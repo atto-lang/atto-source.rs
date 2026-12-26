@@ -1,0 +1,9 @@
+// expect-error: E_EXTENSION_OWNED:5
+define struct Point {
+    int x;
+}
+extension mtd (mut self: Point) move_x(): void { }
+
+pub fnc main(): int {
+    return 0;
+}

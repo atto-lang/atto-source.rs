@@ -1,0 +1,9 @@
+// expect-error: E_ARITY:7
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+pub fnc main(): int {
+    if 2.is_even(1) { return 1; }
+    return 0;
+}

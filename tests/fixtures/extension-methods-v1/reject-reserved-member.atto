@@ -1,0 +1,6 @@
+// expect-error: E_EXTENSION_SHADOWS_MEMBER:2
+extension mtd (int self) call(): int { return self; }
+
+pub fnc main(): int {
+    return 0;
+}

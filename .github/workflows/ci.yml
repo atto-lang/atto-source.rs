@@ -70,6 +70,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-atto-guest.mjs
+      - name: Run extension method guests and fail-closed checks
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/extension_methods_guest.mjs
       - name: Verify pinned library sources and run Wasm library guests
         run: |
           node tests/atto_libraries.mjs target/release/attoc

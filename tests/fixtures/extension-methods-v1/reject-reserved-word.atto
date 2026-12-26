@@ -1,0 +1,6 @@
+// expect-error: E_RESERVED:2
+extension mtd (int self) match(): int { return self; }
+
+pub fnc main(): int {
+    return 0;
+}

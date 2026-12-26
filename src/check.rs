@@ -1261,6 +1261,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
+    crate::extension_methods::check_declarations(&p.funcs)?;
+
     // ---- top-level signatures keep indices 0..funcs.len()
     let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
     let mut overloads: OverloadTable = BTreeMap::new();
@@ -5819,12 +5821,15 @@ impl<'a> FnCx<'a> {
                 }
                 Ok(projected)
             }
-            // receivers that are not names recurse; keep that path thin
-            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            // receivers that are not names recurse; keep that path thin.
+            // An extension's `self` is an ordinary scalar value.
+            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
-            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let recv = self.value(base)?;
                 self.method_on(recv, name, args, e.pos)
             }
@@ -6304,6 +6309,9 @@ impl<'a> FnCx<'a> {
                 checked?
             }
             ExprKind::SelfRef => {
+                if let Some(receiver) = self.lookup(crate::extension_methods::RECEIVER) {
+                    return Ok(TE { e: TExpr::Local(receiver.slot), ty: receiver.ty });
+                }
                 return Err(match self.owner {
                     Owner::Class { is_static: false, .. } | Owner::Actor { .. } => Diagnostic::new(
                         pos,
@@ -6764,6 +6772,8 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 "actor fields are private mailbox-owned state; communicate with send(...)",
             )),
+            t if self.extension(t, name).is_some() => Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                format!("'{name}' is an extension method; call it with ()"))),
             t => Err(type_err(pos, format!("{} has no member '{name}'", self.tn(t)))),
         }
     }
@@ -7097,8 +7107,38 @@ impl<'a> FnCx<'a> {
                     ty: Type::Void,
                 })
             }
-            t => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            t => match self.extension(t, name) {
+                Some(target) => self.extension_call(recv, target, name, args, pos),
+                None => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            },
         }
+    }
+
+    fn is_extension_self(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::SelfRef)
+            && self.lookup(crate::extension_methods::RECEIVER).is_some()
+    }
+
+    /// The file's extension for exactly this static receiver type and name.
+    fn extension(&self, receiver: Type, name: &str) -> Option<(u32, Vec<Type>, Type)> {
+        let generated = crate::extension_methods::callable_name(receiver, name)?;
+        let arity = *self.g.names.get(&generated)?.first()?;
+        self.g.sigs.get(&(generated, arity)).cloned()
+    }
+
+    /// Lower `recv.name(args)` to a direct call; `recv` is evaluated first.
+    fn extension_call(&mut self, recv: TE, (idx, params, ret): (u32, Vec<Type>, Type),
+        name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(self.owner, Owner::FieldInit { .. }) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+        }
+        if let Some(me) = self.actor_name() {
+            return Err(isolation(pos, me, "file/module callable", name));
+        }
+        self.arity(name, params.len() - 1, args.len(), pos)?;
+        let mut targs = vec![recv];
+        targs.extend(self.args(name, args, &params[1..])?);
+        Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -7777,6 +7817,13 @@ impl FnCx<'_> {
                 }
             }
             if let Some(callee) = self.ix_callee(e, te) {
+                // An extension's receiver is its callee's first formal.
+                let receiver = match (&e.kind, &te.e) {
+                    (ExprKind::MethodCall(base, name, _), TExpr::Call(idx, targs)) if targs.first()
+                        .and_then(|recv| self.extension(recv.ty, name))
+                        .is_some_and(|target| target.0 == *idx) => Some(&**base),
+                    _ => None,
+                };
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
                     _ => &[],
@@ -7784,7 +7831,7 @@ impl FnCx<'_> {
                 let mut reads = Vec::new();
                 let mut direct = Vec::new();
                 let mut gaps = Vec::new();
-                for a in args {
+                for a in receiver.into_iter().chain(args) {
                     let (s, g) = self.ix_slots(a);
                     reads.push(s);
                     gaps.extend(g);

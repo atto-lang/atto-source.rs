@@ -1,0 +1,9 @@
+// expect-error: E_EXTENSION_OWNED:5
+define class Counter as
+    int value: 1;
+end
+extension mtd (Counter self) twice(): int { return 2; }
+
+pub fnc main(): int {
+    return 0;
+}

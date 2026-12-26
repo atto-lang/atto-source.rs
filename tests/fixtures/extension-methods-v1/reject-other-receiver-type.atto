@@ -1,0 +1,10 @@
+// expect-error: E_TYPE:8
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+pub fnc main(): int {
+    val flag = true;
+    if flag.is_even() { return 1; }
+    return 0;
+}
