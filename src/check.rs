@@ -5931,7 +5931,13 @@ impl<'a> FnCx<'a> {
         // paths. In particular, do not resolve a hidden outer local to a
         // global homonym during cleanup lowering.
         if let ExprKind::MethodCall(base, member, args) = &e.kind {
-            if matches!(member.as_str(), "call" | "$atto_bare_call") {
+            let signed = member == crate::parser::SIGNED_BARE_CALL;
+            if signed || matches!(member.as_str(), "call" | "$atto_bare_call") {
+                // The alternate AST is syntax only, never an evaluated call
+                // operand. Reject malformed internal marker before indexing.
+                if signed && args.len() < 2 {
+                    return Err(Diagnostic::new(e.pos, "E_SYNTAX", "invalid signed call candidate"));
+                }
                 if let ExprKind::Var(target) = &base.kind {
                     if self.owner == Owner::TopLevel && self.cleanup_depth == 0
                         && self.lookup(target).is_none()
@@ -5943,10 +5949,16 @@ impl<'a> FnCx<'a> {
                         && self.g.enum_(target).is_none()
                         && self.g.names.contains_key(target)
                     {
-                        return self.call(target, args, e.pos);
+                        return self.call(target, if signed { &args[1..] } else { args }, e.pos);
+                    }
+                    // A resolved ordinary local retains the independently
+                    // parsed member arithmetic. Do not attempt it after a
+                    // callable argument/arity/type failure.
+                    if signed && self.lookup(target).is_some() {
+                        return self.expr(&args[0]);
                     }
                 }
-                if member == "$atto_bare_call" {
+                if signed || member == "$atto_bare_call" {
                     return Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
                         "bare call requires an admitted statically resolved callable"));
                 }
@@ -7984,6 +7996,13 @@ impl FnCx<'_> {
     }
 
     fn ix_expr(&mut self, e: &Expr) -> R<TE> {
+        // Never export the speculative ordinary AST as an extra call item.
+        // The index profile is explicitly incomplete until it has selected
+        // the same receiver-aware AST before statement provenance analysis.
+        if matches!(&e.kind, ExprKind::MethodCall(_, m, _) if m == crate::parser::SIGNED_BARE_CALL) {
+            if let Some(ix) = self.ix.as_mut() { ix.gap("signed callable candidate provenance is not indexed"); }
+            return self.expr_checked(e);
+        }
         if let ExprKind::Var(n) = &e.kind {
             if let Some(slot) = self.lookup(n).map(|l| l.slot) {
                 if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, e.pos); }
