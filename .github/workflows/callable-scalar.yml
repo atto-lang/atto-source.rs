@@ -1,7 +1,7 @@
 name: Callable scalar guest parity
 on:
   pull_request:
-    paths: ['src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
+    paths: ['src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
 permissions:
   contents: read
 jobs:
