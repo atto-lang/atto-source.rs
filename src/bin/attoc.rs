@@ -106,6 +106,7 @@ fn usage() -> ExitCode {
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
+    eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
     ExitCode::from(2)
 }
 
@@ -362,6 +363,7 @@ fn main() -> ExitCode {
     let mut explicit_linkage = false;
     let mut dependency_evidence = false;
     let mut mobile_step = false;
+    let mut single_source = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
@@ -392,6 +394,11 @@ fn main() -> ExitCode {
         if a == "--emit=js" {
             if javascript { return usage(); }
             javascript = true;
+            continue;
+        }
+        if a == "--single-source" {
+            if single_source { return usage(); }
+            single_source = true;
             continue;
         }
         if a == "--verify=strict" {
@@ -457,6 +464,7 @@ fn main() -> ExitCode {
         eprintln!("JavaScript output is single-source only and cannot be combined with strict or borrow reports");
         return ExitCode::from(2);
     }
+    if single_source && (strict || javascript || coverage || owned_unwind || mobile_step) { return usage(); }
     if strict && (report_path.is_some() || compiler_sha.is_some() || case.is_some()) {
         eprintln!("strict verification cannot be combined with borrow reports");
         return ExitCode::from(2);
@@ -537,6 +545,10 @@ fn main() -> ExitCode {
     // Set when a single source compiled without a manifest, so its root was
     // only the file's own directory: path errors then get a migration hint.
     let mut no_manifest_root = false;
+    if single_source && !matches!(&input, Input::Single(_) | Input::Check(_)) {
+        eprintln!("--single-source cannot be combined with package linking");
+        return ExitCode::from(2);
+    }
     let check_only = matches!(&input, Input::Check(_));
     let (label, compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
@@ -558,6 +570,10 @@ fn main() -> ExitCode {
                 (path, atto_compiler::compile_js(&source).map(String::into_bytes))
             } else if strict {
                 (path, atto_compiler::compile_verified_strict(&source))
+            } else if single_source {
+                // Same closed-source entry as the browser compiler. No filesystem
+                // import resolver, no downgrade after linked-source denial.
+                (path, atto_compiler::compile(&source))
             } else {
             // A root-relative logical path enables use default namespace(N)
             // without leaking the host's absolute directory into symbol IDs.
