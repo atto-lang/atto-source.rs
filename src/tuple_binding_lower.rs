@@ -183,14 +183,28 @@ fn rewrite_types(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R<()> {
 /// Split an already balanced parenthesized tuple, respecting nested calls.
 /// Items remain token slices so guest expression evaluation is not duplicated.
 fn tuple_items(t: &[Token]) -> Option<Vec<&[Token]>> {
+    tuple_items_inner(t, false)
+}
+
+fn signed_group_candidate(t: &[Token]) -> bool {
+    t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+        && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
+        && t.get(3).is_some_and(|x| word(x, "call"))
+        && t.get(4).is_some_and(|x| matches!(x.tok, Tok::Minus | Tok::Plus))
+        && crate::parser::bare_call_operand_start(&t[3..])
+}
+
+fn tuple_items_inner(t: &[Token], signed_alternative: bool) -> Option<Vec<&[Token]>> {
     if t.first()?.tok != Tok::LParen || t.last()?.tok != Tok::RParen { return None; }
     // An explicit bare call owns its top-level commas. Leave this
     // grouped expression to the parser, including malformed call operands.
     // A parenthesized ordinary call followed by a tuple comma is unchanged.
-    if t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+    if crate::parser::bare_direct_operand_start(&t[1..])
+        || (t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
         && t.get(3).is_some_and(|x| word(x, "call"))
         && crate::parser::bare_call_operand_start(&t[3..])
+        && !(signed_alternative && signed_group_candidate(t)))
     { return None; }
     let mut start = 1usize;
     let mut items = Vec::new();
@@ -411,7 +425,27 @@ fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R
         let Some(close) = matching(tokens, i, Tok::LParen, Tok::RParen) else {
             return Err(error(tokens[i].pos, "E_SYNTAX", "unclosed tuple expression"));
         };
-        let Some(items) = tuple_items(&tokens[i..=close]) else {
+        // Carry an already-known scalar Tuple shape without selecting receiver meaning.
+        let group = &tokens[i..=close];
+        if signed_group_candidate(group) {
+            if let Some(items) = tuple_items_inner(group, true) {
+                if items.len() > 1 {
+                    let candidates: Vec<usize> = shapes.iter().enumerate()
+                        .filter_map(|(idx, s)| (s.0.len() == items.len()).then_some(idx)).collect();
+                    if candidates.len() == 1 {
+                        validate_expression_tokens(group)?;
+                        let pos = tokens[i].pos;
+                        tokens.insert(i, Token { tok: Tok::Ident(format!("{}{}",
+                            crate::parser::SIGNED_TUPLE_CANDIDATE, ctor_name(candidates[0]))), pos });
+                        i = close + 2;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let Some(items) = tuple_items(group) else {
             i += 1;
             continue;
         };

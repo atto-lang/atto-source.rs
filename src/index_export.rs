@@ -296,6 +296,9 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
         ExprKind::Spread(item) => expr_names(item, out, gaps),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args)
         | ExprKind::SpawnTask { args, .. } => for a in args { expr_names(a, out, gaps) },
+        ExprKind::MethodCall(_, member, _) if member == crate::parser::SIGNED_BARE_CALL => {
+            gaps.push("signed callable candidate provenance is not indexed");
+        }
         ExprKind::MethodCall(base, _, args) => {
             expr_names(base, out, gaps);
             for a in args { expr_names(a, out, gaps) }
