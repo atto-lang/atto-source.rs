@@ -11,8 +11,8 @@ pub mod profile;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
-mod source_identity;
 mod scalar_wrapper_elision;
+mod source_identity;
 pub mod static_facts;
 pub mod tiering;
 

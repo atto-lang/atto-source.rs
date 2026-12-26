@@ -1,5 +1,8 @@
 //! Opt-in scalar-only identity wrapper elimination. No effect certificate.
-use crate::{frontend::Expr, mir::{Function, Module}};
+use crate::{
+    frontend::Expr,
+    mir::{Function, Module},
+};
 use std::collections::{HashMap, HashSet};
 
 // The checked effect traversal must run before this pass, bounding recursion.
@@ -8,8 +11,9 @@ fn contains_call(e: &Expr) -> bool {
         Expr::Call { .. } => true,
         Expr::Integer(_) | Expr::Name(_) => false,
         Expr::Negate(v) => contains_call(v),
-        Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) =>
-            contains_call(a) || contains_call(b),
+        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+            contains_call(a) || contains_call(b)
+        }
     }
 }
 fn leaf(f: &Function) -> bool {
@@ -18,14 +22,16 @@ fn leaf(f: &Function) -> bool {
 fn rewrite(e: &mut Expr, targets: &HashMap<String, String>, count: &mut usize) {
     match e {
         Expr::Call { name, args } => {
-            for arg in args { rewrite(arg, targets, count); }
+            for arg in args {
+                rewrite(arg, targets, count);
+            }
             if let Some(target) = targets.get(name) {
                 *name = target.clone();
                 *count += 1;
             }
         }
         Expr::Negate(v) => rewrite(v, targets, count),
-        Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) => {
+        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
             rewrite(a, targets, count);
             rewrite(b, targets, count);
         }
@@ -39,24 +45,40 @@ fn rewrite(e: &mut Expr, targets: &HashMap<String, String>, count: &mut usize) {
 pub(crate) fn elide(module: &mut Module) -> Result<usize, String> {
     crate::effects::export_effect_ir_checked(module)?;
     let exports: HashSet<_> = module.exports.iter().map(|e| e.name.as_str()).collect();
-    let leaves: HashMap<_,_> = module.functions.iter().filter(|f| leaf(f))
-        .map(|f| (f.symbol.as_str(), f.params.len())).collect();
+    let leaves: HashMap<_, _> = module
+        .functions
+        .iter()
+        .filter(|f| leaf(f))
+        .map(|f| (f.symbol.as_str(), f.params.len()))
+        .collect();
     let mut targets = HashMap::new();
     for f in &module.functions {
-        if f.exported || f.symbol == "main" || exports.contains(f.symbol.as_str()) || !f.locals.is_empty() {
+        if f.exported
+            || f.symbol == "main"
+            || exports.contains(f.symbol.as_str())
+            || !f.locals.is_empty()
+        {
             continue;
         }
-        let Expr::Call { name, args } = &f.return_value else { continue };
+        let Expr::Call { name, args } = &f.return_value else {
+            continue;
+        };
         if leaves.get(name.as_str()) != Some(&f.params.len()) || args.len() != f.params.len() {
             continue;
         }
-        if args.iter().zip(&f.params).all(|(a,p)| matches!(a, Expr::Name(n) if n == p)) {
+        if args
+            .iter()
+            .zip(&f.params)
+            .all(|(a, p)| matches!(a, Expr::Name(n) if n == p))
+        {
             targets.insert(f.symbol.clone(), name.clone());
         }
     }
     let mut count = 0;
     for f in &mut module.functions {
-        for (_, e) in &mut f.locals { rewrite(e, &targets, &mut count); }
+        for (_, e) in &mut f.locals {
+            rewrite(e, &targets, &mut count);
+        }
         rewrite(&mut f.return_value, &targets, &mut count);
     }
     // Same bounded traversal after transformation; no certificate publication.
@@ -72,12 +94,16 @@ mod tests {
         let mut m = crate::mir::lower(ast).unwrap();
         let prior = m.functions[2].return_value.clone();
         assert_eq!(elide(&mut m).unwrap(), 1);
-        let Expr::Call { args: before, .. } = prior else { panic!("call") };
-        let Expr::Call { name, args } = &m.functions[2].return_value else { panic!("call") };
+        let Expr::Call { args: before, .. } = prior else {
+            panic!("call")
+        };
+        let Expr::Call { name, args } = &m.functions[2].return_value else {
+            panic!("call")
+        };
         assert_eq!(name, "add");
         assert_eq!(args, &before);
-        assert_eq!(m.functions.len(),3);
-        assert_eq!(elide(&mut m).unwrap(),0);
+        assert_eq!(m.functions.len(), 3);
+        assert_eq!(elide(&mut m).unwrap(), 0);
     }
     #[test]
     fn denies_non_identity_effect_and_cycle_candidates() {
@@ -90,11 +116,11 @@ mod tests {
             "fnc target(int a,int b):int{return a-b;} fnc wrap(int a,int b):int{return target(a,1);}",
         ];
         for prefix in cases {
-            let source=format!("{prefix} pub fnc main():int{{return wrap(40,2);}}");
-            let mut m=crate::mir::lower(crate::frontend::parse(&source).unwrap()).unwrap();
-            let before=m.functions.last().unwrap().return_value.clone();
-            assert_eq!(elide(&mut m).unwrap(),0,"{source}");
-            assert_eq!(m.functions.last().unwrap().return_value,before);
+            let source = format!("{prefix} pub fnc main():int{{return wrap(40,2);}}");
+            let mut m = crate::mir::lower(crate::frontend::parse(&source).unwrap()).unwrap();
+            let before = m.functions.last().unwrap().return_value.clone();
+            assert_eq!(elide(&mut m).unwrap(), 0, "{source}");
+            assert_eq!(m.functions.last().unwrap().return_value, before);
         }
     }
 }

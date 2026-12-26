@@ -38,9 +38,11 @@ fn actual_native_output(source: &str, optimized: bool, count: usize) -> Output {
     let binary = work.0.join("guest");
     let bytes = if optimized {
         let (bytes, actual) = compile_checked_i64_elide_wrappers(source).unwrap();
-        assert_eq!(actual,count,"{source}");
+        assert_eq!(actual, count, "{source}");
         bytes
-    } else { compile_checked_i64(source).unwrap() };
+    } else {
+        compile_checked_i64(source).unwrap()
+    };
     assert!(bytes.starts_with(b"\x7fELF"), "required real ELF object");
     fs::write(&obj, bytes).expect("write native object");
     // Native codegen exports main with an i64 return ABI. Rename only the
@@ -97,20 +99,24 @@ fn assert_native_overflow(result: &Output, label: &str) {
 
 #[test]
 fn identity_wrapper_real_guest_differential() {
-    let prefix="fnc add(int a,int b):int{return a+b;} fnc wrap(int a,int b):int{return add(a,b);}";
-    for (body,expected) in [
-        ("return wrap(40,2);",Some(42)),
-        ("return wrap(9223372036854775807,0);",Some(i64::MAX)),
-        ("return wrap(9223372036854775807,1);",None),
-        ("return wrap(0,add(9223372036854775807,1));",None),
-        ("const unused:int=wrap(9223372036854775807,1);return 42;",None),
+    let prefix =
+        "fnc add(int a,int b):int{return a+b;} fnc wrap(int a,int b):int{return add(a,b);}";
+    for (body, expected) in [
+        ("return wrap(40,2);", Some(42)),
+        ("return wrap(9223372036854775807,0);", Some(i64::MAX)),
+        ("return wrap(9223372036854775807,1);", None),
+        ("return wrap(0,add(9223372036854775807,1));", None),
+        (
+            "const unused:int=wrap(9223372036854775807,1);return 42;",
+            None,
+        ),
     ] {
-        let source=format!("{prefix} pub fnc main():int{{{body}}}");
-        for optimized in [false,true] {
-            let output=actual_native_output(&source,optimized,1);
+        let source = format!("{prefix} pub fnc main():int{{{body}}}");
+        for optimized in [false, true] {
+            let output = actual_native_output(&source, optimized, 1);
             match expected {
-                Some(value)=>assert_native_value(&output,value,&source),
-                None=>assert_native_overflow(&output,&source),
+                Some(value) => assert_native_value(&output, value, &source),
+                None => assert_native_overflow(&output, &source),
             }
         }
     }

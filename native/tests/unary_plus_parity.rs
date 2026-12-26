@@ -106,5 +106,8 @@ fn unary_plus_prefix_chain_has_bounded_stack_use() {
     let ast = frontend::parse(&source).expect("identity prefixes within token budget");
     assert_eq!(ast.functions[0].expression, frontend::Expr::Integer(42));
     let excessive = format!("pub fnc main(): int {{ return {}42; }}", "+".repeat(4096));
-    assert_eq!(frontend::parse(&excessive).unwrap_err().class, "resource_limit");
+    assert_eq!(
+        frontend::parse(&excessive).unwrap_err().class,
+        "resource_limit"
+    );
 }
