@@ -772,3 +772,35 @@ empty storage in #425/#429.
 
 Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Prior exact-head guest proof passed at f49283ac; current-main integration requires fresh qualification.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
 
+
+<!-- shared-stdlib:begin -->
+## Shared core, alloc and std source
+
+Portable library code for this compiler is maintained once in
+[atto-lang/atto-common-source/stdlib](https://github.com/atto-lang/atto-common-source/tree/main/stdlib)
+and shared by every `atto-source.*` compiler. The target is that 50–80% of this
+repository's `core`, `alloc` and `std` code comes from there
+([plan](https://github.com/atto-lang/atto-common-source/blob/main/docs/STDLIB_SHARING_PLAN_V1.md)).
+
+* **Write new portable library code in atto-common-source, not here.** That covers
+  algorithms, data structures, policies, codecs and checked arithmetic written in Atto.
+  This repository keeps only compiler-specific code: compiler primitive bindings,
+  runtime adapters, backend-only exports (an `extension`) and workarounds for a
+  language feature this compiler lacks (a `variant_reason` naming the feature).
+* **Files listed in [`vendor/atto-stdlib/lock.json`](vendor/atto-stdlib/lock.json) are
+  pinned copies.** Fix them in atto-common-source, then update the pin. CI rejects
+  local edits to them.
+* Before adding a library file, check whether atto-common-source already has it.
+  Never copy a library file from another compiler. Move it to atto-common-source instead.
+
+```sh
+T=../atto-common-source/tools/atto-stdlib/Cargo.toml
+cargo run -q --manifest-path "$T" -- --compiler . sync --upstream ../atto-common-source --revision <common-commit>
+cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-common-source
+cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
+```
+
+Pinned at atto-common-source `bd699a79`: 35 shared units, 51.0% of library code lines.
+For extensions, variants and the lock format, see
+[shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
+<!-- shared-stdlib:end -->

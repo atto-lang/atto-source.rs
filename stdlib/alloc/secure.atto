@@ -1,3 +1,5 @@
+// Shared AttoLang alloc source: stdlib/alloc/secure.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Atto-owned memory scrub POLICY.
 // Logical clearing of Array<int> values is NOT cryptographic zeroization:
 // compilers/GC/JITs may copy, relocate or eliminate the backing writes.
