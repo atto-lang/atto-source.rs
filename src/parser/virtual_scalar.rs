@@ -17,7 +17,7 @@ impl Parser {
         let mut op=if spaced||dot&&*self.peek_at(2)==Tok::Bang {"do".to_owned()}
             else if let Some(s)=self.word_at(2){s.to_owned()}else{return Ok(None)};
         if dot&&op=="do"&&*self.peek_at(3)==Tok::LParen{return Ok(None)}
-        if !matches!(op.as_str(),"do"|"call"|"partial"|"curry"|"compose"|"and_then"|"arity")||
+        if !matches!(op.as_str(),"do"|"call"|"partial"|"curry"|"compose"|"and_then"|"arity"|"ref")||
             dot&&op!="do"&&*self.peek_at(3)!=Tok::ColonColon{return Ok(None)}
         if scoped&&matches!(name,"pkg"|"imports"){return Ok(None)}
         let t=&self.toks;
@@ -25,17 +25,26 @@ impl Parser {
         if attached==spaced||t[i+1].pos.line!=pos.line||!adjacent(&t[i+1],&t[i+2],if scoped||spaced{2}else{1}){return Err(err(pos))}
         let mut bang=spaced||dot&&*self.peek_at(2)==Tok::Bang;
         self.i+=3;
+        let end=if group{Tok::RParen}else{Tok::Semi};
+        // Reference formation consumes no invocation marker or arguments.
+        if op=="ref" {
+            if !scoped || *self.peek()!=end {return Err(err(pos))}
+            let root=Expr{kind:ExprKind::Var(name.into()),pos};
+            let kind=ExprKind::MethodCall(Box::new(root),format!("{PREFIX}ref"),vec![]);
+            return Ok(Some(Expr{kind,pos}))
+        }
         let mut marker=op=="do";
-        if !marker&&*self.peek()==Tok::ColonColon&&self.word_at(1)==Some("do"){
+        let mut via_call=false;
+        if !marker&&*self.peek()==Tok::ColonColon&&matches!(self.word_at(1),Some("do"|"call")){
             if !adjacent(&self.toks[self.i-1],&self.toks[self.i],op.len() as u32)||
                !adjacent(&self.toks[self.i],&self.toks[self.i+1],2){return Err(err(pos))}
-            self.i+=2;marker=true;
+            via_call=self.word_at(1)==Some("call");
+            self.i+=2;marker=!via_call;
         }
-        let mut width=if bang{1}else if marker{2}else{op.len() as u32};
+        let mut width=if via_call{4}else if bang{1}else if marker{2}else{op.len() as u32};
         if !bang&&*self.peek()==Tok::Bang&&adjacent(&self.toks[self.i-1],&self.toks[self.i],width){
             self.advance();bang=true;width=1;
         }
-        let end=if group{Tok::RParen}else{Tok::Semi};
         let parens=!marker&&!bang&&self.eat(&Tok::LParen);
         let mut args=Vec::new();
         if *self.peek()==end&&!parens{
@@ -61,8 +70,48 @@ impl Parser {
     }
 }
 
+// A stage is a checked int^N -> int function. None marks an open input.
+// Keep slots in declaration order even across multiple partial applications.
 #[derive(Clone)]
-enum Plan { Slots(String,Vec<Option<Expr>>), Curry(String,usize,Vec<Expr>), Chain(Vec<String>) }
+struct Stage {
+    target: String,
+    slots: Vec<Option<Expr>>,
+}
+#[derive(Clone)]
+struct Plan {
+    stages: Vec<Stage>,
+    curried: bool,
+}
+impl Plan {
+    fn remaining(&self) -> usize {
+        self.stages[0].slots.iter().filter(|x| x.is_none()).count()
+    }
+    fn arity(&self) -> usize {
+        if self.curried { 1 } else { self.remaining() }
+    }
+    fn bind(&mut self, args: &[Expr], pos: Pos) -> R<()> {
+        if self.stages.len()!=1 || self.remaining()!=args.len() { return Err(err(pos)) }
+        for (slot,a) in self.stages[0].slots.iter_mut().filter(|x| x.is_none()).zip(args) {
+            if var(a).ok()==Some(HOLE) { continue }
+            if !scalar(a) { return Err(err(a.pos)) }
+            *slot=Some(a.clone());
+        }
+        Ok(())
+    }
+    fn emit(self, mut args: Vec<Expr>, pos: Pos) -> R<Expr> {
+        if self.curried || self.arity()!=args.len() || !args.iter().all(scalar) {
+            return Err(err(pos))
+        }
+        for stage in self.stages {
+            let mut inputs=args.into_iter();
+            let slots=stage.slots.into_iter().map(|x| x.or_else(||inputs.next()).ok_or_else(||err(pos)))
+                .collect::<R<Vec<_>>>()?;
+            if inputs.next().is_some() { return Err(err(pos)) }
+            args=vec![Expr{kind:ExprKind::Call(stage.target,slots),pos}];
+        }
+        args.pop().ok_or_else(||err(pos))
+    }
+}
 fn var(e:&Expr)->R<&str>{if let ExprKind::Var(s)=&e.kind{Ok(s)}else{Err(err(e.pos))}}
 fn scalar(e:&Expr)->bool{matches!(e.kind,ExprKind::Int(Some(n)) if n<=i64::MAX as u64)}
 fn selection(e:&Expr)->Option<(&Expr,&str,&[Expr])>{
@@ -96,53 +145,52 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             if sig.contains_key(name)||plans.contains_key(name)||name=="_"{return Err(err(init.pos))}
             let plan=if let Some((receiver,op,args))=selection(init){
                 let target=var(receiver)?;
-                match op{
-                    "partial"|"curry"=>{
-                        let n=arity(target)?;
-                        let mut slots=vec![];
-                        for a in args{
-                            slots.push(if var(a).ok()==Some(HOLE){None}else if scalar(a){Some(a.clone())}else{return Err(err(a.pos))});
-                        }
-                        let holes=slots.iter().filter(|s|s.is_none()).count();
-                        if n<2{return Err(err(init.pos))}
-                        if op=="partial"&&slots.len()==n&&holes>0&&holes<n{Plan::Slots(target.into(),slots)}
-                        else if op=="curry"&&(slots.is_empty()||holes==n&&slots.len()==n){Plan::Curry(target.into(),n,vec![])}
-                        else{return Err(err(init.pos))}
+                let resolve=|s:&str| -> R<Plan> {
+                    if let Some(plan)=plans.get(s) { return Ok(plan.clone()) }
+                    let stage=Stage{target:s.into(),slots:vec![None;arity(s)?]};
+                    Ok(Plan{stages:vec![stage],curried:false})
+                };
+                let mut left=resolve(target)?;
+                match op {
+                    "ref" if args.is_empty() => left,
+                    "partial" if !left.curried => {
+                        let n=left.remaining();
+                        left.bind(args,init.pos)?;
+                        if left.remaining()==0 || left.remaining()==n {return Err(err(init.pos))}
+                        left
                     }
-                    "compose"|"and_then" if args.len()==1=>{
-                        let stages=|s:&str|->R<Vec<String>>{
-                            if let Some(Plan::Chain(c))=plans.get(s){return Ok(c.clone())}
-                            if arity(s)?!=1{return Err(err(pos))}
-                            Ok(vec![s.to_owned()])
-                        };
-                        let mut a=stages(target)?;
-                        let mut b=stages(var(&args[0])?)?;
-                        if a.len()+b.len()>64{return Err(err(pos))}
-                        if op=="compose"{std::mem::swap(&mut a,&mut b)}
-                        a.extend(b);Plan::Chain(a)
+                    "curry" if !left.curried && left.remaining()>=2 => {
+                        if !args.is_empty() && (args.len()!=left.remaining() ||
+                            args.iter().any(|a|var(a).ok()!=Some(HOLE))) {return Err(err(init.pos))}
+                        left.curried=true;
+                        left
+                    }
+                    "compose"|"and_then" if args.len()==1 => {
+                        let mut right=resolve(var(&args[0])?)?;
+                        if left.curried || right.curried || left.arity()!=1 || right.arity()!=1 ||
+                            left.stages.len()+right.stages.len()>64 { return Err(err(init.pos)) }
+                        if op=="compose" { std::mem::swap(&mut left,&mut right) }
+                        left.stages.extend(right.stages);
+                        left
                     }
                     _=>return Err(err(init.pos))
                 }
-            }else if let ExprKind::Call(prev,args)=&init.kind{
-                let Some(Plan::Curry(target,n,values))=plans.get(prev) else{return Err(err(pos))};
-                if args.len()!=1||!scalar(&args[0])||values.len()+1>=*n{return Err(err(pos))}
-                let mut next=values.clone();next.push(args[0].clone());Plan::Curry(target.clone(),*n,next)
-            }else{return Err(err(init.pos))};
+            } else if let ExprKind::Call(prev,args)=&init.kind {
+                let mut next=plans.get(prev).cloned().ok_or_else(||err(pos))?;
+                if !next.curried || args.len()!=1 || !scalar(&args[0]) {return Err(err(init.pos))}
+                let slot=next.stages[0].slots.iter_mut().find(|x|x.is_none()).ok_or_else(||err(pos))?;
+                *slot=Some(args[0].clone());
+                next.curried=next.remaining()>1;
+                next
+            } else {return Err(err(init.pos))};
             plans.insert(name.clone(),plan);
         }
-        let ExprKind::Call(id,args)=&result.kind else{return Err(err(pos))};
-        if !args.iter().all(scalar){return Err(err(pos))}
-        let call=|s:String,a:Vec<Expr>|Expr{kind:ExprKind::Call(s,a),pos:result.pos};
-        let body=match plans.remove(id){
-            Some(Plan::Slots(s,slots)) if args.len()==slots.iter().filter(|x|x.is_none()).count()=>{
-                let mut values=args.iter();
-                let ordered=slots.into_iter().map(|x|x.or_else(||values.next().cloned()).ok_or_else(||err(pos))).collect::<R<Vec<_>>>()?;
-                call(s,ordered)
-            }
-            Some(Plan::Curry(s,n,mut v)) if args.len()==1&&v.len()+1==n=>{v.extend_from_slice(args);call(s,v)}
-            Some(Plan::Chain(c)) if args.len()==1=>c.into_iter().fold(args[0].clone(),|x,s|call(s,vec![x])),
-            _=>return Err(err(pos))
-        };
+        let body=if let Some((r,"arity",[]))=selection(result) {
+            let plan=plans.get(var(r)?).ok_or_else(||err(result.pos))?;
+            Expr{kind:ExprKind::Int(Some(plan.arity() as u64)),pos:result.pos}
+        } else if let ExprKind::Call(id,args)=&result.kind {
+            plans.remove(id).ok_or_else(||err(result.pos))?.emit(args.clone(),result.pos)?
+        } else {return Err(err(result.pos))};
         f.body=vec![Stmt::Return(Some(body),result.pos)];
     }
     Ok(())

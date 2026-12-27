@@ -1,7 +1,7 @@
 name: Callable scalar guest parity
 on:
   pull_request:
-    paths: ['Cargo.toml', 'src/wasm.rs', 'src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', '.github/workflows/callable-scalar.yml']
+    paths: ['Cargo.toml', 'src/wasm.rs', 'src/parser.rs', 'src/lexer.rs', 'src/parser/virtual_scalar.rs', 'tests/callable-v1/cases.tsv', 'tests/callable-v1/refs.tsv', '.github/workflows/callable-scalar.yml']
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           const base=mkdtempSync('/tmp/atto-');
           const seen=new Set();
           let passed=0, rejected=0;
-          for(const row of readFileSync('tests/callable-v1/cases.tsv','utf8').trimEnd().split('\n')){
+          for(const row of (readFileSync('tests/callable-v1/cases.tsv','utf8')+readFileSync('tests/callable-v1/refs.tsv','utf8')).trimEnd().split('\n')){
             const [id,expected,src]=row.split('\t');
             assert.match(id,/^[a-z0-9_]+$/);
             assert.ok(!seen.has(id));seen.add(id);
@@ -52,7 +52,7 @@ jobs:
             writeFileSync('guest-'+id+'.wasm',bytes);
             passed++;
           }
-          assert.deepEqual([passed,rejected],[77,25]);
+          assert.deepEqual([passed,rejected],[91,38]);
           console.log({passed,rejected});
           NODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
