@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   shared-stdlib:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@bd699a79bd4361c116df955ae46be293a7c0c407
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
     with:
-      tool_revision: bd699a79bd4361c116df955ae46be293a7c0c407
+      tool_revision: f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
       require_lock: true

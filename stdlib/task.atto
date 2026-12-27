@@ -40,7 +40,7 @@ define module task_api as
 
     pub constructor(int generation, int maximum) {
       if generation < 1 || maximum < 1 || maximum > 1024; do
-        rt fail("std/task: invalid generation or capacity");
+        throw! new Error("std/task: invalid generation or capacity");
       fi
       self.generation = generation;
       self.maximum = maximum;

@@ -17,7 +17,7 @@ define module secure as
 
     pub constructor(int max_bytes) {
       if max_bytes < 1 || max_bytes > 65536; do
-        rt fail("alloc/secure: logical scrub buffer limit outside 1..65536");
+        throw! new Error("alloc/secure: logical scrub buffer limit outside 1..65536");
       fi
       self.max_bytes = max_bytes;
     }
@@ -37,7 +37,7 @@ define module secure as
 
     pub read_at(int index): int {
       if self.closed || index < 0 || index >= self.elements.size; do
-        rt fail("alloc/secure: closed or out-of-bounds read");
+        throw! new Error("alloc/secure: closed or out-of-bounds read");
       fi
       return self.elements.get(index);
     }
@@ -80,7 +80,7 @@ define module secure as
       if !self.closed; do
         self.logical_clear();
       fi
-      rt fail("alloc/secure: guaranteed zeroization requires backend support");
+      throw! new Error("alloc/secure: guaranteed zeroization requires backend support");
     }
   end
 
