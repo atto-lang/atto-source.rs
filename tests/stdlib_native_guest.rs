@@ -60,9 +60,15 @@ fn unsupported_host_remainder_operator_never_emits_a_guest() {
 fn unqualified_internal_module_call_does_not_gain_ambient_authority() {
     const QUALIFIED: &str = "websocket.websocket_valid_opcode(";
     assert!(WS.contains(QUALIFIED), "expected explicit module-owned helper call");
-    let unqualified = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
-    let err = link(GUEST, &unqualified, QUIC, COMPUTE)
-        .expect_err("unqualified same-module helper must not be ambient");
+    let same_module = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
+    assert_eq!(
+        link(GUEST, &same_module, QUIC, COMPUTE).expect("same-module sibling call resolves"),
+        link(GUEST, WS, QUIC, COMPUTE).expect("qualified baseline"),
+    );
+
+    let ambient_consumer = GUEST.replacen("websocket.websocket_frame_admit(", "websocket_frame_admit(", 1);
+    let err = link(&ambient_consumer, WS, QUIC, COMPUTE)
+        .expect_err("unqualified cross-module call must not be ambient");
     assert!(matches!(err.code, "E_UNBOUND" | "E_UNKNOWN_NAME" | "E_TYPE" | "E_CALL"),
         "unexpected unqualified call rejection: {err}");
 }

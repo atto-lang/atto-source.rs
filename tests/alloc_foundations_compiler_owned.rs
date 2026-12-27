@@ -57,8 +57,10 @@ fn filesystem_package_resolver_injects_builtin_without_disk_shadow() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
+    let raw_root = std::env::temp_dir().join(format!(
         "atto-alloc-package-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&raw_root).unwrap();
+    let root = fs::canonicalize(&raw_root).unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("atto.alloc")).unwrap();
     fs::write(root.join(".atto.pkg.toml"),
