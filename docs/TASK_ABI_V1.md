@@ -31,7 +31,7 @@ Task bodies capture enclosing **immutable** bindings by value (`val`,
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
 susp methods / actor receive handlers, `try`/`defer`/`recover` in susp
-callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
+callables, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.
 
 ## Lowering
@@ -44,13 +44,7 @@ segment emitted by the ordinary statement emitter. Each susp callable becomes
 `resume_k() -> i32`; all parameters and locals live in frame slots and are
 reloaded on every resume, so nothing depends on a discarded Wasm stack.
 Back-edges of flattened loops spend a per-turn fuel budget (4096) and then
-`COOPERATE`. Ordinary loops directly in a task or nested under blocks/if
-also flatten even without explicit awaits. A live enclosing lexical loan
-is conservatively rejected at ordinary loop entry (including for initializer
-and update) in a susp callable; a loan whose lexical scope ends before the
-loop or each back edge remains admissible. This is not a whole-call-graph
-preemption guarantee: synchronous callees and opaque iterator/critical
-scopes still require separate bounded-work and lifetime qualification.
+`COOPERATE`, so a long suspending loop cannot monopolize the tenant.
 
 ## Guest surface
 
@@ -79,16 +73,15 @@ Step status from `atto_task_resume`:
 Frames are fixed 552-byte, 8-aligned, generation-fenced arena blocks
 (handle = `generation << 32 | offset`); every export revalidates the
 handle, exact allocated frame start and state, so a stale or interior
-handle traps with `panic_code = 7` (invalid task handle/state). An allocation-start bitmap reserves the final 16 KiB of the fixed 1 MiB
-linear memory from all task-module allocations (usable heap ceiling 1,032,192
-bytes). Lookup uses a fixed number of operations independent of frame count;
-frame layout and exported signatures are unchanged. The bitmap is not isolated
-from arbitrary host writes to exported memory, and this is not a physical WCET
-or cross-actor authentication guarantee. Future tokens are host-issued;
+handle traps with `panic_code = 7` (invalid task handle/state). Task frames occupy a
+contiguous fixed-stride arena growing downward from the memory end, with a
+module-private frontier; all other allocations grow upward and check that
+frontier before advancing. Exact start membership is a constant number of
+unsigned range/arithmetic checks, independent of frame count. Frame size,
+exported signatures and handle encoding are unchanged; offsets are opaque and
+fresh allocation order is not an ABI guarantee. This does not authenticate
+another genuine handle or protect against arbitrary host writes to exported
+linear memory; concurrent access and hard-real-time WCET are not certified. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
-
-## Restricted persistent scalar defer slice
-
-Only top-level explicit identity-free scalar capture factories with non-suspending scalar print handlers, straight-line scalar assignments, literal 0–60000ms timer waits and final scalar return are admitted. No actor receive, recover, try, arbitrary calls or failure edges, child waits, borrowed/owned values, dynamic registration or suspending handlers. Captures and activation slots use existing fixed frame storage, not separate closure allocations. On normal return the result is stored before LIFO drain. Trusted host close of LIVE runs the same static LIFO handlers using a reserved internal PC, after the host has established physical quiescence. DONE close never invokes handlers again. A host observer trap leaves the frame RUNNING and ineligible for recycling. This does not implement general cancellation, physical callback pins, no-allocation admission or guest-wide zero-GC. The host must not resume a closed frame or invoke close from an unquiesced callback. Existing scalar tasks without cleanup retain their previous behavior.

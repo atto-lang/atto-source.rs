@@ -12,8 +12,8 @@ use crate::lexer::{Tok, Token};
 /// backend supports blocks of this size.
 pub const MAX_AOSOA_LANES: u64 = 1024;
 
-/// Canonical data-layout ABI v1 admits exactly the eleven powers of two.
-pub fn is_valid_aosoa_lanes(n: u64) -> bool {
+/// Canonical physical-layout ABI: 1, 2, 4, ..., 1024 lanes.
+pub(crate) fn valid_aosoa_lanes(n: u64) -> bool {
     n <= MAX_AOSOA_LANES && n.is_power_of_two()
 }
 
@@ -91,7 +91,7 @@ fn parse_layout(value: &[Token], pos: Pos) -> Result<Layout, Diagnostic> {
         Token { tok: Tok::RParen, .. },
     ] = value {
         if name == "aosoa" {
-            return if is_valid_aosoa_lanes(*n) {
+            return if valid_aosoa_lanes(*n) {
                 Ok(Layout::Aosoa(*n as u16))
             } else {
                 Err(error(pos, "E_LAYOUT_SIZE", "aosoa block size must be a power of two in 1..=1024"))
@@ -221,6 +221,21 @@ mod tests {
     }
 
     #[test]
+    fn all_bounded_lane_counts_match_the_abi() {
+        for n in 0u64..=1025 {
+            let expected = matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024);
+            assert_eq!(valid_aosoa_lanes(n), expected, "{n}");
+            let src = format!("Array<Particle, layout=aosoa({n})>");
+            if expected {
+                assert_eq!(candidates(&src).unwrap()[0].layout, Layout::Aosoa(n as u16));
+            } else {
+                assert_eq!(candidates(&src).unwrap_err().code, "E_LAYOUT_SIZE", "{n}");
+            }
+        }
+        assert!(!valid_aosoa_lanes(u64::MAX));
+    }
+
+    #[test]
     fn rejects_malformed_bindings() {
         for (src, code) in [
             ("Array<Particle, layout=soa, layout=aos>", "E_GENERIC_DUP"),
@@ -228,9 +243,6 @@ mod tests {
             ("Array<Particle, layout=unknown>", "E_LAYOUT_VALUE"),
             ("Array<Particle, layout=aosoa(0)>", "E_LAYOUT_SIZE"),
             ("Array<Particle, layout=aosoa(1025)>", "E_LAYOUT_SIZE"),
-            ("Array<Particle, layout=aosoa(3)>", "E_LAYOUT_SIZE"),
-            ("Vector<Particle, layout=aosoa(7)>", "E_LAYOUT_SIZE"),
-            ("List<Particle, layout=aosoa(1023)>", "E_LAYOUT_SIZE"),
             ("Array<Particle, layout=aosoa(n)>", "E_LAYOUT_SIZE"),
             ("Array<Particle, xyz=1, layout=soa>", "E_GENERIC_NAME"),
             ("Array<layout=soa>", "E_GENERIC_ARITY"),

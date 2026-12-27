@@ -13,6 +13,10 @@ pub struct Diagnostic {
     pub pos: Pos,
     pub code: &'static str,
     pub message: String,
+    // Typed provenance, never inferred from rendered diagnostic prose.
+    pub unresolved_identifier: Option<String>,
+    /// Exact checked move site only when every continuing path agrees.
+    pub checked_move_origin: Option<Pos>,
 }
 
 impl Diagnostic {
@@ -21,7 +25,15 @@ impl Diagnostic {
             pos,
             code,
             message: message.into(),
+            unresolved_identifier: None,
+            checked_move_origin: None,
         }
+    }
+
+    pub(crate) fn unresolved_value(pos: Pos, name: &str) -> Self {
+        let mut d = Self::new(pos, "E_UNBOUND", format!("unknown name '{name}'"));
+        d.unresolved_identifier = Some(name.to_owned());
+        d
     }
 
     /// `E_CODE: message`, the format the playground displays.

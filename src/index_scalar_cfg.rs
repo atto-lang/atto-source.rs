@@ -18,6 +18,15 @@ pub(crate) fn valid_unit(s:&str)->bool {
     !s.is_empty() && !s.contains(':') && !s.contains('\\') && !s.chars().any(char::is_control)
         && s.split('/').all(|p|!p.is_empty()&&p!="."&&p!="..")
 }
+// Receipt transport admission, not a restriction on canonical logical identity.
+// Valid units contain neither controls nor backslashes; quote escapes add one
+// byte per ASCII double quote. Include the two enclosing JSON quotes.
+pub(crate) const RECEIPT_BYTE_LIMIT: usize = 1_048_576;
+pub(crate) fn fits_unit_receipt_budget(unit: &str) -> bool {
+    if unit.len() > RECEIPT_BYTE_LIMIT - 2 { return false; }
+    let extra = unit.bytes().filter(|&b| b == b'"').count();
+    extra <= RECEIPT_BYTE_LIMIT - 2 - unit.len()
+}
 fn quote(s:&str)->String {
     let mut out=String::from("\"");
     for c in s.chars(){match c {'"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),c if c.is_control()=>{write!(out,"\\u{:04x}",c as u32).unwrap();},_=>out.push(c)}}
@@ -194,6 +203,7 @@ impl Builder<'_> {
     }
 }
 fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(String,Option<String>)>{
+    if !fits_unit_receipt_budget(unit) {return Err(denied("receipt byte budget"));}
     if !valid_unit(unit)||p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||!p.imports.is_empty()||
         !p.actors.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth||
         p.funcs.is_empty()||p.funcs.len()>65{return Err(denied("outside closed scalar CFG profile"));}
@@ -218,7 +228,7 @@ fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(Strin
         functions.push(format!(r#"{{"name":{},"ret":"{}","entry":"b0","params":[{params}],"blocks":[{blocks}]}}"#,quote(&f.name),ty(f.ret)?));
     }
     let out=format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":[{}]}}"#,quote(unit),crate::sha256::hex_digest(source.as_bytes()),functions.join(","));
-    if out.len()>1_048_576{return Err(denied("receipt byte budget"));}Ok((out,report))
+    if out.len()>RECEIPT_BYTE_LIMIT{return Err(denied("receipt byte budget"));}Ok((out,report))
 }
 
 pub(crate) fn emit(p:&TProgram,source:&str,unit:&str)->R<String>{

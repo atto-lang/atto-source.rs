@@ -1,0 +1,33 @@
+name: Par session ledger Rust host-only refinement
+on:
+  pull_request:
+    paths:
+      - 'src/protocol_session_ledger_v1.rs'
+      - 'tests/protocol_session_ledger_v1.rs'
+      - '.github/workflows/par-session-ledger-host-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-refinement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet
+          git diff --cached --quiet
+      - name: Execute standalone Rust ledger tests
+        run: |
+          rustc --version
+          rustc --edition 2021 --test -D warnings tests/protocol_session_ledger_v1.rs -o /tmp/par-ledger-rs
+          /tmp/par-ledger-rs --nocapture
+          echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
+          echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'

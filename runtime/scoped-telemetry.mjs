@@ -1,3 +1,5 @@
+import { recordLoss } from './telemetry-loss.mjs';
+
 // Trusted, synchronous host for the optional atto.browser.guest.v2 span imports.
 // Create one recorder per guest instance and bind its exported memory before invoking it.
 const maxDepth = 64;
@@ -11,16 +13,18 @@ export function createScopedTelemetry() {
   let memory;
   let enabled = false;
   let nextToken = 1n;
-  let dropped = 0;
+  let invocationFloor = 0;
+  let loss = { count: 0, lowerBound: false };
 
   function drop() {
-    if (dropped < Number.MAX_SAFE_INTEGER) dropped++;
+    recordLoss(loss);
     return 0n;
   }
 
   function trace_span_begin(offset, length) {
     if (!enabled) return 0n;
     if (!memory || active.length === maxDepth || nextToken > maxToken ||
+        !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
         offset < 0 || length < 1 || length > 256 || offset + length > memory.buffer.byteLength) {
       return drop();
     }
@@ -32,7 +36,7 @@ export function createScopedTelemetry() {
       return drop();
     }
     if (/[\u0000-\u001f\u007f-\u009f]/u.test(operation)) return drop();
-    const span = { id: nextToken++, parentId: active.at(-1)?.id ?? 0n, site: offset, operation };
+    const span = { id: nextToken++, parentId: active.length > invocationFloor ? active.at(-1).id : 0n, site: offset, operation };
     active.push(span);
     return span.id;
   }
@@ -48,7 +52,7 @@ export function createScopedTelemetry() {
 
   function trace_span_end(token) {
     if (token === 0n) return;
-    if (active.at(-1)?.id === token) finish("closed");
+    if (active.length > invocationFloor && active.at(-1)?.id === token) finish("closed");
     else drop();
   }
 
@@ -64,19 +68,32 @@ export function createScopedTelemetry() {
       enabled = recording === true;
     },
     invoke(entry, ...args) {
-      const depth = active.length;
+      const previousFloor = invocationFloor;
+      invocationFloor = active.length;
       try {
         return entry(...args);
       } finally {
         // A fatal engine trap bypasses Wasm finally. Retire the host frames
         // from this invocation and preserve the original guest outcome.
-        while (active.length > depth) finish("abandoned");
+        try {
+          while (active.length > invocationFloor) finish("abandoned");
+        } finally {
+          invocationFloor = previousFloor;
+        }
       }
     },
     drain() {
-      const result = { completed, active: active.length, dropped };
+      const result = { completed, active: active.length, dropped: loss.count };
       completed = [];
-      dropped = 0;
+      loss = { count: 0, lowerBound: false };
+      return result;
+    },
+    // Prefer the explicit loss report; the legacy drain shape is unchanged.
+    drainWithLoss() {
+      const result = { completed, active: active.length,
+        loss: { kind: loss.lowerBound ? "AtLeast" : "Exact", count: loss.count } };
+      completed = [];
+      loss = { count: 0, lowerBound: false };
       return result;
     },
   };

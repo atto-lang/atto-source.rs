@@ -5,6 +5,8 @@ on:
       - 'tests/conditional-return-browser.mjs'
       - 'tests/fixtures/conditional-return-playground.atto'
       - 'tests/fixtures/conditional-return-boundaries-v1.json'
+      - 'tests/fixtures/conditional-return-selector-corpus.mjs'
+      - 'tests/fixtures/conditional-return-selector-corpus.test.mjs'
       - '.github/workflows/conditional-return-browser.yml'
   workflow_dispatch:
 permissions:
@@ -46,5 +48,5 @@ jobs:
           compiler=target/wasm32-unknown-unknown/release/atto_compiler.wasm
           wc -c "$compiler"
           sha256sum "$compiler"
-          node --test tests/conditional-return-browser.mjs
+          node --test tests/fixtures/conditional-return-selector-corpus.test.mjs tests/conditional-return-browser.mjs
           echo 'NON_RELEASE_SEMANTIC_TEST_ONLY; no upload, publication, or change to release size gate'

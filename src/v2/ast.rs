@@ -109,6 +109,8 @@ pub struct Arm {
 pub enum Ex {
     /// `None` is 2^63, legal only under unary minus.
     Int(Option<u64>),
+    /// Unit-suffixed duration, lexically checked to fit i64 milliseconds.
+    Duration(u64),
     Bool(bool),
     Str(String),
     Var(String),

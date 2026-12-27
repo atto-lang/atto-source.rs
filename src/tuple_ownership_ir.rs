@@ -213,6 +213,27 @@ impl TupleOwner {
         *self = proposed;
         Ok(result)
     }
+    /// Join two reachable, fall-through branches of resolved take! projections.
+    /// Both lists start from the same owner with unchanged incoming loans.
+    /// Other operations (rebind, loan changes, early exits) require full CFG
+    /// transfer and must never be dropped to fit this restricted summary.
+    pub fn join_take_branches(&mut self, left: &[usize], right: &[usize], pos: Pos) -> R<()> {
+        let simulate = |indices: &[usize]| -> R<Vec<SlotState>> {
+            let mut branch = self.clone();
+            for &index in indices {
+                branch.take_field(index, pos)?;
+            }
+            Ok(branch.states)
+        };
+        let incoming_left = simulate(left)?;
+        let incoming_right = simulate(right)?;
+        if incoming_left != incoming_right {
+            return Err(err(pos, "E_MOVE", "tuple fields moved on only one incoming path"));
+        }
+        self.states = incoming_left;
+        Ok(())
+    }
+
     pub fn take_field(&mut self, index: usize, pos: Pos) -> R<ElementType> {
         let ty = self.checked_field(index, pos)?.clone();
         if self.loans.values().any(|loan|
@@ -271,5 +292,43 @@ impl TupleOwner {
         self.checked_field(index, pos)?;
         Err(err(pos, "E_UNSUPPORTED",
             "tuple actor transfer needs Sendable proof and a guest transfer ABI"))
+    }
+}
+
+#[cfg(test)]
+mod take_join_tests {
+    use super::*;
+
+    fn pair() -> TupleOwner {
+        let field = ElementType::OwnedClass { class_id: 7, name: "Handle".into() };
+        let pos = Pos::default();
+        let ty = TupleType::new(vec![field.clone(), field], pos).unwrap();
+        TupleOwner::new(ty, BindingMode::Let, false, pos).unwrap()
+    }
+
+    #[test]
+    fn join_compares_slots_and_commits_only_after_both_paths_pass() {
+        let pos = Pos::default();
+        let mut owner = pair();
+        assert!(owner.join_take_branches(&[0], &[1], pos).is_err());
+        assert!(owner.join_take_branches(&[0], &[0, 0], pos).is_err());
+        assert!(owner.join_take_branches(&[0], &[2], pos).is_err());
+        assert!(!owner.was_moved(0) && !owner.was_moved(1));
+        owner.join_take_branches(&[0, 1], &[1, 0], pos).unwrap();
+        assert!(owner.take_field(0, pos).is_err());
+        assert!(owner.take_field(1, pos).is_err());
+    }
+
+    #[test]
+    fn join_preserves_loans_and_prior_moves() {
+        let mut owner = pair();
+        let pos = Pos::default();
+        let loan = owner.borrow_field(1, LoanKind::Shared, 1, pos).unwrap();
+        assert!(owner.join_take_branches(&[1], &[1], pos).is_err());
+        owner.join_take_branches(&[0], &[0], pos).unwrap();
+        assert_eq!(owner.active_loans(), 1);
+        owner.end_loan(loan, pos).unwrap();
+        assert!(owner.join_take_branches(&[0], &[0], pos).is_err());
+        owner.take_field(1, pos).unwrap();
     }
 }

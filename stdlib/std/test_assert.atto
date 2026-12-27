@@ -1,4 +1,6 @@
-// rs independent atto test-result assertion candidate.
+// Shared AttoLang std source: stdlib/std/test_assert.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Atto test-result assertion candidate.
 // Adapter must map this TestOutcome to the backend's atto-test runner.
 // A failed test condition returns data; it does not throw or panic.
 define module test_assert as

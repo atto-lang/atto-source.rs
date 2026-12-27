@@ -42,7 +42,7 @@ fn chain(terms: usize, op: &str) -> String {
 
 #[test]
 fn bounded_expressions_admit_browser_compiler_check_and_wasm() {
-    for expression in [chain(24, "+"), format!("{}+({})", chain(24, "+"), chain(24, "*"))] {
+    for expression in [chain(24, "+"), format!("{}+({})", chain(24, "+"), chain(24, "*")), format!("({}){}", chain(24, "*"), "+1".repeat(24))] {
         let source = source_for(&expression);
         for extension in ["atto", "ores"] {
             for emit in [false, true] {
@@ -61,6 +61,7 @@ fn long_spines_and_nested_expressions_reject_without_artifact() {
         chain(300, "+"),
         format!("{}1{}", "(".repeat(150), ")".repeat(150)),
         format!("{}+({})", chain(170, "+"), chain(140, "*")),
+        format!("({}){}", chain(140, "*"), "+1".repeat(140)),
     ] {
         let source = source_for(&expression);
         for extension in ["atto", "ores"] {

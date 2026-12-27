@@ -450,6 +450,7 @@ impl Checker<'_> {
     fn tn(&self, t: &Ty) -> String {
         match t {
             Ty::Int => "int".into(),
+            Ty::Duration => "Duration".into(),
             Ty::Bool => "bool".into(),
             Ty::Str => "string".into(),
             Ty::Void => "void".into(),
@@ -493,6 +494,7 @@ impl Checker<'_> {
         };
         Ok(match (name, args.len()) {
             ("int", 0) => Ty::Int,
+            ("Duration", 0) => Ty::Duration,
             ("bool", 0) => Ty::Bool,
             ("string" | "String", 0) => Ty::Str,
             ("void", 0) => Ty::Void,
@@ -1152,7 +1154,7 @@ impl Checker<'_> {
                     return Err(unsupported(*pos, "'with' scopes other than timeout(ms)"));
                 }
                 self.need_suspends(*pos, "'with timeout'")?;
-                let ms = self.typed(&args[0].value, &Ty::Int)?;
+                let ms = self.timer_ms(&args[0].value)?;
                 let old = self.temp();
                 let push = self.rt("__deadline_push", vec![ms]);
                 self.flush(out);
@@ -1243,6 +1245,18 @@ impl Checker<'_> {
 
     // -------------------------------------------------------- expressions
 
+    /// Lower a checked timer operand to the existing millisecond ABI.
+    /// Raw int milliseconds remain a legacy compatibility lane, not an
+    /// implicit conversion to Duration in any other type context.
+    fn timer_ms(&mut self, e: &Expr) -> R<Ir> {
+        let (ir, ty) = self.value(e, None)?;
+        if matches!(ty, Ty::Duration | Ty::Int) {
+            Ok(ir)
+        } else {
+            Err(type_err(e.pos, format!("expected Duration (e.g. 1s) or legacy int milliseconds, found {}", self.tn(&ty))))
+        }
+    }
+
     /// A value of exactly type `want` (after coercion).
     fn typed(&mut self, e: &Expr, want: &Ty) -> R<Ir> {
         let (ir, ty) = self.value(e, Some(want))?;
@@ -1322,6 +1336,7 @@ impl Checker<'_> {
         let pos = e.pos;
         match &e.kind {
             Ex::Int(Some(v)) => Ok((Ir::Const(*v as i64), Ty::Int)),
+            Ex::Duration(ms) => Ok((Ir::Const(i64::try_from(*ms).map_err(|_| err(pos, "E_INTEGER_RANGE", "duration literal out of range"))?), Ty::Duration)),
             Ex::Int(None) => Err(err(pos, "E_INTEGER_RANGE", "integer literal does not fit in a signed 64-bit int")),
             Ex::Bool(b) => Ok((Ir::Const(*b as i64), Ty::Bool)),
             Ex::Str(s) => Ok((self.string(s, pos)?, Ty::Str)),
@@ -1777,7 +1792,7 @@ impl Checker<'_> {
                         return Err(err(pos, "E_AWAIT", "imported sleep suspends; use 'await sleep(ms)'"));
                     }
                     let e = self.plain_args(name, args, 1, pos)?[0];
-                    let ms = self.typed(e, &Ty::Int)?;
+                    let ms = self.timer_ms(e)?;
                     self.rt_scall("__sleep", vec![ms]);
                     return Ok((Ir::Const(0), Ty::Void, true));
                 }
@@ -2052,7 +2067,7 @@ impl Checker<'_> {
                             return Err(err(pos, "E_AWAIT", "time.sleep suspends; call it with 'await time.sleep(ms)'"));
                         }
                         let e = self.plain_args("time.sleep", args, 1, pos)?[0];
-                        let ms = self.typed(e, &Ty::Int)?;
+                        let ms = self.timer_ms(e)?;
                         self.rt_scall("__sleep", vec![ms]);
                         return Ok((Ir::Const(0), Ty::Void, true));
                     }

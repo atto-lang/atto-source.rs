@@ -112,3 +112,29 @@ fn terminal_conditional_expression_keeps_lazy_branch_boundaries() {
         "fnc main():int { return if true then 42 else false fi; }",
     ] { assert!(compile_with_scalar_cfg(src,"src/invalid.atto").is_err(),"{src}"); }
 }
+
+#[test]
+fn scalar_cfg_receipt_budget_is_not_logical_identity() {
+    const LIMIT: usize = 1_048_576;
+    let baseline = compile(CHAIN).unwrap();
+    let (_, small) = compile_with_scalar_cfg(CHAIN, "x").unwrap();
+    let fixed = small.len() - 1;
+    assert!(fixed > 0 && fixed < LIMIT);
+    let payload = LIMIT - fixed;
+    let ascii = "x".repeat(payload);
+    let escaped = "\"".repeat(payload / 2) + &"x".repeat(payload % 2);
+    for unit in [ascii, escaped] {
+        assert!(atto_compiler::valid_index_unit(&unit));
+        let (guest, receipt) = compile_with_scalar_cfg(CHAIN, &unit).unwrap();
+        assert_eq!(guest, baseline);
+        assert_eq!(receipt.len(), LIMIT);
+        assert_eq!(receipt, compile_with_scalar_cfg(CHAIN, &unit).unwrap().1);
+        assert!(compile_with_scalar_cfg(CHAIN, &(unit + "x")).is_err());
+    }
+    for unit in ["x".repeat(LIMIT + 1), "é".repeat(LIMIT / 2 + 1),
+                 "\"".repeat(LIMIT / 2)] {
+        assert!(atto_compiler::valid_index_unit(&unit));
+        assert!(compile_with_scalar_cfg(CHAIN, &unit).is_err());
+    }
+    println!("RUST_CFG_RECEIPT_BUDGET_PASS exact=2 one_over=2 preflight=3 guest_invariance=2");
+}

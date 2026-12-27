@@ -1,0 +1,74 @@
+// Native Atto device lifecycle and bounded FIFO, serial scalar profile.
+// Trusted orchestration commands: -1 start, -2 retire, -3 dequeue,
+// -4 queue depth, -5 lifecycle. Nonnegative values are payloads.
+// Responses: -10 wrong state, -11 full, -12 empty, -13 unknown command.
+// Lifecycle: 0 created, 1 running, 2 retired (terminal).
+// Host must authenticate orchestration and bind actor references.
+// This actor is not a sandbox or a host authorization service.
+define serial actor VirtualDeviceRuntime as
+    let int phase = 0;
+    let int used = 0;
+    let int first = 0;
+    let int second = 0;
+
+    receive(ActorMail<int> mail): void {
+        if mail.value == -5 then
+            stdio.println(self.phase);
+            return;
+        fi
+        if mail.value == -1 then
+            if self.phase != 0 then
+                stdio.println(-10);
+                return;
+            fi
+            self.phase = 1;
+            stdio.println(-1);
+            return;
+        fi
+        if self.phase != 1 then
+            stdio.println(-10);
+            return;
+        fi
+        if mail.value == -2 then
+            self.first = 0;
+            self.second = 0;
+            self.used = 0;
+            self.phase = 2;
+            stdio.println(-2);
+            return;
+        fi
+        if mail.value == -4 then
+            stdio.println(self.used);
+            return;
+        fi
+        if mail.value == -3 then
+            if self.used == 0 then
+                stdio.println(-12);
+                return;
+            fi
+            stdio.println(self.first);
+            self.first = self.second;
+            self.second = 0;
+            self.used = self.used - 1;
+            return;
+        fi
+        if mail.value < 0 then
+            stdio.println(-13);
+            return;
+        fi
+        if self.used == 2 then
+            stdio.println(-11);
+            return;
+        fi
+        if self.used == 0 then
+            self.first = mail.value;
+            self.used = 1;
+            stdio.println(1);
+            return;
+        fi
+        self.second = mail.value;
+        self.used = 2;
+        stdio.println(2);
+        return;
+    }
+end

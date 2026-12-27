@@ -1,0 +1,46 @@
+name: Native explicit SSA full-width ABI qualification
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-explicit-ssa-full-width.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-explicit-ssa-full-width.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Execute exact full-width proof and native ABI test
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object native/tests/explicit_ssa_full_width.rs)" = 0d6db66668d55b9e17039432b5e35564375fc634
+          test "$(git hash-object native/tests/fixtures/ssa_full_width_driver.c)" = f53f0ca15429e0126015bd9882adaac179ed4245
+          test "$(git hash-object native/verification/explicit_ssa_full_width.smt2)" = fdc9e661493def60d37a7620b50ab9f79554d32e
+          z3 native/verification/explicit_ssa_full_width.smt2 > "$RUNNER_TEMP/explicit-ssa-full-width.solver"
+          printf '%s\n' unsat sat sat sat | diff - "$RUNNER_TEMP/explicit-ssa-full-width.solver"
+          cat "$RUNNER_TEMP/explicit-ssa-full-width.solver"
+          ulimit -c 0
+          rustc --version --verbose
+          cc --version
+          cargo test --locked --manifest-path native/Cargo.toml --test explicit_ssa_full_width -- --nocapture | tee "$RUNNER_TEMP/explicit-ssa-full-width.log"
+          grep -F 'test full_width_checked_ssa_native_abi ... ok' "$RUNNER_TEMP/explicit-ssa-full-width.log"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/explicit-ssa-full-width.log"
+          grep -Fx 'SSA_FULL_WIDTH_ABI_PASS admitted=186 overflow=56 malformed=6' "$RUNNER_TEMP/explicit-ssa-full-width.log"

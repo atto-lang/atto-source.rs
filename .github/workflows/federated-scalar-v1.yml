@@ -1,0 +1,26 @@
+name: Federated scalar Rust Wasm guest
+on:
+  pull_request:
+    paths: ['tests/federated-scalar-v1.mjs','.github/workflows/federated-scalar-v1.yml','src/**','Cargo.toml','Cargo.lock']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact Rust compiler and execute synthetic arithmetic guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --bin attoc
+          node tests/federated-scalar-v1.mjs
+          git diff --exit-code HEAD

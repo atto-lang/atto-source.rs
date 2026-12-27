@@ -1,0 +1,23 @@
+; MODEL_ONLY: synchronous invocation has returned or physically unwound.
+(set-logic QF_BV)
+(declare-const returned Bool)
+(declare-const active (_ BitVec 32))
+(define-fun zero () (_ BitVec 32) #x00000000)
+(define-fun complete () Bool (and returned (= active zero)))
+(define-fun abort () Bool (not complete))
+(define-fun remaining () (_ BitVec 32) (ite abort zero active))
+(define-fun retired () Bool (or complete abort))
+(push)(assert (and complete abort))(check-sat)(pop)
+(push)(assert (not retired))(check-sat)(pop)
+(push)(assert (distinct remaining zero))(check-sat)(pop)
+(push)(assert (and complete (not returned)))(check-sat)(pop)
+(push)(assert (and complete (distinct active zero)))(check-sat)(pop)
+(push)(assert (and returned (distinct active zero) (not abort)))(check-sat)(pop)
+(push)(assert (and (not returned) (not abort)))(check-sat)(pop)
+; Defect controls: skipped cleanup after normal return, success without drain.
+(push)(assert returned)(assert (distinct active zero))(assert abort)(check-sat)(pop)
+(push)(assert returned)(assert (distinct active zero))(assert (not complete))(check-sat)(pop)
+; Positive controls: normal success, fault without outstanding tickets, fault with tickets.
+(push)(assert complete)(check-sat)(pop)
+(push)(assert abort)(assert (not returned))(assert (= active zero))(check-sat)(pop)
+(push)(assert abort)(assert (not returned))(assert (distinct active zero))(check-sat)(pop)

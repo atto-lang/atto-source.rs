@@ -1,6 +1,5 @@
-// Rust/Wasm Atto borrow-admission *policy*, not Cell<T> or RefCell<T>.
-// Pure predicate functions are not borrow tokens, locks or capabilities;
-// mutation requires verified non-escaping compiler/runtime loan authority.
+// Cell borrow policy: *not* shared mutable storage or RefCell<T>.
+// A predicate result must NEVER be represented as a live borrow capability.
 define module cell as
   pub fnc can_borrow_read(int readers, bool writer_active): bool {
     return readers >= 0 && readers < 65535 && !writer_active;

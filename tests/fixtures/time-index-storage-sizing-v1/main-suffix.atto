@@ -1,0 +1,50 @@
+
+fnc storage_some(Option<int> v, int expected) -> bool {
+  return match v over
+    on Some(item) -> { return item eq expected; }
+    on None -> { return false; }
+  end;
+}
+fnc storage_none(Option<int> v) -> bool {
+  return match v over
+    on Some(item) -> { return false; }
+    on None -> { return true; }
+  end;
+}
+pub fnc main() -> int {
+  if storage_some(time_fenwick_storage_bytes(0, 0), 0) eq false then return 1; fi
+  if storage_none(time_fenwick_storage_bytes(1, 7)) eq false then return 2; fi
+  if storage_some(time_fenwick_storage_bytes(1, 8), 8) eq false then return 3; fi
+  if storage_none(time_fenwick_storage_bytes(2, 15)) eq false then return 4; fi
+  if storage_some(time_fenwick_storage_bytes(2, 16), 16) eq false then return 5; fi
+  if storage_none(time_fenwick_storage_bytes(-1, 8)) eq false then return 6; fi
+  if storage_none(time_fenwick_storage_bytes(1, -1)) eq false then return 7; fi
+  if storage_some(time_fenwick_storage_bytes(1152921504606846975, 9223372036854775807), 9223372036854775800) eq false then return 8; fi
+  if storage_none(time_fenwick_storage_bytes(1152921504606846976, 9223372036854775807)) eq false then return 9; fi
+  if storage_none(time_fenwick_storage_bytes(9223372036854775807, 9223372036854775807)) eq false then return 10; fi
+  if storage_none(time_segment_storage_bytes(0, 0)) eq false then return 11; fi
+  if storage_none(time_segment_storage_bytes(1, 7)) eq false then return 12; fi
+  if storage_some(time_segment_storage_bytes(1, 8), 8) eq false then return 13; fi
+  if storage_none(time_segment_storage_bytes(2, 23)) eq false then return 14; fi
+  if storage_some(time_segment_storage_bytes(2, 24), 24) eq false then return 15; fi
+  if storage_none(time_segment_storage_bytes(3, 100)) eq false then return 16; fi
+  if storage_none(time_segment_storage_bytes(-1, 100)) eq false then return 17; fi
+  if storage_none(time_segment_storage_bytes(1, -1)) eq false then return 18; fi
+  if storage_some(time_segment_storage_bytes(576460752303423488, 9223372036854775807), 9223372036854775800) eq false then return 19; fi
+  if storage_none(time_segment_storage_bytes(1152921504606846976, 9223372036854775807)) eq false then return 20; fi
+  if storage_none(time_segment_storage_bytes(4611686018427387904, 9223372036854775807)) eq false then return 21; fi
+  if storage_none(time_segment_storage_bytes(4611686018427387905, 9223372036854775807)) eq false then return 22; fi
+  if storage_none(time_tree_storage_offset(0, 0, 0)) eq false then return 23; fi
+  if storage_some(time_tree_storage_offset(1, 1, 8), 0) eq false then return 24; fi
+  if storage_none(time_tree_storage_offset(1, 1, 7)) eq false then return 25; fi
+  if storage_some(time_tree_storage_offset(3, 1, 24), 0) eq false then return 26; fi
+  if storage_some(time_tree_storage_offset(3, 3, 24), 16) eq false then return 27; fi
+  if storage_none(time_tree_storage_offset(3, 4, 24)) eq false then return 28; fi
+  if storage_none(time_tree_storage_offset(3, 0, 24)) eq false then return 29; fi
+  if storage_none(time_tree_storage_offset(3, -1, 24)) eq false then return 30; fi
+  if storage_none(time_tree_storage_offset(-1, 1, 24)) eq false then return 31; fi
+  if storage_some(time_tree_storage_offset(1152921504606846975, 1152921504606846975, 9223372036854775807), 9223372036854775792) eq false then return 32; fi
+  if storage_none(time_tree_storage_offset(1152921504606846976, 1, 9223372036854775807)) eq false then return 33; fi
+  if storage_none(time_tree_storage_offset(1, 1, -1)) eq false then return 34; fi
+  return 100;
+}

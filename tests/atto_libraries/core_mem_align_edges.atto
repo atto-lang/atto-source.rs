@@ -1,0 +1,14 @@
+// expect-exit: 42
+import module mem from "atto.core/mem";
+import module option from "atto.core/option";
+
+pub fnc main(): int {
+  val int top = 9223372036854775807;
+  val int aligned = top - 7;
+  if option.unwrap_or(mem.align_up(top, 1), 0) != top; do return 1; fi
+  if option.unwrap_or(mem.align_up(aligned, 8), 0) != aligned; do return 2; fi
+  if !option.is_none(mem.align_up(aligned + 1, 8)); do return 3; fi
+  if !option.is_none(mem.align_up(0, 0)); do return 4; fi
+  if option.unwrap_or(mem.align_down(top, 8), 0) != aligned; do return 5; fi
+  return 42;
+}

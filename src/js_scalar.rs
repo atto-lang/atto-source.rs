@@ -60,7 +60,11 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                     if e.ty == Type::Float { format!("(({l}){op}({r}))") } else { format!("checked(({l}){op}({r}))") }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let op = match op { BinOp::Eq => "===", BinOp::Ne => "!==",
+                    // For typed BigInt/Number only, JS abstract equality compares
+                    // mathematical values exactly, unlike Number(BigInt).
+                    let mixed = matches!((a.ty,b.ty), (Type::Int,Type::Float)|(Type::Float,Type::Int));
+                    let op = match op { BinOp::Eq if mixed => "==", BinOp::Ne if mixed => "!=",
+                        BinOp::Eq => "===", BinOp::Ne => "!==",
                         BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", _ => ">=" };
                     format!("Number(({l}){op}({r}))")
                 }
@@ -86,8 +90,18 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             format!("{prefix}{i}({})", args.iter().map(|arg| expr(arg, recursive)).collect::<R<Vec<_>>>()?.join(","))
         }
         TExpr::Builtin(op, a, b) => {
-            let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^" };
-            format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)
+            match op {
+                Builtin::IntRem | Builtin::IntMod => {
+                    let lhs = expr(a, recursive)?;
+                    let rhs = expr(b, recursive)?;
+                    let correction = if *op == Builtin::IntMod { "if(r<0n)r=b<0n?r-b:r+b;" } else { "" };
+                    format!("((a,b)=>{{if(b===0n){{panic_code.value=2;throw new Error('E_PANIC:2')}}let r=a%b;{correction}return r;}})({lhs},{rhs})")
+                }
+                _ => {
+                    let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^", _ => unreachable!() };
+                    format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)
+                }
+            }
         }
         TExpr::Print { value, newline } => {
             let name = match value.ty { Type::Int => "print_i64", Type::Bool => "print_bool", Type::Float => "print_f64", _ => return Err(unsupported()) };
@@ -95,8 +109,14 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
             if *newline { format!("({call},host_print_newline())") } else { call }
         }
         TExpr::PrintStr { offset, len, newline } => {
-            let call = format!("host_print_str({offset},{len})");
-            if *newline { format!("({call},host_print_newline())") } else { call }
+            // Match the Wasm host-record contract: a static zero-length
+            // write has no sink event, but println still emits its LF.
+            if *len == 0 {
+                if *newline { "host_print_newline()".into() } else { "void 0".into() }
+            } else {
+                let call = format!("host_print_str({offset},{len})");
+                if *newline { format!("({call},host_print_newline())") } else { call }
+            }
         }
         _ => return Err(unsupported()),
     })
@@ -164,7 +184,7 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    if p.task_main || !p.tasks.is_empty() || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());

@@ -169,3 +169,27 @@ fn checked_export_markers_cannot_escape_keyword_scope() {
     }
     ok("export pub fnc helper; fnc helper(): int { return 42; } fnc main() -> int\n return helper();\n end export pub helper;");
 }
+
+#[test]
+fn checked_exports_have_an_independent_budget() {
+    use atto_compiler::{lexer::lex, parser::{Parser, MAX_FUNCS}, visibility_lower::lower};
+    use std::fmt::Write;
+    let mut declarations = String::new();
+    for i in 0..MAX_FUNCS {
+        writeln!(declarations, "fnc f{i}(): int {{ return 0; }}").unwrap();
+    }
+    let exports = "export pub fnc f0;\n".repeat(128);
+    // Exercise both forward and trailing markers at the exact root budget.
+    for src in [format!("{exports}{declarations}"), format!("{declarations}{exports}")] {
+        let lowered = lower(lex(&src).unwrap()).unwrap();
+        assert_eq!(lowered.exports.len(), 1);
+        assert_eq!(Parser::new(lowered.tokens).parse_program().unwrap().funcs.len(), MAX_FUNCS);
+    }
+    let too_many = format!("{exports}{declarations}fnc overflow(): int {{ return 0; }}");
+    let lowered = lower(lex(&too_many).unwrap()).unwrap();
+    let failure = Parser::new(lowered.tokens).parse_program().err().expect("declaration cap");
+    assert_eq!(failure.code, "E_SOURCE_LIMIT");
+    let too_many_exports = format!("{}{}", "export pub fnc f0;\n".repeat(129), declarations);
+    let failure = lower(lex(&too_many_exports).unwrap()).err().expect("export cap");
+    assert_eq!(failure.code, "E_SOURCE_LIMIT");
+}

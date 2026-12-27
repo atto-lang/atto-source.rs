@@ -1,0 +1,407 @@
+[
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "1",
+      "1"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "7",
+      "7"
+    ],
+    "expected": "6"
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "8",
+      "8"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "9223372036854775807",
+      "9223372036854775807"
+    ],
+    "expected": "9223372036854775806"
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "9223372036854775807",
+      "4611686018427387904"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "0",
+      "1"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "9223372036854775807",
+      "-9223372036854775808"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_fenwick_prefix_next",
+    "args": [
+      "3",
+      "4"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "1",
+      "1"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "7",
+      "3"
+    ],
+    "expected": "4"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "8",
+      "4"
+    ],
+    "expected": "8"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "9223372036854775807",
+      "4611686018427387904"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "9223372036854775807",
+      "9223372036854775807"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "9223372036854775807",
+      "4611686018427387903"
+    ],
+    "expected": "4611686018427387904"
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "0",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_fenwick_update_next",
+    "args": [
+      "3",
+      "4"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "-9223372036854775808"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "-1"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "0"
+    ],
+    "expected": "1"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "1"
+    ],
+    "expected": "1"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "3"
+    ],
+    "expected": "4"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "4"
+    ],
+    "expected": "4"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "5"
+    ],
+    "expected": "8"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "4611686018427387903"
+    ],
+    "expected": "4611686018427387904"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "4611686018427387904"
+    ],
+    "expected": "4611686018427387904"
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "4611686018427387905"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_base",
+    "args": [
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "1",
+      "1",
+      "0"
+    ],
+    "expected": "1"
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4",
+      "3",
+      "2"
+    ],
+    "expected": "6"
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4611686018427387904",
+      "4611686018427387904",
+      "4611686018427387903"
+    ],
+    "expected": "9223372036854775807"
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "3",
+      "3",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4",
+      "5",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4",
+      "0",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4",
+      "3",
+      "-1"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_leaf_position",
+    "args": [
+      "4",
+      "3",
+      "3"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "1",
+      "1"
+    ],
+    "expected": "0"
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "4",
+      "7"
+    ],
+    "expected": "3"
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "4611686018427387904",
+      "9223372036854775807"
+    ],
+    "expected": "4611686018427387903"
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "4611686018427387904",
+      "4611686018427387904"
+    ],
+    "expected": "2305843009213693952"
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "3",
+      "1"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "4",
+      "8"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_parent",
+    "args": [
+      "4",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "1",
+      "1",
+      "false"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4",
+      "1",
+      "false"
+    ],
+    "expected": "2"
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4",
+      "3",
+      "true"
+    ],
+    "expected": "7"
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4611686018427387904",
+      "4611686018427387903",
+      "true"
+    ],
+    "expected": "9223372036854775807"
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4611686018427387904",
+      "4611686018427387903",
+      "false"
+    ],
+    "expected": "9223372036854775806"
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4611686018427387904",
+      "4611686018427387904",
+      "false"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "3",
+      "1",
+      "true"
+    ],
+    "expected": null
+  },
+  {
+    "name": "time_segment_child",
+    "args": [
+      "4",
+      "0",
+      "false"
+    ],
+    "expected": null
+  }
+]

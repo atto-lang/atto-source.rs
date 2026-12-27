@@ -1,6 +1,4 @@
-#[path = "../src/actor_arena.rs"]
-mod actor_arena;
-use actor_arena::{ArenaError, ArenaHandle, FixedActorArena};
+use atto_compiler::actor_arena::{ArenaError, ArenaHandle, FixedActorArena};
 
 #[test]
 fn exhaustive_six_step_slot_lifecycle() {
