@@ -17,7 +17,7 @@ impl Parser {
         let mut op=if spaced||dot&&*self.peek_at(2)==Tok::Bang {"do".to_owned()}
             else if let Some(s)=self.word_at(2){s.to_owned()}else{return Ok(None)};
         if dot&&op=="do"&&*self.peek_at(3)==Tok::LParen{return Ok(None)}
-        if !matches!(op.as_str(),"do"|"call"|"partial"|"curry"|"compose"|"and_then"|"arity"|"ref")||
+        if !matches!(op.as_str(),"do"|"call"|"partial"|"curry"|"compose"|"and_then"|"arity"|"signature"|"ref")||
             dot&&op!="do"&&*self.peek_at(3)!=Tok::ColonColon{return Ok(None)}
         if scoped&&matches!(name,"pkg"|"imports"){return Ok(None)}
         let t=&self.toks;
@@ -26,6 +26,19 @@ impl Parser {
         let mut bang=spaced||dot&&*self.peek_at(2)==Tok::Bang;
         self.i+=3;
         let end=if group{Tok::RParen}else{Tok::Semi};
+        // A standalone :: in a partial slot has no adjacent member name.
+        // Keep namespace lookup above and real dotted method references separate.
+        if scoped && *self.peek()==Tok::ColonColon && self.word_at(1).is_some() {
+            if self.word_at(1)==Some("ref") {
+                return Err(Diagnostic::new(self.pos(),"E_VIRTUAL_REFERENCE",
+                    "an intrinsic cannot be referenced. Bind the completed callable instead"))
+            }
+            if matches!(op.as_str(),"ref"|"call"|"do") ||
+                !matches!(self.word_at(1),Some("do"|"call")) {
+                return Err(Diagnostic::new(self.pos(),"E_VIRTUAL_CHAIN",
+                    "complete the operation before applying another intrinsic"))
+            }
+        }
         // Reference formation consumes no invocation marker or arguments.
         if op=="ref" {
             if !scoped || *self.peek()!=end {return Err(err(pos))}
@@ -40,6 +53,9 @@ impl Parser {
                !adjacent(&self.toks[self.i],&self.toks[self.i+1],2){return Err(err(pos))}
             via_call=self.word_at(1)==Some("call");
             self.i+=2;marker=!via_call;
+        }
+        if (via_call || marker) && *self.peek()==Tok::ColonColon && self.word_at(1).is_some() {
+            return Err(Diagnostic::new(self.pos(),"E_VIRTUAL_CHAIN","invocation marker must be terminal"))
         }
         let mut width=if via_call{4}else if bang{1}else if marker{2}else{op.len() as u32};
         if !bang&&*self.peek()==Tok::Bang&&adjacent(&self.toks[self.i-1],&self.toks[self.i],width){
