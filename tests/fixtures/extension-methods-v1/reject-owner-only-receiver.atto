@@ -1,0 +1,6 @@
+// expect-error: E_SYNTAX:2
+extension mtd (int) value(): int { return 0; }
+
+pub fnc main(): int {
+    return 0;
+}

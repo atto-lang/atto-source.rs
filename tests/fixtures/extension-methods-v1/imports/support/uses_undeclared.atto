@@ -1,0 +1,4 @@
+// Calls an extension that this file neither declares nor imports.
+pub fnc leak(int n): bool {
+    return n.is_even();
+}

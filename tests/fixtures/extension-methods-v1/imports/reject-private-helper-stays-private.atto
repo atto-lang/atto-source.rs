@@ -1,0 +1,6 @@
+// expect-error: E_TYPE:5
+import extension is_even from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 4.half();
+}

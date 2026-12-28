@@ -1,0 +1,17 @@
+// expect-exit: 7
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+define class Counter as
+    int value: 4;
+    pub score(): int {
+        if self.value.is_even() { return 7; }
+        return 0;
+    }
+end
+
+pub fnc main(): int {
+    val counter = new Counter();
+    return counter.score();
+}

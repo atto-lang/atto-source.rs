@@ -1,0 +1,9 @@
+// expect-exit: 120
+extension mtd (int self) factorial(): int {
+    if self <= 1 { return 1; }
+    return self * (self - 1).factorial();
+}
+
+pub fnc main(): int {
+    return 5.factorial();
+}

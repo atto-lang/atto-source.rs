@@ -1,0 +1,8 @@
+// expect-exit: 5
+import extension is_even from "./support/ints.atto";
+import extension is_even from "./support/bools.atto";
+
+pub fnc main(): int {
+    if 4.is_even().is_even() { return 1; }
+    return 5;
+}

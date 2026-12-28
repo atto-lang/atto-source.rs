@@ -1,0 +1,6 @@
+// expect-error: E_UNBOUND:2
+import extension is_odd from "./support/ints.atto";
+
+pub fnc main(): int {
+    return 0;
+}

@@ -1,0 +1,8 @@
+// expect-error: E_TYPE:7
+extension mtd (int self) is_even(): bool {
+    return self / 2 * 2 == self;
+}
+
+pub fnc main(): int {
+    return 2.is_odd();
+}
