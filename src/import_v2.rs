@@ -304,11 +304,11 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
     // every selector is a namespace_spec; a kind token or group here is an error.
     let unkinded_namespace = !delimited
         && matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(_)))
-        && !kind_token(tokens.get(start));
+        && !kind_token(tokens, start);
     let mut selectors = Vec::new();
     loop {
         if unkinded_namespace {
-            if kind_token(c.tok_ref()) || matches!(c.tok(), Tok::LParen | Tok::LBracket) {
+            if kind_token(c.tokens, c.i) || matches!(c.tok(), Tok::LParen | Tok::LBracket) {
                 return Err(c.err("E_SYNTAX", "unkinded namespace list cannot mix kinds or groups"));
             }
             c.selector(Kind::Namespace, &mut selectors)?;
