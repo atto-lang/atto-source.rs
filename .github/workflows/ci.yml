@@ -75,6 +75,8 @@ jobs:
       - name: Verify pinned library sources and run Wasm library guests
         run: |
           node tests/atto_libraries.mjs target/release/attoc
+      - name: Run the shared actor shard routing module as a Wasm guest
+        run: node tests/actor_shard_route_guest.mjs target/release/attoc
       - name: Execute exact shared canonical typed identity fixtures
         env:
           ATTOC: target/release/attoc
