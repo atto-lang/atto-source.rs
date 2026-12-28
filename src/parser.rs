@@ -299,6 +299,12 @@ pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
         || matches!(&first.tok, Tok::Ident(n) if n == "true" || n == "false")
 }
 
+// Nominal admission runs before parser lowering. Share the exact type vocabulary.
+pub(crate) fn is_builtin_type_word(name: &str) -> bool {
+    matches!(name, "int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
+        || UNSUPPORTED_TYPES.contains(&name)
+        || is_unlowered_ownership_intrinsic(name)
+}
 pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
@@ -334,6 +340,8 @@ pub struct Parser {
     denotation_targets: std::collections::BTreeMap<String, (String, Pos)>,
     /// Canonically interned nominal Array<T, layout=...> type parameters.
     array_types: Vec<ArrayType>,
+    /// Canonical ordinary-AST Result<Ok,Err> type applications, not backend erasure.
+    generic_results: Vec<GenericResultType>,
     /// Scope of an explicit generator function body.
     in_generator: bool,
     /// Parsing the body of a top-level susp/suspends callable.
@@ -511,6 +519,7 @@ impl Parser {
             scalar_denotations: std::collections::BTreeMap::new(),
             denotation_targets: std::collections::BTreeMap::new(),
             array_types: Vec::new(),
+            generic_results: Vec::new(),
             in_generator: false,
             in_suspending: false,
             erlang_body: false,
@@ -680,10 +689,21 @@ impl Parser {
     // ---------------------------------------------------------------- types
 
     fn is_type_word(&self, n: usize) -> bool {
-        matches!(
-            self.word_at(n),
-            Some("int" | "bool" | "boolean" | "void" | "float" | "f64" | "string" | "String" | "fnc")
-        ) || self.word_at(n).is_some_and(|w| self.scalar_denotations.contains_key(w) || UNSUPPORTED_TYPES.contains(&w) || UNLOWERED_OWNERSHIP_TYPES.contains(&w))
+        self.word_at(n).is_some_and(|w| is_builtin_type_word(w) || self.scalar_denotations.contains_key(w))
+    }
+
+    /// Parser-internal identity for generic argument interning. Type::Named
+    /// indexes SOURCE OCCURRENCES, not distinct nominal declarations; two
+    /// occurrences with the same spelling in this module are one type name.
+    /// Final module-qualified identity is still checked independently.
+    fn same_generic_arg(&self, a: Type, b: Type) -> bool {
+        match (a, b) {
+            (Type::Named(i), Type::Named(j)) => {
+                self.type_names.get(i as usize).map(|x| &x.0)
+                    == self.type_names.get(j as usize).map(|x| &x.0)
+            }
+            _ => a == b,
+        }
     }
 
     fn parse_type(&mut self) -> R<Type> {
@@ -801,8 +821,25 @@ impl Parser {
                 match (good, bad) {
                     (Type::Int, Type::Str) => Type::ResultIntStr,
                     (Type::Int, Type::Int) => Type::ResultIntInt,
-                    _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT v1 admits only Result<int,string> and Result<int,int>")),
+                    _ => {
+                        // Intern full generic arguments in the PRODUCTION AST.
+                        // Checking and ABI admission remain separate phases.
+                        let at = self.generic_results.iter().position(|r|
+                            self.same_generic_arg(r.ok, good) && self.same_generic_arg(r.err, bad));
+                        let id = match at {
+                            Some(i) => i as u32,
+                            None => {
+                                if self.generic_results.len() >= 128 {
+                                    return Err(Diagnostic::new(pos,"E_SOURCE_LIMIT",
+                                        "too many concrete Result type specializations"));
+                                }
+                                let id = self.generic_results.len() as u32;
+                                self.generic_results.push(GenericResultType { ok: good, err: bad, pos });
+                                id
+                            }
+                        };
+                        Type::GenericResult(id)
+                    }
                 }
             },
             "bool" | "boolean" => Type::Bool,
@@ -1055,6 +1092,10 @@ impl Parser {
                     let decl = self.parse_actor(false, ActorPersistenceMode::Volatile, ActorKind::Default)?;
                     prog.actors.push(decl);
                 }
+                (Some("define"), Some("newtype")) => {
+                    self.i += at + 2;
+                    prog.newtypes.push(self.parse_newtype(public)?);
+                }
                 (Some("define"), Some("enum")) => {
                     if public {
                         return Err(unsupported(start, "'pub' enums"));
@@ -1127,6 +1168,7 @@ impl Parser {
         prog.funcs.append(&mut self.named_stage_helpers);
         prog.type_names = std::mem::take(&mut self.type_names);
         prog.array_types = std::mem::take(&mut self.array_types);
+        prog.generic_results = std::mem::take(&mut self.generic_results);
         virtual_scalar::lower(&mut prog)?;
         Ok(prog)
     }
@@ -1440,6 +1482,68 @@ impl Parser {
             return Err(self.expected("an attached constructor or mtd"));
         }
         Ok(())
+    }
+
+    /// Ordinary production-AST admission for nominal i64 newtype declarations.
+    /// This retains exact signed closed intervals; it does not authorize a
+    /// public nominal ABI, allocation, or runtime Error object.
+    fn parse_newtype(&mut self, public: bool) -> R<NewtypeDecl> {
+        let (name, pos) = self.ident("a nominal newtype name")?;
+        if matches!(name.as_str(), "Error" | "RangeError") {
+            return Err(Diagnostic::new(pos, "E_RESERVED_TYPE",
+                "Error and RangeError are compiler-owned error classes"));
+        }
+        self.expect(Tok::LParen, "'(' after nominal newtype name")?;
+        if !self.eat_word("i64") && !self.eat_word("int") {
+            return Err(Diagnostic::new(self.pos(), "E_UNSUPPORTED_TYPE",
+                "first nominal newtype representation must be signed i64"));
+        }
+        self.expect(Tok::RParen, "')' after newtype representation")?;
+        let mut low = i64::MIN;
+        let mut high = i64::MAX;
+        if self.eat(&Tok::Semi) {
+            return Ok(NewtypeDecl {
+                name, pos, representation: Type::Int, low, high, public
+            });
+        }
+        self.expect_word("where")?;
+        let mut count = 0;
+        loop {
+            self.expect_word("value")?;
+            let lower = self.eat_word("gte") || self.eat(&Tok::Ge);
+            let upper = if lower { false } else { self.eat_word("lte") || self.eat(&Tok::Le) };
+            if !lower && !upper {
+                return Err(Diagnostic::new(self.pos(), "E_RANGE_UNPROVEN",
+                    "newtype constraints require value gte/lte signed integer"));
+            }
+            let negative = self.eat(&Tok::Minus);
+            let boundary = match self.peek() {
+                Tok::Int(Some(v)) if *v <= i64::MAX as u64 =>
+                    if negative { -(*v as i64) } else { *v as i64 },
+                Tok::Int(None) if negative => i64::MIN,
+                _ => return Err(Diagnostic::new(self.pos(), "E_RANGE_UNPROVEN",
+                    "newtype range boundary must be an exact signed i64 literal")),
+            };
+            self.advance();
+            if lower { low = low.max(boundary); }
+            if upper { high = high.min(boundary); }
+            count += 1;
+            if count > 16 {
+                return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT",
+                    "newtype interval allows at most 16 predicates"));
+            }
+            if !self.eat_word("and") { break; }
+        }
+        self.expect(Tok::Semi, "';' after newtype range")?;
+        self.expect_word("end")?;
+        self.eat(&Tok::Semi);
+        if low > high {
+            return Err(Diagnostic::new(pos, "E_RANGE_INVALID",
+                "newtype interval has an empty intersection"));
+        }
+        Ok(NewtypeDecl {
+            name, pos, representation: Type::Int, low, high, public
+        })
     }
 
     /// After `define class`: `Name as { class_member } end`.

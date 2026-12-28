@@ -1086,6 +1086,89 @@ fn authenticate_flat_copy_aot(classes: &[ClassInfo], ci: u32, pos: Pos, mode: cr
     Ok(())
 }
 
+/// Resolve generic Result declarations through the ordinary production AST
+/// before backend or nominal representation erasure. The generic Result/Error
+/// object ABI has no certified guest layout yet: validate identity and reject
+/// rather than coercing it to the existing Result<int,string> tagged record.
+fn validate_unlowered_nominal_types(p: &Program) -> R<()> {
+    if p.newtypes.is_empty() && p.generic_results.is_empty() {
+        return Ok(());
+    }
+    let mut graph = crate::newtype_typed_ir::NominalGraph::default();
+    let mut names = std::collections::BTreeSet::new();
+    for decl in &p.newtypes {
+        if decl.public {
+            return Err(Diagnostic::new(decl.pos, "E_UNSUPPORTED_TYPE",
+                "public opaque newtype requires a verified cross-module nominal ABI"));
+        }
+        if p.classes.iter().any(|x| x.name == decl.name)
+            || p.enums.iter().any(|x| x.name == decl.name)
+            || p.actors.iter().any(|x| x.name == decl.name)
+        {
+            return Err(Diagnostic::new(decl.pos, "E_DUPLICATE",
+                "newtype identity collides with a nominal class/enum/actor"));
+        }
+        if !names.insert(decl.name.as_str()) {
+            return Err(Diagnostic::new(decl.pos, "E_DUPLICATE",
+                "duplicate nominal newtype declaration"));
+        }
+        if decl.representation != Type::Int {
+            return Err(Diagnostic::new(decl.pos, "E_UNSUPPORTED_TYPE",
+                "only exact i64 nominal storage has a validation contract"));
+        }
+        graph.declare("<private-module>", &decl.name,
+            crate::newtype_const_generic_admission::Interval {
+                low: decl.low, high: decl.high,
+            }, decl.pos)?;
+    }
+    fn resolve_arg(
+        p: &Program,
+        names: &std::collections::BTreeSet<&str>,
+        ty: Type,
+        pos: Pos,
+        error_position: bool,
+    ) -> R<()> {
+        match ty {
+            Type::Named(i) => {
+                let (name, at) = p.type_names.get(i as usize).ok_or_else(|| {
+                    Diagnostic::new(pos, "E_UNSUPPORTED_TYPE", "invalid generic type symbol index")
+                })?;
+                if error_position {
+                    if !matches!(name.as_str(), "Error" | "RangeError") {
+                        return Err(Diagnostic::new(*at, "E_UNSUPPORTED_TYPE",
+                            "generic Result Err must be a declared Error subclass"));
+                    }
+                } else if !names.contains(name.as_str()) && !p.classes.iter().any(|c| c.name == *name)
+                    && !p.enums.iter().any(|e| e.name == *name)
+                {
+                    return Err(Diagnostic::new(*at, "E_UNKNOWN_TYPE",
+                        format!("unknown Result success type '{name}'")));
+                }
+            }
+            Type::GenericResult(i) => {
+                let nested = p.generic_results.get(i as usize).ok_or_else(|| {
+                    Diagnostic::new(pos, "E_UNSUPPORTED_TYPE", "invalid nested Result specialization")
+                })?;
+                resolve_arg(p, names, nested.ok, nested.pos, false)?;
+                resolve_arg(p, names, nested.err, nested.pos, true)?;
+            }
+            Type::Int | Type::Bool | Type::Float | Type::Str | Type::ResultIntStr | Type::ResultIntInt
+                if !error_position => {}
+            _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                "unverified generic Result payload or Error-class type")),
+        }
+        Ok(())
+    }
+    for generic in &p.generic_results {
+        resolve_arg(p, &names, generic.ok, generic.pos, false)?;
+        resolve_arg(p, &names, generic.err, generic.pos, true)?;
+    }
+    let at = p.generic_results.first().map(|g| g.pos)
+        .or_else(|| p.newtypes.first().map(|n| n.pos)).unwrap_or_default();
+    Err(Diagnostic::new(at, "E_UNSUPPORTED_TYPE",
+        "production nominal Result typed AST is admitted but owned RangeError objects, generic Wasm layout and public AOT ABI are not yet implemented"))
+}
+
 pub fn check(p: &Program) -> R<TProgram> {
     check_with_return_origin(p, &BTreeMap::new(), &mut None)
 }
@@ -1102,6 +1185,7 @@ pub(crate) fn check_with_direct_declarations(p:&Program,expected:&[crate::direct
 fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
     origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
+    validate_unlowered_nominal_types(p)?;
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
@@ -6033,7 +6117,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Unary(op, inner) => self.unary(*op, inner, e.pos),
             ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
-            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.pos),
+            ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
@@ -6170,28 +6254,38 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
-    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, pos: Pos) -> R<TE> {
-        // The parser bounds tree height, but a left-associated chain still
-        // consumed a large native checker frame per operator. Walk that spine
-        // iteratively, preserving exact source order, per-node types and
-        // checked overflow. Right subtrees use the existing checker.
-        let mut spine = vec![(op, r, pos)];
-        let mut left = l;
-        while let ExprKind::Binary(op, lhs, rhs) = &left.kind {
-            spine.push((*op, rhs.as_ref(), left.pos));
-            left = lhs.as_ref();
+    // Visit operands left to right without keeping an expr/value/binary
+    // stack frame for every operator. Combine at the original AST node so
+    // grouping, source positions, type conversions and error order survive.
+    fn binary_tree(&mut self, root: &Expr) -> R<TE> {
+        enum Work<'a> {
+            Visit(&'a Expr),
+            Combine(BinOp, Pos),
         }
-        let mut value = self.value(left)?;
-        for (op, rhs, pos) in spine.into_iter().rev() {
-            let right = self.value(rhs)?;
-            // A short-circuit RHS is not necessarily executed. Keep the
-            // existing conservative invalidation but discard origin precision.
-            if matches!(op, BinOp::And | BinOp::Or) {
-                self.moved.values_mut().for_each(|origin| *origin = None);
+        let mut work = vec![Work::Visit(root)];
+        let mut values = Vec::new();
+        while let Some(step) = work.pop() {
+            match step {
+                Work::Visit(node) => match &node.kind {
+                    ExprKind::Binary(op, left, right) => {
+                        work.push(Work::Combine(*op, node.pos));
+                        work.push(Work::Visit(right));
+                        work.push(Work::Visit(left));
+                    }
+                    _ => values.push(self.value(node)?),
+                },
+                Work::Combine(op, pos) => {
+                    // Both children completed or the visitor already returned Err.
+                    let right = values.pop().expect("checked right operand");
+                    let left = values.pop().expect("checked left operand");
+                    if matches!(op, BinOp::And | BinOp::Or) {
+                        self.moved.values_mut().for_each(|origin| *origin = None);
+                    }
+                    values.push(self.binary_values(op, left, right, pos)?);
+                }
             }
-            value = self.binary_values(op, value, right, pos)?;
         }
-        Ok(value)
+        Ok(values.pop().expect("checked binary root"))
     }
 
     #[inline(never)]

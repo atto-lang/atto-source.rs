@@ -223,6 +223,13 @@ pub mod actor_scalar_signature;
 pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
+/// Exact-i64 nominal interval and fixed-array dimension admission; no guest ABI yet.
+pub mod newtype_const_generic_admission;
+/// A closed, nominally checked source-local scalar i64 guest profile.
+pub mod newtype_scalar_guest;
+/// Bounded private Result<newtype,RangeError> runtime check guest lowering.
+pub mod newtype_typed_ir;
+pub mod newtype_runtime_guest;
 pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
@@ -644,6 +651,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    let source_local_only = !lexical.iter().any(|t| matches!(&t.tok,
+        lexer::Tok::Ident(w) if matches!(w.as_str(),
+            "use" | "import" | "module" | "namespace")));
     reject_unlowered_ensemble_publication(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
@@ -709,8 +719,10 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         // mapping is available in this lane.
         return if capture_borrow {
             borrow_export::with_import_origins(Default::default(), true,
-                || compile_prelexed(tokens, Some(logical_path)))
-        } else { compile_prelexed(tokens, Some(logical_path)) };
+                || compile_prelexed_mode_with_direct_nominals(tokens, Some(logical_path), false, WasmOutput::Plain, None, None, None, source_local_only))
+        } else {
+            compile_prelexed_mode_with_direct_nominals(tokens, Some(logical_path), false, WasmOutput::Plain, None, None, None, source_local_only)
+        };
     }
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
@@ -727,7 +739,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             }
         }
     }
-    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let compile = || compile_prelexed_mode_with_direct_nominals(tokens, Some(logical_path), false, WasmOutput::Plain, None, Some((&body_origins, &mut checked_origin)), None, source_local_only);
     let result = if capture_borrow {
         borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
     } else { compile() };
@@ -1068,9 +1080,17 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     -> Result<Vec<u8>, Diagnostic> {
     compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
-fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+fn compile_prelexed_mode_with_direct(tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    -> Result<Vec<u8>,Diagnostic>{
+    compile_prelexed_mode_with_direct_nominals(tokens, logical_path, javascript, output, capture, return_origin, direct, true)
+}
+#[allow(clippy::too_many_arguments)]
+fn compile_prelexed_mode_with_direct_nominals(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+    capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
+    allow_source_local_nominals: bool)
     -> Result<Vec<u8>,Diagnostic>{
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
@@ -1191,6 +1211,23 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
             _ => {}
         }
     }
+    // Source-local immutable i64 newtypes are checked for nominal identity
+    // before lowering to the existing typed scalar guest backend. Anything
+    // requiring runtime checking, generic layouts or external nominal ABI
+    // remains behind the original fail-closed gate.
+    let lowered_nominals = if allow_source_local_nominals {
+        if let Some(proven) = newtype_runtime_guest::try_lower(&original_tokens)? {
+            Some(proven)
+        } else {
+            newtype_scalar_guest::try_lower(&original_tokens)?
+        }
+    } else { None };
+    let original_tokens = if let Some(proven) = lowered_nominals {
+        proven
+    } else {
+        newtype_const_generic_admission::preflight(&original_tokens)?;
+        original_tokens
+    };
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
