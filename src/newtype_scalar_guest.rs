@@ -165,9 +165,8 @@ pub fn try_lower(tokens:&[Token])->R<Option<Vec<Token>>>{
         };
         if !c.eat(Tok::Colon) && !c.eat(Tok::Arrow){return Ok(None);}
         let ret=c.ty(&admission.nominal)?;
-        if (public && name!="main") ||
-            (name=="main" && (param.is_some() || ret!="int")) ||
-            (name!="main" && param.is_none()) {return Ok(None);}
+        if !(name == "main" && param.is_none() && ret == "int"
+            || !public && name != "main" && param.is_some()) {return Ok(None);}
         c.expect(Tok::LBrace)?;
         let mut locals=BTreeMap::<String,String>::new();
         if let Some((ref t,ref n))=param {locals.insert(n.clone(),t.clone());}

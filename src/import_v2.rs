@@ -66,7 +66,6 @@ fn validate_https(text: &str) -> R<()> {
 struct Cursor<'a> { tokens: &'a [Token], i: usize }
 impl Cursor<'_> {
     fn tok(&self) -> &Tok { self.tokens.get(self.i).map_or(&Tok::Eof, |t| &t.tok) }
-    fn tok_ref(&self) -> Option<&Token> { self.tokens.get(self.i) }
     fn pos(&self) -> Pos { self.tokens.get(self.i).map_or(Pos::default(), |t| t.pos) }
     fn err(&self, code: &'static str, msg: &str) -> Diagnostic { Diagnostic::new(self.pos(), code, msg) }
     fn take(&mut self, t: &Tok) -> bool {
