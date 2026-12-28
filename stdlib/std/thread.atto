@@ -1,0 +1,67 @@
+// AttoLang std/thread: portable thread-spawn admission policy (backend-local).
+// Import via std/thread. Pure .atto only; no host source, no embedded JS/Java.
+// Actual execution, JoinHandle results and cancellation MUST be implemented
+// and enforced by this backend compiler/runtime; not faked here.
+//
+// Execution bounds follow runtime-threading-mode-v1: a memory space admits at
+// most `--max-threads-per-space=N` concurrently executing OS threads, N is a
+// positive canonical decimal, and only N=1 (single-threaded) is portable.
+// Capture admission follows portable-thread-context-v1: only owned-move
+// captures are admissible; borrowed captures (thread_capture_borrow) and
+// actor-state captures (thread_capture_actor_state) are rejected.
+// Borrow capability codes follow thread-task-borrow-capabilities.v1:
+// 0=READ, 1=WRITE; two READ loans are compatible, anything else is not.
+define module thread as
+  // A bound of 1 is the only portable value; larger bounds need a backend
+  // that proves the single-threaded-per-space scheduling discipline.
+  pub fnc bound_admissible(int max_threads_per_space): bool {
+    return max_threads_per_space >= 1 && max_threads_per_space <= 1024;
+  }
+
+  pub fnc single_threaded(int max_threads_per_space): bool {
+    return max_threads_per_space == 1;
+  }
+
+  // 0=owned move, 1=borrowed reference, 2=actor state; anything else is
+  // not a capture mode at all.
+  pub fnc capture_mode_valid(int mode): bool {
+    return mode >= 0 && mode <= 2;
+  }
+
+  // Only owned-move captures are admissible: the owner is inaccessible to
+  // the parent until Task completion or a checked transfer back.
+  pub fnc capture_admissible(int mode): bool {
+    if capture_mode_valid(mode) == false then return false; fi
+    return mode == 0;
+  }
+
+  // 0=READ, 1=WRITE. A physical thread ID grants no data permission.
+  pub fnc access_mode_valid(int mode): bool {
+    return mode == 0 || mode == 1;
+  }
+
+  // Two overlapping READ loans coexist; any pair involving a WRITE loan
+  // (or an invalid mode) is incompatible. Fail closed.
+  pub fnc access_compatible(int left_mode, int right_mode): bool {
+    if access_mode_valid(left_mode) == false then return false; fi
+    if access_mode_valid(right_mode) == false then return false; fi
+    return left_mode == 0 && right_mode == 0;
+  }
+
+  // Local accounting only, like std/task: it cannot spawn, cancel or
+  // authenticate completions. An invalid cursor reads as 0 outstanding.
+  pub fnc outstanding(int admitted, int finished): int {
+    if admitted < 0 || finished < 0 || finished > admitted; do
+      return 0;
+    fi
+    return admitted - finished;
+  }
+
+  // True only when EVERY admitted child has physically retired. A cancel
+  // request is not quiescence: ask, then verify physical drain.
+  pub fnc quiescent(int admitted, int finished): bool {
+    if admitted < 0 || finished < 0; do return false; fi
+    return finished == admitted;
+  }
+
+end
