@@ -19,9 +19,22 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          cargo test --locked --lib check::task_plan -- --nocapture | tee "$RUNNER_TEMP/unit"
+          cargo test --locked --lib check::task_plan -- --show-output | tee "$RUNNER_TEMP/unit"
           grep -Fx 'CLEANUP_PREFIX_ACTUAL_PASS cases=1114112 accepted=153 denied=1113959 full_width=65' "$RUNNER_TEMP/unit"
-          grep -E '^test result: ok\. 8 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/unit"
+          # Require each cleanup regression even as unrelated task tests are added.
+          for case_name in \
+            cleanup_slots::tests::all_fixed_slots_are_aligned_and_disjoint \
+            cleanup_admission_tests::missing_marker_does_not_admit_nested_cleanup \
+            cleanup_slot_plan_tests::candidate_slots_are_typed_disjoint_and_within_budget \
+            cleanup_slots::tests::capture_masks_cover_full_word_without_shift_overflow \
+            cleanup_slots::tests::denies_bad_slots_types_shapes_and_overlap \
+            cleanup_slots::tests::rollback_uses_lexical_order_not_physical_offset_order \
+            cleanup_slots::tests::typed_sites_share_the_runtime_frame_addressing \
+            cleanup_slots::tests::exhaustive_prefix_rollback_against_ordinal_scan
+          do
+            grep -Fxq "test check::task_plan::${case_name} ... ok" "$RUNNER_TEMP/unit"
+          done
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/unit"
           if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
           actual="$(timeout 90 z3 -smt2 formal/cleanup-init-prefix-v1.smt2 | paste -sd ' ' -)"
           echo "$actual"
