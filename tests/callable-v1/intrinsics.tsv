@@ -22,9 +22,9 @@ intrinsic_bad11	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{
 intrinsic_bad12	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::curry::call();return f(5);}
 intrinsic_bad13	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::call;}
 intrinsic_bad14	reject	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::ref::call 9,4;}
-intrinsic_partial_ref	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::do $,5;const h=f::ref;return h(9);}
+intrinsic_partial_result_ref	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::do $,5;const h=f::ref;return h(9);}
 intrinsic_stage_ref	4	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::curry::call!;const g=f(9);const h=g::ref;return h(5);}
-intrinsic_compose_ref	11	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::call twice;const h=f::ref;return h(5);}
+intrinsic_compose_result_ref	11	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=inc::compose::call twice;const h=f::ref;return h(5);}
 intrinsic_metadata	2	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::do!;}
 intrinsic_metadata_call	2	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{return sub::arity::call!;}
 intrinsic_generated_arity	1	fnc sub(int a,int b):int{return a-b;} fnc inc(int x):int{return x+1;} fnc twice(int x):int{return x*2;} pub fnc main():int{const f=sub::partial::call $,5;return f::arity!;}
