@@ -1,0 +1,20 @@
+name: Embedded scalar import recovery
+on:
+  pull_request:
+    paths:
+      - 'src/library.rs'
+      - 'tests/relative_file_imports.rs'
+      - 'tests/fixtures/fail/36-import.atto'
+      - '.github/workflows/cbc-import-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  imports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: cargo test --locked --no-fail-fast --lib --test fixtures --test relative_file_imports
