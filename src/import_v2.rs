@@ -236,8 +236,7 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
             Tok::Ident(s) if s == "from" => {
                 // A file wildcard is a legacy direct-function view, not a
                 // registry wildcard. Preserve its local linker and budgets.
-                if tokens[start].tok == Tok::Star && matches!(tokens.get(i+1).map(|t| &t.tok),
-                    Some(Tok::Str(p)) if p.starts_with("./") || p.starts_with("../")) {
+                if tokens[start].tok == Tok::Star && (matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Str(_))) || matches!(tokens.get(i+2).map(|t| &t.tok), Some(Tok::Str(s)) if s.starts_with("+/"))) {
                     return false;
                 }
                 if tokens[start..i].iter().any(|t| t.tok == Tok::Star)
@@ -247,7 +246,8 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
                 if !matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "pkg") { return false; }
                 return match tokens.get(i+2).map(|t| &t.tok) {
                     Some(Tok::Str(p)) => p.starts_with('@') && !p.contains('/') || (!p.contains('/') && p.contains('.')),
-                    Some(Tok::Ident(_) | Tok::Colon) => true,
+                    Some(Tok::Ident(p)) => !matches!(p.as_str(), "core" | "std" | "alloc") || tokens.get(i+3).is_some_and(|t| t.tok == Tok::Dot),
+                    Some(Tok::Colon) => true,
                     _ => false,
                 };
             }
@@ -289,7 +289,7 @@ pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
         let mut c = Cursor { tokens, i: start };
         let kind = if kind_token(tokens.get(start)) { c.kind()? } else { Kind::View };
         if !matches!(kind, Kind::View | Kind::Module | Kind::Namespace) {
-            return Err(c.err("E_IMPORT_KIND", "expected module or namespace wildcard"));
+            return Err(c.err("E_SYNTAX", "expected module or namespace wildcard"));
         }
         let mut parts = Vec::new();
         while !c.take(&Tok::Star) {
@@ -311,6 +311,7 @@ pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
         let mut c = Cursor { tokens, i: start };
         let mut selectors = Vec::new();
         c.selector(Kind::Namespace, &mut selectors)?;
+        while c.take(&Tok::Comma) { c.selector(Kind::Namespace, &mut selectors)?; }
         return finish(&mut c, selectors);
     }
     // Spec §2.1: the unbracketed homogeneous shorthand `import fnc a, b as c

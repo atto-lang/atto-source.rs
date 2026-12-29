@@ -949,3 +949,33 @@ fn registry_session_multifile_and_evidence_are_independently_checked() {
         }
     }
 }
+
+#[test]
+fn dotted_registry_guest_executes_verified_exports_and_flat_modules() {
+    use atto_compiler::registry_namespace::compile_registry_guest;
+    use std::{io::Write, process::{Command, Stdio}};
+    fn run(bytes: Vec<u8>) {
+        let mut child = Command::new("node").args(["-e", r#"
+            const mod = new WebAssembly.Module(require("fs").readFileSync(0));
+            if (WebAssembly.Module.imports(mod).length) throw Error("unexpected host imports");
+            const value = new WebAssembly.Instance(mod).exports.main();
+            if (value !== 42n) throw Error(String(value));
+        "#]).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    for package in ["org.foo.bar", "@org.foo.bar"] {
+        let manifest = MANIFEST.replace("@org/project/package",package);
+        let l = lock(&manifest,&INPUTS);
+        let p = FrozenRegistry::verify(package,&manifest,&l,&hex_digest(l.as_bytes()),&INPUTS).unwrap();
+        let source = if package.starts_with('@') { format!("pkg:zed '{package}'") } else { format!("pkg {package}") };
+        for (selector, call) in [("fnc http.get as fetch","fetch"), ("namespace http as h","h.get"),
+            ("http.* as h","h.get"), ("* as api","api.http.get")] {
+            let entry = format!("import {selector} from {source}; pub fnc main(): int {{ return {call}(41); }}");
+            run(compile_registry_guest(&entry,&[&p]).unwrap_or_else(|e| panic!("{entry} {e}")));
+        }
+        let private = format!("import * as api from {source}; pub fnc main(): int {{ return api.http.secret(42); }}");
+        assert!(compile_registry_guest(&private,&[&p]).is_err());
+    }
+    run(atto_compiler::compile("define module com.example.database { pub fnc answer(): int { return 42; } } pub fnc main(): int { return com.example.database.answer(); }").unwrap());
+}

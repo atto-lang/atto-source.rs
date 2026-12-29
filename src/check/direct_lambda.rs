@@ -535,6 +535,13 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
         }
     }
     match &mut e.kind {
+        ExprKind::Index(a,b) => { rewrite_expr(a,d)?; rewrite_expr(b,d) }
+        ExprKind::Spread(a) => rewrite_expr(a,d),
+        ExprKind::Slice { base, start, end, step } => {
+            rewrite_expr(base,d)?;
+            for child in [start,end,step].into_iter().flatten() { rewrite_expr(child,d)?; }
+            Ok(())
+        }
         ExprKind::Await(inner) => rewrite_expr(inner, d),
         ExprKind::SpawnTask { args, .. } => {
             for a in args.iter_mut() { rewrite_expr(a, d)?; }
@@ -629,6 +636,12 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
     }
     let d = depth + 1;
     match &e.kind {
+        ExprKind::Index(a,b) => return Ok(calls_any_named(a,names,d)? || calls_any_named(b,names,d)?),
+        ExprKind::Spread(a) => return calls_any_named(a,names,d),
+        ExprKind::Slice { base, start, end, step } => {
+            if calls_any_named(base,names,d)? { return Ok(true); }
+            for child in [start,end,step].into_iter().flatten() { if calls_any_named(child,names,d)? { return Ok(true); } }
+        }
         ExprKind::Await(inner) => return calls_any_named(inner, names, d),
         ExprKind::SpawnTask { func, args, .. } => {
             if names.contains(func) { return Ok(true); }
@@ -776,6 +789,12 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         return Err(error(e.pos, "E_NESTING", "lambda capture walk limit exceeded"));
     }
     match &e.kind {
+        ExprKind::Index(a,b) => { free_names(a,names,depth+1)?; free_names(b,names,depth+1)?; }
+        ExprKind::Spread(a) => free_names(a,names,depth+1)?,
+        ExprKind::Slice { base, start, end, step } => {
+            free_names(base,names,depth+1)?;
+            for child in [start,end,step].into_iter().flatten() { free_names(child,names,depth+1)?; }
+        }
         ExprKind::Var(name) => { names.insert(name.clone()); }
         ExprKind::Await(a) => free_names(a, names, depth + 1)?,
         ExprKind::SpawnTask { args, .. } => {

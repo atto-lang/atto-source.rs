@@ -51,6 +51,11 @@ pub mod allocation_census;
 pub mod loan_binding_census;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.
 pub mod core_future_ownership;
+mod checked_const_i64;
+mod project_body_origin;
+pub mod left_right_metadata;
+mod implicit_local_loan_profile;
+mod static_stdio_display;
 pub mod check;
 /// Staged typed V2 call planning; not yet connected to executable lowering.
 pub mod call_presence_v2;
@@ -165,6 +170,11 @@ pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() <= SOURCE_CAP && source.contains("import") && import_link::scalar_header(&lexer::lex(source)?) {
+        return compile_with_imports(source, std::path::Path::new("main.atto"), |_| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "relative imports require a project loader"))
+        });
+    }
     let source = library::expand(source)?;
     compile_inner(&source, None)
 }
@@ -304,14 +314,26 @@ pub fn compile_with_path(source: &str, logical_path: &std::path::Path)
 
 /// Compile a project entry with trusted caller-supplied relative source loading.
 pub fn compile_with_imports<F>(
-    source: &str, logical_path: &std::path::Path, mut load: F,
+    source: &str, logical_path: &std::path::Path, load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    compile_with_import_origin(source, logical_path, load, &mut None)
+}
+
+pub(crate) fn compile_with_import_origin<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    *origin = Some(logical_path.to_owned());
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&lexical)?;
+    reject_unlowered_protocol(&lexical)?;
+    *origin = None;
     if raw_pointer_slot::present(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
@@ -326,23 +348,78 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
         return compile_inner(source, Some(logical_path));
     }
+    // The closed scoped-resource profile is compiler-owned, not a file or
+    // external package link. Use the same strict admission and lowering as
+    // the browser entry; never fall back on an arbitrary linker error.
+    if is_scoped_span_guest(&lexical) {
+        return compile_with_path(source, logical_path);
+    }
+    let capture_borrow = borrow_export::enabled();
+    let mut provider_sources = std::collections::BTreeMap::new();
     let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
         let loaded = load(path)?;
         if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                 "annotated dependency requires a verified cross-file effect contract"));
         }
+        if capture_borrow && !provider_sources.contains_key(path) {
+            let canonical = path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
+                    "borrow reports require UTF-8 dependency paths"))?.join("/");
+            let unit_id = provider_sources.len() + 2;
+            provider_sources.insert(path.to_owned(), std::sync::Arc::new(borrow_export::SourceOrigin {
+                path: canonical, sha256: sha256::hex_digest(loaded.as_bytes()), unit_id,
+            }));
+        }
         Ok(loaded)
     };
-    let source = library::expand_for_file_linker(source)?;
+    let expanded = if import_link::scalar_header(&lexical) {
+        source.to_owned()
+    } else { library::expand_for_file_linker(source)? };
+    let unchanged = expanded == source;
+    let source = expanded;
     // Bounded relative-file scalar `import const` can substitute only
     // verified literal values, before the existing checker and guest emitter.
     // Full package and environment-backed initialization still fail closed.
     if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        return compile_prelexed(tokens, Some(logical_path));
+        // Const substitution changes the evidence source; no original body
+        // mapping is available in this lane.
+        return if capture_borrow {
+            borrow_export::with_import_origins(Default::default(), true,
+                || compile_prelexed(tokens, Some(logical_path)))
+        } else { compile_prelexed(tokens, Some(logical_path)) };
     }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
-    compile_prelexed(tokens, Some(logical_path))
+    let mut return_origins = import_link::ReturnOrigins::new();
+    let mut body_origins = project_body_origin::Bodies::new();
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
+    let tokens = lowered?;
+    *origin = None;
+    let mut checked_origin = None;
+    let mut evidence_origins = borrow_export::ImportOrigins::new();
+    if capture_borrow {
+        for (symbol, (path, _, _)) in &body_origins {
+            if let Some(provider) = provider_sources.get(path) {
+                evidence_origins.insert(symbol.clone(), provider.clone());
+            }
+        }
+    }
+    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let result = if capture_borrow {
+        borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
+    } else { compile() };
+    if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
+        if d.pos == pos {
+            if verified_body {
+                if let Some((path, _, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
+            } else if d.code == "E_TYPE" {
+                if let Some((path, sites)) = return_origins.get(&name) {
+                    if sites.contains(&pos) { *origin = Some(path.clone()); }
+                }
+            }
+        }
+    }
+    result
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
@@ -383,6 +460,34 @@ fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     compile_inner_target(source, logical_path, false)
 }
 
+pub mod actor_protocol_typestate;
+pub mod actor_send_effect_graph;
+fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    if actor_protocol_typestate::inspect_tokens(tokens)?.is_some() {
+        return Err(Diagnostic::new(tokens[0].pos, "E_PROTOCOL_RUNTIME_UNSUPPORTED",
+            "protocol source passed static preflight, but authenticated state transitions, correlated replies and affine guest lowering are not yet implemented"));
+    }
+    Ok(())
+}
+
+fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    use lexer::Tok;
+    for w in tokens.windows(5) {
+        if w[0].tok == Tok::Dot
+            && matches!(&w[1].tok, Tok::Ident(name) if name == "try_publish")
+            && w[2].tok == Tok::LParen
+            && matches!(&w[3].tok, Tok::Ident(name) if name == "share")
+            && w[4].tok == Tok::Bang
+        {
+            return Err(Diagnostic::new(
+                w[1].pos,
+                "E_ACTOR_PUBSUB_UNSUPPORTED",
+                "typed Ensemble Topic.try_publish(share! ...) requires verified guest lowering",
+            ));
+        }
+    }
+    Ok(())
+}
 fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(source, logical_path, javascript, false, None)
@@ -434,7 +539,7 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -473,10 +578,11 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode(tokens, logical_path, javascript, false, None)
+    compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
+type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String, Pos, bool)>);
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -840,7 +946,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = check::check(&program)?;
+    let typed = if let Some((bodies, origin)) = return_origin {
+        check::check_with_return_origin(&program, bodies, origin)?
+    } else { check::check(&program)? };
     actor_stack_bound::verify(&typed)?;
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
@@ -1054,4 +1162,58 @@ mod abi {
             }
         })
     }
+}
+
+pub mod task_turn_bound;
+// Rejects unproven synchronous work; ordinary compile remains unchanged.
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
+}
+
+/// Opt-in checked scalar root task with one imported fixed 16-page memory.
+pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let deny=||Diagnostic::new(Pos::default(),"E_TASK_BACKING_PROFILE","closed bounded scalar root timer task only");
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return Err(deny());}
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny());}
+    let mut typed=None;
+    let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(deny)?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    if p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth
+        ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
+        ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
+        return Err(deny());
+    }
+    let bytes=wasm::emit_host_backed_task(&p);
+    if bytes.len()>wasm::MAX_OUTPUT{return Err(deny());}
+    Ok(bytes)
+}
+/// Opt-in checked wake epoch ABI for a closed, bounded scalar root timer task.
+/// No actor, linked imports, host-backed memory, or specialized emission.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "closed scalar root timer task required");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
+        || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s, check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
+        return Err(deny());
+    }
+    let bounds = task_turn_bound::from_checked(&p)?;
+    if bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000) { return Err(deny()); }
+    let bytes = wasm::emit_checked_task_wakes(&p);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
 }

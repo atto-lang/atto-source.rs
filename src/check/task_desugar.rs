@@ -663,6 +663,12 @@ fn for_stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
 
 fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match &e.kind {
+        ExprKind::Index(a,b) => { f(a); f(b); }
+        ExprKind::Spread(a) => f(a),
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for child in [start,end,step].into_iter().flatten() { f(child); }
+        }
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a) |
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),
@@ -857,6 +863,12 @@ fn map_stmt_exprs(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
 /// bodies are separate callables and are not entered.
 fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match &mut e.kind {
+        ExprKind::Index(a,b) => { f(a); f(b); }
+        ExprKind::Spread(a) => f(a),
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for child in [start,end,step].into_iter().flatten() { f(child); }
+        }
         ExprKind::Unary(_, a) | ExprKind::Trap(a) | ExprKind::Ownership(_, _, a) |
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),

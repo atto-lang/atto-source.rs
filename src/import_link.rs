@@ -135,32 +135,52 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         let explicit_selector = (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
-        if explicit_selector || crate::import_v2::is_mixed(toks, i) {
-            let (typed, end) = crate::import_v2::parse_mixed(toks, i)?;
-            if !crate::import_v2::local_function_group(&typed) {
-                return Err(diagnostic(pos, "E_UNSUPPORTED", "only local direct function selectors are linked; class/module linking is not implemented"));
+        let scalar = scalar_header(&toks[i-1..]);
+        if (explicit_selector && !scalar) || crate::import_v2::is_mixed(toks, i) {
+            let (mut typed, end) = crate::import_v2::parse_mixed(toks, i)?;
+            if !crate::import_v2::local_file_view_group(&typed) {
+                return Err(diagnostic(pos, "E_UNSUPPORTED", "only flat local direct-function selections and one file namespace view are linked"));
             }
             let crate::import_v2::Source::Local(value) = &typed.source else { unreachable!() };
             let path = import_path(logical, value, pos)?;
+            // A local file is one static public view. Keep its namespace
+            // binding distinct from direct function selectors. Only real
+            // parsed function declarations participate in typed export lookup.
+            let namespace = typed.selectors.iter()
+                .find(|s| s.kind == crate::import_v2::Kind::Namespace)
+                .map(|s| s.binding.clone());
+            typed.selectors.retain(|s| s.kind == crate::import_v2::Kind::Fnc);
             let names = typed.selectors.iter().map(|s| (s.path.clone(), s.binding.clone())).collect();
-            result.push(Import { path, namespace: None, names, typed: Some(typed), pos });
+            let typed = if typed.selectors.is_empty() { None } else { Some(typed) };
+            result.push(Import { path, namespace, names, typed, pos });
             if result.len() > MAX_BINDINGS { return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations")); }
             i = end;
             continue;
         }
+        if scalar && word(toks.get(i), "fnc") {
+            if !explicit_selector { return Err(diagnostic(pos, "E_IMPORT", "expected a named scalar function")); }
+            i += 1;
+        }
         let mut namespace = None;
         let mut names = Vec::new();
-        // Canonical typed function-import spelling is an optional modifier
-        // on the already admitted named-function source linker.
-        let typed_function_import = word(toks.get(i), "fnc");
-        if typed_function_import { i += 1; }
-        if typed_function_import && toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
-            return Err(diagnostic(pos, "E_SYNTAX", "typed function import requires explicit function names"));
-        }
         if toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
             i += 1;
             require_word(toks, &mut i, "as", pos)?;
             namespace = Some(take_ident(toks, &mut i, pos)?);
+        } else if word(toks.get(i), "namespace")
+            && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
+                if name != "from" && name != "as") {
+            // A direct source file exposes its checked public namespace view.
+            // Keep declared module/class kinds distinct; do not manufacture
+            // those declarations or extend the existing file resolver's authority.
+            i += 1;
+            let requested = take_ident(toks, &mut i, pos)?;
+            namespace = Some(if word(toks.get(i), "as") {
+                i += 1;
+                take_ident(toks, &mut i, pos)?
+            } else {
+                requested
+            });
         } else {
             loop {
                 if names.len() >= MAX_BINDINGS {
@@ -180,6 +200,7 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             }
         }
         require_word(toks, &mut i, "from", pos)?;
+
         if word(toks.get(i), "pkg") {
             return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver"));
         }
@@ -821,4 +842,16 @@ fn build_project_graph(
         Some(LinkedProject { tokens:combined,bodies })
     } else { None };
     Ok((ProjectGraphPlan { entry:id,postorder:plan.postorder,edges:plan.edges },linked))
+}
+
+/// Only direct compiler-owned slash-form selectors use this compatibility
+/// linker. An explicit pkg domain must never acquire builtin authority.
+pub(crate) fn scalar_header(t: &[Token]) -> bool {
+    word(t.first(), "import") && (word(t.get(1), "fnc") || matches!(t.get(1).map(|t| &t.tok), Some(Tok::Star)))
+        && t.split(|t| t.tok == Tok::Semi).next().is_some_and(|clause| {
+            matches!(clause, [.., from, Token { tok: Tok::Str(s), .. }] if word(Some(from), "from")
+                && (TEST_SCALAR_ALIASES.contains(&s.as_str()) ||
+                    (word(t.get(1), "fnc") && (s.starts_with("std/") || s.starts_with("atto.std/")) &&
+                     crate::library::normalize(s).is_none())))
+        })
 }

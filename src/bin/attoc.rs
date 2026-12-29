@@ -267,22 +267,20 @@ fn main() -> ExitCode {
         }
     };
     if let Some(out) = &report_path {
-        let Some(source) = &report_source else {
-            eprintln!("--borrow-report supports single-source compiles only");
-            return ExitCode::from(2);
-        };
         let mut records = atto_compiler::borrow_export::finish();
         if let Err(d) = &compiled {
             if !records.iter().any(|r| r.local.is_some()) {
                 records.push(atto_compiler::borrow_export::Record {
                     function: "<module>".to_string(),
+                    origin: None, // file-level rejection, before any function is linked
                     local: Some((d.code.to_string(), d.message.clone())),
                     mir: Err("rejected before per-function ownership analysis".to_string()),
                     prefix_at_error: false,
                 });
             }
         }
-        let digest = atto_compiler::sha256::hex_digest(source);
+        // Linked MIR carries per-unit digests. Only single-source mode has a fallback.
+        let digest = report_source.as_deref().map(atto_compiler::sha256::hex_digest).unwrap_or_default();
         let ctx = atto_compiler::borrow_export::ReportContext {
             compiler_git_sha: compiler_sha.as_deref().unwrap_or_default(),
             source_sha256: &digest,

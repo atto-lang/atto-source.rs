@@ -246,7 +246,7 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
             if ident(body.get(1)) == Some("fnc") {
                 let raw = selector.as_deref().unwrap();
                 let (layer, name) = normalize(raw).ok_or_else(|| err(pos, "E_IMPORT", "invalid builtin function selector"))?;
-                let unit = find(layer, name, target_os()).ok_or_else(|| err(pos, "E_IMPORT", "unknown builtin function unit"))?;
+                let unit = find(layer, name, target_os()).ok_or_else(|| err(pos, if raw.starts_with("std/") || raw.starts_with("atto.std/") { "E_UNSUPPORTED" } else { "E_IMPORT" }, "unknown builtin function unit"))?;
                 let left = &body[2..at - 1];
                 let (member, alias) = match left {
                     [member] => (binding_path(std::slice::from_ref(member), pos)?, binding_path(std::slice::from_ref(member), pos)?),
@@ -406,6 +406,10 @@ pub(crate) fn builtin_bindings(tokens: &[Token], start: usize) -> R<Option<(Vec<
         || body.get(1).is_some_and(|t| t.tok == Tok::Star) {
         return Ok(None);
     }
+    if body.windows(2).any(|w| ident(w.first()) == Some("from") && matches!(&w[1].tok, Tok::Str(_)))
+        && !matches!(ident(body.get(1)), Some("module" | "namespace" | "ns")) {
+        return Ok(None);
+    }
     let Some(imp) = parse_builtin_clause(body)? else { return Ok(None); };
     if tokens.get(end).is_none_or(|t| t.tok != Tok::Semi) {
         return Err(err(imp.pos, "E_SYNTAX", "expected semicolon after builtin import"));
@@ -434,6 +438,11 @@ fn library_imports(source: &str) -> R<Vec<LibImport>> {
         }
         if toks.get(j).map(|t| &t.tok) != Some(&Tok::Semi) {
             return Err(err(toks[start_tok].pos, "E_SYNTAX", "unterminated import"));
+        }
+        if matches!(toks.get(i+1).map(|t| &t.tok), Some(Tok::Star))
+            && matches!(toks.get(j-1).map(|t| &t.tok), Some(Tok::Str(s)) if is_reserved(s))
+            && ident(toks.get(j-2)) == Some("from") {
+            return Err(err(toks[i].pos, "E_STDLIB_UNLINKED", "wildcard requires a linked builtin export view"));
         }
         let imports=if let Some(tree)=builtin_tree(&toks,start_tok,j)? {tree}
             else {parse_builtin_clause(&toks[start_tok..j])?.into_iter().collect()};
