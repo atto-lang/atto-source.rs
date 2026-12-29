@@ -1,0 +1,3 @@
+// expect-error: E_TYPE
+// Ready int await is legal in a marked callable; bool is not admitted.
+pub susp fnc main(): int { val x = true; return await x; }

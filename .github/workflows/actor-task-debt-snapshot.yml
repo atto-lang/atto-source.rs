@@ -1,0 +1,30 @@
+name: Task retirement debt snapshot (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/actor_task_lifecycle.rs'
+      - 'tests/actor_task_debt_snapshot.rs'
+      - '.github/workflows/actor-task-debt-snapshot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for opt in 0 3; do
+            rustc --edition=2024 --test -C opt-level="$opt" -C overflow-checks=yes tests/actor_task_debt_snapshot.rs -o "$RUNNER_TEMP/test"
+            timeout 120 "$RUNNER_TEMP/test" --nocapture --test-threads=1 | tee "$RUNNER_TEMP/log"
+            grep -Ex '(test debt_snapshot_retains_quarantine_and_done \.\.\. )?TASK_DEBT_SNAPSHOT_PASS cases=256 guest=no' "$RUNNER_TEMP/log"
+          done

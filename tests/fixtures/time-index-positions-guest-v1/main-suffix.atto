@@ -1,0 +1,62 @@
+
+// Canonical portable guest; result 100 is success, 1..45 are failures.
+fnc pos_some(Option<int> value, int expected) -> bool {
+  return match value over
+    on Some(item) -> { return item eq expected; }
+    on None -> { return false; }
+  end;
+}
+fnc pos_none(Option<int> value) -> bool {
+  return match value over
+    on Some(item) -> { return false; }
+    on None -> { return true; }
+  end;
+}
+pub fnc main() -> int {
+  if pos_none(time_floor_position(0, 0)) eq false then return 1; fi
+  if pos_none(time_ceil_position(0, 0)) eq false then return 2; fi
+  if pos_none(time_floor_position(1, 0)) eq false then return 3; fi
+  if pos_some(time_ceil_position(1, 0), 0) eq false then return 4; fi
+  if pos_some(time_floor_position(1, 1), 0) eq false then return 5; fi
+  if pos_none(time_ceil_position(1, 1)) eq false then return 6; fi
+  if pos_some(time_floor_position(9223372036854775807, 9223372036854775807), 9223372036854775806) eq false then return 7; fi
+  if pos_none(time_ceil_position(9223372036854775807, 9223372036854775807)) eq false then return 8; fi
+  if pos_some(time_floor_position(9223372036854775807, 9223372036854775806), 9223372036854775805) eq false then return 9; fi
+  if pos_some(time_ceil_position(9223372036854775807, 9223372036854775806), 9223372036854775806) eq false then return 10; fi
+  if pos_none(time_floor_position(-1, 0)) eq false then return 11; fi
+  if pos_none(time_ceil_position(-1, 0)) eq false then return 12; fi
+  if pos_none(time_floor_position((0 - 9223372036854775807 - 1), 9223372036854775807)) eq false then return 13; fi
+  if pos_none(time_ceil_position((0 - 9223372036854775807 - 1), 9223372036854775807)) eq false then return 14; fi
+  if pos_none(time_floor_position(1, 2)) eq false then return 15; fi
+  if pos_none(time_ceil_position(1, 2)) eq false then return 16; fi
+  if pos_some(time_range_count(0, 0, 0), 0) eq false then return 17; fi
+  if pos_some(time_range_count(9223372036854775807, 0, 9223372036854775807), 9223372036854775807) eq false then return 18; fi
+  if pos_some(time_range_count(9223372036854775807, 9223372036854775807, 9223372036854775807), 0) eq false then return 19; fi
+  if pos_some(time_range_count(5, 1, 4), 3) eq false then return 20; fi
+  if pos_none(time_range_count(5, 4, 1)) eq false then return 21; fi
+  if pos_none(time_range_count(5, -1, 1)) eq false then return 22; fi
+  if pos_none(time_range_count(5, 0, 6)) eq false then return 23; fi
+  if pos_none(time_range_count((0 - 9223372036854775807 - 1), 0, 0)) eq false then return 24; fi
+  if pos_some(time_insert_destination(5, 4, 2, 0), 0) eq false then return 25; fi
+  if pos_some(time_insert_destination(5, 4, 2, 2), 3) eq false then return 26; fi
+  if pos_some(time_insert_destination(5, 4, 4, 3), 3) eq false then return 27; fi
+  if pos_some(time_insert_destination(5, 4, 0, 3), 4) eq false then return 28; fi
+  if pos_none(time_insert_destination(4, 4, 0, 0)) eq false then return 29; fi
+  if pos_some(time_insert_destination(9223372036854775807, 9223372036854775806, 0, 9223372036854775805), 9223372036854775806) eq false then return 30; fi
+  if pos_some(time_insert_destination(9223372036854775807, 9223372036854775806, 9223372036854775806, 9223372036854775805), 9223372036854775805) eq false then return 31; fi
+  if pos_none(time_insert_destination(5, 4, 5, 0)) eq false then return 32; fi
+  if pos_none(time_insert_destination(5, 4, 0, 4)) eq false then return 33; fi
+  if pos_none(time_insert_destination(0, 0, 0, 0)) eq false then return 34; fi
+  if pos_none(time_insert_destination(9223372036854775807, (0 - 9223372036854775807 - 1), 0, 0)) eq false then return 35; fi
+  if pos_some(time_delete_destination(5, 2, 0), 0) eq false then return 36; fi
+  if pos_none(time_delete_destination(5, 2, 2)) eq false then return 37; fi
+  if pos_some(time_delete_destination(5, 2, 4), 3) eq false then return 38; fi
+  if pos_none(time_delete_destination(1, 0, 0)) eq false then return 39; fi
+  if pos_some(time_delete_destination(9223372036854775807, 0, 9223372036854775806), 9223372036854775805) eq false then return 40; fi
+  if pos_some(time_delete_destination(9223372036854775807, 9223372036854775806, 9223372036854775805), 9223372036854775805) eq false then return 41; fi
+  if pos_none(time_delete_destination(0, 0, 0)) eq false then return 42; fi
+  if pos_none(time_delete_destination(5, 5, 0)) eq false then return 43; fi
+  if pos_none(time_delete_destination(5, 0, 5)) eq false then return 44; fi
+  if pos_none(time_delete_destination(5, 0, (0 - 9223372036854775807 - 1))) eq false then return 45; fi
+  return 100;
+}

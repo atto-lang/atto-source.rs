@@ -1,4 +1,6 @@
-// rs compiler-owned hosted std.assert v1 source CANDIDATE.
+// Shared AttoLang std source: stdlib/std/assert.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Hosted std.assert v1 source CANDIDATE.
 // No backend guest pass is claimed until linking/effects/AOT checks execute.
 // This is not the legacy Assert module; failed checks throw guest Error.
 define module assert as

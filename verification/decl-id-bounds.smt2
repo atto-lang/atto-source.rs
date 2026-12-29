@@ -1,0 +1,53 @@
+; Abstract arithmetic obligations for DeclId v1. Not a Rust refinement proof.
+(set-logic QF_LIA)
+(declare-const used Int)
+(declare-const n Int)
+(declare-const payload Int)
+(declare-const count Int)
+(declare-const fixed Int)
+(declare-const a Int)
+(declare-const b Int)
+; push: accepted growth preserves the inclusive bound and nonnegativity.
+(push)
+(assert (and (<= 0 used) (<= used 65536) (<= 0 n) (<= n (- 65536 used))))
+(assert (or (< (+ used n) 0) (> (+ used n) 65536)))
+(check-sat)
+(pop)
+; push: rejected growth is necessarily above the limit.
+(push)
+(assert (and (<= 0 used) (<= used 65536) (<= 0 n) (> n (- 65536 used))))
+(assert (<= (+ used n) 65536))
+(check-sat)
+(pop)
+; Valid bounded fields/counts fit unsigned 32-bit count framing.
+(push)
+(assert (or (and (<= 1 n) (<= n 4096)) (and (<= 0 n) (<= n 128))))
+(assert (or (< n 0) (> n 4294967295)))
+(check-sat)
+(pop)
+; Aggregate accounting: if the final size fits, every earlier nonnegative
+; prefix fits. This abstracts prefix bytes into a and remaining bytes into b.
+(push)
+(assert (and (<= 0 a) (<= 0 b) (<= (+ a b) 65536)))
+(assert (> a 65536))
+(check-sat)
+(pop)
+; Every field consumes a four-byte length plus nonempty payload.
+(push)
+(assert (and (<= 0 count) (<= count 128) (<= count payload) (<= 0 fixed)))
+(assert (< (+ fixed (* 4 count) payload) (+ fixed (* 5 count))))
+(check-sat)
+(pop)
+; Mutant: omitting a four-byte header admits an over-limit frame.
+(push)
+(assert (and (<= 0 used) (<= used 65536) (<= 1 n) (<= n 4096)))
+(assert (<= (+ used n) 65536))
+(assert (> (+ used 4 n) 65536))
+(check-sat)
+(pop)
+; Mutant: strict less-than comparison rejects the valid exact limit.
+(push)
+(assert (and (<= 0 used) (<= used 65536) (<= 0 n) (= (+ used n) 65536)))
+(assert (not (< n (- 65536 used))))
+(check-sat)
+(pop)

@@ -1,0 +1,27 @@
+name: Compiled live successor cleanup
+on:
+  pull_request:
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
+  push:
+    branches: [main]
+    paths: ['src/**','Cargo.toml','Cargo.lock','tests/task_cleanup_live_successors.rs','.github/workflows/task-cleanup-live-successors.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual compiler and simultaneous recycled successor frames
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cargo test --locked --test task_cleanup_live_successors -- --nocapture | tee "$RUNNER_TEMP/receipt"
+          grep -Fx 'LIVE_SUCCESSOR_CLEANUP_PASS histories=576 reuses=2304 stale=16' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --

@@ -1,0 +1,30 @@
+name: rs next cleanup retirement parity
+on:
+  pull_request:
+    paths: ['verification/two_reader_retirement.rs', '.github/workflows/rs-next-cleanup-retirement.yml', 'src/multi_pool_reservation_ledger_v1.rs', 'src/multi_pool_scoped_allocation_v1.rs', 'src/state_admission.rs']
+  push:
+    branches: [main]
+    paths: ['verification/two_reader_retirement.rs', '.github/workflows/rs-next-cleanup-retirement.yml', 'src/multi_pool_reservation_ledger_v1.rs', 'src/multi_pool_scoped_allocation_v1.rs', 'src/state_admission.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual local component or compiler
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/two_reader_retirement.rs -o "$RUNNER_TEMP/rs-two"
+            timeout 120 "$RUNNER_TEMP/rs-two" | tee "$RUNNER_TEMP/rs-$opt"
+            grep -Fx 'RS_TWO_READER_RETIREMENT_PASS cases=256' "$RUNNER_TEMP/rs-$opt"
+          done
+          git diff --exit-code HEAD --

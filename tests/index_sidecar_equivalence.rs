@@ -193,3 +193,28 @@ fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build(
         assert!(!root.join("indexed.wasm").exists());
     }
 }
+
+#[test]
+fn dependency_evidence_is_opt_in_checked_and_no_clobber() {
+    let temp=Temp::new();let root=&temp.0;
+    std::fs::write(root.join("case.atto"),"fnc helper(int x): int { return x + 1; } fnc main(): int { return helper(41); }").unwrap();
+    let args=["--check","case.atto","--index","bundle.json","--index-dependency-evidence"];
+    let result=run(root,&args);
+    assert!(result.status.success(),"{:?}",result.stderr);
+    let bundle=std::fs::read_to_string(root.join("bundle.json")).unwrap();
+    assert!(bundle.contains(r#""schema":"atto-index-dependency-evidence-v1""#));
+    assert!(bundle.contains(r#""direct_calls":[["main/0","helper/1"]]"#));
+    assert!(bundle.contains(r#""dependency_complete":false"#));
+    assert_eq!(run(root,&args).status.code(),Some(2));
+    assert_eq!(std::fs::read_to_string(root.join("bundle.json")).unwrap(),bundle);
+    let plain=run(root,&["--check","case.atto","--index","plain.jsonl"]);
+    assert!(plain.status.success());
+    let facts=std::fs::read(root.join("plain.jsonl")).unwrap();
+    let digest=atto_compiler::sha256::hex_digest(&facts);
+    assert!(bundle.contains(&format!(r#""facts_sha256":"{digest}""#)));
+    std::fs::write(root.join("bad.atto"),"fnc main(): int { return missing; }").unwrap();
+    assert_eq!(run(root,&["--check","bad.atto","--index","bad.json","--index-dependency-evidence"]).status.code(),Some(1));
+    assert!(!root.join("bad.json").exists());
+    assert_eq!(run(root,&["case.atto","--index","unsupported.json","--index-dependency-evidence"]).status.code(),Some(2));
+    assert!(!root.join("unsupported.json").exists());
+}

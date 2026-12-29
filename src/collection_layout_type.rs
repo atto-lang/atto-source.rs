@@ -48,8 +48,8 @@ fn layout(tokens: &[Token], i: &mut usize) -> Result<Storage, Diagnostic> {
         "aosoa" => {
             expect(tokens, i, Tok::LParen, "expected '(' after aosoa")?;
             let lanes = match tokens.get(*i).map(|t| &t.tok) {
-                Some(Tok::Int(Some(n))) if *n >= 1 && *n <= crate::collection_layout::MAX_AOSOA_LANES => *n,
-                _ => return Err(diag(tokens, *i, "E_LAYOUT_SIZE", "aosoa requires a constant lane count in 1..=1024")),
+                Some(Tok::Int(Some(n))) if crate::collection_layout::valid_aosoa_lanes(*n) => *n,
+                _ => return Err(diag(tokens, *i, "E_LAYOUT_SIZE", "aosoa requires a constant power-of-two lane count in 1..=1024")),
             };
             *i += 1;
             expect(tokens, i, Tok::RParen, "expected ')' after aosoa lane count")?;
@@ -137,6 +137,18 @@ mod tests {
                    parse_source("Array<Particle, layout=aos>").unwrap().layout);
         assert_ne!(a.layout, parse_source("Array<Particle, layout=aosoa(16)>").unwrap().layout);
     }
+    #[test]
+    fn all_lane_counts_follow_physical_abi() {
+        for n in 0u16..=1025 {
+            let src = format!("Array<Particle, layout=aosoa({n})>");
+            if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024) {
+                assert_eq!(parse_source(&src).unwrap().layout, Storage::Aosoa(n));
+            } else {
+                assert_eq!(parse_source(&src).unwrap_err().code, "E_LAYOUT_SIZE", "{n}");
+            }
+        }
+    }
+
     #[test]
     fn rejects_invalid_shape_without_source_guessing() {
         for (input, diagnostic) in [

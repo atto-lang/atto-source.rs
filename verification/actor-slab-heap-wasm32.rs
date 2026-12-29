@@ -102,3 +102,32 @@ pub extern "C" fn probe_fixed_metadata() -> u32 {
     assert_eq!(h.ownership_metadata_bytes(), 0);
     1
 }
+
+#[no_mangle]
+pub extern "C" fn probe_scoped_heap() -> u32 {
+    let c = Config { handle_capacity: 1, handle_generation_bits: 2, ..Config::new(1<<20,1<<20) };
+    let mut a = ActorSlabHeap::new(c).unwrap();
+    let mut b = ActorSlabHeap::new(c).unwrap();
+    let x = a.allocate_scoped_handle(16,8).unwrap();
+    let y = b.allocate_scoped_handle(16,8).unwrap();
+    assert_eq!(x.word(),y.word());
+    let before = b.stats();
+    assert_eq!(b.resolve_scoped_handle(&x),Err(SlabError::InvalidRef));
+    assert_eq!(b.free_scoped_handle(&x),Err(SlabError::InvalidRef));
+    assert_eq!(b.stats(),before);
+    assert!(b.resolve_scoped_handle(&y).is_ok());
+    let alias = x.clone();
+    a.free_scoped_handle(&x).unwrap();
+    let z = a.allocate_scoped_handle(16,8).unwrap();
+    assert_eq!(a.free_scoped_handle(&alias),Err(SlabError::StaleHandle));
+    assert!(a.resolve_scoped_handle(&z).is_ok());
+    a.retire();
+    assert_eq!(a.resolve_scoped_handle(&z),Err(SlabError::Retired));
+    drop(a);
+    let mut restarted = ActorSlabHeap::new(c).unwrap();
+    let fresh = restarted.allocate_scoped_handle(16,8).unwrap();
+    assert_eq!(fresh.word(),x.word());
+    assert_eq!(restarted.free_scoped_handle(&x),Err(SlabError::InvalidRef));
+    assert!(restarted.resolve_scoped_handle(&fresh).is_ok());
+    1
+}

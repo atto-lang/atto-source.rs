@@ -1,0 +1,30 @@
+name: Rust atomic publication litmus
+on:
+  pull_request:
+    paths: ['experiments/checked_atomic_i64_v1.rs','experiments/checked_atomic_publication.rs','.github/workflows/atomic-publication-litmus.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded publication litmus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object experiments/checked_atomic_i64_v1.rs)" = dea1d7eecbd48f24c4351038297c02b19fbc931a
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" experiments/checked_atomic_publication.rs -o "$RUNNER_TEMP/pub"
+            timeout 40 "$RUNNER_TEMP/pub" | tee "$RUNNER_TEMP/pub.log"
+            grep -Fx 'RUST_PUBLICATION_PASS mode=release_acquire rounds=4096' "$RUNNER_TEMP/pub.log"
+            grep -Fx 'RUST_PUBLICATION_PASS mode=seq_cst rounds=4096' "$RUNNER_TEMP/pub.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

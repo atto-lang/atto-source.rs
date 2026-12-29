@@ -1,3 +1,5 @@
+// expect-exit: 60
+// java: target-only
 // SOURCE-COMPILED NARROW PROFILE. Real List<int> guest heap, not general List.
 pub fnc main(): int {
   val items: List<int> = List.of(10, 20, 30, 40, 50);

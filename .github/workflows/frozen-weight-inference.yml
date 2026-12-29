@@ -1,0 +1,31 @@
+name: Frozen-weight scalar inference wasm guests
+on:
+  pull_request:
+    paths:
+      - 'fixtures/frozen-weight-inference-v1.atto'
+      - 'tests/frozen-weight-inference.mjs'
+      - '.github/workflows/frozen-weight-inference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute generated guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          node --version
+          cargo build --locked --bin attoc
+          node tests/frozen-weight-inference.mjs wasm target/debug/attoc

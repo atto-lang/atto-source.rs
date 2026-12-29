@@ -586,14 +586,39 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     p.word("return")?;
     if matches!(p.peek(), Tok::Ident(w) if w == &owner) {
         p.word(&owner)?;
-        match scalar_cell(p,len,index_name.as_deref())? {
-            ScalarCell::Static(offset) => body.push(TStmt::Return(Some(cell(offset)))),
-            ScalarCell::Dynamic => {
-                dynamic=true;
-                body.push(scalar_dispatch(len,None));
-                // All admitted arms return; the fallback throws. Explicit
-                // unreachable satisfies the emitter's result typing.
-                body.push(TStmt::Unreachable);
+        // The exact local owner is required. Size reads its immutable
+        // length header; get uses the same logical bounds and offsets as [].
+        if p.eat(Tok::Dot) {
+            let pos=p.pos();
+            match p.ident()?.as_str() {
+                "size" => body.push(TStmt::Return(Some(cell(0)))),
+                "get" => {
+                    p.expect(Tok::LParen,"'(' after get")?;
+                    if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
+                        p.word(index_name.as_deref().expect("matched selector"))?;
+                        dynamic=true; body.push(scalar_dispatch(len,None));
+                        body.push(TStmt::Unreachable);
+                    } else {
+                        let n=scalar_literal(p)?;
+                        if n<0 || n as u64>=len as u64 {
+                            return Err(error(pos,"E_LAYOUT_BOUNDS","array index outside logical length"));
+                        }
+                        body.push(TStmt::Return(Some(cell(((n as u32)+1)*8))));
+                    }
+                    p.expect(Tok::RParen,"')' after get index")?;
+                }
+                _ => return Err(unsupported(pos,"scalar Array member")),
+            }
+        } else {
+            match scalar_cell(p,len,index_name.as_deref())? {
+                ScalarCell::Static(offset) => body.push(TStmt::Return(Some(cell(offset)))),
+                ScalarCell::Dynamic => {
+                    dynamic=true;
+                    body.push(scalar_dispatch(len,None));
+                    // All admitted arms return; the fallback throws. Explicit
+                    // unreachable satisfies the emitter's result typing.
+                    body.push(TStmt::Unreachable);
+                }
             }
         }
     } else {

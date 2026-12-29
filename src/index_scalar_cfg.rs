@@ -18,6 +18,15 @@ pub(crate) fn valid_unit(s:&str)->bool {
     !s.is_empty() && !s.contains(':') && !s.contains('\\') && !s.chars().any(char::is_control)
         && s.split('/').all(|p|!p.is_empty()&&p!="."&&p!="..")
 }
+// Receipt transport admission, not a restriction on canonical logical identity.
+// Valid units contain neither controls nor backslashes; quote escapes add one
+// byte per ASCII double quote. Include the two enclosing JSON quotes.
+pub(crate) const RECEIPT_BYTE_LIMIT: usize = 1_048_576;
+pub(crate) fn fits_unit_receipt_budget(unit: &str) -> bool {
+    if unit.len() > RECEIPT_BYTE_LIMIT - 2 { return false; }
+    let extra = unit.bytes().filter(|&b| b == b'"').count();
+    extra <= RECEIPT_BYTE_LIMIT - 2 - unit.len()
+}
 fn quote(s:&str)->String {
     let mut out=String::from("\"");
     for c in s.chars(){match c {'"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),c if c.is_control()=>{write!(out,"\\u{:04x}",c as u32).unwrap();},_=>out.push(c)}}
@@ -98,6 +107,29 @@ impl Builder<'_> {
             _=>Err(denied("unsupported typed expression")),
         }
     }
+    // A terminal typed conditional has no continuation that needs a phi.
+    // Keep both arms separate, so only the selected arm executes.
+    // Other expression positions remain outside this narrow profile.
+    fn return_value(&mut self,b:usize,value:&TE,env:&HashMap<u32,u32>,depth:usize)->R<()> {
+        self.tick()?;
+        if depth>=128 || value.ty!=self.f.ret {return Err(denied("return depth or type"));}
+        if let TExpr::Ternary(cond,yes,no)=&value.e {
+            if cond.ty!=Type::Bool || yes.ty!=value.ty || no.ty!=value.ty {
+                return Err(denied("conditional operand types"));
+            }
+            let id=self.expr(b,cond,env,0)?;
+            let y=self.block()?;let n=self.block()?;
+            self.blocks[b].term=Some(format!(r#"{{"op":"branch","condition":{id},"yes":{},"no":{}}}"#,edge(y),edge(n)));
+            self.blocks[b].audit.term=Some(audit::Term::Branch(id,y,n));
+            self.return_value(y,yes,env,depth+1)?;
+            self.return_value(n,no,env,depth+1)?;
+        } else {
+            let id=self.expr(b,value,env,0)?;
+            self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));
+            self.blocks[b].audit.term=Some(audit::Term::Return);
+        }
+        Ok(())
+    }
     fn slot_type(&self,slot:u32)->R<Type>{
         self.f.params.iter().chain(&self.f.locals).nth(slot as usize).copied().ok_or_else(||denied("invalid local slot"))
     }
@@ -155,7 +187,7 @@ impl Builder<'_> {
                     b=done;env=carried;
                 },
                 TStmt::Return(Some(value)) if last&&value.ty==self.f.ret=>{
-                    let id=self.expr(b,value,&env,0)?;self.blocks[b].term=Some(format!(r#"{{"op":"return","value":{id}}}"#));self.blocks[b].audit.term=Some(audit::Term::Return);return Ok(());
+                    return self.return_value(b,value,&env,depth+1);
                 },
                 TStmt::If(arms,Some(other)) if last&&arms.len()==1=>{
                     let (cond,yes)=&arms[0];if cond.ty!=Type::Bool{return Err(denied("branch type"));}
@@ -171,6 +203,7 @@ impl Builder<'_> {
     }
 }
 fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(String,Option<String>)>{
+    if !fits_unit_receipt_budget(unit) {return Err(denied("receipt byte budget"));}
     if !valid_unit(unit)||p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||!p.imports.is_empty()||
         !p.actors.is_empty()||!p.generators.is_empty()||!p.tasks.is_empty()||p.task_main||p.guest_eh||p.raise_tag||p.catch_depth||
         p.funcs.is_empty()||p.funcs.len()>65{return Err(denied("outside closed scalar CFG profile"));}
@@ -195,7 +228,7 @@ fn emit_inner(p:&TProgram,source:&str,unit:&str,selected:Option<&str>)->R<(Strin
         functions.push(format!(r#"{{"name":{},"ret":"{}","entry":"b0","params":[{params}],"blocks":[{blocks}]}}"#,quote(&f.name),ty(f.ret)?));
     }
     let out=format!(r#"{{"schema":"atto-index-scalar-cfg-v1","producer":"atto-source.rs","unit":{},"source_sha256":"{}","scope":"normal-flow-scalar-ssa","functions":[{}]}}"#,quote(unit),crate::sha256::hex_digest(source.as_bytes()),functions.join(","));
-    if out.len()>1_048_576{return Err(denied("receipt byte budget"));}Ok((out,report))
+    if out.len()>RECEIPT_BYTE_LIMIT{return Err(denied("receipt byte budget"));}Ok((out,report))
 }
 
 pub(crate) fn emit(p:&TProgram,source:&str,unit:&str)->R<String>{

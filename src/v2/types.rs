@@ -3,6 +3,8 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Int,
+    /// Checked millisecond representation; distinct from an integer.
+    Duration,
     Bool,
     Str,
     Void,

@@ -84,7 +84,7 @@ impl Plan {
             return Err(PlanError::InvalidField);
         }
         let width = match layout {
-            Storage::Aosoa(n) if n == 0 || u64::from(n) > super::collection_layout::MAX_AOSOA_LANES =>
+            Storage::Aosoa(n) if !super::collection_layout::valid_aosoa_lanes(u64::from(n)) =>
                 return Err(PlanError::InvalidBlock),
             Storage::Aosoa(n) => u64::from(n),
             _ => 1,
@@ -159,7 +159,7 @@ impl Plan {
             Storage::Soa => (0, index),
             Storage::Aosoa(n) => {
                 let lanes = u64::from(n);
-                if lanes == 0 || lanes > super::collection_layout::MAX_AOSOA_LANES {
+                if !super::collection_layout::valid_aosoa_lanes(lanes) {
                     return None;
                 }
                 (index.checked_div(lanes)?.checked_mul(self.row_or_block_stride)?, index.checked_rem(lanes)?)
@@ -208,6 +208,8 @@ mod tests {
         let mut bad = valid.clone();
         bad.layout = Storage::Aosoa(0);
         assert_eq!(bad.offset(0, 0), None);
+        bad.layout = Storage::Aosoa(3);
+        assert_eq!(bad.offset(0, 0), None);
         bad.layout = Storage::Aosoa(1025);
         assert_eq!(bad.offset(0, 0), None);
         let mut bad = valid.clone();
@@ -237,6 +239,18 @@ mod tests {
     }
 
     #[test]
+    fn lane_widths_match_the_abi() {
+        for n in 0u16..=1025 {
+            let result = Plan::new(Storage::Aosoa(n), fields(), 3);
+            if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024) {
+                assert!(result.is_ok(), "{n}");
+            } else {
+                assert_eq!(result, Err(PlanError::InvalidBlock), "{n}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_invalid_layouts_bounds_and_overflow() {
         assert_eq!(Plan::new(Storage::Aosoa(0), fields(), 1), Err(PlanError::InvalidBlock));
         assert_eq!(Plan::new(Storage::Aosoa(1025), fields(), 1), Err(PlanError::InvalidBlock));
@@ -256,7 +270,7 @@ mod tests {
         ];
         for layout in [
             Storage::Aos, Storage::Soa, Storage::Aosoa(1),
-            Storage::Aosoa(2), Storage::Aosoa(4), Storage::Aosoa(7),
+            Storage::Aosoa(2), Storage::Aosoa(4), Storage::Aosoa(8),
             Storage::Aosoa(16),
         ] {
             for len in 0..=33_u64 {
@@ -299,8 +313,8 @@ mod tests {
         }
         let shapes = [(1,1),(3,2),(5,4),(8,8),(9,8),(2,16)];
         let layouts = [Storage::Aos, Storage::Soa, Storage::Aosoa(1),
-            Storage::Aosoa(2), Storage::Aosoa(3), Storage::Aosoa(4),
-            Storage::Aosoa(7), Storage::Aosoa(8)];
+            Storage::Aosoa(2), Storage::Aosoa(4), Storage::Aosoa(8),
+            Storage::Aosoa(16), Storage::Aosoa(32)];
         let (mut cases, mut cells) = (0u64, 0u64);
         for k in 1usize..=3 {
             for schema in 0..6usize.pow(k as u32) {
@@ -365,7 +379,7 @@ mod tests {
             (u32::MAX as u64)/8+1, u32::MAX as u64 - 1, u32::MAX as u64,
             u32::MAX as u64 + 1, u64::MAX];
         let layouts = [Storage::Aos, Storage::Soa, Storage::Aosoa(1),
-            Storage::Aosoa(3), Storage::Aosoa(8), Storage::Aosoa(1024)];
+            Storage::Aosoa(4), Storage::Aosoa(8), Storage::Aosoa(1024)];
         let mut cases = 0;
         let mut accepted = 0;
         let mut denied = 0;

@@ -1,0 +1,30 @@
+name: Native logical receive admission (host only)
+on:
+  pull_request:
+    paths:
+      - 'native/src/receive_admission_v1.rs'
+      - 'native/src/lib.rs'
+      - '.github/workflows/native-receive-admission-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and exercise exact host reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object --no-filters 'native/src/receive_admission_v1.rs')" = "$(git rev-parse 'HEAD:native/src/receive_admission_v1.rs')"
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" 'native/src/receive_admission_v1.rs' -o "$RUNNER_TEMP/admission"
+            timeout 30 "$RUNNER_TEMP/admission" --nocapture
+          done

@@ -1,0 +1,42 @@
+name: CBC unified Rust exit reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc_unified_rust_v1.rs'
+      - 'verification/cbc_async_reservation_rust_v1.rs'
+      - '.github/workflows/cbc-unified-rust-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head Rust reference at two optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/cbc_unified_rust_v1.rs -o "$RUNNER_TEMP/cbc-rust-$opt"
+            "$RUNNER_TEMP/cbc-rust-$opt" | grep -Fx 'CBC_RUST_UNIFIED_PASS cases=5112 positive=120 negative=4992 controls=10'
+            "$RUNNER_TEMP/cbc-rust-$opt" --trace > "$RUNNER_TEMP/cbc-rust-$opt.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/cbc-rust-$opt.tsv")" -eq 5112
+            printf '%s  %s\n' 5455f815286f1fb33ef4daf1281502160423df8bcd3f2418b6db3a0e36d32520 "$RUNNER_TEMP/cbc-rust-$opt.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/cbc-rust-0.tsv" "$RUNNER_TEMP/cbc-rust-3.tsv"
+          git diff --exit-code HEAD --
+      - name: Compile and execute asynchronous reservation reference
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" -C overflow-checks=yes verification/cbc_async_reservation_rust_v1.rs -o "$RUNNER_TEMP/cbc-async-$opt"
+            timeout 30 "$RUNNER_TEMP/cbc-async-$opt" | grep -Fx 'CBC_RUST_ASYNC_REFERENCE_PASS cases=32 duplicate_races=32'
+          done
+          git diff --exit-code HEAD --

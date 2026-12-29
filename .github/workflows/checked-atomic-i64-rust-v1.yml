@@ -1,0 +1,22 @@
+name: Checked i64 Rust atomic host primitive
+on:
+  pull_request:
+    paths:
+      - 'experiments/checked_atomic_i64_v1.rs'
+      - '.github/workflows/checked-atomic-i64-rust-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level="$opt" experiments/checked_atomic_i64_v1.rs -o "/tmp/atomic-rs-$opt"
+            timeout 30s "/tmp/atomic-rs-$opt" --nocapture
+          done

@@ -1,0 +1,286 @@
+[
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "0",
+      "0"
+    ],
+    "expected": "0"
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "1",
+      "7"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "1",
+      "8"
+    ],
+    "expected": "8"
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "2",
+      "15"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "2",
+      "16"
+    ],
+    "expected": "16"
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "-1",
+      "8"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "1",
+      "-1"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "1152921504606846975",
+      "9223372036854775807"
+    ],
+    "expected": "9223372036854775800"
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "1152921504606846976",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "fenwick_storage_bytes",
+    "args": [
+      "9223372036854775807",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "0",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "1",
+      "7"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "1",
+      "8"
+    ],
+    "expected": "8"
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "2",
+      "23"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "2",
+      "24"
+    ],
+    "expected": "24"
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "3",
+      "100"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "-1",
+      "100"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "1",
+      "-1"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "576460752303423488",
+      "9223372036854775807"
+    ],
+    "expected": "9223372036854775800"
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "1152921504606846976",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "4611686018427387904",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "segment_storage_bytes",
+    "args": [
+      "4611686018427387905",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "0",
+      "0",
+      "0"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "1",
+      "1",
+      "8"
+    ],
+    "expected": "0"
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "1",
+      "1",
+      "7"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "3",
+      "1",
+      "24"
+    ],
+    "expected": "0"
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "3",
+      "3",
+      "24"
+    ],
+    "expected": "16"
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "3",
+      "4",
+      "24"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "3",
+      "0",
+      "24"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "3",
+      "-1",
+      "24"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "-1",
+      "1",
+      "24"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "1152921504606846975",
+      "1152921504606846975",
+      "9223372036854775807"
+    ],
+    "expected": "9223372036854775792"
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "1152921504606846976",
+      "1",
+      "9223372036854775807"
+    ],
+    "expected": null
+  },
+  {
+    "fn": "tree_storage_offset",
+    "args": [
+      "1",
+      "1",
+      "-1"
+    ],
+    "expected": null
+  }
+]

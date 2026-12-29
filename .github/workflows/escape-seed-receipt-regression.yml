@@ -1,0 +1,20 @@
+name: Dependency-free checked new receipt regression
+on:
+  pull_request:
+    paths:
+      - 'src/escape_new_site_seed.rs'
+      - 'tests/escape_new_site_seed.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/escape-seed-receipt-regression.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --test escape_new_site_seed
