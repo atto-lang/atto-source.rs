@@ -57,14 +57,19 @@ fn unsupported_host_remainder_operator_never_emits_a_guest() {
 }
 
 #[test]
-fn unqualified_internal_module_call_does_not_gain_ambient_authority() {
-    const QUALIFIED: &str = "websocket.websocket_valid_opcode(";
-    assert!(WS.contains(QUALIFIED), "expected explicit module-owned helper call");
-    let unqualified = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
-    let err = link(GUEST, &unqualified, QUIC, COMPUTE)
-        .expect_err("unqualified same-module helper must not be ambient");
+fn sibling_call_resolves_only_in_its_declaring_module() {
+    let local = WS.replacen("websocket.websocket_valid_opcode(", "websocket_valid_opcode(", 1);
+    assert_ne!(local, WS);
+    let qualified = link(GUEST, WS, QUIC, COMPUTE).unwrap();
+    let sibling = link(GUEST, &local, QUIC, COMPUTE).unwrap();
+    assert!(sibling == qualified, "sibling call must resolve to the same function");
+
+    let external = GUEST.replacen("websocket.websocket_frame_admit(", "websocket_frame_admit(", 1);
+    assert_ne!(external, GUEST);
+    let err = link(&external, &local, QUIC, COMPUTE).err()
+        .expect("a module import must not expose bare calls to its importer");
     assert!(matches!(err.code, "E_UNBOUND" | "E_UNKNOWN_NAME" | "E_TYPE" | "E_CALL"),
-        "unexpected unqualified call rejection: {err}");
+        "unexpected unqualified call rejection {err}");
 }
 
 const BOUNDARIES: &str = include_str!("stdlib/protocol_boundaries.atto");
