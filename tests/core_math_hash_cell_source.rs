@@ -24,7 +24,15 @@ fn source_tree_has_three_native_atto_modules_without_host_fallback() {
     }
     assert!(MATH.contains("contains_closed_int"));
     assert!(HASH.contains("step_byte"));
-    assert!(CELL.contains("not Cell<T>") || CELL.contains("not Cell<T> or RefCell<T>"));
+    // Check the exported surface independently of comment wording.
+    let exports: Vec<_> = CELL.lines().map(str::trim_start)
+        .filter(|line| line.starts_with("pub ")).collect();
+    assert!(!exports.is_empty());
+    for export in exports {
+        assert!(export.starts_with("pub fnc ") &&
+            (export.ends_with("): bool {") || export.ends_with("): int {")),
+            "unexpected cell capability or storage export: {export}");
+    }
 }
 #[test]
 fn checked_byte_fold_reference_vectors() {
@@ -50,7 +58,11 @@ fn borrowing_admission_is_policy_not_a_granted_loan() {
     assert!(write(0,false));
     assert!(!write(1,false));
     assert!(!write(0,true));
-    assert!(CELL.contains("not borrow tokens"));
+    for name in ["can_borrow_read", "can_borrow_write"] {
+        let signature = format!("pub fnc {name}(int readers, bool writer_active): bool {{");
+        assert!(CELL.lines().any(|line| line.trim() == signature),
+            "{name} must return a boolean admission decision");
+    }
 }
 
 

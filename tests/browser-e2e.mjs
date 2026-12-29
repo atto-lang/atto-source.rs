@@ -68,6 +68,35 @@ try{
   assert.ok(!navigation.errorText,navigation.errorText||'navigation');
   await until(async()=>evaluate("!!document.querySelector('#source')"),'editor load');
   await until(async()=>evaluate('window.__attoReady===true'),'module script ready');
+  // Local HTTP timings in the page isolate. Worker execution is checked separately.
+  const profile = await evaluate(`(async () => {
+    const start = performance.now();
+    const bytes = await (await fetch('/atto_compiler.wasm')).arrayBuffer();
+    const fetched = performance.now();
+    const {instance} = await WebAssembly.instantiate(bytes, {});
+    const ready = performance.now();
+    const api = instance.exports;
+    const samples = [];
+    const initialBytes = api.memory.buffer.byteLength;
+    for (let i = 0; i <= 30; i++) {
+      const source = new TextEncoder().encode('pub fnc main(): int { return ' + i + ' + 2; }');
+      new Uint8Array(api.memory.buffer, api.input_ptr(), source.length).set(source);
+      const before = performance.now();
+      const status = api.compile(source.length);
+      samples.push(performance.now() - before);
+      if (status !== 0) throw new Error('profile source rejected');
+      const guest = new Uint8Array(api.memory.buffer, api.result_ptr(), api.result_length());
+      const result = new WebAssembly.Instance(new WebAssembly.Module(guest)).exports.main();
+      if (result !== BigInt(i + 2)) throw new Error('stale guest output');
+    }
+    const firstCompileMs = samples.shift();
+    samples.sort((a,b) => a-b);
+    return {localFetchMs: fetched-start, instantiateMs: ready-fetched, firstCompileMs,
+      warmSamples: samples.length, medianMs: samples[14], p95Ms: samples[28],
+      initialBytes, finalBytes: api.memory.buffer.byteLength};
+  })()`);
+  assert.equal(profile.warmSamples, 30);
+  console.log('Chromium compiler profile', JSON.stringify(profile));
   const run=async(src,expected)=>{
     await evaluate("(()=>{let e=document.querySelector('#source');e.value="+JSON.stringify(src)+";document.querySelector('#run').click()})()");
     let lastOutput='not yet available';
