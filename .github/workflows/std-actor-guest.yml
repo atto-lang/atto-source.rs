@@ -11,6 +11,10 @@ on:
       - "tests/namespace_relative_function_imports.rs"
       - "src/check.rs"
       - "tests/fixtures/actor-mail/**"
+      - "src/wasm.rs"
+      - "src/actor_arena.rs"
+      - "src/actor_arena/**"
+      - "tests/actor-relay/**"
       - "src/import_link.rs"
       - "src/lib.rs"
       - "src/core_future_ownership.rs"
@@ -59,6 +63,10 @@ jobs:
         run: cargo +1.85.1 build --locked --release --bin attoc
       - name: Execute source contracts and compiled Wasm actor policy guests
         run: node --test tests/actor-stdlib-source.test.mjs tests/actor-future-source.test.mjs tests/actor-namespace-source-contract.test.mjs tests/actor-stdlib-guest.test.mjs tests/actor-stdlib-parcel.test.mjs
+      - name: Verify three compiled handlers against the Rust buffer mailbox
+        run: |
+          rustc +1.85.1 --edition=2021 -O tests/actor-relay/host.rs -o "$RUNNER_TEMP/relay-host"
+          node tests/actor-relay/check.mjs target/release/attoc "$RUNNER_TEMP/relay-host"
       - name: Assert exact-head Rust source tree remained unchanged
         shell: bash
         env:

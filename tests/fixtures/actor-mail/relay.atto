@@ -1,0 +1,37 @@
+// Trusted attachment profile. The host pre-binds the buffer and routes.
+// The integer describes its length and confers no access by itself.
+define class Parcel as pub let int length = 104857600; end
+
+define actor First receives Parcel sends Parcel as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(0));
+        mail.forwardBuffer();
+        return;
+    }
+end
+
+define actor Transform receives Parcel sends Parcel as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(mail.value.length - 1));
+        mail.xorBuffer(165);
+        mail.forwardBuffer();
+        return;
+    }
+end
+
+define actor Last receives Parcel sends never as
+    receive(ActorMail<Parcel> mail): void {
+        stdio.println(mail.bufferByte(0));
+        stdio.println(mail.bufferByte(mail.value.length - 1));
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val first = spawn First();
+    val middle = spawn Transform();
+    val last = spawn Last();
+    let parcel = new Parcel();
+    first.send(move! parcel);
+    return 0;
+}

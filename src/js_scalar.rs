@@ -91,6 +91,7 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
         }
         TExpr::Builtin(op, a, b) => {
             match op {
+                Builtin::BufferByte | Builtin::BufferXor | Builtin::ForwardBuffer(_) => return Err(unsupported()),
                 Builtin::IntRem | Builtin::IntMod => {
                     let lhs = expr(a, recursive)?;
                     let rhs = expr(b, recursive)?;
