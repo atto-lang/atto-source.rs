@@ -451,6 +451,26 @@ mod index_cli_tests {
         assert_eq!(facts.matches("E_HEAP_EXHAUSTED").count(), 1);
         assert_eq!(facts.matches("E_INT_OVERFLOW").count(), 1);
         std::fs::remove_file(&args[3]).unwrap();
+        let cycle = "fnc first(int x): int { return second(x); }\nfnc second(int y): int { return first(y); }\nfnc main(): int { return first(1); }";
+        std::fs::write(&input, cycle).unwrap();
+        assert_eq!(index_check(&args).unwrap(), ExitCode::SUCCESS);
+        let recursive = std::fs::read_to_string(&args[3]).unwrap();
+        let functions: Vec<_> = recursive.lines().filter(|l| l.contains(r#""kind":"function""#)).collect();
+        assert_eq!(functions.len(), 3);
+        assert_eq!(recursive.matches("E_STACK_EXHAUSTED").count(), 2);
+        assert!(functions[0].contains("E_STACK_EXHAUSTED"));
+        assert!(functions[1].contains("E_STACK_EXHAUSTED"));
+        assert!(!functions[2].contains("E_STACK_EXHAUSTED"));
+        assert!(functions.iter().all(|s| s.contains(r#""interface":""#) && s.contains(r#""effects":""#)));
+        std::fs::remove_file(&args[3]).unwrap();
+        std::fs::write(&input, cycle.replace("second(x)", "x + 1")).unwrap();
+        assert_eq!(index_check(&args).unwrap(), ExitCode::SUCCESS);
+        let acyclic = std::fs::read_to_string(&args[3]).unwrap();
+        assert!(!acyclic.contains("E_STACK_EXHAUSTED"));
+        let hashes = |facts:&str| facts.lines().filter_map(|s| s.split_once("\"fingerprints\":"))
+            .map(|(_,s)| s.split_once(",\"sites\"").unwrap().0.to_string()).collect::<Vec<_>>();
+        assert_eq!(hashes(&recursive), hashes(&acyclic));
+        std::fs::remove_file(&args[3]).unwrap();
         let manifest = "[package]\nname=\"org.demo.db\"\nversion=\"1.2.3\"\n[namespaces]\nworker=\"src/task.atto\"\n";
         std::fs::write(&input, manifest).unwrap();
         index_scopes(&args[1], &args[3]).unwrap();

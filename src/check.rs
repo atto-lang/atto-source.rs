@@ -2054,6 +2054,16 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
         Ok(())
     }
     for f in funcs { verify_scopes(&f.body, &effects)?; }
+    crate::index_export::checked_records(|records| {
+        for r in records {
+            let i = r.index as usize;
+            if let (Some(decl), Some(actual)) = (declared.get(i), effects.get(i)) {
+                if r.owner == "top" && r.qname == decl.name {
+                    r.record_contract(decl, actual.throws, actual.raises);
+                }
+            }
+        }
+    });
     Ok(())
 }
 

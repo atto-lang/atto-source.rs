@@ -1188,6 +1188,18 @@ fn bound_recursive_calls(bodies: &mut [Vec<u8>], meta: &[FnMeta], depth: u32) ->
     if !recursive.iter().flatten().any(|&r| r) {
         return false;
     }
+    // Reuse the actual guest depth-guard decision. Calls entering a cycle
+    // from the outside are not themselves instrumented.
+    crate::index_export::checked_records(|records| {
+        for r in records {
+            let i = r.index as usize;
+            if let Some(m) = meta.get(i) {
+                let targets = m.calls.iter().zip(&recursive[i])
+                    .filter_map(|(call, guarded)| guarded.then_some(call.2)).collect();
+                r.record_stack_checks(&targets);
+            }
+        }
+    });
 
     let get = |c: &mut Vec<u8>| { c.push(0x23); uleb(c, depth as u64); };
     let set = |c: &mut Vec<u8>| { c.push(0x24); uleb(c, depth as u64); };
