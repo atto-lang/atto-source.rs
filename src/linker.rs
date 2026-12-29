@@ -701,6 +701,11 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
             .ok_or_else(|| err(raw[0].pos, "E_SYNTAX", "missing namespace semicolon"))? + 1;
     }
     let mut edits = Vec::new();
+    // The typed import parser rejects compiler-reserved identifiers. Choose
+    // ordinary aliases absent from the entire source, including later uses.
+    // A user-written name must never resolve to an implicit provider binding.
+    let mut occupied = BTreeSet::new();
+    let mut next_alias = 0usize;
     let mut bindings = BTreeMap::<Vec<String>, String>::new();
     let mut providers = BTreeSet::new();
     let mut protected = BTreeSet::new();
@@ -748,7 +753,17 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
                 protected.insert(binding[0].clone());
                 protected.insert(leaf.clone());
                 let lowered = if needs_alias {
-                    let alias = format!("{MANIFEST_BINDING_PREFIX}{}", bindings.len());
+                    if next_alias == 0 {
+                        occupied.extend(raw.iter().filter_map(|t| match &t.tok {
+                            Tok::Ident(s) => Some(s.as_str()),
+                            _ => None,
+                        }));
+                    }
+                    let alias = loop {
+                        let candidate = format!("attoManifestBinding{next_alias}");
+                        next_alias += 1;
+                        if !occupied.contains(candidate.as_str()) { break candidate; }
+                    };
                     replacement.push_str(&format!("import namespace {leaf} as {alias} from \"+{target}\";"));
                     alias
                 } else {
