@@ -492,3 +492,25 @@ fn checked_ast_cannot_synthesize_missing_initializer_for_nonfinal_fields() {
         assert_eq!(diagnostic.code, "E_INIT", "{field}: {diagnostic}");
     }
 }
+
+#[test]
+fn protected_state_ast_cannot_inherit_deferred_final_authority() {
+    // A source rewrite may synthesize a protected-state container from an
+    // ordinary class AST. Its schema still requires a declaration initializer.
+    let source = r#"
+        define class Counter as
+            pub final int count;
+            constructor() { self.count = 42; }
+        end
+        pub fnc main(): int { val c = new Counter(); return c.count; }
+    "#;
+    let mut ast = atto_compiler::parser::Parser::new(lex(source).unwrap())
+        .parse_program().expect("valid ordinary class AST");
+    assert_eq!(ast.classes.len(), 1);
+    assert!(ast.classes[0].fields[0].init.is_none());
+    ast.classes[0].state_container = true;
+    let diagnostic = atto_compiler::check::check(&ast)
+        .expect_err("protected state cannot use ordinary class initialization authority");
+    assert_eq!(diagnostic.code, "E_INIT", "{diagnostic}");
+    assert!(diagnostic.to_string().contains("protected state field"));
+}

@@ -675,7 +675,7 @@ mod tests {
         });
         assert_eq!(issued.len(), 64);
         assert_eq!(issued.iter().copied().collect::<HashSet<_>>().len(), 64);
-        assert!(issued.iter().all(|id| (u64::MAX - 64..u64::MAX).contains(id)));
+        assert!(issued.iter().all(|&id| (u64::MAX - 64..u64::MAX).contains(&id)));
         assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
         for _ in 0..16 {
             assert_eq!(issue_id(&counter, LeaseError::LeaseTokenExhausted),

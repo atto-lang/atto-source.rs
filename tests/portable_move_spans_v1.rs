@@ -34,8 +34,8 @@ fn byte_construction_census_checks_actual_compiler_projection() {
                     let prefix = format!("// {text}{ending}pub fnc main(): int {{{ending} val {owner} = 42;{ending} val dest = /* {text} */ ");
                     let middle = format!("take!{gap}{owner};{ending} /* {text} */ return ");
                     let source = format!("{prefix}{middle}{owner};{ending}}}");
-                    let origin = prefix.as_bytes().len();
-                    let access = origin + middle.as_bytes().len();
+                    let origin = prefix.len();
+                    let access = origin + middle.len();
                     let spans = portable_move_spans_v1(&source).expect("actual source rejection");
                     assert_eq!(spans.origin, origin..origin+5);
                     assert_eq!(spans.access, access..access+owner.len());

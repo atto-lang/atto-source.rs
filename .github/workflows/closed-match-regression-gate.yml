@@ -1,0 +1,53 @@
+name: Closed match and cleanup actual Wasm guest regression
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/closed_match_const_parity.mjs'
+      - 'tests/closed-int-match-guest.mjs'
+      - 'tests/nested-closed-int-match-guest.mjs'
+      - 'tests/closed-match-literal-defer-guest.mjs'
+      - 'tests/pipe-template-static-guests.mjs'
+      - '.github/workflows/closed-match-regression-gate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/closed_match_const_parity.mjs'
+      - 'tests/closed-int-match-guest.mjs'
+      - 'tests/nested-closed-int-match-guest.mjs'
+      - 'tests/closed-match-literal-defer-guest.mjs'
+      - 'tests/pipe-template-static-guests.mjs'
+      - '.github/workflows/closed-match-regression-gate.yml'
+permissions:
+  contents: read
+jobs:
+  actual-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exact compiler and execute unchanged guest and rejection suites
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='MATCH_GATE_HEAD_TREE %H %T'
+          cargo build --locked --bin attoc
+          export ATTOC="$PWD/target/debug/attoc"
+          node tests/closed_match_const_parity.mjs
+          node tests/closed-int-match-guest.mjs
+          node tests/nested-closed-int-match-guest.mjs
+          node tests/closed-match-literal-defer-guest.mjs
+          node tests/pipe-template-static-guests.mjs
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git diff --exit-code HEAD --
+          git log -1 --format='MATCH_GATE_HEAD_TREE_AFTER %H %T'

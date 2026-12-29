@@ -1,5 +1,5 @@
 // AttoLang core/types v1: freestanding scalar value contracts.
-// Rust-to-Wasm browser compiler backend-owned .atto source. No alloc, std, OS, host reflection, or runtime type tags.
+// No alloc, std, OS, host reflection, or runtime type tags.
 // These are VALUE widths and range admission checks, not host ABI size/alignment.
 // int is signed i64. A bool is not an integer and void is not a value.
 // Do not use these functions as an unchecked cast or as nominal TypeId.

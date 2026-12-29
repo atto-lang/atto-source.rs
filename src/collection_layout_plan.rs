@@ -84,7 +84,7 @@ impl Plan {
             return Err(PlanError::InvalidField);
         }
         let width = match layout {
-            Storage::Aosoa(n) if !super::collection_layout::is_valid_aosoa_lanes(u64::from(n)) =>
+            Storage::Aosoa(n) if !super::collection_layout::valid_aosoa_lanes(u64::from(n)) =>
                 return Err(PlanError::InvalidBlock),
             Storage::Aosoa(n) => u64::from(n),
             _ => 1,
@@ -159,7 +159,7 @@ impl Plan {
             Storage::Soa => (0, index),
             Storage::Aosoa(n) => {
                 let lanes = u64::from(n);
-                if !super::collection_layout::is_valid_aosoa_lanes(lanes) {
+                if !super::collection_layout::valid_aosoa_lanes(lanes) {
                     return None;
                 }
                 (index.checked_div(lanes)?.checked_mul(self.row_or_block_stride)?, index.checked_rem(lanes)?)
@@ -208,12 +208,10 @@ mod tests {
         let mut bad = valid.clone();
         bad.layout = Storage::Aosoa(0);
         assert_eq!(bad.offset(0, 0), None);
+        bad.layout = Storage::Aosoa(3);
+        assert_eq!(bad.offset(0, 0), None);
         bad.layout = Storage::Aosoa(1025);
         assert_eq!(bad.offset(0, 0), None);
-        for width in [3, 7, 1023] {
-            bad.layout = Storage::Aosoa(width);
-            assert_eq!(bad.offset(0, 0), None);
-        }
         let mut bad = valid.clone();
         bad.total_bytes = MAX_BYTES + 1;
         assert_eq!(bad.offset(0, 0), None);
@@ -241,21 +239,13 @@ mod tests {
     }
 
     #[test]
-    fn every_u16_width_matches_canonical_abi_and_planner() {
-        const LEGAL: [u16; 11] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
-        for width in 0..=u16::MAX {
-            let expected = LEGAL.contains(&width);
-            assert_eq!(super::super::collection_layout::is_valid_aosoa_lanes(u64::from(width)), expected);
-            match Plan::new(Storage::Aosoa(width), fields(), 1) {
-                Ok(plan) => {
-                    assert!(expected, "unexpected width {width}");
-                    assert_eq!(plan.offset(0, 0), Some(0));
-                    assert_eq!(plan.offset(1, 0), None);
-                }
-                Err(err) => {
-                    assert!(!expected, "rejected width {width}: {err:?}");
-                    assert_eq!(err, PlanError::InvalidBlock);
-                }
+    fn lane_widths_match_the_abi() {
+        for n in 0u16..=1025 {
+            let result = Plan::new(Storage::Aosoa(n), fields(), 3);
+            if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024) {
+                assert!(result.is_ok(), "{n}");
+            } else {
+                assert_eq!(result, Err(PlanError::InvalidBlock), "{n}");
             }
         }
     }

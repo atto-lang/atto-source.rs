@@ -1,4 +1,5 @@
-// Backend-owned Atto implementation: atto-source.rs
+// Shared AttoLang std source: stdlib/std/time.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Native Atto std/time: checked duration values and deterministic timer policy.
 // Host clock access, actual scheduler wakeups and cancellation are NOT emulated.
 // A caller-supplied clock_id is comparison metadata, not a security capability.
@@ -7,7 +8,7 @@ define module time as
   define pub class Duration as
     pub val int nanos;
     pub constructor(int nanos) {
-      if nanos < 0; do rt fail("time.Duration: negative"); fi
+      if nanos < 0; do throw! new Error("time.Duration: negative"); fi
       self.nanos = nanos;
     }
     pub as_ns(): int { return self.nanos; }
@@ -74,7 +75,7 @@ define module time as
     pub val int ticks_ns;
     pub constructor(int clock_id, int ticks_ns) {
       if clock_id <= 0 || ticks_ns < 0; do
-        rt fail("time.Instant: invalid snapshot");
+        throw! new Error("time.Instant: invalid snapshot");
       fi
       self.clock_id = clock_id;
       self.ticks_ns = ticks_ns;
@@ -105,7 +106,7 @@ define module time as
 
     pub constructor(int clock_id, int initial_ns) {
       if clock_id <= 0 || initial_ns < 0; do
-        rt fail("time.ManualClock: invalid origin");
+        throw! new Error("time.ManualClock: invalid origin");
       fi
       self.clock_id = clock_id;
       self.now_ns = initial_ns;
@@ -187,7 +188,7 @@ define module time as
     let mut int next_ns;
     let mut bool active = true;
     pub constructor(Instant first, Duration period) {
-      if period.nanos <= 0; do rt fail("time.Interval: zero period"); fi
+      if period.nanos <= 0; do throw! new Error("time.Interval: zero period"); fi
       self.clock_id = first.clock_id;
       self.period_ns = period.nanos;
       self.next_ns = first.ticks_ns;

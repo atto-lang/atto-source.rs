@@ -1,0 +1,28 @@
+name: Protocol CFG host failure settlement
+on:
+  pull_request:
+    paths:
+      - 'tests/protocol_cfg_ledger_failure.rs'
+      - 'src/protocol_unary_cfg_v1.rs'
+      - 'src/protocol_unary_plan_v1.rs'
+      - 'src/actor_protocol_typestate.rs'
+      - 'src/protocol_session_ledger_v1.rs'
+      - '.github/workflows/protocol-cfg-ledger-failure.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact head and run focused suites
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cargo test --locked --test protocol_cfg_ledger_failure --test protocol_unary_cfg_v1 --test protocol_unary_plan_v1 --test actor_protocol_typestate_source --test protocol_source_plan_ledger

@@ -99,6 +99,8 @@ fn checked_new_receipt_emits_explicit_class_kind(){
     assert!(report.retains.is_empty());
     assert_eq!(report.coverage,"partial");
     assert!(!report.placement_authorized);
+    assert!(report.gap.contains("original allocation provenance"));
+    assert_eq!(report.sites[0].boundary_mask,32);
     let site=&report.sites[0];
     assert_eq!(site.class,"C");
     assert_eq!(site.function,"main");

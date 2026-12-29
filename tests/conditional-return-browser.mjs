@@ -2,6 +2,7 @@
 // emits genuine guest Wasm which Node validates and executes. NO JS parser,
 // evaluator, transpiler, substitute compiler, or synthetic guest.
 import test from 'node:test';
+import {selectorCases} from './fixtures/conditional-return-selector-corpus.mjs';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -132,6 +133,27 @@ assert.equal(canonicalPositive.length,10);
 assert.equal(canonicalNegative.length,10);
 for(const item of canonicalPositive) positives.push(['canonical-'+item.id,item.source,item.expectedReturn,'']);
 const rejectSources=negatives.map(main).concat(canonicalNegative.map(item=>item.source));
+// Preserve the shared original source and full-width signed return oracle.
+for (const [name, expectedBlob] of [
+  ['conditional-return-selector-corpus.mjs', 'f65c58970c2e23335c03660e8fe96a0bf2b94b58'],
+  ['conditional-return-selector-corpus.test.mjs', 'e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70'],
+]) {
+  const bytes = await readFile(new URL('./fixtures/' + name, import.meta.url));
+  const blob = createHash('sha1').update(Buffer.from('blob ' + bytes.length + '\0', 'ascii')).update(bytes).digest('hex');
+  assert.equal(blob, expectedBlob, name);
+}
+const selectors = selectorCases();
+assert.equal(selectors.length, 318);
+assert.equal(new Set(selectors.map(c => c.id)).size, 318);
+assert.equal(selectors.filter(c => c.expect === 'accept').length, 314);
+assert.equal(selectors.filter(c => c.expect === 'reject').length, 4);
+for (const c of selectors) {
+  if (c.expect === 'accept') positives.push(['shared-selector-' + c.id, c.source, c.expectedReturn, '']);
+  else {
+    assert.equal(c.expect, 'reject');
+    rejectSources.push(c.source);
+  }
+}
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));

@@ -1,0 +1,27 @@
+(set-logic QF_LIA)
+(declare-const commits Int)
+(declare-const merged Int)
+(define-fun max64 () Int 9223372036854775807)
+(assert (and (<= 0 commits max64) (<= 0 merged max64)))
+; The subtraction guard never overflows for nonnegative inputs.
+(push)
+(assert (not (<= 0 (- max64 merged) max64)))
+(check-sat)
+(pop)
+; The guard admits exactly the representable mathematical sums.
+(push)
+(assert (xor (<= commits (- max64 merged)) (<= (+ commits merged) max64)))
+(check-sat)
+(pop)
+; Admitting one extra count has an overflowing witness.
+(push)
+(assert (<= commits (+ 1 (- max64 merged))))
+(assert (> (+ commits merged) max64))
+(check-sat)
+(pop)
+; A strict comparison wrongly rejects the exact maximum.
+(push)
+(assert (not (< commits (- max64 merged))))
+(assert (= (+ commits merged) max64))
+(check-sat)
+(pop)

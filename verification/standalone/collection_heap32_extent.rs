@@ -70,3 +70,49 @@ fn placement_budget_and_lifetime_boundaries() {
     f.len=u64::MAX/8+1;
     assert_eq!(plan(f),Err(Error::Overflow));
 }
+
+#[test]
+fn independent_wide_placement_oracle() {
+    let lengths = [0, 1, 2, 536870911, 536870912, u64::MAX/8, u64::MAX/8+1, u64::MAX];
+    let budgets = [0, 7, 8, 16, OFFSET32_END-8, OFFSET32_END, u64::MAX];
+    let mut checks=0u64;
+    let mut stacks=0u64;
+    let mut heaps=0u64;
+    let mut rejected=0u64;
+    for len in lengths {
+        for static_len in [None, Some(len), Some(len.wrapping_add(1))] {
+            for lifetime in [Lifetime::Frame,Lifetime::OwnerRegion,Lifetime::DestinationRegion,Lifetime::Unknown] {
+                for ownership_proved in [false,true] {
+                    for identity_observable in [false,true] {
+                        for stack_remaining in budgets {
+                            for heap_remaining in budgets {
+                                let f=Facts{static_len,len,lifetime,ownership_proved,identity_observable,stack_remaining,heap_remaining};
+                                let wide=u128::from(len)*8;
+                                let expected=if len==0 || static_len.is_some_and(|n| n!=len) {
+                                    Err(Error::InvalidLength)
+                                } else if !ownership_proved {
+                                    Err(Error::MissingOwnershipProof)
+                                } else if lifetime==Lifetime::Unknown {
+                                    Err(Error::UnknownLifetime)
+                                } else if wide>u128::from(u64::MAX) {
+                                    Err(Error::Overflow)
+                                } else if lifetime==Lifetime::Frame && static_len.is_some() && !identity_observable && wide<=u128::from(stack_remaining) {
+                                    Ok(Storage::Stack{bytes:wide as u64})
+                                } else if wide<=u128::from(heap_remaining) && wide<=u128::from(OFFSET32_END-8) {
+                                    Ok(Storage::Heap32{bytes:wide as u64})
+                                } else { Err(Error::HeapBudget) };
+                                let actual=plan(f);
+                                assert_eq!(actual,expected,"facts: {f:?}");
+                                match actual { Ok(Storage::Stack{..})=>stacks+=1, Ok(Storage::Heap32{..})=>heaps+=1, Err(_)=>rejected+=1 }
+                                checks+=1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checks,18_816);
+    assert!(stacks>0 && heaps>0 && rejected>0);
+    println!("HEAP32_WIDE_PLACEMENT_PASS cases={checks} stack={stacks} heap={heaps} rejected={rejected}");
+}

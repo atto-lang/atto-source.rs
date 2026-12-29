@@ -76,7 +76,7 @@ fn typed_return_mismatch_is_real_and_v1_stays_compatible() {
     let source = "pub fnc main(): int { return true; }";
     let ordinary = compile(source).unwrap_err();
     assert_eq!(ordinary.code, "E_TYPE");
-    assert_eq!(ordinary.detail, Some(DiagnosticDetail::TypeMismatch {
+    assert_eq!(ordinary.detail.as_deref(), Some(&DiagnosticDetail::TypeMismatch {
         expected: "int".into(), actual: "bool".into()
     }));
     let (_, v1) = report_v1(source, "main.atto", &"a".repeat(40)).unwrap();
@@ -101,7 +101,7 @@ fn moved_value_rule_comes_from_checker_not_error_code() {
     let source = include_str!("fixtures/fail/46-use-after-move-binding.atto");
     let ordinary = compile(source).unwrap_err();
     assert_eq!(ordinary.code, "E_MOVED");
-    assert_eq!(ordinary.detail, Some(DiagnosticDetail::MovedValueAccess));
+    assert_eq!(ordinary.detail.as_deref(), Some(&DiagnosticDetail::MovedValueAccess));
     let (_, v1) = report_v1(source, "main.atto", &"a".repeat(40)).unwrap();
     let (_, v2) = report_v2(source, "main.atto", &"a".repeat(40)).unwrap();
     assert!(v1.contains("\"rule\":null"));
@@ -208,4 +208,13 @@ fn direct_and_cli_transport_source_admission_agree() {
     assert!(!report_v2(original, "main.atto", &git).unwrap().0);
     assert!(recheck_v1(original, valid, "main.atto", &git, &plan).unwrap().0);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn diagnostic_representation_stays_below_large_error_threshold() {
+    assert!(std::mem::size_of::<atto_compiler::Diagnostic>() < 128,
+        "Diagnostic grew to {} bytes", std::mem::size_of::<atto_compiler::Diagnostic>());
+    assert!(std::mem::size_of::<atto_compiler::browser_project_v1::ProjectDiagnostic>() < 128);
+    let diagnostic = compile("pub fnc main(): int { return true; }").unwrap_err();
+    assert_eq!(diagnostic.clone(), diagnostic);
 }

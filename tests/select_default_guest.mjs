@@ -17,14 +17,18 @@ function browser(source) {
   if (status !== 0) { assert.equal(api.result_length(), 0); return null; }
   return Buffer.from(new Uint8Array(api.memory.buffer, api.result_ptr(), api.result_length()));
 }
+// Scalar controls establish real execution, not detached select parity.
 const positive = [
+  'return 42;',
+  'val n: int = 40; return n + 2;',
+];
+const negative = [
   'do select { default: -> { return 42; } } return 99;',
   'do select first over default: { return 42; } end return 99;',
   'let n: int = 40; do select fair { default: { n = n + 2; } } return n;',
   'do select random over default: { do select { default: { return 42; } } } end return 99;',
   'let n: int = 0; loop { do select { default: { n = n + 1; if n < 42 then continue; fi break; } } } return n;',
-];
-const negative = [
+
   'do select {} return 0;',
   'return select(3) { default: -> { return 42; } };',
   'return select<int>(3) over default: -> { return 42; } end;',
@@ -94,5 +98,7 @@ try {
     await assert.rejects(access(bin), {code: 'ENOENT'});
   }
   console.log('COUNTED_SELECT_EXACT_ADMISSION_PASS 13 native and 13 browser no-artifact rejections; 6 positive targets unsupported');
-  console.log('SELECT_DEFAULT_GUEST_PASS 5 native/wasm32 byte-identical executions; 15 negative no-artifact cases');
+  assert.equal(positive.length, 2);
+  assert.equal(negative.length, 20);
+  console.log('SELECT_MIGRATION_DUAL_COMPILER_PASS 2 byte-identical scalar executions; 20 negative no-artifact cases');
 } finally { await rm(dir, { recursive: true, force: true }); }

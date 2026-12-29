@@ -170,4 +170,34 @@ mod tests {
             assert_eq!(x.mul(y).unwrap().mul(y.inv()), Some(x));
         }}}
     }
+
+    #[test]
+    fn shared_exact_conversion_boundaries() {
+        fn scale(steps: &str) -> Option<Scale> {
+            let mut value = Scale::ONE;
+            if steps != "1" {
+                for step in steps.split(',') {
+                    let factor = Scale::positive(step[1..].parse::<u64>().unwrap()).unwrap();
+                    value = value.mul(if step.starts_with('/') { factor.inv() } else { factor })?;
+                }
+            }
+            Some(value)
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for line in include_str!("../tests/fixtures/exact-conversion-boundary-v1.tsv").lines().filter(|l| !l.starts_with('#')) {
+            let r: Vec<_> = line.split('\t').collect();
+            assert_eq!(r.len(), 6);
+            assert!(ids.insert(r[0]));
+            let actual = match (scale(r[2]), scale(r[3])) {
+                (Some(s), Some(t)) => match s.convert(r[1].parse::<i64>().unwrap(), t) {
+                    Ok(v) => ("value", v.to_string()),
+                    Err(ConversionError::Range) => ("range", "-".to_owned()),
+                    Err(ConversionError::Inexact) => ("inexact", "-".to_owned()),
+                },
+                _ => ("limit", "-".to_owned()),
+            };
+            assert_eq!(actual, (r[4], r[5].to_owned()), "{}", r[0]);
+        }
+        assert_eq!(ids.len(), 28);
+    }
 }

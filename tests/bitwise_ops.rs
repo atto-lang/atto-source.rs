@@ -92,3 +92,12 @@ fn existing_io_and_boolean_operators_are_unchanged() {
     assert!(compile(&source("1 << 2")).is_err()); // Not a bit shift
     assert!(compile(&source("8 >> 2")).is_err()); // Not a bit shift
 }
+
+#[test]
+fn caret_return_and_contiguous_xor_are_distinct() {
+    assert!(compile("pub fnc main(): int { ^ 42; }").is_ok());
+    assert!(compile("pub fnc main(): int { ^ (12 ^^ 10); }").is_ok());
+    for bad in ["return 12 ^ 10;", "return 12 ^ ^ 10;", "return 12 ^^^ 10;", "^^ 42;"] {
+        assert!(compile(&format!("pub fnc main(): int {{ {bad} }}")).is_err(), "{bad}");
+    }
+}

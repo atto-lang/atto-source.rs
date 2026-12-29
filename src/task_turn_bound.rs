@@ -99,6 +99,7 @@ impl Analyzer<'_>{
         let work=match s{
             TTaskStep::Run(b)=>self.stmts(b,0)?,
             TTaskStep::Guard{condition,..}=>self.expr(condition,0)?,
+            TTaskStep::ReadyInt{value,..}=>self.expr(value,0)?,
             TTaskStep::Return(v)=>match v{Some(e)=>self.expr(e,0)?,None=>0},
             TTaskStep::Suspend(op)=>{
                 let mut n=0;

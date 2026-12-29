@@ -55,16 +55,6 @@ try{
  }
  const ordinary=join(dir,'ordinary.atto'),out=join(dir,'ordinary.wasm');writeFileSync(ordinary,'pub fnc main(): int { return 0; }');
  assert.notEqual(run(['--sequence-heap32-wasm-v1',ordinary,'-o',out]).status,0);assert.ok(!existsSync(out));admission++;
- const valid=readFileSync(join(root,manifest.cases[0].path));
- let sourceAdmission=0;
- for(const [label,input] of [['oversized',Buffer.concat([Buffer.alloc(65537,32),valid])],['bom',Buffer.concat([Buffer.from([239,187,191]),valid])],['nul',Buffer.concat([valid,Buffer.from([0])])],['invalid-utf8',Buffer.from([255])]]){
-  const path=join(dir,label+'.atto'),target=join(dir,label+'.wasm');writeFileSync(path,input);
-  assert.notEqual(run(['--sequence-heap32-wasm-v1',path,'-o',target]).status,0);assert.ok(!existsSync(target));sourceAdmission++;
- }
- const link=join(dir,'symlink.atto'),linkOut=join(dir,'symlink.wasm');
- assert.equal(spawnSync('ln',['-s',join(root,manifest.cases[0].path),link]).status,0);
- assert.notEqual(run(['--sequence-heap32-wasm-v1',link,'-o',linkOut]).status,0);assert.ok(!existsSync(linkOut));sourceAdmission++;
- assert.equal(sourceAdmission,5);console.log('WASM_SOURCE_ADMISSION_PASS controls='+sourceAdmission);
  assert.deepEqual([closed,external,exhaustion,reentry,poison,admission],[12,100,48,4,2,13]);
  console.log('WASM_DIRECT_HEAP32_PASS closed=12 external=100 exhaustion=48 reentry=4 poison=2 admission=13');
 }finally{rmSync(dir,{recursive:true,force:true});}

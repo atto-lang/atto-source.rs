@@ -91,6 +91,26 @@ struct Entry {
 /// A bounded per-actor logical task ledger. `Done` records still count toward
 /// the actor's completion barrier until the runtime explicitly calls `retire`.
 /// An awaited Future producer does not hold the actor's physical carrier lease.
+/// Trusted logical accounting; not a physical receipt or reclamation capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskDebtSnapshot {
+    pub capacity: usize,
+    pub free: usize,
+    pub ready: usize,
+    pub running: usize,
+    pub suspending: usize,
+    pub suspended: usize,
+    pub cleanup_ready: usize,
+    pub cleaning: usize,
+    pub quarantined: usize,
+    pub done: usize,
+    pub cleanup_obligations: usize,
+    pub stopped: bool,
+}
+impl TaskDebtSnapshot {
+    pub fn drained(self) -> bool { self.stopped && self.free == self.capacity }
+}
+
 pub struct ActorTaskLedger {
     ledger: u64,
     incarnation: ActorIncarnation,
@@ -355,6 +375,27 @@ impl ActorTaskLedger {
     }
     pub fn stage(&self, id: TaskId) -> Option<TaskStage> {
         self.tasks.get(&id).map(|task| task.stage)
+    }
+    pub fn debt_snapshot(&self) -> TaskDebtSnapshot {
+        let mut s = TaskDebtSnapshot {
+            capacity: self.capacity, free: self.capacity-self.tasks.len(), ready:0, running:0,
+            suspending:0, suspended:0, cleanup_ready:0, cleaning:0, quarantined:0, done:0,
+            cleanup_obligations:0, stopped:self.stopped,
+        };
+        for task in self.tasks.values() {
+            s.cleanup_obligations += task.cleanup_mask.count_ones() as usize;
+            match task.stage {
+                TaskStage::Ready => s.ready += 1,
+                TaskStage::Running => s.running += 1,
+                TaskStage::Suspending => s.suspending += 1,
+                TaskStage::Suspended => s.suspended += 1,
+                TaskStage::CleanupReady => s.cleanup_ready += 1,
+                TaskStage::Cleaning => s.cleaning += 1,
+                TaskStage::Quarantined => s.quarantined += 1,
+                TaskStage::Done => s.done += 1,
+            }
+        }
+        s
     }
     pub fn outstanding(&self) -> usize { self.tasks.len() }
     pub fn is_physically_quiescent(&self) -> bool { self.tasks.is_empty() }

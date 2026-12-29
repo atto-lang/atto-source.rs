@@ -1,4 +1,4 @@
-// atto-source.rs: freestanding helpers for the candidate numeric error catalog.
+// Freestanding helpers for the candidate numeric error catalog.
 // These predicates do NOT establish nominal Error identity or catch authority.
 // The compiler/runtime owns Error, actor CONTROL, cancellation and serialization.
 define module error as

@@ -18,7 +18,7 @@ fn unresolved_ownership_operands_fail_closed() {
 #[test]
 fn scalar_copy_and_ordinary_comments_compile() {
     for source in [
-        "pub fnc main(): int { return copy!42; }",
+        "pub fnc main(): int { return copy! 42; }",
         "pub fnc main(): int { /* borrow! mut item */ return 42; }",
         "pub fnc main(): int { // borrow! mut item\n return 42; }",
         "pub fnc main(): int { /* outer /* borrow! mut item */ tail */ return 42; }",
@@ -48,4 +48,16 @@ fn nested_comments_obey_the_explicit_depth_budget() {
     assert_eq!(error.code, "E_SOURCE_LIMIT");
     assert!(error.message.contains("block comment nesting exceeds 64"));
     assert!(compile(&too_deep).is_err());
+}
+
+#[test]
+fn compact_copy_is_rejected_by_current_separator_contract() {
+    let error = compile("pub fnc main(): int { return copy!42; }").unwrap_err();
+    assert_eq!(error.code, "E_BANG_KEYWORD_WHITESPACE");
+    for word in ["copy", "take", "move", "borrow", "share", "pin", "drop"] {
+        assert_eq!(lex(&format!("{word}!value")).unwrap_err().code, "E_BANG_KEYWORD_WHITESPACE");
+        assert!(lex(&format!("{word}! value")).is_ok());
+        assert!(lex(&format!("{word}!=value")).is_ok());
+        assert!(lex(&format!("{word}!eq value")).is_ok());
+    }
 }

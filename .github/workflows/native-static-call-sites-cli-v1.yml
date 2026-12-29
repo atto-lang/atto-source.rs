@@ -1,0 +1,14 @@
+name: Native checked call-site CLI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --manifest-path native/Cargo.toml --locked --bin oresc
+      - run: node native/scripts/check-static-call-sites-cli.mjs native/target/debug/oresc
