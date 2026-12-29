@@ -16,7 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
     done
 } > "$tmp/focus.rs"
 rustc --edition=2021 --crate-name atto_compiler --crate-type rlib "$tmp/focus.rs" -o "$tmp/libatto_compiler.rlib"
-for suite in static_import_graph import_tree; do
+for suite in static_import_graph import_tree shared_nominal_matrix; do
     rustc --edition=2021 --test "tests/$suite.rs" --extern atto_compiler="$tmp/libatto_compiler.rlib" -o "$tmp/$suite"
     "$tmp/$suite" --quiet
 done
