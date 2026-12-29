@@ -399,6 +399,18 @@ fn string_mail_snapshots_utf8_and_fences_delivery() {
         owner.generation++;
         assert.equal(host.deliverNextString(2), false);
         assert.equal(host.retire(2), true);
+
+        const delivered = [], failures = [];
+        const auto = supervisedHost(mod, {
+            print_utf8(s) { delivered.push(s); },
+            print_newline() {}
+        }, [['workers', owner]], {onFailure: event => failures.push(event)});
+        assert.equal(auto.instantiate().main(), 0n);
+        assert.equal(auto.instantiate().main(), 0n);
+        assert.deepEqual(delivered, []);
+        await auto.whenIdle();
+        assert.deepEqual(failures, []);
+        assert.deepEqual(delivered, ['café 🦀', 'café 🦀', '', '', 'last', 'last']);
     "#,
         ])
         .stdin(Stdio::piped())

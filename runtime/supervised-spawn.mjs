@@ -1,6 +1,6 @@
 // Single-thread, synchronous admission for the browser Wasm guest. Only the
 // trusted host supplies bindings. Their names are selectors, never credentials.
-export function supervisedHost(mod, atto, bindings) {
+export function supervisedHost(mod, atto, bindings, {onFailure} = {}) {
     const children = new Map();
     const imports = Object.create(null);
     const authorities = new WeakMap();
@@ -13,6 +13,56 @@ export function supervisedHost(mod, atto, bindings) {
     const page = 65536;
     const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
     const live = c => c && c.owner.active === true && c.owner.generation === c.generation;
+
+    // Supplying a failure sink opts into automatic string delivery. Keep one
+    // ready entry per child and yield to the event loop after a bounded batch.
+    const automatic = onFailure !== undefined;
+    if (automatic && typeof onFailure !== 'function')
+        throw new TypeError('expected a failure callback');
+    const ready = new Set();
+    let scheduled = false;
+    let idle;
+    let resolveIdle;
+
+    function wake(id) {
+        if (!automatic) return;
+        ready.add(id);
+        if (!scheduled) {
+            scheduled = true;
+            idle = new Promise(resolve => { resolveIdle = resolve; });
+            setTimeout(pump, 0);
+        }
+    }
+
+    function pump() {
+        try {
+            for (let turns = 0; turns < 32 && ready.size; turns++) {
+                const id = ready.values().next().value;
+                ready.delete(id);
+                const c = children.get(id);
+                if (!c) continue;
+                if (!live(c)) {
+                    retire(id);
+                    continue;
+                }
+                try {
+                    deliver(id);
+                } catch (error) {
+                    // Never retry a turn whose effects may already be visible.
+                    retire(id);
+                    onFailure({id, type: c.type, generation: c.generation, error});
+                    continue;
+                }
+                if (children.has(id) && c.inbox.length) ready.add(id);
+            }
+        } finally {
+            if (ready.size) setTimeout(pump, 0);
+            else {
+                scheduled = false;
+                resolveIdle();
+            }
+        }
+    }
 
     // Bind these imports separately for every instance. Source offsets have
     // meaning only in the sending instance and never enter the queue.
@@ -31,6 +81,7 @@ export function supervisedHost(mod, atto, bindings) {
             utf8.decode(bytes);
             c.inbox.push(bytes);
             c.bytes += length;
+            wake(id);
         }});
         if (typeof atto.print_utf8 === 'function') {
             Object.defineProperty(local, 'print_str', {value(offset, length) {
@@ -86,38 +137,52 @@ export function supervisedHost(mod, atto, bindings) {
         });
         authorities.set(ref, imports[key].spawn_actor);
     }
+    function deliver(id) {
+        const c = children.get(id);
+        if (!live(c) || !c.inbox?.length || c.busy) return false;
+        if (c.sequence === 0x7fffffffffffffffn) throw new RangeError('mail sequence exhausted');
+        const memory = c.guest.memory.buffer;
+        const offset = memory.byteLength - page;
+        const data = c.inbox.shift();
+        c.bytes -= data.length;
+        const target = new Uint8Array(memory, offset, data.length);
+        c.busy = true;
+        try {
+            target.set(data);
+            c.guest.actor_receive(c.type, (BigInt(offset) << 32n) | BigInt(data.length), ++c.sequence);
+            return true;
+        } finally {
+            // A guest memory.grow can detach the original view.
+            new Uint8Array(c.guest.memory.buffer, offset, data.length).fill(0);
+            c.busy = false;
+        }
+    }
+
+    function retire(id) {
+        const c = children.get(id);
+        if (!c) return false;
+        ready.delete(id);
+        if (c.inbox) {
+            for (const bytes of c.inbox) bytes.fill(0);
+            c.inbox.length = 0;
+            c.bytes = 0;
+        }
+        c.owned.delete(id);
+        return children.delete(id);
+    }
+
     return Object.freeze({
         imports: Object.freeze(imports),
         instantiate,
+        retire,
+        whenIdle() { return idle ?? Promise.resolve(); },
         deliverNextString(id) {
-            const c = children.get(id);
-            if (!live(c) || !c.inbox?.length || c.busy) return false;
-            if (c.sequence === 0x7fffffffffffffffn) throw new RangeError('mail sequence exhausted');
-            const memory = c.guest.memory.buffer;
-            const offset = memory.byteLength - page;
-            const data = c.inbox.shift();
-            c.bytes -= data.length;
-            const target = new Uint8Array(memory, offset, data.length);
-            c.busy = true;
-            try {
-                target.set(data);
-                c.guest.actor_receive(c.type, (BigInt(offset) << 32n) | BigInt(data.length), ++c.sequence);
-                return true;
-            } finally {
-                target.fill(0);
-                c.busy = false;
-            }
+            return !automatic && deliver(id);
         },
         lookup(id) {
             const c = children.get(id);
             if (!live(c)) return;
             return {type: c.type, guest: c.guest, owner: c.owner};
-        },
-        retire(id) {
-            const c = children.get(id);
-            if (!c) return false;
-            c.owned.delete(id);
-            return children.delete(id);
         },
         get size() { return children.size; }
     });

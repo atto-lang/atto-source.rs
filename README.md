@@ -920,9 +920,31 @@ pub fnc main(): int {
 
 Use `host.instantiate().main()` on the object returned by
 `supervisedHost` so each instance reads its own string data. Supply
-`print_utf8(text)` and `print_newline()` for the example. The host driver
-calls `host.deliverNextString(id)` once per turn with the registered child
-reference. This adapter has no automatic scheduler.
+`print_utf8(text)` and `print_newline()` for the example. For automatic delivery,
+pass a synchronous failure callback as the fourth argument.
+
+```js
+const host = supervisedHost(mod, atto, [['workers', owner]], {
+    onFailure({id, type, generation, error}) {
+        console.error('Actor turn failed', id, type, generation, error);
+    }
+});
+host.instantiate().main();
+await host.whenIdle();
+```
+
+The single-threaded guest runs one string message per ready child in
+round-robin order and yields to the event loop after at most 32 turns.
+A trap retires that child and discards its remaining messages before
+calling the failure callback. Queued work for revoked owners is discarded
+when selected. The callback should return normally. `whenIdle()` waits for
+the current automatic queue to drain, including sends during delivery.
+It does not wait for future sends or asynchronous supervisor actions.
+
+Omit the fourth argument for manual delivery. The driver then calls
+`host.deliverNextString(id)` once per turn and handles traps directly.
+Manual delivery returns false while automatic delivery is enabled.
+Run `node --test tests/supervised-spawn.test.mjs` for host-level checks.
 
 The `atto.string_mail.v1` custom section has one byte per actor type.
 A value of 1 selects UTF-8 mail. The `atto.actor_send_string` import takes
