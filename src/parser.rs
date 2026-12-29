@@ -869,6 +869,12 @@ impl Parser {
             }
             "ActorRef" => {
                 self.expect(Tok::Lt, "'<' after ActorRef")?;
+                if self.is_word("int") || self.is_word("bool") {
+                    let ty = if self.is_word("int") { Type::IntMailbox } else { Type::BoolMailbox };
+                    self.advance();
+                    self.expect(Tok::Gt, "'>'")?;
+                    return Ok(ty);
+                }
                 let (actor, apos) = self.ident("an actor name")?;
                 self.expect(Tok::Gt, "'>'")?;
                 Type::NamedRef(self.type_name(actor, apos))
@@ -2447,7 +2453,7 @@ impl Parser {
             return Err(required(self.pos()));
         }
 
-        let qualified = self.eat_word("supervisor");
+        let qualified = *self.peek_at(1) == Tok::Dot && self.eat_word("supervisor");
         if qualified { self.expect(Tok::Dot, "'.' before supervisor binding")?; }
         let (slot, pos) = self.ident("a supervisor binding")?;
         let supervisor = SupervisorSlot::new(&slot).ok_or_else(||
@@ -3248,11 +3254,11 @@ impl Parser {
             let (name, pos) = self.ident("a parameter name")?;
             let omittable = !self.default_pair() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
-            let ty = self.parse_type()?;
+            let ty = if self.eat_word("SupervisorRef") { Type::SupervisorRef } else { self.parse_type()? };
             let mutable = self.eat_word("mut");
             return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
         }
-        let ty = self.parse_type()?;
+        let ty = if self.eat_word("SupervisorRef") { Type::SupervisorRef } else { self.parse_type()? };
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
         let omittable = !self.default_pair() && self.eat(&Tok::Question);

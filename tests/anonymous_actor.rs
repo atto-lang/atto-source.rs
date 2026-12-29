@@ -216,3 +216,106 @@ fn named_spawn_options_are_static_and_unambiguous() {
     assert_eq!(compile(&shadowed).unwrap_err().code, "E_SUPERVISOR_BINDING");
     compile(&shadowed.replace("= workers;", "= supervisor.workers;")).unwrap();
 }
+
+const FACTORY: &str = r#"
+pub fnc make_worker(SupervisorRef owner): ActorRef<int> {
+    return spawn Actor.create({
+        susp receive(ActorMail<int> mail) -> void { stdio.println(mail.value); }
+    }) with { supervisor = owner; };
+}
+fnc forward_owner(SupervisorRef s): ActorRef<int> {
+    return make_worker(s);
+}
+pub fnc main(): int {
+    val a = make_worker(supervisor.workers);
+    val b = forward_owner(supervisor.audit);
+    a.send(41);
+    b.send(99);
+    return 0;
+}
+"#;
+
+#[test]
+fn factory_keeps_supervisor_and_mailbox_authority_separate() {
+    let wasm = compile(FACTORY).unwrap();
+    assert_eq!(
+        wasm,
+        compile(&FACTORY.replace("with { supervisor = owner; }", "under owner")).unwrap()
+    );
+    for bad in [
+        FACTORY.replace("supervisor.workers", "42"),
+        FACTORY.replace("supervisor.audit", "a"),
+        FACTORY.replace("a.send(41)", "a.send(false)"),
+        FACTORY.replace("ActorRef<int>", "ActorRef<bool>"),
+        FACTORY.replace("return spawn", "val leaked = owner; return spawn"),
+        FACTORY.replace("return spawn", "stdio.println(owner); return spawn"),
+        FACTORY.replace("SupervisorRef owner", "int owner"),
+        FACTORY.replace("SupervisorRef owner", "SupervisorRef mut owner"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+    let mut child = Command::new("node").args(["--input-type=module","-e",r#"
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        import {supervisedHost} from './runtime/supervised-spawn.mjs';
+        const mod = new WebAssembly.Module(readFileSync(0));
+        const owner = () => ({capacity: 1, generation: 1, active: true, authorize: t => t === 0});
+        const workers = owner(), audit = owner(), output = [], queue = [];
+        const atto = {
+            actor_send(id, value) { queue.push([id, value]); },
+            print_i64(n) { output.push(Number(n)); }, print_newline() {}
+        };
+        const host = supervisedHost(mod, atto, [['workers', workers], ['audit', audit]]);
+        const other = supervisedHost(mod, atto, [['workers', owner()], ['audit', owner()]]);
+        const spawn = host.imports.atto.spawn_under;
+        for (const fake of [null, 1, {}, workers, other.imports['atto.supervisor.workers'].reference()])
+            assert.equal(spawn(fake, 0), 0);
+        assert.equal(host.size, 0);
+        assert.equal(new WebAssembly.Instance(mod, host.imports).exports.main(), 0n);
+        assert.equal(host.lookup(1).owner, workers);
+        assert.equal(host.lookup(2).owner, audit);
+        for (const [id, value] of queue) {
+            const {guest, type} = host.lookup(id);
+            guest.actor_receive(type, value, 1n);
+        }
+        assert.deepEqual(output, [41, 99]);
+        const ref = host.imports['atto.supervisor.workers'].reference();
+        host.retire(1);
+        workers.generation++;
+        assert.equal(spawn(ref, 0), 0);
+        assert.equal(host.size, 1);
+    "#]).stdin(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn bool_protocol_factory_preserves_the_send_type() {
+    let source = r#"
+        define actor Flag as
+            receive(ActorMail<bool> mail): void { stdio.println(mail.value); }
+        end
+        pub fnc make(SupervisorRef supervisor): ActorRef<bool> {
+            return spawn Flag() under supervisor;
+        }
+        fnc post(ActorRef<bool> flag): void { flag.send(true); }
+        pub fnc main(): int {
+            val flag = make(supervisor.workers);
+            post(flag);
+            return 0;
+        }
+    "#;
+    let wasm = compile(source).unwrap();
+    assert_eq!(
+        wasm,
+        compile(&source.replace("under supervisor", "with { supervisor = supervisor; }")).unwrap()
+    );
+    for bad in [
+        source.replace("flag.send(true)", "flag.send(1)"),
+        source.replace("flag.send(true)", "flag.receive(true)"),
+        source.replace("post(flag)", "post(1)"),
+        source.replace("post(flag)", "make(flag)"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+}

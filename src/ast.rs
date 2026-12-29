@@ -32,6 +32,11 @@ pub enum Type {
     Enum(u32),
     /// `ActorRef<A>` for `Program::actors[i]`: a copyable mailbox capability.
     ActorRef(u32),
+    /// Protocol-only send capabilities, independent of the concrete actor.
+    IntMailbox,
+    BoolMailbox,
+    /// Non-DATA authority for a synchronous factory parameter.
+    SupervisorRef,
     /// First executable ADT profiles; their payloads use the checked module heap.
     /// Other generic instantiations reject without emitting an artifact.
     OptionInt,
@@ -72,6 +77,9 @@ impl Type {
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
             Type::Error => "Error",
+            Type::IntMailbox => "ActorRef<int>",
+            Type::BoolMailbox => "ActorRef<bool>",
+            Type::SupervisorRef => "SupervisorRef",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
             _ => "object",

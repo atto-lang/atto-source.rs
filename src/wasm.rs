@@ -106,7 +106,8 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 fn vt(t: Type) -> Option<u8> {
     match t {
         Type::Int | Type::Error => Some(I64),
-        Type::Bool => Some(I32),
+        Type::Bool | Type::IntMailbox | Type::BoolMailbox => Some(I32),
+        Type::SupervisorRef => Some(0x6f), // externref
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
@@ -1166,9 +1167,17 @@ impl Emit<'_> {
                 self.i32c(*n as i32);
                 self.call(self.l.helper(H_ALLOC));
             }
+            TExpr::SupervisorBinding(slot) => self.call(self.l.import(Import::SupervisorBinding(*slot))),
             TExpr::Spawn((a, owner)) => {
+                let import = match owner {
+                    crate::check::SpawnOwner::Binding(slot) => Import::ActorSpawn(*slot),
+                    crate::check::SpawnOwner::Parameter(local) => {
+                        self.get(*local);
+                        Import::SpawnUnder
+                    }
+                };
                 self.i32c(*a as i32);
-                self.call(self.l.import(Import::ActorSpawn(*owner)));
+                self.call(self.l.import(import));
                 // Reuse the expression scratch local. Never retry admission
                 // or let a rejected reference reach a caller or DATA send.
                 self.shift_used = true;
@@ -1888,6 +1897,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintStr => Sig(vec![I32, I32], vec![]),
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
+            Import::SupervisorBinding(_) => Sig(vec![], vec![0x6f]),
+            Import::SpawnUnder => Sig(vec![0x6f, I32], vec![I32]),
             Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
@@ -1896,7 +1907,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::TraceSpanBegin => Sig(vec![I32, I32], vec![I64]),
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
-        if let Import::ActorSpawn(slot) = imp {
+        if let Import::ActorSpawn(slot) | Import::SupervisorBinding(slot) = imp {
             name(&mut import_sec, &format!("atto.supervisor.{}", slot.name()));
         } else {
             name(&mut import_sec, "atto");
@@ -2341,6 +2352,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         .imports
         .iter()
         .map(|i| match i {
+            Import::SupervisorBinding(slot) => format!("atto.supervisor.{}.reference", slot.name()),
             Import::ActorSpawn(slot) => format!("atto.supervisor.{}.spawn_actor", slot.name()),
             _ => format!("atto.{}", i.name()),
         })

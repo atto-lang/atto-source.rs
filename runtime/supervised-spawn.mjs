@@ -3,7 +3,10 @@
 export function supervisedHost(mod, atto, bindings) {
     const children = new Map();
     const imports = Object.create(null);
-    imports.atto = atto;
+    const authorities = new WeakMap();
+    imports.atto = Object.create(atto, {
+        spawn_under: {value: (ref, type) => authorities.get(ref)?.(type) ?? 0}
+    });
     let next = 1;
     let initializing = false;
     const owners = new Set();
@@ -23,7 +26,9 @@ export function supervisedHost(mod, atto, bindings) {
         const admitted = type => owner.authorize(type, generation) === true &&
             owner.generation === generation && owner.active === true;
         const owned = new Set();
+        const ref = Object.freeze(Object.create(null));
         imports[key] = Object.freeze({
+            reference: () => ref,
             spawn_actor(type) {
                 if (initializing || type < 0 || next > 0x7fffffff ||
                     owned.size >= capacity) return 0;
@@ -43,6 +48,7 @@ export function supervisedHost(mod, atto, bindings) {
                 }
             }
         });
+        authorities.set(ref, imports[key].spawn_actor);
     }
     return Object.freeze({
         imports: Object.freeze(imports),

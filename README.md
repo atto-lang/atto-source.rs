@@ -843,8 +843,8 @@ Use `with { supervisor = workers; }` for the options form or `under workers`
 for the short form. Both emit the same Wasm. The native inline expression can
 end with `end under workers;`. Named actors use `spawn Worker() under workers`.
 
-The selector is a host binding name. A local or parameter of the same name
-makes the short name ambiguous. Use `under supervisor.workers` or
+The selector can be an immutable SupervisorRef parameter or a host binding.
+A DATA local with the same name makes the short name ambiguous. Use `under supervisor.workers` or
 `with { supervisor = supervisor.workers; }` to explicitly select the host
 binding. Dynamic expressions and local DATA values cannot provide authority.
 Unknown fields (including schedule, resources and init), duplicate owners,
@@ -868,3 +868,35 @@ predicate. Retire stopped children explicitly. Resolve the reference through
 implement cross-thread scheduling, durable restart, TenantVM authorization or
 a supervisor CONTROL queue. Existing hosts using only `atto.actor_spawn`
 must migrate before running these guests.
+
+### Passing supervision authority into a factory
+
+```atto
+pub fnc make_worker(SupervisorRef owner): ActorRef<int> {
+    return spawn Actor.create({
+        susp receive(ActorMail<int> mail) -> void { stdio.println(mail.value); }
+    }) with { supervisor = owner; };
+}
+
+pub fnc main(): int {
+    val a = make_worker(supervisor.workers);
+    val b = make_worker(supervisor.audit);
+    a.send(41);
+    b.send(99);
+    return 0;
+}
+```
+
+A synchronous free function can accept an immutable, required
+`SupervisorRef` parameter and forward it to another factory. Use a host
+binding such as `supervisor.workers` at the call site. The factory can also
+write `under owner`. Supervisor parameters cannot be read as DATA or sent
+in mail. The Wasm host supplies an opaque `externref` through
+`atto.supervisor.<binding>.reference()`. The `atto.spawn_under(ref, type)`
+import accepts only references issued by this host and uses the same admission
+checks as direct spawning. Hosts must support Wasm reference types.
+
+A factory can expose `ActorRef<int>` or `ActorRef<bool>` for a matching
+mailbox without revealing the concrete actor type. Only `send` is exposed.
+Strings, arbitrary captures, suspended factories and typed spawn recovery
+are outside this profile.
