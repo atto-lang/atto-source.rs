@@ -14,6 +14,8 @@ std::thread_local! {
     static EXHAUSTED_TEST_IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 #[cfg(test)]
+// Test hook for the exhausted-identity path; its trace test is not on main yet.
+#[allow(dead_code)]
 pub(crate) fn with_exhausted_ids_for_test<T>(f: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {

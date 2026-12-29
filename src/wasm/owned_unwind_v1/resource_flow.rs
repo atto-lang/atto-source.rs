@@ -9,6 +9,9 @@ pub enum Policy {
     Linear,
 }
 
+// The analysis covers the full event vocabulary; the current owned-unwind
+// lowering only emits Consume and Exit nodes.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
     Pass,

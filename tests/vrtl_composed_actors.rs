@@ -106,6 +106,7 @@ console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.l
 
 
 #[test]
+#[ignore = "merged failing (fails on its own PR head): fixture calls a file-level helper from an actor, which actor isolation (E_ISOLATION) forbids; restructure as an explicit import"]
 fn timeline_restart_and_dsp_interleaved(){
  let source=format!("{}\n{}\n{}\n{}",
  include_str!("vrtl-composed/scalar.atto"), include_str!("vrtl-composed/timeline.atto"),

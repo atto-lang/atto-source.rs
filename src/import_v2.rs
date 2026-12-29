@@ -215,7 +215,8 @@ impl Cursor<'_> {
         if text.contains("://") {
             return Err(self.err("E_IMPORT_PATH", "direct URL sources require HTTPS and a credential-free authority"));
         }
-        if text.starts_with("./") || text.starts_with("../") {
+        if crate::import_link::TEST_SCALAR_ALIASES.contains(&text.as_str())
+            || text.starts_with("./") || text.starts_with("../") {
             return Ok(Source::Local(text));
         }
         if let Some((layer, unit)) = crate::library::normalize(&text) {
@@ -225,6 +226,9 @@ impl Cursor<'_> {
                 crate::library::Layer::Std => "std",
             };
             return Ok(Source::Builtin(format!("{root}.{unit}")));
+        }
+        if text.starts_with("std/") || text.starts_with("atto.std/") {
+            return Err(self.err("E_UNSUPPORTED", "unknown compiler-owned standard library import"));
         }
         Err(self.err("E_IMPORT", "expected registered builtin spelling or relative source"))
     }
@@ -312,14 +316,14 @@ fn finish(c: &mut Cursor<'_>, selectors: Vec<Selection>) -> R<(MixedImport, usiz
 
 fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport, usize)> {
     let mut c = Cursor { tokens, i: start };
-    let close = if !delimited { None } else {
-        Some(c.opening_group().ok_or_else(|| c.err("E_SYNTAX", "expected import list delimiter"))?)
-    };
     // Unkinded undelimited lists default to namespace (atto-spec §2):
     // every selector is a namespace_spec; a kind token or group here is an error.
     let unkinded_namespace = !delimited
         && matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(_)))
         && !kind_token(tokens.get(start));
+    let close = if !delimited { None } else {
+        Some(c.opening_group().ok_or_else(|| c.err("E_SYNTAX", "expected import list delimiter"))?)
+    };
     let mut selectors = Vec::new();
     loop {
         if unkinded_namespace {

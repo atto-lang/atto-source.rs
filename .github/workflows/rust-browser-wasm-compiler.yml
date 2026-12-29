@@ -18,6 +18,8 @@ on:
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - 'scripts/verify-browser-release.mjs'
+      - 'scripts/verify-browser-cargo-tests.mjs'
+      - 'scripts/native-cargo-bin-inventory.mjs'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
   push:
     branches: [main]
@@ -35,6 +37,8 @@ on:
       - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - 'scripts/verify-browser-release.mjs'
+      - 'scripts/verify-browser-cargo-tests.mjs'
+      - 'scripts/native-cargo-bin-inventory.mjs'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
 
 permissions:

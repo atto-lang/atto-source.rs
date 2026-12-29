@@ -78,13 +78,16 @@ impl Plan {
     pub fn total_bytes(&self) -> u64 { self.total_bytes }
 
     pub fn new(layout: Storage, fields: Vec<ScalarField>, len: u64) -> Result<Self, PlanError> {
-        if fields.is_empty() || fields.len() > MAX_FIELDS || fields.iter().any(|f|
-            f.size == 0 || f.align == 0 || !f.align.is_power_of_two() || f.align > 4096
-        ) {
+        if fields.is_empty()
+            || fields.len() > MAX_FIELDS
+            || fields
+                .iter()
+                .any(|f| f.size == 0 || f.align == 0 || !f.align.is_power_of_two() || f.align > 4096)
+        {
             return Err(PlanError::InvalidField);
         }
         let width = match layout {
-            Storage::Aosoa(n) if !super::collection_layout::valid_aosoa_lanes(u64::from(n)) =>
+            Storage::Aosoa(n) if !super::collection_layout::is_valid_aosoa_lanes(u64::from(n)) =>
                 return Err(PlanError::InvalidBlock),
             Storage::Aosoa(n) => u64::from(n),
             _ => 1,
@@ -104,7 +107,8 @@ impl Plan {
                     Storage::Soa => len,
                     Storage::Aosoa(_) => width,
                 };
-                cursor = cursor.checked_add(stride.checked_mul(count).ok_or(PlanError::SizeOverflow)?)
+                cursor = cursor
+                    .checked_add(stride.checked_mul(count).ok_or(PlanError::SizeOverflow)?)
                     .ok_or(PlanError::SizeOverflow)?;
             }
             match layout {
@@ -127,7 +131,9 @@ impl Plan {
             return Err(PlanError::SizeOverflow);
         }
         Ok(Self {
-            layout, len, fields,
+            layout,
+            len,
+            fields,
             field_offsets: offsets,
             field_strides: strides,
             row_or_block_stride,
@@ -159,13 +165,14 @@ impl Plan {
             Storage::Soa => (0, index),
             Storage::Aosoa(n) => {
                 let lanes = u64::from(n);
-                if !super::collection_layout::valid_aosoa_lanes(lanes) {
+                if !super::collection_layout::is_valid_aosoa_lanes(lanes) {
                     return None;
                 }
                 (index.checked_div(lanes)?.checked_mul(self.row_or_block_stride)?, index.checked_rem(lanes)?)
             }
         };
-        let offset = base.checked_add(*self.field_offsets.get(field)?)?
+        let offset = base
+            .checked_add(*self.field_offsets.get(field)?)?
             .checked_add(lane.checked_mul(*self.field_strides.get(field)?)?)?;
         let end = offset.checked_add(descriptor.size)?;
         (offset % descriptor.align == 0 && end <= self.total_bytes).then_some(offset)
@@ -212,6 +219,10 @@ mod tests {
         assert_eq!(bad.offset(0, 0), None);
         bad.layout = Storage::Aosoa(1025);
         assert_eq!(bad.offset(0, 0), None);
+        for width in [3, 7, 1023] {
+            bad.layout = Storage::Aosoa(width);
+            assert_eq!(bad.offset(0, 0), None);
+        }
         let mut bad = valid.clone();
         bad.total_bytes = MAX_BYTES + 1;
         assert_eq!(bad.offset(0, 0), None);
@@ -239,13 +250,21 @@ mod tests {
     }
 
     #[test]
-    fn lane_widths_match_the_abi() {
-        for n in 0u16..=1025 {
-            let result = Plan::new(Storage::Aosoa(n), fields(), 3);
-            if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024) {
-                assert!(result.is_ok(), "{n}");
-            } else {
-                assert_eq!(result, Err(PlanError::InvalidBlock), "{n}");
+    fn every_u16_width_matches_canonical_abi_and_planner() {
+        const LEGAL: [u16; 11] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
+        for width in 0..=u16::MAX {
+            let expected = LEGAL.contains(&width);
+            assert_eq!(super::super::collection_layout::is_valid_aosoa_lanes(u64::from(width)), expected);
+            match Plan::new(Storage::Aosoa(width), fields(), 1) {
+                Ok(plan) => {
+                    assert!(expected, "unexpected width {width}");
+                    assert_eq!(plan.offset(0, 0), Some(0));
+                    assert_eq!(plan.offset(1, 0), None);
+                }
+                Err(err) => {
+                    assert!(!expected, "rejected width {width}: {err:?}");
+                    assert_eq!(err, PlanError::InvalidBlock);
+                }
             }
         }
     }
@@ -254,8 +273,20 @@ mod tests {
     fn rejects_invalid_layouts_bounds_and_overflow() {
         assert_eq!(Plan::new(Storage::Aosoa(0), fields(), 1), Err(PlanError::InvalidBlock));
         assert_eq!(Plan::new(Storage::Aosoa(1025), fields(), 1), Err(PlanError::InvalidBlock));
+        for lanes in [3, 7, 1023] {
+            assert_eq!(Plan::new(Storage::Aosoa(lanes), fields(), 5), Err(PlanError::InvalidBlock));
+        }
+        // Accepted edge widths come from the shared layout ABI contract.
+        for lanes in [1, 2, 512, 1024] {
+            let plan = Plan::new(Storage::Aosoa(lanes), fields(), u64::from(lanes) + 1).expect("power-of-two width must remain legal");
+            assert!(plan.offset(u64::from(lanes), 0).is_some());
+            assert_eq!(plan.offset(u64::from(lanes) + 1, 0), None);
+        }
         assert_eq!(Plan::new(Storage::Aos, vec![], 1), Err(PlanError::InvalidField));
-        assert_eq!(Plan::new(Storage::Aos, vec![ScalarField { size: 3, align: 3 }], 1), Err(PlanError::InvalidField));
+        assert_eq!(
+            Plan::new(Storage::Aos, vec![ScalarField { size: 3, align: 3 }], 1),
+            Err(PlanError::InvalidField)
+        );
         assert_eq!(Plan::new(Storage::Soa, fields(), u64::MAX), Err(PlanError::SizeOverflow));
         assert_eq!(Plan::new(Storage::Aosoa(16), fields(), u64::MAX), Err(PlanError::SizeOverflow));
         assert_eq!(Plan::new(Storage::Aos, fields(), 0).unwrap().offset(0, 0), None);
@@ -287,8 +318,10 @@ mod tests {
                 }
                 ranges.sort_unstable();
                 for adjacent in ranges.windows(2) {
-                    assert!(adjacent[0].1 <= adjacent[1].0,
-                            "overlapping active cells: {layout:?} len={len} {adjacent:?}");
+                    assert!(
+                        adjacent[0].1 <= adjacent[1].0,
+                        "overlapping active cells: {layout:?} len={len} {adjacent:?}"
+                    );
                 }
                 assert_eq!(plan.offset(len, 0), None);
                 assert_eq!(plan.offset(0, sizes.len()), None);
@@ -461,8 +494,12 @@ mod tests {
 
     #[test]
     fn protects_column_alignment_even_for_nonmultiple_sizes() {
-        let plan = Plan::new(Storage::Soa,
-            vec![ScalarField { size: 9, align: 8 }, ScalarField { size: 1, align: 1 }], 3).unwrap();
+        let plan = Plan::new(
+            Storage::Soa,
+            vec![ScalarField { size: 9, align: 8 }, ScalarField { size: 1, align: 1 }],
+            3,
+        )
+        .unwrap();
         assert_eq!(plan.offset(1, 0), Some(16));
         assert_eq!(plan.offset(2, 0), Some(32));
         assert_eq!(plan.offset(0, 1), Some(48));

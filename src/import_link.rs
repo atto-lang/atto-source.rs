@@ -13,6 +13,7 @@ const RESERVED: &str = "__atto_file_import_";
 const MAX_FILES: usize = 16;
 const MAX_BINDINGS: usize = 256;
 const MAX_TOKENS: usize = 32768;
+
 const BUILTIN_TEST_SCALAR_KEY: &str = "__atto_compiler_owned_testing_scalar";
 const BUILTIN_TEST_SCALAR_SOURCE: &str = include_str!("../stdlib/testing_scalar.atto");
 pub(crate) const TEST_SCALAR_ALIASES: [&str; 4] = [
@@ -139,13 +140,7 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         let explicit_selector = (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
-        // The embedded scalar functions use the flat fnc selector below.
-        // Match the source of this clause only, never a later import.
-        let embedded = word(toks.get(i), "fnc") && toks[i..].windows(3)
-            .take_while(|w| !matches!(w[0].tok, Tok::Semi | Tok::Eof))
-            .any(|w| word(w.first(), "from") && w[2].tok == Tok::Semi
-                && matches!(&w[1].tok, Tok::Str(s) if TEST_SCALAR_ALIASES.contains(&s.as_str())));
-        if !embedded && (explicit_selector || crate::import_v2::is_mixed(toks, i)) {
+        if explicit_selector || crate::import_v2::is_mixed(toks, i) {
             let (mut typed, end) = crate::import_v2::parse_mixed(toks, i)?;
             if !crate::import_v2::local_file_view_group(&typed) {
                 return Err(diagnostic(pos, "E_UNSUPPORTED", "only flat local direct-function selections and one file namespace view are linked"));
@@ -168,13 +163,6 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         }
         let mut namespace = None;
         let mut names = Vec::new();
-        // Canonical typed function-import spelling is an optional modifier
-        // on the already admitted named-function source linker.
-        let typed_function_import = word(toks.get(i), "fnc");
-        if typed_function_import { i += 1; }
-        if typed_function_import && toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
-            return Err(diagnostic(pos, "E_SYNTAX", "typed function import requires explicit function names"));
-        }
         if toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
             i += 1;
             require_word(toks, &mut i, "as", pos)?;

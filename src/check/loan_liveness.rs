@@ -152,6 +152,11 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
                 || expr_mentions(b, target, fuel)
                 || expr_mentions(c, target, fuel)
         }
+        ExprKind::Index(base, index) =>
+            expr_mentions(base, target, fuel) || expr_mentions(index, target, fuel),
+        ExprKind::Slice { base, start, end, step } => expr_mentions(base, target, fuel)
+            || [start, end, step].into_iter().flatten().any(|e| expr_mentions(e, target, fuel)),
+        ExprKind::Spread(item) => expr_mentions(item, target, fuel),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) => {
             args.iter().any(|e| expr_mentions(e, target, fuel))
         }
@@ -164,14 +169,6 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
             LambdaBody::Statement(s) => stmt_mentions(s, target, fuel),
             LambdaBody::Block(body) => body.iter().any(|s| stmt_mentions(s, target, fuel)),
         },
-        ExprKind::Index(base, idx) => expr_mentions(base, target, fuel) || expr_mentions(idx, target, fuel),
-        ExprKind::Slice { base, start, end, step } => {
-            expr_mentions(base, target, fuel)
-                || start.as_ref().is_some_and(|e| expr_mentions(e, target, fuel))
-                || end.as_ref().is_some_and(|e| expr_mentions(e, target, fuel))
-                || step.as_ref().is_some_and(|e| expr_mentions(e, target, fuel))
-        }
-        ExprKind::Spread(inner) => expr_mentions(inner, target, fuel),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)

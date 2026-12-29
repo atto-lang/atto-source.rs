@@ -74,7 +74,7 @@ fn malformed_scalar_attachments_fail_without_artifacts() {
     for (source, code) in [
         ("define actor C as end define state on actor C as {}", "E_STATE"),
         ("define actor C as end define state on actor C as { int count; }", "E_SYNTAX"),
-        ("define actor C as end define state on actor C as { let int count; val bool count; }", "E_DUPLICATE"),
+        ("define actor C as end define state on actor C as { let int count; val bool count: false; }", "E_DUPLICATE"),
         ("define actor C as end define state on actor C as { let string count; }", "E_UNSUPPORTED_TYPE"),
         ("define actor C as end define state on actor C as { let int count: true; }", "E_SYNTAX"),
         ("define actor C as end define state on actor C as { val bool ready: 3; }", "E_SYNTAX"),

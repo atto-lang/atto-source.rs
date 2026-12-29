@@ -235,7 +235,8 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                 if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
                     && normalize(raw).and_then(|(layer, unit)| find(layer, unit, target_os())).is_none()
                 {
-                    return Err(err(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+                    return Err(err(pos, "E_UNSUPPORTED", format!(
+                        "unknown compiler-owned atto.std module '{raw}' (standard library import)")));
                 }
             }
             selector = quoted;

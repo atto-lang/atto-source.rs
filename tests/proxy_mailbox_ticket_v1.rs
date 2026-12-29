@@ -1,8 +1,5 @@
-#[path = "../src/proxy_receipt_gate_v1.rs"]
-mod proxy_receipt_gate_v1;
-#[path = "../src/proxy_mailbox_ticket_v1.rs"]
-mod proxy_mailbox_ticket_v1;
-use proxy_receipt_gate_v1::ReceiptIdentityV1 as Id;
+use atto_compiler::proxy_mailbox_ticket_v1;
+use atto_compiler::proxy_receipt_gate_v1::ReceiptIdentityV1 as Id;
 use proxy_mailbox_ticket_v1::{Admission, HostProxyMailboxTicketsV1 as Mailbox, TicketState};
 use std::sync::Arc;
 

@@ -21,6 +21,7 @@ export CARGO_NET_OFFLINE=true
 # Use the site's current reproducible optimization profile; fail closed if
 # the compiled compiler exceeds the 1-MiB web-distribution size budget.
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+RUSTUP_TOOLCHAIN=1.85.1 node scripts/verify-browser-cargo-tests.mjs
 cargo +1.85.1 check --locked --offline --all-targets
 cargo +1.85.1 test --locked --offline --lib \
   --test alloc_foundations_compiler_owned --test stdlib_native_guest \

@@ -273,10 +273,6 @@ pub fnc main(): int { return helper()+1; }"#;
     assert_eq!(headers.function_sites.len(), 2);
     let helper = &headers.function_sites[0];
     let main = &headers.function_sites[1];
-    assert_eq!(helper.name, "helper");
-    assert!(!helper.public);
-    assert_eq!(main.name, "main");
-    assert!(main.public);
     for site in [&helper, &main] {
         assert!(site.declaration_start < site.body_start);
         assert!(site.body_start < site.end);

@@ -8,7 +8,9 @@ const MAX_FLOW_OPERATIONS: usize = 100_000;
 const MAX_FLOW_OUTPUT_BYTES: usize = 1_048_576;
 
 fn charge(used: &mut usize, cost: usize) -> Result<(), String> {
-    let next = used.checked_add(cost).ok_or("scalar flow operation budget exceeded")?;
+    let next = used
+        .checked_add(cost)
+        .ok_or("scalar flow operation budget exceeded")?;
     if next > MAX_FLOW_OPERATIONS {
         return Err("scalar flow operation budget exceeded".into());
     }
@@ -45,7 +47,9 @@ fn emit_expr(root: &Expr, events: &mut Vec<Value>, used: &mut usize) -> Result<(
                 pending.push((a, false));
             }
             Expr::Call { name, .. } => {
-                return Err(format!("unsupported CFG interprocedural effect summary: {name}"));
+                return Err(format!(
+                    "unsupported CFG interprocedural effect summary: {name}"
+                ));
             }
         }
     }
@@ -85,7 +89,11 @@ pub fn export_scalar_flow(module: &Module, max_uninterrupted_units: u64) -> Resu
         }));
     }
     let manifest = json!({"schema_version":1,"effects_complete":true,"functions":functions});
-    if serde_json::to_vec(&manifest).map_err(|e| e.to_string())?.len() > MAX_FLOW_OUTPUT_BYTES {
+    if serde_json::to_vec(&manifest)
+        .map_err(|e| e.to_string())?
+        .len()
+        > MAX_FLOW_OUTPUT_BYTES
+    {
         return Err("scalar flow manifest exceeds analyzer input size budget".into());
     }
     Ok(manifest)
@@ -130,7 +138,9 @@ mod tests {
     fn rejects_unvalidated_public_mir() {
         let mut module = lower("fnc f(int a): int { return a; }");
         module.functions[0].return_value = Expr::Name("ghost".into());
-        assert!(export_scalar_flow(&module, 10).unwrap_err().contains("undeclared"));
+        assert!(export_scalar_flow(&module, 10)
+            .unwrap_err()
+            .contains("undeclared"));
         module.functions[0].return_value = Expr::Name("a".into());
         module.functions[0].params.push("a".into());
         assert!(export_scalar_flow(&module, 10).is_err());
@@ -142,11 +152,16 @@ mod tests {
         let module = lower("fnc f(int a, int b): int { return a - b; }");
         let v = export_scalar_flow(&module, 10).unwrap();
         let ops = v["functions"][0]["blocks"][0]["ops"].as_array().unwrap();
-        assert_eq!(&ops[2..], &[
-            json!({"kind":"read","place":"a"}), json!({"kind":"compute","units":1}),
-            json!({"kind":"read","place":"b"}), json!({"kind":"compute","units":1}),
-            json!({"kind":"compute","units":1}),
-        ]);
+        assert_eq!(
+            &ops[2..],
+            &[
+                json!({"kind":"read","place":"a"}),
+                json!({"kind":"compute","units":1}),
+                json!({"kind":"read","place":"b"}),
+                json!({"kind":"compute","units":1}),
+                json!({"kind":"compute","units":1}),
+            ]
+        );
     }
     #[test]
     fn deep_scalar_expression_is_iterative_and_bounded() {
@@ -156,13 +171,23 @@ mod tests {
             module.functions[0].return_value = Expr::Negate(Box::new(old));
         }
         let v = export_scalar_flow(&module, 4096).unwrap();
-        assert_eq!(v["functions"][0]["blocks"][0]["ops"].as_array().unwrap().len(), 4096);
+        assert_eq!(
+            v["functions"][0]["blocks"][0]["ops"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4096
+        );
         let old = std::mem::replace(&mut module.functions[0].return_value, Expr::Integer(0));
         module.functions[0].return_value = Expr::Negate(Box::new(old));
-        assert!(export_scalar_flow(&module, 4097).unwrap_err().contains("node budget"));
+        assert!(export_scalar_flow(&module, 4097)
+            .unwrap_err()
+            .contains("node budget"));
         // Destroy the deep input iteratively, too; its ownership is caller-side.
         let mut expr = std::mem::replace(&mut module.functions[0].return_value, Expr::Integer(0));
-        while let Expr::Negate(inner) = expr { expr = *inner; }
+        while let Expr::Negate(inner) = expr {
+            expr = *inner;
+        }
     }
     #[test]
     fn operation_charge_is_atomic_on_denial() {

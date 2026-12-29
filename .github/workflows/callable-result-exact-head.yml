@@ -7,12 +7,26 @@ on:
     paths:
       - 'src/**'
       - 'tests/callable*'
+      - 'tests/typed_partial_masks.mjs'
+      - 'tests/typed_lambda_guest.mjs'
+      - 'tests/marker-free-invocation-guest.mjs'
+      - 'tests/bare_receiver.rs'
+      - 'tests/fnc_library.rs'
+      - 'tests/inline_self_receiver_parity.rs'
+      - 'tests/inheritance_current_main.rs'
       - 'Cargo*'
       - '.github/workflows/callable-result-exact-head.yml'
   pull_request:
     paths:
       - 'src/**'
       - 'tests/callable*'
+      - 'tests/typed_partial_masks.mjs'
+      - 'tests/typed_lambda_guest.mjs'
+      - 'tests/marker-free-invocation-guest.mjs'
+      - 'tests/bare_receiver.rs'
+      - 'tests/fnc_library.rs'
+      - 'tests/inline_self_receiver_parity.rs'
+      - 'tests/inheritance_current_main.rs'
       - 'Cargo*'
       - '.github/workflows/callable-result-exact-head.yml'
 permissions:
@@ -44,6 +58,10 @@ jobs:
       - name: Build actual compiler
         run: cargo +1.85.1 build --locked --bin attoc
       - name: Execute callable IR tests
-        run: cargo +1.85.1 test --locked --test callable_ir
+        run: cargo +1.85.1 test --locked --test callable_ir --test fnc_library --test inline_self_receiver_parity --test inheritance_current_main --test bare_receiver
       - name: Compile and execute callable Wasm guests
-        run: node tests/callable_guest_execution.mjs
+        run: |
+          node tests/callable_guest_execution.mjs
+          node tests/typed_lambda_guest.mjs
+          ATTOC="$PWD/target/debug/attoc" node tests/marker-free-invocation-guest.mjs
+          node tests/typed_partial_masks.mjs
