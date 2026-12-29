@@ -65,6 +65,8 @@ jobs:
         run: node --test tests/actor-stdlib-source.test.mjs tests/actor-future-source.test.mjs tests/actor-namespace-source-contract.test.mjs tests/actor-stdlib-guest.test.mjs tests/actor-stdlib-parcel.test.mjs
       - name: Verify three compiled handlers against the Rust buffer mailbox
         run: |
+          rustc +1.85.1 --edition=2021 -O --test tests/actor-relay/host.rs -o "$RUNNER_TEMP/relay-tests"
+          "$RUNNER_TEMP/relay-tests" --include-ignored
           rustc +1.85.1 --edition=2021 -O tests/actor-relay/host.rs -o "$RUNNER_TEMP/relay-host"
           node tests/actor-relay/check.mjs target/release/attoc "$RUNNER_TEMP/relay-host"
       - name: Assert exact-head Rust source tree remained unchanged

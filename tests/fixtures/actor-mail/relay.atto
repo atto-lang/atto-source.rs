@@ -1,4 +1,4 @@
-// Trusted attachment profile. The host pre-binds the buffer and routes.
+// Trusted attachment profile. The host pre-binds routes only.
 // The integer describes its length and confers no access by itself.
 define class Parcel as pub let int length = 104857600; end
 
@@ -32,6 +32,14 @@ pub fnc main(): int {
     val middle = spawn Transform();
     val last = spawn Last();
     let parcel = new Parcel();
-    first.send(move! parcel);
-    return 0;
+    val admitted = first.trySendBuffer(move! parcel);
+    if admitted then
+        // The fixture host admits only one buffer until delivery.
+        let second = new Parcel();
+        if first.trySendBuffer(move! second) then
+            return 2;
+        fi
+        return 0;
+    fi
+    return 1;
 }

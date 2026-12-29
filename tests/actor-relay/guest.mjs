@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync, readSync, writeSync} from 'node:fs';
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
-const N = 104857600n;
+let N;
 const output = [];
 const actors = [];
 function request(op, id, seq, arg) {
@@ -34,11 +34,12 @@ function instantiate(id) {
       actors.push(actor);
       return type;
     },
-    actor_send(ref,word) {
+    actor_try_send_buffer_v1(ref,word) {
       assert.equal(id,-1);
       assert.equal(ref,0);
-      assert.equal(word,N);
-      invoke('send',ref,0n,word);
+      if (N!==undefined) assert.equal(N,word);
+      N=word;
+      return Number(invoke('allocate',ref,0n,word));
     },
     mail_buffer_byte_v1:(seq,index)=>invoke('byte',id,seq,index),
     mail_buffer_xor_v1:(seq,mask)=>invoke('xor',id,seq,mask),
@@ -52,12 +53,19 @@ function retire(instance) {
   new Uint8Array(instance.exports.memory.buffer).fill(0);
 }
 let main=instantiate(-1);
-assert.equal(main.exports.main(),0n);
+const status=main.exports.main();
+assert.equal(typeof N,'bigint');
+if(N<=0n || N>104857600n) {
+  assert.equal(status,1n);
+  retire(main);
+  process.exit(0);
+}
+assert.equal(status,0n);
 assert.equal(actors.length,3);
 assert.equal(new Set([main,...actors].map(x=>x.exports.memory)).size,4);
 retire(main);
 main=null;
-assert.equal(request('send',0,0,N),-1n);
+assert.equal(request('allocate',0,0,N),0n);
 assert.equal(request('accept',1,0,0),-1n);
 for(let id=0;id<3;id++){
   const word=invoke('accept',id,0,0);
@@ -75,5 +83,4 @@ for(let id=0;id<3;id++){
   assert.equal(request('forward',id,0,N),-1n);
   assert.equal(request('byte',id,0,0),-1n);
 }
-const last=BigInt.asUintN(64,(N-1n)*0x9e3779b97f4a7c15n)>>56n;
-assert.deepEqual(output,[0n,last,165n,last^165n]);
+assert.deepEqual(output,[0n,0n,165n,165n]);

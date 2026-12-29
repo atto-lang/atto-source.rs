@@ -35,12 +35,21 @@ try {
   assert.equal(run.status,0,run.stderr);
   assert.match(run.stdout,/verified 104857600 host bytes/);
   console.log(run.stdout.trim());
+  for(const length of [1,4097,0,-1,104857601]){
+    const image=compile(src.replace('104857600',String(length)));
+    const outcome=exec(host,['tests/actor-relay/guest.mjs',image]);
+    assert.equal(outcome.status,0,outcome.stderr);
+    const expected=length>0 && length<=104857600 ? 'verified '+length+' host bytes' : 'denied before payload allocation';
+    assert.ok(outcome.stdout.includes(expected),outcome.stdout);
+  }
   for (const [before,after,code] of [
     ['sends Parcel','sends never','E_ACTOR_SEND_CONTRACT'],
     ['sends Parcel','sends int','E_ACTOR_SEND_CONTRACT'],
     ['sends Parcel','','E_ACTOR_SEND_CONTRACT'],
     ['xorBuffer(165)','xorBuffer(true)','E_TYPE'],
     ['forwardBuffer()','forwardBuffer(1)','E_ARITY'],
+    ['move! parcel','parcel','E_OWNERSHIP'],
+    ['return 1;', 'return parcel.length;', 'E_MOVED'],
     ['return 0;', 'return parcel.length;', 'E_MOVED'],
   ]) {
     assert.ok(src.includes(before));
@@ -57,7 +66,7 @@ try {
     assert.notEqual(denied.status,0);
     assert.match(denied.stderr,new RegExp('RuntimeError: rejected '+op));
   }
-  console.log('PASS: six compiler denials and three rejected guest operations');
+  console.log('PASS: six allocation sizes, eight compiler denials and three rejected guest operations');
 } finally {
   rmSync(dir,{recursive:true,force:true});
 }

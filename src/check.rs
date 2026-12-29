@@ -88,6 +88,7 @@ pub enum Builtin {
     BufferByte,
     BufferXor,
     ForwardBuffer(u32),
+    TrySendBuffer(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,10 +112,11 @@ pub enum Import {
     BufferByte,
     BufferXor,
     ForwardBuffer,
+    TrySendBuffer,
 }
 
 impl Import {
-    pub const ALL: [Import; 15] = [
+    pub const ALL: [Import; 16] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -130,6 +132,7 @@ impl Import {
         Import::BufferByte,
         Import::BufferXor,
         Import::ForwardBuffer,
+        Import::TrySendBuffer,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -148,6 +151,7 @@ impl Import {
             Import::BufferByte => "mail_buffer_byte_v1",
             Import::BufferXor => "mail_buffer_xor_v1",
             Import::ForwardBuffer => "mail_buffer_forward_v1",
+            Import::TrySendBuffer => "actor_try_send_buffer_v1",
         }
     }
 }
@@ -2057,7 +2061,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     Type::ActorRef(id) => g.actors[id as usize].payload,
                     _ => value.ty,
                 }),
-                TExpr::Builtin(Builtin::ForwardBuffer(id), _, _) => sends.push(Type::Class(*id)),
+                TExpr::Builtin(Builtin::ForwardBuffer(id) | Builtin::TrySendBuffer(id), _, _) => sends.push(Type::Class(*id)),
                 TExpr::Call(index, _) => calls.push(*index),
                 // Spawn has implicit actor initialization effects not modeled
                 // by ordinary typed function edges. Reject a reachable spawn
@@ -3294,7 +3298,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
                 Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
-                Builtin::BufferByte | Builtin::BufferXor | Builtin::ForwardBuffer(_) => false,
+                Builtin::BufferByte | Builtin::BufferXor | Builtin::ForwardBuffer(_) | Builtin::TrySendBuffer(_) => false,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -7263,7 +7267,7 @@ impl<'a> FnCx<'a> {
             }
             Type::ActorRef(a) => {
                 let actor = &self.g.actors[a as usize];
-                if name != "send" {
+                if name != "send" && name != "trySendBuffer" {
                     return Err(Diagnostic::new(
                         pos,
                         "E_UNSUPPORTED",
@@ -7283,7 +7287,7 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 let (payload, actor_name) = (actor.payload, actor.name.clone());
-                self.arity("ActorRef.send", 1, args.len(), pos)?;
+                self.arity(name, 1, args.len(), pos)?;
                 let v = self.value(&args[0])?;
                 if v.ty != payload {
                     return Err(type_err(
@@ -7304,6 +7308,22 @@ impl<'a> FnCx<'a> {
                     }
                     self.field_get(v, &field.name, args[0].pos)?
                 } else { v };
+                // Fused admission and zero-filled host allocation. The explicit
+                // move consumes the descriptor on either result. Rejection never
+                // creates a buffer or grants the receiver an attachment.
+                if name == "trySendBuffer" {
+                    let Type::Class(id) = payload else {
+                        return Err(type_err(pos, "trySendBuffer requires a nominal length descriptor"));
+                    };
+                    if !integer_mail_field(&self.g.classes, payload).is_some_and(|f| f.name == "length") {
+                        return Err(type_err(pos, "buffer descriptor must contain only public int length"));
+                    }
+                    self.imports.push(Import::TrySendBuffer);
+                    return Ok(TE {
+                        e: TExpr::Builtin(Builtin::TrySendBuffer(id), Box::new(recv), Box::new(v)),
+                        ty: Type::Bool,
+                    });
+                }
                 self.imports.push(Import::ActorSend);
                 Ok(TE {
                     e: TExpr::Send {

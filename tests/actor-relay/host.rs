@@ -17,6 +17,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 static TARGET: AtomicUsize = AtomicUsize::new(0);
+static LENGTH: AtomicUsize = AtomicUsize::new(0);
+static WATCH: AtomicUsize = AtomicUsize::new(0);
 static FREES: AtomicUsize = AtomicUsize::new(0);
 struct Meter;
 // SAFETY: delegate unchanged layouts and pointers to System. Counters never
@@ -26,11 +28,14 @@ unsafe impl GlobalAlloc for Meter {
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             ALLOCATED.fetch_add(l.size(), SeqCst);
+            if WATCH.load(SeqCst) == l.size() {
+                TARGET.store(p as usize, SeqCst);
+            }
         }
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if l.size() == N && p as usize == TARGET.load(SeqCst) {
+        if l.size() == LENGTH.load(SeqCst) && p as usize == TARGET.load(SeqCst) {
             FREES.fetch_add(1, SeqCst);
         }
         unsafe { System.dealloc(p, l) }
@@ -39,9 +44,6 @@ unsafe impl GlobalAlloc for Meter {
 #[global_allocator]
 static HEAP: Meter = Meter;
 type Arena = FixedActorArena<Buffer, 1>;
-fn pattern(i: usize) -> u8 {
-    (i as u64).wrapping_mul(0x9e3779b97f4a7c15).to_be_bytes()[0]
-}
 struct Delivery {
     actor: usize,
     arena: Arena,
@@ -51,11 +53,11 @@ struct Delivery {
 impl Delivery {
     fn check(&self, mask: u8) {
         let bytes = self.arena.get(self.key).unwrap().bytes();
-        assert_eq!(bytes.len(), N);
+        assert_eq!(bytes.len(), LENGTH.load(SeqCst));
         assert_eq!(bytes.as_ptr() as usize, self.address);
         assert_eq!(FREES.load(SeqCst), 0);
         for (i, b) in bytes.iter().enumerate() {
-            assert_eq!(*b, pattern(i) ^ mask);
+            assert_eq!(*b, mask, "byte {i}");
         }
     }
 }
@@ -71,16 +73,10 @@ fn main() {
     let mut pipe = child.stdin.take().unwrap();
     let mut arenas: Vec<_> = (1..=3).map(|i| Some(Arena::new(i, 1, 1).unwrap())).collect();
     let mut boxes: Vec<_> = arenas.iter().map(|a| Mailbox::new(a.as_ref().unwrap(), N)).collect();
-    let mut source = Arena::new(4, 1, 1).unwrap();
-    let mut bytes = vec![0u8; N].into_boxed_slice();
-    for (i, b) in bytes.iter_mut().enumerate() {
-        *b = pattern(i);
-    }
-    let address = bytes.as_ptr() as usize;
-    TARGET.store(address, SeqCst);
     let start = ALLOCATED.load(SeqCst);
-    let key = source.try_insert(Buffer::new(bytes)).unwrap();
-    let mut initial = Some((source, key));
+    let mut requested = false;
+    let mut address = 0;
+    let mut length = 0;
     let mut active: Option<Delivery> = None;
     let mut next = 0;
     let mut complete = false;
@@ -97,13 +93,32 @@ fn main() {
             if complete || seq != 0 || id >= 3 {
                 return None;
             }
-            if op == "send" && id == 0 && arg == N as i64 {
-                let (arena, key) = initial.as_mut()?;
-                boxes[0].send(arena, *key).ok()?;
-                drop(initial.take());
+            if op == "allocate" && id == 0 && requested && boxes[0].queued_messages() == 1 {
+                let before = ALLOCATED.load(SeqCst);
+                let len = usize::try_from(arg).ok()?;
+                assert_eq!(boxes[0].try_send_zeroed(len), Err(actor_arena::transfer::Error::Full));
+                assert_eq!(ALLOCATED.load(SeqCst), before);
                 return Some(0);
             }
-            if op == "accept" && id == next && active.is_none() && boxes[id].queued_bytes() == N {
+            if op == "allocate" && id == 0 && !requested {
+                requested = true;
+                let Ok(len) = usize::try_from(arg) else { return Some(0) };
+                // Observe the allocator only during this request. The mailbox never
+                // exposes a pending buffer to the sender or measurement code.
+                WATCH.store(len, SeqCst);
+                let admission = boxes[0].try_send_zeroed(len);
+                WATCH.store(0, SeqCst);
+                if admission.is_err() {
+                    assert_eq!(TARGET.load(SeqCst), 0);
+                    return Some(0);
+                }
+                length = len;
+                address = TARGET.load(SeqCst);
+                assert_ne!(address, 0);
+                LENGTH.store(length, SeqCst);
+                return Some(1);
+            }
+            if op == "accept" && length > 0 && id == next && active.is_none() && boxes[id].queued_bytes() == length {
                 let arena = arenas[id].as_mut()?;
                 let key = boxes[id].accept(arena).ok()??;
                 let delivery = Delivery {
@@ -114,7 +129,7 @@ fn main() {
                 };
                 delivery.check(if id == 2 { 165 } else { 0 });
                 active = Some(delivery);
-                return Some(N as i64);
+                return Some(length as i64);
             }
             let d = active.as_mut()?;
             if id != d.actor {
@@ -130,7 +145,7 @@ fn main() {
                     transformed = true;
                     Some(0)
                 }
-                "forward" if id < 2 && arg == N as i64 => {
+                "forward" if id < 2 && arg == length as i64 => {
                     boxes[id + 1].send(&mut d.arena, d.key).ok()?;
                     assert!(d.arena.is_empty());
                     drop(active.take());
@@ -150,12 +165,20 @@ fn main() {
         pipe.flush().unwrap();
     }
     assert!(child.wait().unwrap().success());
-    assert!(complete && transformed && active.is_none() && initial.is_none());
-    let traffic = ALLOCATED.load(SeqCst) - start;
+    assert!(requested);
+    if length == 0 {
+        assert!(boxes.iter().all(|m| m.queued_messages() == 0 && m.queued_bytes() == 0));
+        assert!(ALLOCATED.load(SeqCst) - start < 65536);
+        assert_eq!(FREES.load(SeqCst), 0);
+        println!("denied before payload allocation");
+        return;
+    }
+    assert!(complete && transformed && active.is_none());
+    let traffic = ALLOCATED.load(SeqCst) - start - length;
     assert!(traffic < 1024 * 1024);
     assert_eq!(FREES.load(SeqCst), 1);
-    println!("host allocation traffic after setup: {traffic} bytes, payload frees: 1");
+    println!("host allocation traffic excluding payload: {traffic} bytes, payload frees: 1");
     assert!(boxes.iter().all(|m| m.queued_bytes() == 0));
     assert!(arenas.iter().all(Option::is_none));
-    println!("verified {N} host bytes at one address across three actor deliveries");
+    println!("verified {length} host bytes at one address across three actor deliveries");
 }

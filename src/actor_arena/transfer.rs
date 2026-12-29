@@ -1,5 +1,5 @@
 //! Trusted same-process host transport for independently allocated byte buffers.
-//! A single pending slot, serialized by exclusive access. Each receiver incarnation
+//! A bounded FIFO, serialized by exclusive access. Each receiver incarnation
 //! must own a fresh mailbox. No guest pointers, borrowed slices or tenant imports.
 //! The payload charge covers queued bytes only. This is not a process quota.
 use super::{ArenaError, ArenaHandle, FixedActorArena};
@@ -34,6 +34,8 @@ pub enum Error {
     Closed,
     Full,
     Budget,
+    Allocation,
+    Empty,
     Source(ArenaError),
     Destination(ArenaError),
     Stale,
@@ -44,72 +46,123 @@ pub enum Error {
 #[derive(Debug)]
 pub struct Receipt(Arc<()>);
 
+struct Entry {
+    cancel: Option<Arc<()>>,
+    buffer: Buffer,
+}
 pub struct Mailbox {
     receiver: (u64, u64, u64),
     limit: usize,
+    slots: usize,
+    bytes: usize,
     closed: bool,
-    pending: Option<(Arc<()>, Buffer)>,
+    pending: std::collections::VecDeque<Entry>,
 }
 impl Mailbox {
     pub fn new<const N: usize>(receiver: &FixedActorArena<Buffer, N>, limit: usize) -> Self {
+        Self::bounded(receiver, 1, limit)
+    }
+    /// Both limits are hard bounds. A zero slot count rejects all admission.
+    pub fn bounded<const N: usize>(receiver: &FixedActorArena<Buffer, N>, slots: usize, limit: usize) -> Self {
         Self {
             receiver: (receiver.actor_id, receiver.incarnation, receiver.arena_id),
             limit,
+            slots,
+            bytes: 0,
             closed: false,
-            pending: None,
+            pending: Default::default(),
         }
     }
     pub fn queued_bytes(&self) -> usize {
-        self.pending.as_ref().map_or(0, |(_, b)| b.bytes.len())
+        self.bytes
+    }
+    pub fn queued_messages(&self) -> usize {
+        self.pending.len()
     }
 
-    /// Every rejection leaves the source slot and generation untouched.
-    pub fn send<const N: usize>(&mut self, from: &mut FixedActorArena<Buffer, N>, key: ArenaHandle) -> Result<Receipt, Error> {
+    fn check_slot(&self) -> Result<(), Error> {
         if self.closed {
             return Err(Error::Closed);
         }
-        if self.pending.is_some() {
+        if self.pending.len() >= self.slots {
             return Err(Error::Full);
         }
-        if from.get(key).map_err(Error::Source)?.bytes.len() > self.limit {
+        Ok(())
+    }
+    fn reserve(&mut self, len: usize) -> Result<(), Error> {
+        if len > self.limit - self.bytes {
             return Err(Error::Budget);
         }
-        let id = Arc::new(());
-        let receipt = Receipt(id.clone());
-        let buffer = from.take(key).map_err(Error::Source)?;
-        self.pending = Some((id, buffer));
-        Ok(receipt)
+        self.pending.try_reserve(1).map_err(|_| Error::Allocation)
     }
-
-    /// Bind delivery to the scheduler-issued actor, incarnation and arena triple.
-    /// The supervisor must never reuse a live identity. Admission failure preserves escrow.
+    /// Allocate directly in escrow. No guest handle or cancellation right is
+    /// minted. Only publish after both the queue and the body have storage.
+    pub fn try_send_zeroed(&mut self, len: usize) -> Result<(), Error> {
+        self.check_slot()?;
+        if len == 0 {
+            return Err(Error::Empty);
+        }
+        self.reserve(len)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
+        bytes.resize(len, 0);
+        self.pending.push_back(Entry {
+            cancel: None,
+            buffer: Buffer::new(bytes.into_boxed_slice()),
+        });
+        self.bytes += len;
+        Ok(())
+    }
+    /// Every rejection leaves the source slot and generation untouched.
+    pub fn send<const N: usize>(&mut self, from: &mut FixedActorArena<Buffer, N>, key: ArenaHandle) -> Result<Receipt, Error> {
+        self.check_slot()?;
+        let len = from.get(key).map_err(Error::Source)?.bytes.len();
+        self.reserve(len)?;
+        let id = Arc::new(());
+        let buffer = from.take(key).map_err(Error::Source)?;
+        self.pending.push_back(Entry {
+            cancel: Some(id.clone()),
+            buffer,
+        });
+        self.bytes += len;
+        Ok(Receipt(id))
+    }
     pub fn accept<const N: usize>(&mut self, into: &mut FixedActorArena<Buffer, N>) -> Result<Option<ArenaHandle>, Error> {
         if self.closed {
             return Err(Error::Closed);
         }
         let (actor, incarnation, arena) = self.receiver;
         into.bind_context(actor, incarnation, arena).map_err(Error::Destination)?;
-        let Some((id, buffer)) = self.pending.take() else { return Ok(None) };
+        let Some(Entry { cancel, buffer }) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        let len = buffer.bytes.len();
         match into.try_insert(buffer) {
-            Ok(handle) => Ok(Some(handle)),
-            Err((why, buffer)) => {
-                self.pending = Some((id, buffer));
-                Err(Error::Destination(why))
+            Ok(h) => {
+                self.bytes -= len;
+                Ok(Some(h))
+            }
+            Err((e, buffer)) => {
+                // Reuse the slot that pop_front just vacated.
+                self.pending.push_front(Entry { cancel, buffer });
+                Err(Error::Destination(e))
             }
         }
     }
-
     pub fn cancel(&mut self, receipt: Receipt) -> Result<Buffer, Error> {
-        match &self.pending {
-            Some((id, _)) if Arc::ptr_eq(id, &receipt.0) => Ok(self.pending.take().unwrap().1),
-            _ => Err(Error::Stale),
-        }
+        let index = self
+            .pending
+            .iter()
+            .position(|e| e.cancel.as_ref().is_some_and(|id| Arc::ptr_eq(id, &receipt.0)))
+            .ok_or(Error::Stale)?;
+        let entry = self.pending.remove(index).expect("located under exclusive access");
+        self.bytes -= entry.buffer.bytes.len();
+        Ok(entry.buffer)
     }
-
-    /// Terminal receiver shutdown consumes any committed, unaccepted payload.
     pub fn close(&mut self) {
         self.closed = true;
-        self.pending = None;
+        self.pending.clear();
+        self.bytes = 0;
     }
 }
 
@@ -375,6 +428,81 @@ mod tests {
             }
             drop((sender, b, recovered, m));
             assert_eq!(count.load(SeqCst), 1, "trace {trace}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fifo_tests {
+    use super::*;
+    type Arena = FixedActorArena<Buffer, 1>;
+    #[test]
+    fn mixed_entries_keep_order_and_charge_on_retry_and_cancellation() {
+        let mut sender = Arena::new(1, 1, 1).unwrap();
+        let mut receiver = Arena::new(2, 1, 1).unwrap();
+        let mut queue = Mailbox::bounded(&receiver, 3, 10);
+        queue.try_send_zeroed(3).unwrap();
+        let h = sender.try_insert(Buffer::new(vec![7; 4].into_boxed_slice())).unwrap();
+        let ticket = queue.send(&mut sender, h).unwrap();
+        assert_eq!(queue.try_send_zeroed(4), Err(Error::Budget));
+        queue.try_send_zeroed(2).unwrap();
+        assert_eq!(queue.try_send_zeroed(1), Err(Error::Full));
+        assert_eq!((queue.queued_messages(), queue.queued_bytes()), (3, 9));
+        let recovered = queue.cancel(ticket).unwrap();
+        assert_eq!(recovered.bytes(), &[7; 4]);
+        let h = sender.try_insert(recovered).unwrap();
+        let ticket = queue.send(&mut sender, h).unwrap();
+        let first = queue.accept(&mut receiver).unwrap().unwrap();
+        assert_eq!(queue.accept(&mut receiver), Err(Error::Destination(ArenaError::CapacityExhausted)));
+        assert_eq!((queue.queued_messages(), queue.queued_bytes()), (2, 6));
+        assert_eq!(receiver.take(first).unwrap().bytes(), &[0; 3]);
+        for expected in [&[0u8; 2][..], &[7u8; 4][..]] {
+            let k = queue.accept(&mut receiver).unwrap().unwrap();
+            assert_eq!(receiver.take(k).unwrap().bytes(), expected);
+        }
+        assert!(matches!(queue.cancel(ticket), Err(Error::Stale)));
+        assert_eq!((queue.queued_messages(), queue.queued_bytes()), (0, 0));
+    }
+    #[test]
+    fn capacity_overflow_empty_and_shutdown_leave_no_charge() {
+        let receiver = Arena::new(2, 1, 1).unwrap();
+        let mut q = Mailbox::bounded(&receiver, 2, usize::MAX);
+        assert_eq!(q.try_send_zeroed(0), Err(Error::Empty));
+        assert_eq!(q.try_send_zeroed(usize::MAX), Err(Error::Allocation));
+        assert_eq!((q.queued_messages(), q.queued_bytes()), (0, 0));
+        q.try_send_zeroed(3).unwrap();
+        q.try_send_zeroed(4).unwrap();
+        q.close();
+        q.close();
+        assert_eq!(q.try_send_zeroed(1), Err(Error::Closed));
+        assert_eq!((q.queued_messages(), q.queued_bytes()), (0, 0));
+        assert_eq!(Mailbox::bounded(&receiver, 0, 100).try_send_zeroed(1), Err(Error::Full));
+    }
+
+    #[test]
+    fn concurrent_admission_cannot_oversubscribe_bytes_or_slots() {
+        use std::sync::{Barrier, Mutex};
+        let mut receiver = Arena::new(2, 1, 1).unwrap();
+        for (slots, budget, expected) in [(4, 100, 4), (12, 31, 3)] {
+            let q = Mutex::new(Mailbox::bounded(&receiver, slots, budget));
+            let gate = Barrier::new(16);
+            std::thread::scope(|scope| {
+                for _ in 0..16 {
+                    scope.spawn(|| {
+                        gate.wait();
+                        assert!(matches!(
+                            q.lock().unwrap().try_send_zeroed(10),
+                            Ok(()) | Err(Error::Full | Error::Budget)
+                        ));
+                    });
+                }
+            });
+            let mut q = q.into_inner().unwrap();
+            assert_eq!((q.queued_messages(), q.queued_bytes()), (expected, 10 * expected));
+            while let Some(h) = q.accept(&mut receiver).unwrap() {
+                drop(receiver.take(h).unwrap());
+            }
+            assert_eq!(q.queued_bytes(), 0);
         }
     }
 }
