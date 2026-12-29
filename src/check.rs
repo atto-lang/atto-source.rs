@@ -2689,6 +2689,16 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
         Ok(())
     }
     for f in funcs { verify_scopes(&f.body, &effects)?; }
+    crate::index_export::checked_records(|records| {
+        for r in records {
+            let i = r.index as usize;
+            if let (Some(decl), Some(actual)) = (declared.get(i), effects.get(i)) {
+                if r.owner == "top" && r.qname == decl.name {
+                    r.record_contract(decl, actual.throws, actual.raises);
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -6322,6 +6332,9 @@ impl<'a> FnCx<'a> {
                             TE { e: TExpr::Neg(Box::new(v)), ty: Type::Int }
                         }
                     } else {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.overflow_sites.insert((pos.line, pos.col));
+                        }
                         TE {
                             e: TExpr::Neg(Box::new(v)),
                             ty: Type::Int,
@@ -6419,10 +6432,15 @@ impl<'a> FnCx<'a> {
                 let both = a.ty == Type::Str && b.ty == Type::Str;
                 return match op {
                     // Java: '+' joins two strings; it never converts other operands
-                    BinOp::Add if both => Ok(TE {
-                        e: TExpr::Str(StrOp::Concat, Box::new(a), Some(Box::new(b))),
-                        ty: Type::Str,
-                    }),
+                    BinOp::Add if both => {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.heap_sites.insert((pos.line, pos.col));
+                        }
+                        Ok(TE {
+                            e: TExpr::Str(StrOp::Concat, Box::new(a), Some(Box::new(b))),
+                            ty: Type::Str,
+                        })
+                    }
                     // Java String.compareTo order
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if both => Ok(TE {
                         e: TExpr::Bin(
@@ -6473,6 +6491,13 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
+                    // Record only checked integer operations. A candidate does
+                    // not assert that this expression is reachable or overflows.
+                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.overflow_sites.insert((pos.line, pos.col));
+                        }
+                    }
                     if *op == BinOp::Div {
                         // Same proof boundary as the LLVM bundled frontend.
                         // Never substitute a terminal Wasm trap for a guest
@@ -8288,6 +8313,7 @@ impl FnCx<'_> {
                 if let Some(info) = self.g.classes.get(ci as usize) {
                     if info.new_idx == *target {
                         if let Some(ix) = self.ix.as_mut() {
+                            ix.heap_sites.insert((e.pos.line, e.pos.col));
                             if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
                                 ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
                                     class: class.clone(), pos: e.pos, direct_return: false,

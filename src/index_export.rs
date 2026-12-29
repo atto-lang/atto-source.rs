@@ -119,6 +119,11 @@ pub struct CheckedNewSite {
 
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    stack_sites: BTreeSet<(u32, u32)>,
+    interface_hash: Option<String>,
+    effect_hash: Option<String>,
+    pub(crate) heap_sites: BTreeSet<(u32, u32)>,
+    pub(crate) overflow_sites: BTreeSet<(u32, u32)>,
     pub checked_new_sites: Vec<CheckedNewSite>,
     pub checked_new_overflow: bool,
     /// (holder site ordinal, referent site ordinal, checked field offset).
@@ -246,6 +251,45 @@ thread_local! {
 pub fn begin() { SINK.with(|s| *s.borrow_mut() = Some(Vec::new())); }
 
 pub fn enabled() -> bool { SINK.with(|s| s.borrow().is_some()) }
+
+/// Attach metadata to the last checked body, as finish() does on retries.
+pub(crate) fn checked_records(f: impl FnOnce(&mut [FnRecord])) {
+    SINK.with(|sink| {
+        if let Some(records) = sink.borrow_mut().as_mut() { f(records); }
+    });
+}
+
+impl FnRecord {
+    pub(crate) fn record_stack_checks(&mut self, targets: &BTreeSet<u32>) {
+        for call in &self.ix.calls {
+            if let Callee::Func(target) = &call.callee {
+                if targets.contains(target) {
+                    self.ix.stack_sites.insert((call.pos.line, call.pos.col));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_contract(&mut self, decl: &crate::ast::Func, throws: bool, raises: bool) {
+        use crate::ast::Type;
+        let declared = decl.declared_effects.map(|d| (d.throws, d.raises, d.panics));
+        // This projection covers the checked exception channels and execution
+        // flags. Never infer a no-panic guarantee from these two escape bits.
+        let effect = format!("guest-effects-v1/{}/{}/{}/{}/{declared:?}/{throws}/{raises}",
+            decl.is_pure, decl.is_suspending, decl.is_generator, self.suspends);
+        self.ix.effect_hash = Some(crate::sha256::hex_digest(effect.as_bytes()));
+        let scalar = |t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str);
+        if self.owner != "top" || decl.is_generator || decl.params.len() != self.arity as usize
+            || !(scalar(decl.ret) || decl.ret == Type::Void)
+            || decl.params.iter().any(|p| !scalar(p.ty) || p.omittable ||
+                p.none_default.is_some() || p.omission_default.is_some()) { return; }
+        let mut sig = format!("scalar-interface-v1/{}/{}/{}", esc(&self.qname), self.arity, esc(&self.ret));
+        for p in &decl.params {
+            sig.push_str(&format!("/{}/{}/{}", esc(&p.name), p.ty.name(), p.mutable));
+        }
+        self.ix.interface_hash = Some(crate::sha256::hex_digest(sig.as_bytes()));
+    }
+}
 
 pub fn finish() -> Vec<FnRecord> {
     let mut all = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
@@ -422,6 +466,10 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
+    // Include empty summaries for callers and for contracts with no direct sites.
+    let diagnostics = ctx.rejected.is_none() && records.iter().any(|r| r.ix.effect_hash.is_some()
+        || !r.ix.overflow_sites.is_empty() || !r.ix.heap_sites.is_empty() || !r.ix.stack_sites.is_empty());
+    let lines = ctx.source.lines().count();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
     // resolved function index (valid within this exact build).
@@ -473,7 +521,28 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let keys = binding_keys(&r.ix);
         let bkey = |slot: u32| keys.iter().find(|(s, _)| *s == slot)
             .map(|(_, k)| format!("{fid}#{k}"));
-        let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut extra = String::new();
+        if diagnostics {
+            let mut sites = Vec::new();
+            for (code, positions) in [
+                ("E_INT_OVERFLOW", &r.ix.overflow_sites),
+                ("E_HEAP_EXHAUSTED", &r.ix.heap_sites),
+                ("E_STACK_EXHAUSTED", &r.ix.stack_sites),
+            ] {
+                for &(line,col) in positions {
+                    if line == 0 || col == 0 || line < r.pos.line || line as usize > lines { continue; }
+                    end_line = end_line.max(line);
+                    sites.push(format!(r#"{{"line":{line},"col":{col},"code":"{code}","relation":"may_trigger"}}"#));
+                }
+            }
+            let mut hashes = Vec::new();
+            for (name, value) in [("interface", &r.ix.interface_hash), ("effects", &r.ix.effect_hash)] {
+                if let Some(hash) = value { hashes.push(format!(r#""{name}":"{hash}""#)); }
+            }
+            extra = format!(r#","diagnostic_index_v1":{{"fingerprints":{{{}}},"sites":[{}]}}"#,
+                hashes.join(","), sites.join(","));
+        }
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
         if r.ix.calls.iter().any(|c| c.args.iter().flatten().any(|s| bkey(*s).is_none())) {
@@ -487,7 +556,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
             None => "null".into(),
         };
         out.push_str(&format!(
-            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}}}"#,
+            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}{extra}}}"#,
             esc(&fid), esc(&r.qname), r.arity, esc(&r.owner), esc(&r.ret), r.suspends,
             r.pos.line, r.pos.col, end_line,
             esc(if gaps.is_empty() { "full" } else { "partial" }),
@@ -705,5 +774,39 @@ mod dependency_evidence_tests {
         a.ix.call(Callee::Named("b".into()),pos,vec![],vec![]);
         assert!(dependency_evidence(&[a,b],&ctx).is_err());
         assert!(dependency_evidence(&[record(0,"a"),record(1,"a")],&ctx).is_err());
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn checked_arithmetic_reports_expression_positions_and_excludes_floats() {
+        let source = "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(source).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        let facts = facts_lines(&records, &FactsContext {
+            unit: "main.atto", source, source_sha256: &crate::sha256::hex_digest(source.as_bytes()),
+            compiler: "atto-source.rs", compiler_version: "test", compiler_git_sha: None, rejected: None,
+        });
+        assert_eq!(facts.matches("E_INT_OVERFLOW").count(), 2, "{facts}");
+        // Parentheses anchor the inner expression at its opening delimiter.
+        assert!(facts.contains(r#""line":2,"col":9,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""line":2,"col":17,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""sites":[]"#));
+
+        let float = "fnc main(): int { val y = 2.0 + 3.0; return 1; }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(float).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        assert!(records.iter().all(|r| r.ix.overflow_sites.is_empty()));
     }
 }

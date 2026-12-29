@@ -102,7 +102,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --index-scopes MANIFEST OUT\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
@@ -182,8 +182,38 @@ fn write_diagnostic_report(result: Result<(bool, String), &'static str>) -> Exit
         Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
     }
 }
+/// Exchange only validated ASCII identifiers and entry paths. The digest
+/// binds the map to the exact manifest bytes staged by the indexer.
+fn index_scopes(input: &str, output: &str) -> Result<(), String> {
+    use atto_compiler::package_resolver::{parse_package_manifest, MAX_MANIFEST};
+    use std::io::Write;
+    let mut source = String::new();
+    std::fs::File::open(input).map_err(|e| e.to_string())?
+        .take(MAX_MANIFEST as u64 + 1)
+        .read_to_string(&mut source).map_err(|e| e.to_string())?;
+    let package = parse_package_manifest(&source).map_err(|d| d.render())?;
+    let mut result = format!("atto-index-scopes-v1\t{}\t{}\n",
+        atto_compiler::sha256::hex_digest(source.as_bytes()), package.identity());
+    for (ns, path) in package.namespace_entries() {
+        result.push_str(&format!("{ns}\t{path}\n"));
+    }
+    let mut file = std::fs::File::create_new(output).map_err(|e| e.to_string())?;
+    file.write_all(result.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())
+}
+
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    run_attoc(std::env::args().skip(1).collect())
+}
+
+fn run_attoc(raw: Vec<String>) -> ExitCode {
+    if let [mode, input, output] = raw.as_slice() {
+        if mode == "--index-scopes" {
+            return match index_scopes(input, output) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => { eprintln!("{e}"); ExitCode::from(2) }
+            };
+        }
+    }
     if raw.first().is_some_and(|s| s == "--diagnostics-recheck-v1") {
         if raw.len() != 6 { return usage(); }
         let (Ok(original), Ok(candidate)) = (read_diagnostic_source(&raw[1]), read_diagnostic_source(&raw[2])) else { return ExitCode::from(2); };
@@ -490,7 +520,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --index-scopes MANIFEST OUT\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -677,7 +707,10 @@ fn main() -> ExitCode {
                 eprintln!("{out}: cannot create dependency evidence bundle");
                 return ExitCode::from(2);
             }
-        } else if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
+        } else if std::fs::File::create_new(out).and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(atto_compiler::index_export::facts_lines(published, &ctx).as_bytes())
+        }).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }
@@ -741,5 +774,108 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod index_cli_tests {
+    use super::*;
+
+    #[test]
+    fn closed_index_output_and_failures() {
+        let dir = std::env::temp_dir().join(format!("attoc-index-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("probe.atto");
+        let output = dir.join("facts.jsonl");
+        let mut args = vec![
+            "--check".to_string(), input.to_string_lossy().into_owned(),
+            "--index".into(), output.to_string_lossy().into_owned(),
+            "--index-unit".into(), "probe.atto".into(),
+            "--compiler-git-sha".into(), "a".repeat(40),
+        ];
+        std::fs::write(&input, "fnc main(): int {\n  return 0;\n}\n").unwrap();
+        assert_eq!(run_attoc(args.clone()), ExitCode::SUCCESS);
+        let accepted = std::fs::read_to_string(&output).unwrap();
+        assert!(accepted.contains(r#""qname":"main""#));
+        assert!(accepted.contains(&"a".repeat(40)));
+        assert_eq!(run_attoc(args.clone()), ExitCode::from(2));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), accepted);
+        std::fs::remove_file(&output).unwrap();
+        args[5] = "../escape.atto".into();
+        assert_eq!(run_attoc(args.clone()), ExitCode::from(2));
+        assert!(!output.exists());
+        args[5] = "probe.atto".into();
+        std::fs::write(&input, "fnc main(): int { return missing; }").unwrap();
+        assert_eq!(run_attoc(args.clone()), ExitCode::FAILURE);
+        let rejected = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(rejected.lines().count(), 1);
+        assert!(rejected.contains("E_UNBOUND"));
+        std::fs::remove_file(output).unwrap();
+        std::fs::write(&input, r#"fnc f(int x): int { val s = "a" + "b"; return -x; } fnc main(): int { return f(2); }"#).unwrap();
+        assert_eq!(run_attoc(args.clone()), ExitCode::SUCCESS);
+        let facts = std::fs::read_to_string(&args[3]).unwrap();
+        assert_eq!(facts.matches("E_HEAP_EXHAUSTED").count(), 1);
+        assert_eq!(facts.matches("E_INT_OVERFLOW").count(), 1);
+        std::fs::remove_file(&args[3]).unwrap();
+        let cycle = "fnc first(int x): int { return second(x); }\nfnc second(int y): int { return first(y); }\nfnc main(): int { return first(1); }";
+        std::fs::write(&input, cycle).unwrap();
+        assert_eq!(run_attoc(args.clone()), ExitCode::SUCCESS);
+        let recursive = std::fs::read_to_string(&args[3]).unwrap();
+        let functions: Vec<_> = recursive.lines().filter(|l| l.contains(r#""kind":"function""#)).collect();
+        assert_eq!(functions.len(), 3);
+        assert_eq!(recursive.matches("E_STACK_EXHAUSTED").count(), 2);
+        assert!(functions[0].contains("E_STACK_EXHAUSTED"));
+        assert!(functions[1].contains("E_STACK_EXHAUSTED"));
+        assert!(!functions[2].contains("E_STACK_EXHAUSTED"));
+        assert!(functions.iter().all(|s| s.contains(r#""interface":""#) && s.contains(r#""effects":""#)));
+        std::fs::remove_file(&args[3]).unwrap();
+        std::fs::write(&input, cycle.replace("second(x)", "x + 1")).unwrap();
+        assert_eq!(run_attoc(args.clone()), ExitCode::SUCCESS);
+        let acyclic = std::fs::read_to_string(&args[3]).unwrap();
+        assert!(!acyclic.contains("E_STACK_EXHAUSTED"));
+        let hashes = |facts:&str| facts.lines().filter_map(|s| s.split_once("\"fingerprints\":"))
+            .map(|(_,s)| s.split_once(",\"sites\"").unwrap().0.to_string()).collect::<Vec<_>>();
+        assert_eq!(hashes(&recursive), hashes(&acyclic));
+        std::fs::remove_file(&args[3]).unwrap();
+        // Distinguish an annotation from a checked escaping exception.
+        let project = |leaf: &str| {
+            let source = format!("{leaf}\nfnc caller(int x): int {{ return leaf(x); }}\nfnc main(): int {{ return 1; }}");
+            std::fs::write(&input, source).unwrap();
+            assert_eq!(run_attoc(args.clone()), ExitCode::SUCCESS);
+            let facts = std::fs::read_to_string(&args[3]).unwrap();
+            std::fs::remove_file(&args[3]).unwrap();
+            let keys = hashes(&facts);
+            assert_eq!(keys.len(), 3);
+            keys.into_iter().map(|k| {
+                let (sig, effects) = k.split_once("\"effects\":").unwrap();
+                (sig.to_owned(), effects.to_owned())
+            }).collect::<Vec<_>>()
+        };
+        let base = project("fnc leaf(int x): int { return x; }");
+        let declared = project("fnc leaf(int x): int throws(Error) { return x; }");
+        let escapes = project(r#"fnc leaf(int x): int throws(Error) { throw Error("bad"); }"#);
+        let renamed = project("fnc leaf(int z): int { return z; }");
+        assert_eq!(base[0].0, declared[0].0);
+        assert_ne!(base[0].1, declared[0].1);
+        assert_eq!(base[1..], declared[1..]);
+        assert_ne!(declared[0].1, escapes[0].1);
+        assert_ne!(declared[1].1, escapes[1].1);
+        assert_eq!(declared[1].0, escapes[1].0);
+        assert_eq!(declared[2], escapes[2]);
+        assert_ne!(base[0].0, renamed[0].0);
+        assert_eq!(base[0].1, renamed[0].1);
+        assert_eq!(base[1..], renamed[1..]);
+        let manifest = "[package]\nname=\"org.demo.db\"\nversion=\"1.2.3\"\n[namespaces]\nworker=\"src/task.atto\"\n";
+        std::fs::write(&input, manifest).unwrap();
+        index_scopes(&args[1], &args[3]).unwrap();
+        assert_eq!(std::fs::read_to_string(&args[3]).unwrap(),
+            format!("atto-index-scopes-v1\t{}\torg.demo.db@1.2.3\nworker\tsrc/task.atto\n",
+                atto_compiler::sha256::hex_digest(manifest.as_bytes())));
+        std::fs::remove_file(&args[3]).unwrap();
+        std::fs::write(&input, manifest.replace("src/task", "../task")).unwrap();
+        assert!(index_scopes(&args[1], &args[3]).is_err());
+        assert!(!std::path::Path::new(&args[3]).exists());
+        std::fs::remove_file(input).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
