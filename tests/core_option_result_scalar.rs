@@ -234,6 +234,13 @@ fn conditional_ternary_only_evaluates_selected_branch_once() {
 
 #[test]
 fn conditional_return_does_not_bypass_static_division_admission() {
+    // A literal-false arm is statically dead and may hold an unproven
+    // division (#739/#2078). A runtime condition keeps both arms live.
+    let source = "fnc pick(bool c): int { ^? c ? 1 / 0 : 42; return 7; } pub fnc main(): int { return pick(false); }";
+    let error = compile(source).expect_err("both live branches remain statically checked");
+    assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
+    let dead = "pub fnc main(): int { ^? false ? 1 / 0 : 42; return 7; }";
+    assert!(compile(dead).is_ok(), "{:?}", compile(dead).err());
     // Merged #739/#2078 permit literal-dead division only, after checking
     // types, names and ownership. Keep the old fixture as a real execution
     // witness; live and nonliteral conditions still require proof.

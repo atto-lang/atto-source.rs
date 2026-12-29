@@ -42,8 +42,10 @@ fn shadowing_and_noncallables_do_not_fall_back_to_global_function() {
         assert!(compile(&body(t)).is_err(), "{t}");
     }
     let nominal = "define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); return c.call(41); }";
-    assert!(compile(nominal).is_ok());
-    assert!(compile(&nominal.replace("c.call(41)", "c.call 41")).is_err());
+    // Bare receiver syntax must resolve the same method as the parenthesized form.
+    let expected = compile(nominal).unwrap();
+    assert_eq!(compile(&nominal.replace("c.call(41)", "c.call 41")).unwrap(), expected);
+    assert!(compile(&nominal.replace("c.call(41)", "c.call true")).is_err());
 }
 
 #[test]
@@ -160,4 +162,11 @@ fn ordinary_numeric_member_implicit_terminator_is_not_a_bare_call() {
     assert_eq!(compile(&source("return counter.call - 8")).unwrap(), control);
     let callable = "fnc negate(a: int): int { return -a; } pub fnc main():int { return negate.call -42 }";
     assert!(compile(callable).is_err());
+}
+
+#[test]
+fn catch_binder_cannot_fall_back_to_global_callable() {
+    let source = body("try { return 0; } catch (Error combine) { return combine.call(4, 2); }");
+    assert!(compile(&source).is_err());
+    assert!(compile(&source.replace("Error combine", "Error other")).is_ok());
 }

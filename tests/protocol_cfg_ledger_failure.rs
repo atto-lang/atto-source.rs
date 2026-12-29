@@ -1,5 +1,7 @@
 //! Replay verified projected CFG exits against the actual logical host ledger.
 //! No runtime scheduler, physical refund, or compiled guest claims.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/protocol_session_ledger_v1.rs"]
 mod protocol_session_ledger_v1;
 use atto_compiler::actor_protocol_typestate::{inspect_source, Response};

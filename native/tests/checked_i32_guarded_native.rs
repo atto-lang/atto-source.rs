@@ -39,7 +39,10 @@ fn run_shared(static_profile: bool) {
     );
     let m: Value =
         serde_json::from_str(include_str!("fixtures/checked-i32-guarded-guest-v1.json")).unwrap();
-    let dir = std::env::temp_dir().join(format!("atto-guarded-i32-{}-{static_profile}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "atto-guarded-i32-{}-{static_profile}",
+        std::process::id()
+    ));
     fs::create_dir(&dir).unwrap();
     let observer = dir.join("observer.c");
     fs::write(
@@ -74,7 +77,8 @@ int main(int argc,char **argv) {
                 compile_static_checked_i32(source)
             } else {
                 compile_guarded_i32(source)
-            }.unwrap_or_else(|e| panic!("{id}: {e}"));
+            }
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
             let obj = dir.join("guest.o");
             let exe = dir.join("guest");
             fs::write(&obj, object).unwrap();
@@ -125,6 +129,8 @@ int main(int argc,char **argv) {
         println!("GUARDED_I32_NATIVE_STATIC_PASS values={values} static_denials={denials}");
     } else {
         assert_eq!((values, traps, denials), (90, 8, 0));
-        println!("GUARDED_I32_NATIVE_RUNTIME_PASS values={values} traps={traps} static_profile=false");
+        println!(
+            "GUARDED_I32_NATIVE_RUNTIME_PASS values={values} traps={traps} static_profile=false"
+        );
     }
 }

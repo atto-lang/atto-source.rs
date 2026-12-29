@@ -87,9 +87,8 @@ pub(crate) fn evaluate(expr: &TE, known: &BTreeMap<u32, Scalar>, pos: Pos) -> Re
             _ => None, // Unproven selector: runtime checked traps stay in guest.
         },
         TExpr::Builtin(kind, lhs, rhs) => {
-            // Named And/Or/Xor are eager function-style builtins: the guest
-            // evaluates BOTH arguments before applying the operator. Never
-            // hide a known overflow in RHS merely because LHS decides truth.
+            // Scalar And/Or are lowered lazily (as Ternary) before this pass;
+            // Xor and already-packed array reductions evaluate every operand.
             let left = evaluate(lhs, known, pos)?;
             let right = evaluate(rhs, known, pos)?;
             match (kind, left, right) {

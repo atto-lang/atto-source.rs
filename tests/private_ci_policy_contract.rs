@@ -28,7 +28,7 @@ fn classify_policy(source: &[u8]) -> Result<bool, &'static str> {
     let mut found = false;
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let trimmed = line.trim_start_matches(|c| c == ' ' || c == '\t');
+        let trimmed = line.trim_start_matches([' ', '\t']);
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }

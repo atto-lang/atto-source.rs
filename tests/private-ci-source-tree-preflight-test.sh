@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fully synthetic temporary Git repositories; no private source or network.
 set -euo pipefail
-preflight=$(realpath -- "$(dirname -- "$0")/private-ci-source-tree-preflight.sh")
+preflight=$(realpath -- "$(dirname -- "$0")/../scripts/private-ci-source-tree-preflight.sh")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 repo="$scratch/fixtures"

@@ -379,7 +379,7 @@ fn exact_hits_skip_import_graph_validation_but_edits_and_invalid_inputs_do_not()
 
     let mut duplicate = graph3(MATH);
     duplicate[2].path = duplicate[1].path;
-    let want = build_key("src/main.atto", &duplicate).unwrap_err();
+    let want = compile_linked("src/main.atto", &duplicate).unwrap_err();
     assert_eq!(c.compile("src/main.atto", &duplicate).unwrap_err(), want);
     assert_eq!(c.graph_validations(), 3);
     assert_eq!(c.compile("src/main.atto", &u).unwrap(), clean);
@@ -433,6 +433,7 @@ end"#;
     assert!(compile_linked("src/main.atto", &changed).is_ok());
     assert!(p.update(&changed).unwrap().is_empty());
 }
+
 
 #[test]
 fn refresh_reuses_exact_import_parses_and_commits_deletion_transactionally() {
@@ -689,9 +690,9 @@ fn refresh_inventory_insert_remove_matches_independent_cone_oracle() {
                 if !units.is_empty() {
                     let actual = ImportGraph::build(units).unwrap();
                     assert_eq!(actual.edges.len(), present.count_ones() as usize);
-                    for (i, path) in PATHS.iter().enumerate() {
+                    for (i, &path) in PATHS.iter().enumerate() {
                         if has(present, i) {
-                            let got: BTreeSet<_> = actual.edges[*path].iter().cloned().collect();
+                            let got: BTreeSet<_> = actual.edges[path].iter().cloned().collect();
                             assert_eq!(got, names(row(edges, i)));
                         }
                     }

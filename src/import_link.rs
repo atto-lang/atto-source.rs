@@ -13,9 +13,10 @@ const RESERVED: &str = "__atto_file_import_";
 const MAX_FILES: usize = 16;
 const MAX_BINDINGS: usize = 256;
 const MAX_TOKENS: usize = 32768;
+
 const BUILTIN_TEST_SCALAR_KEY: &str = "__atto_compiler_owned_testing_scalar";
 const BUILTIN_TEST_SCALAR_SOURCE: &str = include_str!("../stdlib/testing_scalar.atto");
-const TEST_SCALAR_ALIASES: [&str; 4] = [
+pub(crate) const TEST_SCALAR_ALIASES: [&str; 4] = [
     "std/testing_scalar", "std/testing_scalar.atto",
     "atto.std/testing_scalar", "atto.std/testing_scalar.atto"
 ];
@@ -162,13 +163,6 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         }
         let mut namespace = None;
         let mut names = Vec::new();
-        // Canonical typed function-import spelling is an optional modifier
-        // on the already admitted named-function source linker.
-        let typed_function_import = word(toks.get(i), "fnc");
-        if typed_function_import { i += 1; }
-        if typed_function_import && toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
-            return Err(diagnostic(pos, "E_SYNTAX", "typed function import requires explicit function names"));
-        }
         if toks.get(i).is_some_and(|t| t.tok == Tok::Star) {
             i += 1;
             require_word(toks, &mut i, "as", pos)?;

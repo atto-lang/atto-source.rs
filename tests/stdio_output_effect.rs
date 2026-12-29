@@ -65,7 +65,8 @@ fn canonical_stdout_does_not_bypass_shadowing_purity_or_arity() {
         (r#"pub fnc main(): int { val int stdio = 1; stdio.out.write("A"); return 42; }"#, "E_IO_SHADOW"),
         (r#"pub pure fnc main(): int { process.stdout.write("A"); return 42; }"#, "E_PURE"),
         (r#"pub fnc main(): int { stdio.out.write("A","B"); return 42; }"#, "E_ARITY"),
-        (r#"pub fnc main(): int { process.stdout.write(42); return 42; }"#, "E_UNSUPPORTED"),
+        // The checked stdout path types its argument; a non-String fails as E_TYPE.
+        (r#"pub fnc main(): int { process.stdout.write(42); return 42; }"#, "E_TYPE"),
     ] {
         let err = compile(source).expect_err("must fail closed");
         assert_eq!(err.code, expected, "{source}: {err}");

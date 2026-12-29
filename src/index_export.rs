@@ -332,6 +332,12 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
         ExprKind::Ternary(a, b, c) => {
             expr_names(a, out, gaps); expr_names(b, out, gaps); expr_names(c, out, gaps);
         }
+        ExprKind::Index(base, index) => { expr_names(base, out, gaps); expr_names(index, out, gaps); }
+        ExprKind::Slice { base, start, end, step } => {
+            expr_names(base, out, gaps);
+            for e in [start, end, step].into_iter().flatten() { expr_names(e, out, gaps); }
+        }
+        ExprKind::Spread(item) => expr_names(item, out, gaps),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args)
         | ExprKind::SpawnTask { args, .. } => for a in args { expr_names(a, out, gaps) },
         ExprKind::MethodCall(_, member, _) if member == crate::parser::SIGNED_BARE_CALL => {
@@ -341,14 +347,6 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
             expr_names(base, out, gaps);
             for a in args { expr_names(a, out, gaps) }
         }
-        ExprKind::Index(base, idx) => { expr_names(base, out, gaps); expr_names(idx, out, gaps); }
-        ExprKind::Slice { base, start, end, step } => {
-            expr_names(base, out, gaps);
-            if let Some(s) = start { expr_names(s, out, gaps); }
-            if let Some(e) = end { expr_names(e, out, gaps); }
-            if let Some(s) = step { expr_names(s, out, gaps); }
-        }
-        ExprKind::Spread(inner) => expr_names(inner, out, gaps),
         ExprKind::Lambda { body, .. } => {
             if let LambdaBody::Expression(inner) = body { expr_names(inner, out, gaps); }
             gaps.push("closure captures are approximated by the names they mention");
