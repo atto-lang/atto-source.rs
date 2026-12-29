@@ -1,0 +1,16 @@
+name: Recovery overlap tests
+on:
+  push:
+    branches: ['verify/restore-frozen-handles-20261229']
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --no-fail-fast --lib --test fixtures --test actor_persistence_frontend --test class_mtd_execution --test static_imports_v2
+      - run: cargo clippy --locked --lib -- -D warnings
