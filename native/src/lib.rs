@@ -7,6 +7,7 @@ pub mod flow;
 pub mod frontend;
 pub mod mir;
 pub mod profile;
+pub mod receive_admission_v1;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;

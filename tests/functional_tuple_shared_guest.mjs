@@ -11,6 +11,7 @@ assert.ok(compilerArg&&isAbsolute(compilerArg)&&/^[0-9a-f]{64}$/.test(pin)&&!ext
 const compiler=realpathSync(compilerArg);
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 assert.equal(sha(readFileSync(compiler)),pin);
+console.log('SHARED_TUPLE_COMPILER_SHA256',pin);
 const raw=readFileSync(new URL('./fixtures/net-native-tuple-corpus-v1.json',import.meta.url));
 assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),
   'd9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec');

@@ -223,7 +223,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
     if eof.tok != Tok::Eof { return Err(fail(eof.pos, "E_SYNTAX", "missing source end token")); }
     for callback in callbacks {
         for j in tpl.func.start..tpl.func.end {
-            if j >= tpl.func.args_start + 1 && j < tpl.first_arg_end { continue; }
+            if j > tpl.func.args_start && j < tpl.first_arg_end { continue; }
             let mut token = t[j].clone();
             if j == tpl.func.start + 1 {
                 token.tok = Tok::Ident(generated(&tpl.func.name, &callback));

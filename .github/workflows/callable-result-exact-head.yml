@@ -1,0 +1,49 @@
+name: Exact-head callable result guest qualification
+on:
+  push:
+    branches:
+      - main
+      - parser/grouped-lambda-result-397
+    paths:
+      - 'src/**'
+      - 'tests/callable*'
+      - 'Cargo*'
+      - '.github/workflows/callable-result-exact-head.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/callable*'
+      - 'Cargo*'
+      - '.github/workflows/callable-result-exact-head.yml'
+permissions:
+  contents: read
+jobs:
+  callable:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          printf 'ATTO_CALLABLE_EXACT_HEAD=%s\n' "$(git rev-parse HEAD)"
+          printf 'ATTO_CALLABLE_EXACT_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
+      - name: Install pinned Rust and Node
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          rustc +1.85.1 --version
+          node --version
+      - name: Build actual compiler
+        run: cargo +1.85.1 build --locked --bin attoc
+      - name: Execute callable IR tests
+        run: cargo +1.85.1 test --locked --test callable_ir
+      - name: Compile and execute callable Wasm guests
+        run: node tests/callable_guest_execution.mjs
