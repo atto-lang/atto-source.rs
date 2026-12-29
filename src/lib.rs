@@ -10,6 +10,7 @@ pub mod ast;
 pub mod task_turn_bound;
 pub mod dependency_lock;
 pub mod actor_spawn_reservation;
+pub mod nominal_enum_local_dispatch_v1;
 mod implicit_local_loan_profile;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;

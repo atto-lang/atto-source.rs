@@ -594,3 +594,11 @@ path = "tests/core_namespace_import.rs"
 [[test]]
 name = "namespace_relative_function_imports"
 path = "tests/namespace_relative_function_imports.rs"
+
+[[test]]
+name = "loan_binding_census"
+path = "tests/loan_binding_census.rs"
+
+[[test]]
+name = "nominal_enum_local_dispatch_v1"
+path = "tests/nominal_enum_local_dispatch_v1.rs"
