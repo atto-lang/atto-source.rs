@@ -4,6 +4,7 @@
 //! a named, non-routine top-level callback gets a distinct direct-call Wasm
 //! specialization. Attempts to escape a routine or callback value reject.
 //! General higher-order/indirect dispatch still requires callable ABI work.
+mod annotations;
 use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -199,6 +200,7 @@ pub fn lower(t: Vec<Token>) -> R<Vec<Token>> {
         }
     }
 
+    if let Some(lowered) = annotations::lower(&t, &known)? { return Ok(lowered); }
     let templates = known.values()
         .map(|f| first_callback(&t, f))
         .collect::<R<Vec<_>>>()?
