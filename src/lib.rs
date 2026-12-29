@@ -85,6 +85,7 @@ pub mod browser_project_v1;
 pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
+pub mod named_impl;
 pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;

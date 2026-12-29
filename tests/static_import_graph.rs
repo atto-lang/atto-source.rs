@@ -434,3 +434,101 @@ fn source_domains_are_distinct_and_never_fetched() {
         "import db from www 'https://user@xyz.z';", "import db from pkg:unknown org.foo.bar;",
     ] { assert!(parse_mixed(&lex(src).unwrap(), 1).is_err(), "{src}"); }
 }
+
+mod named {
+    use super::*;
+    use atto_compiler::named_impl::*;
+
+    fn exports(pkg: &str, names: &[(&str, Kind)]) -> ExportView {
+        let mut view = ExportView::new(external(pkg));
+        for &(name, kind) in names { view.add(name, name, kind, true).unwrap(); }
+        view
+    }
+
+    fn contract() -> Contract {
+        Contract { signature: [1;32], effects: [2;32], ownership: [3;32],
+            invocation: [4;32], capabilities: [5;32], isolation: [6;32] }
+    }
+
+    fn candidate(view: &ExportView, name: &str) -> Candidate {
+        Candidate { implementation: view.lookup(name).unwrap(), contract: contract(),
+            code: Specialization { abi: [1;32], artifact: [2;32], proof: [3;32], symbol: name.into() } }
+    }
+
+    fn activate(s: &LexicalScope, name: &str) -> LexicalScope {
+        let t = lex(&format!("use impl {name};")).unwrap();
+        s.activate(&t[..t.len()-1]).unwrap()
+    }
+
+    #[test]
+    fn sibling_blocks_inheritance_ambiguity_and_exact_specialization() {
+        let model = exports("org.foo.model", &[("Serialize", Kind::Trait), ("Customer", Kind::Struct), ("DefaultSerializer", Kind::Impl)]);
+        let json = exports("org.foo.json", &[("JsonSerializer", Kind::Impl)]);
+        let xml = exports("org.foo.xml", &[("XmlSerializer", Kind::Impl)]);
+        let views = [&model, &json, &xml];
+        let goal = Obligation { trait_id: model.lookup("Serialize").unwrap(), receiver: model.lookup("Customer").unwrap(), arguments: vec![] };
+        let j = candidate(&json, "JsonSerializer");
+        let x = candidate(&xml, "XmlSerializer");
+        let default = candidate(&model, "DefaultSerializer");
+        let policy = Policy::Extensible(vec![j.implementation.clone(), x.implementation.clone()]);
+        let mut reg = Registry::new(goal.clone(), contract(), policy.clone(), &views).unwrap();
+        reg.register_checked(&goal, default.clone(), true, &views).unwrap();
+        assert_eq!(reg.register_checked(&goal, default.clone(), true, &views).unwrap_err().code, "E_IMPL_COHERENCE");
+        reg.register_checked(&goal, j.clone(), false, &views).unwrap();
+        reg.register_checked(&goal, x.clone(), false, &views).unwrap();
+        let mut scope = LexicalScope::default();
+        scope.import(&mixed("import * as pkgjson from pkg org.foo.json;"), &json).unwrap();
+        assert!(scope.select(&reg, Some("JsonSerializer")).is_err());
+        scope.import(&mixed("import impl JsonSerializer as J from pkg org.foo.json;"), &json).unwrap();
+        scope.import(&mixed("import (impls XmlSerializer) from pkg org.foo.xml;"), &xml).unwrap();
+        assert_eq!(scope.select(&reg, None).unwrap().selected(), &default.implementation);
+        let a = activate(&scope, "J");
+        let b = activate(&scope, "XmlSerializer");
+        let first = a.select(&reg, None).unwrap();
+        assert_eq!(first.direct_symbol(&j.code).unwrap(), "JsonSerializer");
+        assert_eq!(b.select(&reg, None).unwrap().selected(), &x.implementation);
+        assert_eq!(scope.select(&reg, None).unwrap().selected(), &default.implementation);
+        let ab = activate(&a, "XmlSerializer");
+        let ba = activate(&b, "J");
+        for nested in [&ab, &ba] {
+            assert_eq!(nested.select(&reg, None).unwrap_err().code, "E_AMBIGUOUS");
+            assert!(nested.select(&reg, Some("missing")).is_err());
+        }
+        let explicit = ab.select(&reg, Some("J")).unwrap();
+        assert_eq!(explicit, ba.select(&reg, Some("J")).unwrap());
+        assert!(explicit.same_instance(&first));
+        assert_ne!(explicit, first); // candidate-set invalidation
+        let mut stale = j.code.clone();
+        stale.abi[0] ^= 1;
+        assert_eq!(first.direct_symbol(&stale).unwrap_err().code, "E_IMPL_ABI");
+        let mut generic = goal.clone();
+        generic.arguments.push(goal.receiver.clone());
+        assert_eq!(reg.register_checked(&generic, j.clone(), false, &views).unwrap_err().code, "E_IMPL_ID");
+        for (p, code) in [(Policy::CanonicalOnly, "E_IMPL_PROTECTED"), (Policy::Extensible(vec![]), "E_IMPL_AUTHORITY")] {
+            let mut r = Registry::new(goal.clone(), contract(), p, &views).unwrap();
+            assert_eq!(r.register_checked(&goal, j.clone(), false, &views).unwrap_err().code, code);
+        }
+        for i in 0..6 {
+            let mut bad = j.clone();
+            let c = &mut bad.contract;
+            [&mut c.signature, &mut c.effects, &mut c.ownership, &mut c.invocation, &mut c.capabilities, &mut c.isolation][i][0] ^= 1;
+            let mut r = Registry::new(goal.clone(), contract(), policy.clone(), &views).unwrap();
+            r.register_checked(&goal, default.clone(), true, &views).unwrap();
+            r.register_checked(&goal, bad, false, &views).unwrap();
+            assert_eq!(a.select(&r, None).unwrap_err().code, "E_IMPL_CONTRACT");
+        }
+    }
+
+    #[test]
+    fn private_impl_import_is_atomic_and_malformed_activation_is_rejected() {
+        let mut view = exports("org.foo.json", &[("JsonSerializer", Kind::Impl)]);
+        view.add("Hidden", "Hidden", Kind::Impl, false).unwrap();
+        let mut s = LexicalScope::default();
+        let m = mixed("import impls JsonSerializer, Hidden from pkg org.foo.json;");
+        assert_eq!(s.import(&m, &view).unwrap_err().code, "E_PRIVATE");
+        for src in ["use impl JsonSerializer;", "use impl Hidden;", "use impl;", "use impl J; use impl X;"] {
+            let t = lex(src).unwrap();
+            assert!(s.activate(&t[..t.len()-1]).is_err());
+        }
+    }
+}

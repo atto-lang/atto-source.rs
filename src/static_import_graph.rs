@@ -377,6 +377,7 @@ struct Export { target: Target, public: bool }
 /// Parent namespace visibility must be represented in the supplied view.
 pub struct ExportView { origin: Origin, entries: BTreeMap<String, Export> }
 impl ExportView {
+    pub(crate) fn origin(&self) -> &Origin { &self.origin }
     pub fn new(origin: Origin) -> Self { Self { origin, entries: BTreeMap::new() } }
 
     pub fn add(&mut self, export: &str, declaration: &str, kind: Kind, public: bool) -> R<()> {
