@@ -129,6 +129,19 @@ impl Cursor<'_> {
             return Err(self.err("E_IMPORT_PATH", "import selector contains control or backslash"));
         }
         if package {
+            // New dotted scoped names are exact identities, never subpaths.
+            // Keep legacy slash spellings unchanged pending explicit migration.
+            if let Some(scoped) = text.strip_prefix('@') {
+                if !scoped.contains('/') {
+                    let parts: Vec<_> = scoped.split('.').collect();
+                    if parts.len() < 2 || parts.len() > MAX_PATH || parts.iter().any(|p|
+                        p.is_empty() || p.len() > 64 ||
+                        !p.as_bytes()[0].is_ascii_alphanumeric() ||
+                        !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+                        return Err(self.err("E_IMPORT_PATH", "invalid dotted scoped package identity"));
+                    }
+                }
+            }
             if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
             }
