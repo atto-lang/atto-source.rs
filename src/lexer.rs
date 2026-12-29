@@ -35,6 +35,7 @@ pub enum Tok {
     Arrow,
     /// Exact contiguous return-first callable delimiter `<-`.
     LeftArrow,
+    Bullet,
     FatArrow,
     Dot,
     /// Exact contiguous `...` token. Interpretation is restricted to pattern context.
@@ -523,7 +524,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
                 (Tok::Lt, 1),
             ('<', Some('-')) => (Tok::LeftArrow, 2),
-            ('•', _) => (Tok::LeftArrow, 1),
+            ('•', _) => (Tok::Bullet, 1),
             ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),

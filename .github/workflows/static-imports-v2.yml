@@ -120,6 +120,8 @@ jobs:
             --test registry_namespace \
             --test relative_file_imports \
             --test return_clause_report_cli \
+            --test ownership_arrow_scalar \
+            --test ownership_arrow_token_boundary \
             --test scalar_binding_arrow_current_main \
             --test shared_class_loan_wire \
             --test shared_nominal_matrix \
