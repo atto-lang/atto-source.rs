@@ -369,6 +369,167 @@ fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
     .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0)?;
     Ok(())
 }
+// Local lambdas are visible only in main, after their declaration. Each
+// specialization refers to a compiler-owned private leaf. No closure handles
+// or runtime capture storage are needed for immutable integer literals.
+struct Local {
+    end: usize,
+    target: String,
+    unary: bool,
+    code: Vec<Token>,
+}
+
+fn locals(
+    t: &[Token],
+    known: &BTreeMap<String, Func>,
+    template: &str,
+    arity: usize,
+) -> R<BTreeMap<String, Local>> {
+    let mut found = BTreeMap::new();
+    let Some(main) = known.get("main") else {
+        return Ok(found);
+    };
+    if t[main.body_start].tok != Tok::LBrace || main.args_end != main.args_start + 1 {
+        return Ok(found);
+    }
+    // Leave unrelated local lambdas to ordinary direct-lambda lowering.
+    let mut candidates = BTreeSet::new();
+    for site in main.body_start + 1..main.body_end {
+        if !is(t, site, template) || t[site + 1].tok != Tok::LParen {
+            continue;
+        }
+        let mut c = Cursor { t, i: site + 2 };
+        for _ in 0..arity {
+            let Ok(name) = c.ident() else { break };
+            candidates.insert(name);
+            if c.eat(Tok::ColonColon) {
+                c.expect(Tok::Ident("ref".into()))?;
+            }
+            if !c.eat(Tok::Comma) {
+                break;
+            }
+        }
+    }
+    let mut values = BTreeMap::new();
+    let mut i = main.body_start + 1;
+    while i + 4 < main.body_end && (is(t, i, "val") || is(t, i, "const") || t[i].tok == Tok::At) {
+        let Tok::Ident(name) = &t[i + 1].tok else {
+            break;
+        };
+        if t[i + 2].tok != Tok::Assign {
+            break;
+        }
+        if matches!(t[i + 3].tok, Tok::Int(Some(_))) && t[i + 4].tok == Tok::Semi {
+            values.insert(name.clone(), t[i + 3].clone());
+            i += 5;
+            continue;
+        }
+        if !is(t, i, "val") || t[i + 3].tok != Tok::Pipe {
+            break;
+        }
+        if !candidates.contains(name) {
+            break;
+        }
+        let pos = t[i + 1].pos;
+        if found.len() >= LIMIT
+            || known.contains_key(name)
+            || values.contains_key(name)
+            || found.contains_key(name)
+            || crate::parser::is_reserved(name)
+        {
+            return Err(fail(
+                pos,
+                PROFILE,
+                "ambiguous local callback or too many callbacks",
+            ));
+        }
+        let mut c = Cursor { t, i: i + 4 };
+        let param = if c.eat(Tok::Pipe) {
+            None
+        } else {
+            if is(t, c.i, "int") {
+                c.i += 1
+            }
+            let n = c.ident()?;
+            c.expect(Tok::Pipe)?;
+            Some(n)
+        };
+        if c.eat(Tok::Colon) {
+            c.expect(Tok::Ident("int".into()))?
+        }
+        c.expect(Tok::Arrow)?;
+        let target = format!("{PREFIX}local_{}", found.len());
+        let id = |n: &str| Tok::Ident(n.into());
+        let mut header = vec![id("fnc"), id(&target), Tok::LParen];
+        if let Some(n) = &param {
+            header.extend([id("int"), id(n)])
+        }
+        header.extend([
+            Tok::RParen,
+            Tok::Colon,
+            id("int"),
+            Tok::LBrace,
+            id("return"),
+        ]);
+        let mut code: Vec<_> = header.into_iter().map(|tok| Token { tok, pos }).collect();
+        while c.i < main.body_end && t[c.i].tok != Tok::Semi {
+            let mut tok = t[c.i].clone();
+            match &tok.tok {
+                Tok::Ident(n) if Some(n) == param.as_ref() => (),
+                Tok::Ident(n) => {
+                    let value = values.get(n).ok_or_else(|| {
+                        fail(
+                            tok.pos,
+                            "E_CALLBACK_CAPTURE",
+                            "expected a preceding immutable integer literal capture",
+                        )
+                    })?;
+                    tok.tok = value.tok.clone();
+                }
+                Tok::Int(Some(_))
+                | Tok::Plus
+                | Tok::Minus
+                | Tok::Star
+                | Tok::LParen
+                | Tok::RParen => (),
+                _ => return Err(fail(tok.pos, PROFILE, "unsupported callback body")),
+            }
+            code.push(tok);
+            c.i += 1;
+        }
+        c.expect(Tok::Semi)?;
+        code.extend([
+            Token {
+                tok: Tok::Semi,
+                pos,
+            },
+            Token {
+                tok: Tok::RBrace,
+                pos,
+            },
+        ]);
+        // Validate original lambda grammar as well as the specialized leaf.
+        let original = &t[i + 3..c.i - 1];
+        let mut expr = original.to_vec();
+        expr.push(t.last().unwrap().clone());
+        let parsed = crate::parser::Parser::new(expr).parse_expr()?;
+        if !matches!(parsed.kind, ExprKind::Lambda { .. }) {
+            return Err(fail(pos, PROFILE, "expected a scalar lambda"));
+        }
+        found.insert(
+            name.clone(),
+            Local {
+                end: c.i,
+                target,
+                unary: param.is_some(),
+                code,
+            },
+        );
+        i = c.i;
+    }
+    Ok(found)
+}
+
 pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec<Token>>> {
     // Restrict recognition to parameter headers and an immediately preceding
     // declaration group. In particular, never treat a local @once as metadata.
@@ -479,6 +640,8 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
     if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0)? {
         policy.exit(s, t[f.body_end].pos)?
     }
+    let locals = locals(t, known, &f.name, policy.params.len())?;
+    let mut used = BTreeSet::new();
     let scalar = rest != f.args_end;
     let mut out = Vec::new();
     let mut variants = BTreeMap::<Vec<String>, String>::new();
@@ -488,6 +651,19 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         if i == start {
             i = f.end;
             continue;
+        }
+        if is(t, i, "val") {
+            if let Some(Token {
+                tok: Tok::Ident(n), ..
+            }) = t.get(i + 1)
+            {
+                if let Some(local) = locals.get(n) {
+                    if t[i + 1].pos == local.code[0].pos {
+                        i = local.end;
+                        continue;
+                    }
+                }
+            }
         }
         if !is(t, i, &f.name) {
             out.push(t[i].clone());
@@ -504,6 +680,22 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
             let target = c.ident()?;
             if c.eat(Tok::ColonColon) {
                 c.expect(Tok::Ident("ref".into()))?;
+            }
+            if let Some(local) = locals.get(&target) {
+                if i < local.end
+                    || i >= known["main"].body_end
+                    || (p.unary && !local.unary)
+                    || args.contains(&local.target)
+                {
+                    return Err(fail(
+                        t[i].pos,
+                        PROFILE,
+                        "invalid local callback scope, signature or alias",
+                    ));
+                }
+                used.insert(target);
+                args.push(local.target.clone());
+                continue;
             }
             let leaf = known
                 .get(&target)
@@ -536,6 +728,20 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         });
         out.push(t[i + 1].clone());
         i = c.i;
+    }
+    if used.len() != locals.len()
+        || out
+            .iter()
+            .any(|x| matches!(&x.tok,Tok::Ident(n) if locals.contains_key(n)))
+    {
+        return Err(fail(
+            pos,
+            PROFILE,
+            "local callback must be used only as a direct callback argument",
+        ));
+    }
+    for local in locals.into_values() {
+        out.extend(local.code)
     }
     if variants.is_empty()
         || variants.len() > MAX_SPECIALIZATIONS
