@@ -94,7 +94,7 @@ fn external_direct_actorref_method_call_is_still_illegal() {
             receive(ActorMail<int> mail): void { stdio.println(mail.value); }
         end
         pub fnc main(): int {
-            val worker_ref = spawn A();
+            val worker_ref = spawn A() under supervisor.workers;
             return worker_ref.ping();
         }
     "#;
@@ -147,7 +147,7 @@ define actor Worker as
     }
 end
 pub fnc main(): int {
-    val worker = spawn Worker();
+    val worker = spawn Worker() under supervisor.workers;
     worker.send(42);
     return 0;
 }
