@@ -56,6 +56,7 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    UnicodeNot,
     Question,
     Pipe,
     PipeGt,
@@ -219,9 +220,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             out.push(Token { tok: Tok::Ident("suspends".into()), pos });
             continue;
         }
-        if c.is_alphabetic() || c == '_' {
+        if c.is_alphabetic() || c == '_' || c == '〇' {
             let mut s = String::new();
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                 s.push(chars[i]);
                 bump!();
             }
@@ -322,7 +323,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     bump!();
                 }
                 if bits.is_empty() || i < chars.len() &&
-                    (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '〇') {
                     return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL",
                         "malformed binary integer literal"));
                 }
@@ -396,7 +397,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     continue;
                 }
             }
-            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_') {
+            if i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '_' || chars[i] == '〇') {
                 return Err(Diagnostic::new(pos, "E_INTEGER_LITERAL", "malformed integer literal"));
             }
             if floating {
@@ -514,6 +515,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', Some('>')) => (Tok::FatArrow, 2),
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
+            ('¬', _) => (Tok::UnicodeNot, 1),
             ('!', _) => (Tok::Bang, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
             // '='. This also protects unspaced triple generic closers
@@ -585,6 +587,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         tok: Tok::Eof,
         pos: Pos { line, col },
     });
+    let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    for &c in &chars {
+        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
+                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
+        }
+        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
+    }
     reject_unsafe_guest_tokens(&out)?;
     Ok(out)
 }
@@ -701,4 +711,10 @@ mod removed_rt_fail_v1_tests {
             assert!(lex(source).is_ok(), "{source}");
         }
     }
+}
+
+// Both collection spread and rest patterns use the same three-dot token.
+impl Tok {
+    #[allow(non_upper_case_globals)]
+    pub const Spread: Self = Self::Ellipsis;
 }

@@ -2,7 +2,7 @@ use atto_compiler::{
     import_v2::{parse_mixed, Kind},
     lexer::lex,
     named_impl::*,
-    named_impl_guest::{compile_call, ScalarPin},
+    named_impl_guest::{compile_call, compile_calls, ScalarCall, ScalarPin},
     sha256::sha256,
     static_import_graph::{ExportView, Origin, PackageId},
 };
@@ -10,6 +10,27 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
+
+fn run(wasm: Vec<u8>, expected: impl ToString) {
+    let mut child = Command::new("node")
+        .args([
+            "-e",
+            r#"
+            const mod = new WebAssembly.Module(require('fs').readFileSync(0));
+            if (WebAssembly.Module.imports(mod).length) throw Error('unexpected host imports');
+            const {main} = new WebAssembly.Instance(mod).exports;
+            if (process.argv[1] === 'trap') {
+                require('node:assert').throws(() => main(), WebAssembly.RuntimeError);
+            } else if (main() !== BigInt(process.argv[1])) throw Error('wrong implementation');
+        "#,
+            &expected.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    assert!(child.wait().unwrap().success());
+}
 
 #[test]
 fn scoped_impl_calls_link_only_the_exact_checked_provider() {
@@ -63,6 +84,32 @@ fn scoped_impl_calls_link_only_the_exact_checked_provider() {
     .unwrap();
     let plan = scope.plan_calls(&fragment, |_, _, _| Ok(&registry)).unwrap();
     assert_eq!(plan.len(), 2);
+    let mut calls: Vec<_> = plan
+        .iter()
+        .zip(&providers)
+        .map(|(site, (candidate, source))| ScalarCall {
+            site,
+            receiver: 41,
+            pin: ScalarPin {
+                goal: &goal,
+                method: "serialize",
+                candidate,
+                source,
+            },
+        })
+        .collect();
+    let guest = compile_calls(&calls).unwrap();
+    assert_eq!(guest, compile_calls(&calls).unwrap());
+    run(guest, 43);
+    // An unused result cannot erase a checked trap in an earlier block.
+    calls[0].receiver = i64::MAX;
+    run(compile_calls(&calls).unwrap(), "trap");
+    calls[0].receiver = 41;
+    calls.reverse();
+    run(compile_calls(&calls).unwrap(), 42);
+    calls[1].pin.source = providers[1].1;
+    assert_eq!(compile_calls(&calls).unwrap_err().code, "E_IMPL_ABI");
+    assert_eq!(compile_calls(&[]).unwrap_err().code, "E_SOURCE_LIMIT");
     for (i, site) in plan.iter().enumerate() {
         let (candidate, source) = &providers[i];
         let pin = ScalarPin {
@@ -72,21 +119,7 @@ fn scoped_impl_calls_link_only_the_exact_checked_provider() {
             source,
         };
         let wasm = compile_call(site, 41, pin).unwrap();
-        let mut child = Command::new("node")
-            .args([
-                "-e",
-                r#"
-            const mod = new WebAssembly.Module(require('fs').readFileSync(0));
-            if (WebAssembly.Module.imports(mod).length) throw Error('unexpected host imports');
-            if (new WebAssembly.Instance(mod).exports.main() !== BigInt(process.argv[1])) throw Error('wrong implementation');
-        "#,
-                &(42 + i).to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(&wasm).unwrap();
-        assert!(child.wait().unwrap().success());
+        run(wasm, 42 + i);
         let (other, other_source) = &providers[1 - i];
         let mut stale = candidate.clone();
         stale.code.proof[0] ^= 1;

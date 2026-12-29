@@ -292,6 +292,7 @@ pub fn is_reserved(name: &str) -> bool {
 
 #[derive(Clone)]
 pub struct Parser {
+    return_clause_sites: Option<Vec<ReturnClauseSite>>,
     toks: Vec<Token>,
     i: usize,
     depth: u32,
@@ -442,9 +443,29 @@ fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ReturnClauseSite {
+    pub name: String,
+    pub spelling: &'static str,
+    pub clause_start: Pos,
+    pub type_start: Pos,
+    pub type_text: &'static str,
+    pub body_start: Pos,
+    pub body_close: Pos,
+}
+
 impl Parser {
+    pub(crate) fn collect_return_clause_sites(&mut self) {
+        self.return_clause_sites = Some(Vec::new());
+    }
+
+    pub(crate) fn return_clause_sites(&self) -> &[ReturnClauseSite] {
+        self.return_clause_sites.as_deref().unwrap_or(&[])
+    }
+
     pub fn new(toks: Vec<Token>) -> Self {
         Parser {
+            return_clause_sites: None,
             toks,
             i: 0,
             depth: 0,
@@ -2182,7 +2203,24 @@ impl Parser {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a function name")?;
+        // Record literal scalar or explicit infer name-first clauses, never
+        // aliases, typeof or prefix forms. Inference is not a missing clause.
+        let clause = if self.return_clause_sites.is_some() && !return_first
+            && self.i >= 2 && (arrow_type || colon_type) {
+            let marker = &self.toks[self.i - 2];
+            let ty = &self.toks[self.i - 1];
+            match (&marker.tok, &ty.tok, ret) {
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), _) if infer && s == "infer" =>
+                    Some((marker.pos, ty.pos, "infer")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Int) if !infer && s == "int" =>
+                    Some((marker.pos, ty.pos, "int")),
+                (Tok::Colon | Tok::Arrow, Tok::Ident(s), Type::Bool) if !infer && s == "bool" =>
+                    Some((marker.pos, ty.pos, "bool")),
+                _ => None,
+            }
+        } else { None };
         let declared_effects = self.parse_effect_clauses()?;
+        let body_start = if *self.peek() == Tok::LBrace { Some(self.pos()) } else { None };
         if is_pure && is_generator {
             return Err(Diagnostic::new(pos, "E_PURE",
                 "pure generator effects require verified continuation semantics"));
@@ -2203,6 +2241,17 @@ impl Parser {
         self.in_generator = false;
         self.in_suspending = false;
         let body = body?;
+        if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
+            (clause, body_start, self.return_clause_sites.as_mut()) {
+            if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
+                sites.push(ReturnClauseSite { name: name.clone(),
+                    spelling: if infer {
+                        if colon_type { "named-infer-colon" } else { "named-infer-arrow" }
+                    } else if colon_type { "colon" } else { "named-arrow" },
+                    clause_start, type_start, type_text, body_start,
+                    body_close: self.toks[self.i - 1].pos });
+            }
+        }
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         let _ = start;
         Ok(Func {
@@ -4783,7 +4832,7 @@ impl Parser {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Plus => UnOp::Plus,
-            Tok::Bang => UnOp::Not,
+            Tok::Bang | Tok::UnicodeNot => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
             Tok::Amp | Tok::Star => return Err(Diagnostic::new(
                 pos,
@@ -4954,7 +5003,14 @@ impl Parser {
                 if *self.peek() == Tok::Dot {
                     return Err(unsupported(self.pos(), "spread arguments"));
                 }
-                args.push(self.parse_expr()?);
+                if *self.peek() == Tok::Spread {
+                    let pos = self.pos();
+                    self.advance();
+                    let item = self.parse_unary()?;
+                    args.push(Expr { kind: ExprKind::Spread(Box::new(item)), pos });
+                } else {
+                    args.push(self.parse_expr()?);
+                }
                 if args.len() > MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
                 }
@@ -5040,6 +5096,99 @@ impl Parser {
         }
         self.expect(Tok::RParen, "')' to close apply")?;
         Ok(vec![Expr { kind: ExprKind::Call(marker.into(), fields), pos }])
+    }
+
+    fn parse_value_if(&mut self) -> R<Expr> {
+        let pos = self.pos();
+        self.expect_word("if")?;
+        let mut arms = Vec::new();
+        loop {
+            if arms.len() >= 127 {
+                return Err(Diagnostic::new(self.pos(), "E_NESTING",
+                    "value if exceeds 128 total arms"));
+            }
+            self.grow(1)?;
+            let cond = self.parse_cond_head()?;
+            self.expect_word("then")?;
+            let value = self.parse_expr()?;
+            arms.push((cond, value));
+            if !self.eat_word("elif") {
+                break;
+            }
+        }
+        if !self.eat_word("else") {
+            return Err(Diagnostic::new(self.pos(), "E_VALUE_ARM",
+                "value if requires an else arm"));
+        }
+        let mut result = self.parse_expr()?;
+        self.expect_word("fi")?;
+        self.height -= arms.len() as u32;
+        for (cond, value) in arms.into_iter().rev() {
+            result = Expr {
+                kind: ExprKind::Ternary(Box::new(cond), Box::new(value), Box::new(result)),
+                pos,
+            };
+        }
+        Ok(result)
+    }
+
+    fn parse_index_or_slice(&mut self, base: Expr) -> R<Expr> {
+        let pos = self.pos();
+        self.expect(Tok::LBracket, "'[' for indexing or slicing")?;
+        if *self.peek() == Tok::RBracket {
+            return Err(Diagnostic::new(self.pos(), "E_SLICE_SYNTAX",
+                "empty brackets are not a valid index or slice; use [:]"));
+        }
+        let start = if matches!(self.peek(), Tok::Colon | Tok::ColonColon) {
+            None
+        } else {
+            Some(Box::new(self.parse_expr()?))
+        };
+        if self.eat(&Tok::RBracket) {
+            let index = start.expect("nonempty index expression");
+            return Ok(Expr { kind: ExprKind::Index(Box::new(base), index), pos });
+        }
+        let adjacent = if self.eat(&Tok::ColonColon) {
+            true
+        } else {
+            if !self.eat(&Tok::Colon) {
+                return Err(Diagnostic::new(self.pos(), "E_SLICE_SYNTAX",
+                    "expected ':' or ']' after index expression"));
+            }
+            false
+        };
+        let end = if adjacent || matches!(self.peek(), Tok::Colon | Tok::ColonColon | Tok::RBracket) {
+            None
+        } else {
+            Some(Box::new(self.parse_expr()?))
+        };
+        let step = if adjacent || self.eat(&Tok::Colon) {
+            if matches!(self.peek(), Tok::RBracket | Tok::Colon | Tok::ColonColon) {
+                return Err(Diagnostic::new(self.pos(), "E_SLICE_SYNTAX",
+                    "a second ':' requires a stride expression"));
+            }
+            let stride = self.parse_expr()?;
+            let zero = match &stride.kind {
+                ExprKind::Int(Some(0)) => true,
+                ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) =>
+                    matches!(inner.kind, ExprKind::Int(Some(0))),
+                _ => false,
+            };
+            if zero {
+                return Err(Diagnostic::new(stride.pos, "E_SLICE_STEP_ZERO",
+                    "slice stride must not be zero"));
+            }
+            Some(Box::new(stride))
+        } else {
+            None
+        };
+        if !self.eat(&Tok::RBracket) {
+            return Err(Diagnostic::new(self.pos(), "E_SLICE_SYNTAX",
+                "expected ']' after slice bounds; at most two ':' separators are permitted"));
+        }
+        Ok(Expr { kind: ExprKind::Slice {
+            base: Box::new(base), start, end, step,
+        }, pos })
     }
 
     fn parse_postfix(&mut self) -> R<Expr> {
@@ -5136,7 +5285,11 @@ impl Parser {
                         };
                     }
                 }
-                Tok::LBracket => return Err(unsupported(self.pos(), "indexing")),
+                Tok::LBracket => {
+                    self.grow(1)?;
+                    *chain += 1;
+                    e = self.parse_index_or_slice(e)?;
+                },
                 Tok::Question if !self.question_opens_ternary() => {
                     let question = self.pos();
                     self.advance();
@@ -5358,7 +5511,14 @@ impl Parser {
                 if items.len() >= 1024 {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "array literal exceeds 1024 elements"));
                 }
-                items.push(self.parse_expr()?);
+                if *self.peek() == Tok::Spread {
+                    let pos = self.pos();
+                    self.advance();
+                    let source = self.parse_unary()?;
+                    items.push(Expr { kind: ExprKind::Spread(Box::new(source)), pos });
+                } else {
+                    items.push(self.parse_expr()?);
+                }
                 if !self.eat(&Tok::Comma) { break; }
                 if *self.peek() == Tok::RBracket { break; }
             }
@@ -5472,6 +5632,7 @@ impl Parser {
                 "await" | "nb" | "super" | "match" | "maybe" | "select" | "readch" | "writech" | "obj" | "arr" | "typeof" => {
                     return Err(unsupported(pos, &format!("'{s}' expressions")))
                 }
+                "if" => return self.parse_value_if(),
                 w if is_reserved(w) && !(w == "types" && *self.peek_at(1) == Tok::Dot) => {
                     return Err(Diagnostic::new(
                         pos,

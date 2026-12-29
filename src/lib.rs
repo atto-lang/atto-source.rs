@@ -76,6 +76,7 @@ mod bounded_set_guest;
 pub mod prelude;
 /// Source-local scalar generic specialization before typed browser lowering.
 pub mod scalar_generic;
+pub mod lifetime_regions_v1;
 mod contextual_ir;
 mod contextual_specialization;
 /// Closed-world, nonescaping Pointer<int> lexical read loan; general pointers remain gated.
@@ -116,6 +117,25 @@ pub mod registry_namespace;
 #[cfg(target_os = "linux")]
 mod secure_fs;
 pub mod sha256;
+pub mod actor_bounded_checkpoint_v2;
+pub mod actor_scalar_signature;
+pub mod actor_spawn_reservation;
+pub mod architecture_metadata_v1;
+pub mod callable_metadata_syntax_v1;
+pub mod error_census_wire_v1;
+pub mod error_path_census;
+pub mod escape_new_site_seed;
+pub mod iterator_stream_admission;
+pub mod mobile_step_v1;
+pub mod nominal_enum_local_dispatch_v1;
+pub mod protocol_settlement_ir_v1;
+pub mod protocol_unary_cfg_v1;
+pub mod protocol_unary_plan_v1;
+pub mod proxy_receipt_gate_v1;
+pub mod task_actor_scheduling_policy_v1;
+pub mod index_facts;
+pub mod callable_metadata_plan_v1;
+mod direct_census_identity;
 pub mod dependency_lock;
 /// Canonical cache-key envelope only; no artifact reuse authority.
 pub mod compiler_cache_key;
@@ -804,7 +824,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok),
                 (lexer::Tok::Ident(a), lexer::Tok::Ident(b),
                  lexer::Tok::Ident(c), lexer::Tok::Ident(d))
-                    if a == "define" && b == "state" && c == "on" && d == "class"))
+                    if a == "define" && b == "state" && c == "on" && (d == "class" || d == "actor")))
         || source_tokens.windows(5).any(|w|
             matches!((&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok, &w[4].tok),
                 (lexer::Tok::Ident(c), lexer::Tok::LParen, lexer::Tok::Ident(_),
@@ -819,6 +839,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     value_class_admission::preflight(&source_tokens)?;
     // Generic instantiation must precede visibility/export discovery: generated
     // functions are private checked specializations, never ambient exports.
+    if let Some(protocol) = iterator_stream_admission::inspect(&source_tokens)?.first() {
+        return Err(Diagnostic::new(protocol.pos, "E_UNSUPPORTED_TYPE", "stream protocol requires checked guest lowering"));
+    }
     let source_tokens = scalar_generic::lower(source_tokens)?;
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
@@ -838,6 +861,9 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Permit the exact stdio.out << value statement form to lower through
     // that existing checked path. All other channels, streams, read
     // directions and select registrations fail closed until implemented.
+    if let Some(pipe) = io_shorthand::inspect_pipe(&toks)?.first() {
+        return Err(Diagnostic::new(pipe.pos, "E_UNSUPPORTED", "pipe requires typed endpoint lowering"));
+    }
     for io in io_shorthand::inspect(&toks)? {
         if io.source_or_sink == "stdio.out"
             && io.direction == io_shorthand::Direction::Write
@@ -912,7 +938,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
             && headers.imports.is_empty()
             && headers.actors.is_empty()
             && headers.class_forwards.is_empty()
-            && headers.state_owners.is_empty()
+            && headers.state_owners.is_empty() && headers.actor_state_attachments.is_empty()
             && headers.struct_forwards.is_empty()
             && headers.constructors.is_empty()
             && headers.definitions.is_empty()
@@ -1218,4 +1244,146 @@ pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let bytes = wasm::emit_checked_task_wakes(&p);
     if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
     Ok(bytes)
+}
+
+pub fn compile_growing_array_heap32_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32(&lexer::lex(source)?)
+}
+
+pub fn compile_growing_array_host_backed_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    if source.len()>SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0'){
+        return Err(Diagnostic::new(Pos::default(),"E_SEQUENCE_SOURCE","invalid bounded sequence source"));
+    }
+    sequence_index_guest::emit_growing_heap32_with_backing(&lexer::lex(source)?,true)
+}
+
+pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP || source.contains('\0') || source.starts_with('\u{feff}') {
+        return Err(Diagnostic::new(Pos::default(), "E_LOCAL_LOAN_PROFILE", "invalid bounded source"));
+    }
+    let tokens = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    let program = implicit_local_loan_profile::elaborate(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    let bytes = wasm::emit(&typed);
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
+pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+pub fn compile_with_scalar_frame_cfg(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame CFG only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+pub fn compile_with_scalar_loop_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar loop CFG only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_loop_cfg(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::CheckedTrapGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed checked scalar trap graph only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive_checked_trap(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
+}
+
+pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
+    let _guard=loan_binding_census::Guard::begin()?;
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
+    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
+    Ok((bytes,wire))
+}
+
+pub fn compile_with_error_path_census(source:&str)->Result<(Vec<u8>,error_path_census::Census),Diagnostic>{
+    let (bytes,program)=capture_error_census(source)?;
+    let census=error_path_census::from_checked(&program,source,&bytes)?;
+    Ok((bytes,census))
+}
+
+pub fn compile_with_error_path_censuses(source:&str,selected:&[u32])
+    ->Result<(Vec<u8>,Vec<error_path_census::Census>),Diagnostic>{
+    error_path_census::validate_selection(selected)?;
+    let (bytes,program)=capture_error_census(source)?;
+    let censuses=error_path_census::from_checked_selected(&program,source,&bytes,selected)?;
+    Ok((bytes,censuses))
+}
+
+fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
+    let deny=error_path_census::denied;
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){
+        return Err(deny("invalid source"));
+    }
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny("library-expanded units require dependency manifests"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
+    Ok((bytes,program))
+}
+
+pub fn valid_index_unit(unit: &str) -> bool { index_scalar_cfg::valid_unit(unit) }
+
+pub fn compile_private_scalar_memory_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let denied = |message: &str| Diagnostic::new(Pos { line: 1, col: 1 },
+        "E_PRIVATE_SCALAR_MEMORY", message);
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(denied("invalid closed source"));
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(denied("library expansion unsupported")); }
+    let mut typed = None;
+    let ordinary = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(|| denied("specialized lowering unsupported"))?;
+    // Never discard metadata or substitute a different lowering path.
+    if ordinary != wasm::emit(&p) {
+        return Err(denied("ordinary artifact contains additional metadata"));
+    }
+    wasm::emit_private_scalar_memory_v1(&p).map_err(denied)
+}
+fn capture_direct_error_census(source: &str) -> Result<(Vec<u8>, check::TProgram, Vec<direct_census_identity::DirectDecl>), Diagnostic> {
+    let (bytes, typed) = capture_error_census(source)?;
+    let deny = || error_path_census::denied("direct source declarations required");
+    let original = parser::Parser::new(lexer::lex(source)?).parse_program().map_err(|_| deny())?;
+    let expected = direct_census_identity::describe(&original)?;
+    let lowered = check::lower_for_check(&original)?;
+    direct_census_identity::verify(&expected, &lowered, &typed)?;
+    Ok((bytes, typed, expected))
 }

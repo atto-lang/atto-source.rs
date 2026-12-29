@@ -1,4 +1,4 @@
-//! Compile one resolved method call with an already lowered integer receiver.
+//! Compile resolved method calls with an already lowered integer receiver.
 //! This profile takes independently checked source pins from the host. It
 //! cannot authenticate publishers, infer receiver layouts or execute an init.
 use crate::lexer::{lex, Tok};
@@ -15,7 +15,7 @@ pub struct ScalarPin<'a> {
     pub source: &'a str,
 }
 
-pub fn compile_call(site: &CallSite, receiver: i64, pin: ScalarPin<'_>) -> Result<Vec<u8>, Diagnostic> {
+fn verify_call<'a>(site: &'a CallSite, pin: &ScalarPin<'_>) -> Result<&'a str, Diagnostic> {
     let mismatch = || Diagnostic::new(site.pos, "E_IMPL_ABI", "method, implementation or source pin mismatch");
     if site.method != pin.method
         || !site.evidence.matches_pin(pin.goal, pin.candidate)
@@ -52,12 +52,47 @@ pub fn compile_call(site: &CallSite, receiver: i64, pin: ScalarPin<'_>) -> Resul
     if depth != 0 {
         return Err(mismatch());
     }
-    let entry = format!("import fnc {symbol} as selected from './impl.atto'; pub fnc main(): int {{ return selected({receiver}); }}");
+    Ok(symbol)
+}
+
+/// One call from the lexical planner, paired with its independently checked inputs.
+pub struct ScalarCall<'a> {
+    pub site: &'a CallSite,
+    pub receiver: i64,
+    pub pin: ScalarPin<'a>,
+}
+
+/// Link an ordered sequence of checked sites into one guest. The harness
+/// returns the last value. Earlier calls still execute, including any traps.
+/// No user-supplied path, local alias or receiver spelling enters generated code.
+pub fn compile_calls(calls: &[ScalarCall<'_>]) -> Result<Vec<u8>, Diagnostic> {
+    if calls.is_empty() || calls.len() > 16 {
+        return Err(Diagnostic::new(
+            Default::default(),
+            "E_SOURCE_LIMIT",
+            "expected 1 to 16 scalar calls",
+        ));
+    }
+    let mut entry = String::new();
+    let mut body = String::from("pub fnc main(): int {");
+    let mut sources = std::collections::BTreeMap::new();
+    for (i, call) in calls.iter().enumerate() {
+        let symbol = verify_call(call.site, &call.pin)?;
+        let file = format!("provider{i}.atto");
+        sources.insert(Path::new("checked").join(&file), call.pin.source);
+        entry.push_str(&format!("import fnc {symbol} as selected{i} from './{file}';\n"));
+        body.push_str(&format!("val result{i} = selected{i}({});", call.receiver));
+    }
+    entry.push_str(&body);
+    entry.push_str(&format!("return result{}; }}", calls.len() - 1));
     compile_with_imports(&entry, Path::new("checked/main.atto"), |path| {
-        if path == Path::new("checked/impl.atto") {
-            Ok(pin.source.to_owned())
-        } else {
-            Err(std::io::ErrorKind::NotFound.into())
-        }
+        sources
+            .get(path)
+            .map(|s| s.to_string())
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
     })
+}
+
+pub fn compile_call(site: &CallSite, receiver: i64, pin: ScalarPin<'_>) -> Result<Vec<u8>, Diagnostic> {
+    compile_calls(&[ScalarCall { site, receiver, pin }])
 }

@@ -594,7 +594,7 @@ impl Emit<'_> {
                     self.op(0x1A);
                 }
             }
-            TStmt::Throw(message) => {
+            TStmt::Throw(message) | TStmt::Rethrow(message) => {
                 // This is NOT unreachable/panic. The module-private tagged
                 // exception carries the guest Error message as an i64 string
                 // view and automatically unwinds across ordinary Wasm calls.
@@ -1566,7 +1566,7 @@ fn locals_decl(types: &[Type]) -> Vec<u8> {
 }
 
 pub fn emit(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false, false, None)
+    emit_inner(p, false, false, None, false, false, None, false)
 }
 
 /// Closed sequence profile uses the existing signed refinement helper.
@@ -1575,12 +1575,12 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), false, false, None)
+    emit_inner(p, true, false, Some(2), false, false, None, false)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
 pub(crate) fn emit_quantity_program(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, true, false, None, false, false, None)
+    emit_inner(p, true, false, None, false, false, None, false)
 }
 
 /// Experimental function-entry instrumentation for the checked synchronous
@@ -1596,7 +1596,7 @@ pub fn emit_function_coverage(p: &TProgram) -> Result<Vec<u8>, &'static str> {
         || !p.imports.is_empty() {
         return Err("function coverage pilot supports checked synchronous scalar modules only");
     }
-    let bytes = emit_inner(p, false, true, None, false, false, None);
+    let bytes = emit_inner(p, false, true, None, false, false, None, false);
     if bytes.len() > MAX_OUTPUT { return Err("coverage artifact exceeds output limit"); }
     Ok(bytes)
 }
@@ -1648,16 +1648,33 @@ fn refinement_check_body() -> (Sig, Vec<u8>, Vec<u8>) {
     (Sig(vec![I64,I64,I64,I32],vec![I64]),vec![0],c)
 }
 pub(crate) fn emit_host_backed_task(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, true, false, None)
+    emit_inner(p, false, false, None, true, false, None, false)
 }
 
 pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
-    emit_inner(p, false, false, None, false, true, None)
+    emit_inner(p, false, false, None, false, true, None, false)
 }
 
-pub(crate) fn emit_mobile_step(p: &TProgram, index: u32) -> Vec<u8> { emit_inner(p, false, false, None, false, false, Some(index)) }
+pub(crate) fn emit_mobile_step(p: &TProgram, index: u32) -> Vec<u8> { emit_inner(p, false, false, None, false, false, Some(index), false) }
 
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool, checked_wakes: bool, mobile_step: Option<u32>) -> Vec<u8> {
+pub(crate) fn emit_private_scalar_memory_v1(p: &TProgram) -> Result<Vec<u8>, &'static str> {
+    if p.funcs.is_empty() || p.main as usize >= p.funcs.len()
+        || p.heap || p.strings || !p.data.is_empty() || !p.globals.is_empty()
+        || !p.actors.is_empty() || !p.generators.is_empty() || !p.tasks.is_empty()
+        || p.task_main || p.guest_eh || p.raise_tag || p.catch_depth
+        || !p.imports.is_empty() {
+        return Err("closed synchronous scalar program required");
+    }
+    let entry = &p.funcs[p.main as usize];
+    if !entry.params.is_empty() || entry.ret != Type::Int {
+        return Err("entry must be () -> int");
+    }
+    let bytes = emit_inner(p, false, false, None, false, false, None, true);
+    if bytes.len() > MAX_OUTPUT { return Err("artifact exceeds output limit"); }
+    Ok(bytes)
+}
+
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool, checked_wakes: bool, mobile_step: Option<u32>, private_scalar_memory: bool) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -2001,7 +2018,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = !p.data.is_empty() || p.heap || p.strings || has_actors;
+    let has_memory = private_scalar_memory || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
@@ -2067,7 +2084,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_step.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_step.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2089,9 +2106,11 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp, layout.func(index) as u64);
     }
-    name(&mut exp, "panic_code");
-    exp.push(0x03);
-    uleb(&mut exp, 0);
+    if !private_scalar_memory {
+        name(&mut exp, "panic_code");
+        exp.push(0x03);
+        uleb(&mut exp, 0);
+    }
     if has_memory && !host_task {
         name(&mut exp, "memory");
         exp.push(0x02);

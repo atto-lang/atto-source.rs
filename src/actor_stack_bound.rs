@@ -16,7 +16,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
         match item {
             Work::Stmt(stmt) => match stmt {
                 TStmt::Set(_, v) | TStmt::GlobalSet(_, v) | TStmt::Expr(v) |
-                TStmt::Throw(v) | TStmt::Raise(v) | TStmt::StateRegister(v) =>
+                TStmt::Throw(v) | TStmt::Rethrow(v) | TStmt::Raise(v) | TStmt::StateRegister(v) =>
                     work.push(Work::Expr(v)),
                 TStmt::FieldSet { obj, value, .. } |
                 TStmt::StateFieldWrite { obj, value, .. } |

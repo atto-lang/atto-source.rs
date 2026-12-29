@@ -262,6 +262,19 @@ fn inspect_inner(tokens: &[Token], scalar_declarations: bool) -> Result<Vec<IoSh
             return Err(syntax(op_pos,
                 "nonblocking/immediate reversed read is not in v1; use nb/try source >> val binding"));
         }
+        // Ownership-qualified value-first writes are not read bindings or
+        // continuous pipes. Recognize this restricted path-shaped candidate,
+        // but refuse guest emission until typed endpoint and escrow lowering
+        // are implemented. Never infer ownership from token spelling alone.
+        if operator == Direction::Read
+            && explicit_owned_path(tokens, lhs_start, i)
+            && end_at(tokens, rhs_start, context)
+                .and_then(|end| path(tokens, rhs_start, end))
+                .is_some()
+        {
+            return Err(Diagnostic::new(op_pos, "E_UNSUPPORTED",
+                "value-first ownership-qualified channel write requires typed ownership and endpoint lowering"));
+        }
         let lhs_path = if reversed_read { None } else { path(tokens, lhs_start, i) };
         if !reversed_read && lhs_path.is_none() { continue; }
         let end = end_at(tokens, rhs_start, context)
@@ -307,4 +320,100 @@ fn inspect_inner(tokens: &[Token], scalar_declarations: bool) -> Result<Vec<IoSh
         });
     }
     Ok(found)
+}
+
+/// Parse-only continuous connection. The complete typed and cancellable
+/// guest runtime is not available in the browser compiler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipeCandidate {
+    pub source: String,
+    pub sink: String,
+    pub pos: Pos,
+}
+
+/// A pure endpoint path or capture-free actor spawn candidate. This is
+/// syntactic recognition only; typechecking must prove send/receive or
+/// readable/writable contracts before the runtime may execute a pipe.
+fn pipe_endpoint(tokens: &[Token], start: usize, end: usize) -> Option<String> {
+    if let Some(v) = path(tokens, start, end) { return Some(v); }
+    if end == start + 4
+        && word(&tokens[start]) == Some("spawn")
+        && matches!(&tokens[start+1].tok, Tok::Ident(_))
+        && matches!(&tokens[start+2].tok, Tok::LParen)
+        && matches!(&tokens[start+3].tok, Tok::RParen) {
+        return Some(format!("spawn {}()", word(&tokens[start+1])?));
+    }
+    None
+}
+
+/// The single keyword 'pipe' connects producer -> consumer. Unlike '>>'
+/// and '<<', it is not a one-shot value operation. The browser subset
+/// recognizes exactly one pair, then fails closed before Wasm emission.
+pub fn inspect_pipe(tokens: &[Token]) -> Result<Vec<PipeCandidate>, Diagnostic> {
+    let mut out = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if word(t) != Some("pipe") { continue; }
+        let mut start = i;
+        while start > 0 && !matches!(&tokens[start-1].tok,
+            Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Arrow) {
+            start -= 1;
+        }
+        let pos = t.pos;
+        if matches!(tokens.get(start).and_then(word),
+            Some("nb" | "try" | "do" | "when" | "return")) {
+            return Err(syntax(pos,
+                "continuous 'pipe' cannot be detached, used as a select guard, or returned implicitly"));
+        }
+        let end = end_at(tokens, i+1, Context::Standalone).ok_or_else(|| syntax(pos,
+            "continuous 'pipe' requires a complete standalone ';'-terminated statement"))?;
+        if tokens[i+1..end].iter().any(|token| word(token) == Some("pipe")) {
+            return Err(syntax(pos,
+                "chained continuous pipes require a separately checked actor/stream graph"));
+        }
+        let source = pipe_endpoint(tokens,start,i).ok_or_else(||syntax(pos,
+            "left pipe endpoint must be a qualified readable/channel path or spawn Actor()"));
+        let sink = pipe_endpoint(tokens,i+1,end).ok_or_else(||syntax(pos,
+            "right pipe endpoint must be a qualified writable/channel path or spawn Actor()"));
+        out.push(PipeCandidate { source: source?, sink: sink?, pos });
+    }
+    Ok(out)
+}
+
+/// Restricted syntax candidate only: prefix bang followed by a qualified
+/// value path. Computed operands require the real expression parser.
+fn explicit_owned_path(tokens: &[Token], start: usize, end: usize) -> bool {
+    let Some(verb) = tokens.get(start).and_then(word) else { return false; };
+    if !matches!(verb, "copy" | "take" | "share" | "borrow") {
+        return false;
+    }
+    let Some(first) = tokens.get(start + 1) else { return false; };
+    if first.tok != Tok::Bang
+        || start + 1 >= end
+        || tokens[start].pos.line != first.pos.line
+        || tokens[start].pos.col.checked_add(verb.len() as u32) != Some(first.pos.col)
+    {
+        return false;
+    }
+    let mut cursor = start + 2;
+    if verb == "copy" && cursor < end && tokens[cursor].tok == Tok::Bang {
+        if first.pos.line != tokens[cursor].pos.line
+            || first.pos.col.checked_add(1) != Some(tokens[cursor].pos.col)
+        {
+            return false;
+        }
+        cursor += 1;
+    }
+    if cursor >= end {
+        return false;
+    }
+    let bang = &tokens[cursor - 1];
+    if bang.pos.line == tokens[cursor].pos.line
+        && bang.pos.col.checked_add(1) == Some(tokens[cursor].pos.col)
+    {
+        return false;
+    }
+    if verb == "borrow" && word(&tokens[cursor]) == Some("mut") {
+        cursor += 1;
+    }
+    path(tokens, cursor, end).is_some()
 }

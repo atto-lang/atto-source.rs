@@ -65,6 +65,11 @@ impl Ref32 {
     pub fn word(self) -> u32 {
         self.0.get()
     }
+    pub fn checked_region_offset(self, region_bytes: u64, access_bytes: u64) -> Option<u64> {
+        let at = self.offset();
+        (region_bytes <= MAX_SPAN && access_bytes != 0 && at < region_bytes
+            && access_bytes <= region_bytes - at).then_some(at)
+    }
     fn from_offset(offset: usize) -> Option<Self> {
         if offset & 7 != 0 {
             return None;
