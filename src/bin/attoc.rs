@@ -96,12 +96,68 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc [--verify=strict | --single-source] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc [--verify=strict | --single-source] <input.atto> [-o out.wasm]\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     ExitCode::from(2)
+}
+
+/// Closed-unit protocol used by atto-index update. Operational failures
+/// never publish facts. Rejected compilation publishes only the unit header.
+fn index_check(args: &[String]) -> Result<ExitCode, String> {
+    use atto_compiler::index_export::{self, FactsContext};
+    use std::io::Write;
+    let (input, out, unit, sha) = match args {
+        [check, input, index, out, logical, unit, rest @ ..]
+            if check == "--check" && index == "--index" && logical == "--index-unit" => {
+            let sha = match rest {
+                [] => None,
+                [flag, sha] if flag == "--compiler-git-sha" && sha.len() == 40
+                    && sha.bytes().all(|b| b.is_ascii_hexdigit()) => Some(sha.as_str()),
+                _ => return Err("invalid compiler revision arguments".into()),
+            };
+            (input, out, unit, sha)
+        }
+        _ => return Err("expected --check INPUT --index OUT --index-unit UNIT [--compiler-git-sha SHA]".into()),
+    };
+    if unit.len() > 512 || unit.chars().any(|c| c.is_control() || matches!(c, ':' | '\\'))
+        || unit.split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return Err("invalid index unit".into());
+    }
+    let mut source = String::new();
+    std::fs::File::open(input).map_err(|e| e.to_string())?
+        .take(atto_compiler::SOURCE_CAP as u64 + 1)
+        .read_to_string(&mut source).map_err(|e| e.to_string())?;
+    if source.len() > atto_compiler::SOURCE_CAP {
+        return Err("index source limit exceeded".into());
+    }
+    if atto_compiler::library::expand(&source).map_err(|d| d.render())? != source {
+        return Err("expanded units require a dependency manifest".into());
+    }
+    index_export::begin();
+    let result = atto_compiler::compile(&source);
+    let records = index_export::finish();
+    if result.is_ok() && records.is_empty() {
+        return Err("no checked function records available".into());
+    }
+    let ctx = FactsContext {
+        unit, source: &source, source_sha256: &atto_compiler::sha256::hex_digest(source.as_bytes()),
+        compiler: "atto-source.rs", compiler_version: atto_compiler::COMPILER_VERSION,
+        compiler_git_sha: sha, rejected: result.as_ref().err(),
+    };
+    let stream = index_export::facts_lines(if result.is_ok() { &records } else { &[] }, &ctx);
+    let mut file = std::fs::File::create_new(out).map_err(|e| e.to_string())?;
+    file.write_all(stream.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+    Ok(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().any(|a| a == "--index" || a == "--index-unit") {
+        return index_check(&raw).unwrap_or_else(|e| {
+            eprintln!("attoc index: {e}");
+            ExitCode::from(2)
+        });
+    }
     let mut args = Vec::new();
     let mut strict = false;
     let mut single_source = false;
@@ -159,7 +215,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc [--verify=strict | --single-source] <input.atto> [-o out.wasm]\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc [--verify=strict | --single-source] <input.atto> [-o out.wasm]\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -325,5 +381,44 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod index_cli_tests {
+    use super::*;
+
+    #[test]
+    fn closed_index_output_and_failures() {
+        let dir = std::env::temp_dir().join(format!("attoc-index-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("probe.atto");
+        let output = dir.join("facts.jsonl");
+        let mut args = vec![
+            "--check".to_string(), input.to_string_lossy().into_owned(),
+            "--index".into(), output.to_string_lossy().into_owned(),
+            "--index-unit".into(), "probe.atto".into(),
+            "--compiler-git-sha".into(), "a".repeat(40),
+        ];
+        std::fs::write(&input, "fnc main(): int {\n  return 0;\n}\n").unwrap();
+        assert_eq!(index_check(&args).unwrap(), ExitCode::SUCCESS);
+        let accepted = std::fs::read_to_string(&output).unwrap();
+        assert!(accepted.contains(r#""qname":"main""#));
+        assert!(accepted.contains(&"a".repeat(40)));
+        assert!(index_check(&args).is_err());
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), accepted);
+        std::fs::remove_file(&output).unwrap();
+        args[5] = "../escape.atto".into();
+        assert!(index_check(&args).is_err());
+        assert!(!output.exists());
+        args[5] = "probe.atto".into();
+        std::fs::write(&input, "fnc main(): int { return missing; }").unwrap();
+        assert_eq!(index_check(&args).unwrap(), ExitCode::FAILURE);
+        let rejected = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(rejected.lines().count(), 1);
+        assert!(rejected.contains("E_UNBOUND"));
+        std::fs::remove_file(output).unwrap();
+        std::fs::remove_file(input).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
