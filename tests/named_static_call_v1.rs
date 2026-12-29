@@ -42,8 +42,10 @@ fn shadowing_and_noncallables_do_not_fall_back_to_global_function() {
         assert!(compile(&body(t)).is_err(), "{t}");
     }
     let nominal = "define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); return c.call(41); }";
-    assert!(compile(nominal).is_ok());
-    assert!(compile(&nominal.replace("c.call(41)", "c.call 41")).is_err());
+    // Bare receiver syntax must resolve the same method as the parenthesized form.
+    let expected = compile(nominal).unwrap();
+    assert_eq!(compile(&nominal.replace("c.call(41)", "c.call 41")).unwrap(), expected);
+    assert!(compile(&nominal.replace("c.call(41)", "c.call true")).is_err());
 }
 
 #[test]
