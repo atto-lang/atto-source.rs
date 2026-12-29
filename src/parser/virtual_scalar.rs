@@ -1,6 +1,7 @@
 // Closed scalar profile. The two private markers cannot be source identifiers.
 // Plans disappear before ordinary call checking and checked Wasm emission.
 use super::*;
+use crate::check::callable_ir::CallableSignature;
 use std::collections::BTreeMap;
 const HOLE:&str="$atto_slot";
 const PREFIX:&str="$atto_virtual_";
@@ -110,6 +111,7 @@ struct Stage {
 }
 #[derive(Clone)]
 struct Plan {
+    signature: CallableSignature,
     stages: Vec<Stage>,
     curried: bool,
 }
@@ -124,15 +126,17 @@ impl Plan {
         if self.stages.len()!=1 || self.remaining()!=args.len() { return Err(err(pos)) }
         for (slot,a) in self.stages[0].slots.iter_mut().filter(|x| x.is_none()).zip(args) {
             if var(a).ok()==Some(HOLE) { continue }
-            if !scalar(a) { return Err(err(a.pos)) }
+            literal_type(a)?;
             *slot=Some(a.clone());
         }
         Ok(())
     }
     fn emit(self, mut args: Vec<Expr>, pos: Pos) -> R<Expr> {
-        if self.curried || self.arity()!=args.len() || !args.iter().all(scalar) {
+        if self.curried || self.arity()!=args.len() {
             return Err(err(pos))
         }
+        let actual=args.iter().map(literal_type).collect::<R<Vec<_>>>()?;
+        self.signature.check_arguments(&actual,pos)?;
         for stage in self.stages {
             let mut inputs=args.into_iter();
             let slots=stage.slots.into_iter().map(|x| x.or_else(||inputs.next()).ok_or_else(||err(pos)))
@@ -149,6 +153,17 @@ fn literal(e: &Expr) -> bool {
     scalar(e) || matches!(&e.kind,ExprKind::Unary(UnOp::Neg,x) if scalar(x))
 }
 
+// Literal captures have no mutable receiver, lifetime or evaluation effects.
+fn literal_type(e: &Expr) -> R<Type> {
+    match &e.kind {
+        _ if literal(e) => Ok(Type::Int),
+        ExprKind::Bool(_) => Ok(Type::Bool),
+        ExprKind::Float(_) => Ok(Type::Float),
+        ExprKind::Str(_) => Ok(Type::Str),
+        _ => Err(err(e.pos)),
+    }
+}
+
 // Direct invocation through an erased alias can keep checked arithmetic in
 // source order. No lexical reads, removed names or synthetic calls may escape.
 fn closed_argument(e:&Expr, sig:&BTreeMap<String,Option<usize>>, depth:u32)->bool {
@@ -158,7 +173,7 @@ fn closed_argument(e:&Expr, sig:&BTreeMap<String,Option<usize>>, depth:u32)->boo
         ExprKind::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul,a,b)=>child(a)&&child(b),
         ExprKind::Unary(UnOp::Neg,x)=>child(x),
         ExprKind::Call(id,args)=>sig.get(id)==Some(&Some(args.len())) && args.iter().all(child),
-        _=>scalar(e),
+        _=>literal_type(e).is_ok(),
     }
 }
 fn scalar(e:&Expr)->bool{matches!(e.kind,ExprKind::Int(Some(n)) if n<=i64::MAX as u64)}
@@ -207,7 +222,7 @@ fn normalize_library(body: &mut [Stmt], labels: &BTreeMap<String,Vec<String>>) -
                             for pair in fields.chunks_exact(2) {
                                 let ExprKind::Str(key)=&pair[0].kind else{return Err(err(e.pos))};
                                 // Only inert literals can safely change evaluation order.
-                                if !literal(&pair[1]) || by_name.insert(key,&pair[1]).is_some(){return Err(err(e.pos))}
+                                if literal_type(&pair[1]).is_err() || by_name.insert(key,&pair[1]).is_some(){return Err(err(e.pos))}
                             }
                             if fields.len()!=names.len()*2{return Err(err(e.pos))}
                             names.iter().map(|k|by_name.remove(k).cloned().ok_or_else(||err(e.pos))).collect::<R<Vec<_>>>()?
@@ -225,12 +240,18 @@ fn normalize_library(body: &mut [Stmt], labels: &BTreeMap<String,Vec<String>>) -
     Ok(())
 }
 pub(super) fn lower(p:&mut Program)->R<()>{
-    let mut sig=BTreeMap::new();
-    for f in &p.funcs{
-        let ok=!f.is_generator&&!f.is_suspending&&f.declared_effects.is_none()&&f.ret==Type::Int&&
-            f.params.iter().all(|a|a.ty==Type::Int&&!a.mutable&&!a.omittable&&a.none_default.is_none()&&a.omission_default.is_none());
-        sig.entry(f.name.clone()).and_modify(|n|*n=None).or_insert(ok.then_some(f.params.len()));
+    let mut signatures=BTreeMap::new();
+    for f in &p.funcs {
+        let eligible=!f.is_generator && !f.is_suspending && f.declared_effects.is_none()
+            && f.ret!=Type::Void && f.params.iter().all(|a| !a.mutable && !a.omittable
+                && a.none_default.is_none() && a.omission_default.is_none());
+        let signature=if eligible {
+            CallableSignature::scalar(f.params.iter().map(|a|a.ty).collect(),f.ret,f.pos).ok()
+        } else {None};
+        signatures.entry(f.name.clone()).and_modify(|v|*v=None).or_insert(signature);
     }
+    let sig:BTreeMap<_,_>=signatures.iter()
+        .map(|(k,s)|(k.clone(),s.as_ref().map(|v|v.params.len()))).collect();
     let prelude=!sig.contains_key("Fnc") && !p.classes.iter().any(|c|c.name=="Fnc") &&
         !p.actors.iter().any(|a|a.name=="Fnc") && !p.enums.iter().any(|e|e.name=="Fnc") && p.actor_interface.is_none();
     let labels=p.funcs.iter().filter(|f|sig[&f.name].is_some())
@@ -264,19 +285,19 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 let resolve=|s:&str| -> R<Plan> {
                     if let Some(plan)=plans.get(s) { return Ok(plan.clone()) }
                     let stage=Stage{target:s.into(),slots:vec![None;arity(s)?]};
-                    Ok(Plan{stages:vec![stage],curried:false})
+                    let signature=signatures[s].clone().ok_or_else(||err(init.pos))?;
+                    Ok(Plan{signature,stages:vec![stage],curried:false})
                 };
                 let mut left=resolve(target)?;
                 match op {
                     "ref" if args.is_empty() => left,
                     "partial" if !left.curried => {
-                        let signature=crate::check::callable_ir::CallableSignature::scalar(
-                            vec![Type::Int;left.remaining()], Type::Int, init.pos)?;
-                        let slots=args.iter().map(|a| (var(a).ok()!=Some(HOLE)).then_some(Type::Int))
-                            .collect::<Vec<_>>();
-                        let reduced=signature.partial(&slots,init.pos).map_err(|_|err(init.pos))?;
+                        let slots=args.iter().map(|a|if var(a).ok()==Some(HOLE) {Ok(None)}
+                            else {literal_type(a).map(Some)}).collect::<R<Vec<_>>>()?;
+                        let reduced=left.signature.partial(&slots,init.pos).map_err(|_|err(init.pos))?;
                         left.bind(args,init.pos)?;
                         debug_assert_eq!(left.remaining(),reduced.params.len());
+                        left.signature=reduced;
                         left
                     }
                     "curry" if !left.curried && left.remaining()>=2 => {
@@ -290,6 +311,7 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                         if left.curried || right.curried || left.arity()!=1 || right.arity()!=1 ||
                             left.stages.len()+right.stages.len()>64 { return Err(err(init.pos)) }
                         if op=="compose" { std::mem::swap(&mut left,&mut right) }
+                        left.signature=left.signature.and_then(&right.signature,init.pos)?;
                         left.stages.extend(right.stages);
                         left
                     }
@@ -297,7 +319,9 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 }
             } else if let ExprKind::Call(prev,args)=&init.kind {
                 let mut next=plans.get(prev).cloned().ok_or_else(||err(pos))?;
-                if !next.curried || args.len()!=1 || !scalar(&args[0]) {return Err(err(init.pos))}
+                if !next.curried || args.len()!=1 {return Err(err(init.pos))}
+                if next.signature.params.first()!=Some(&literal_type(&args[0])?) {return Err(err(init.pos))}
+                next.signature.params.remove(0);
                 let slot=next.stages[0].slots.iter_mut().find(|x|x.is_none()).ok_or_else(||err(pos))?;
                 *slot=Some(args[0].clone());
                 next.curried=next.remaining()>1;

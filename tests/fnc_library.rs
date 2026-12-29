@@ -72,3 +72,43 @@ fn typed_composition_and_slot_order() {
     assert!(open.partial(&[None, None], p).is_err());
     assert!(open.partial(&[Some(Str), Some(Int)], p).is_err());
 }
+
+const TYPED: &str = r#"
+fnc positive(int n): bool { return n > 0; }
+fnc score(bool b): int { if b { return 42; } return 0; }
+fnc choose(bool b, int n): int { if b { return n; } return 0; }
+fnc same_float(float x): float { return x; }
+fnc same_string(string x): string { return x; }
+fnc check_string(string x): bool { return x == "yes"; }
+"#;
+
+#[test]
+fn heterogeneous_plans_emit_ordinary_guest_calls() {
+    let compile = |body: &str| atto_compiler::compile(
+        &format!("{TYPED} pub fnc main(): int {{ {body} }}")).unwrap();
+    for (body, expected) in [
+        ("const f=positive::and_then score; return f(7);", "score(positive(7))"),
+        ("const f=score::compose positive; return f(7);", "score(positive(7))"),
+        ("const f=Fnc.partial(choose,true,$); return f(42);", "choose(true,42)"),
+        ("const f=choose::partial $,42; return f(true);", "choose(true,42)"),
+        ("const f=choose::curry $, $; const g=f(true); return g(42);","choose(true,42)"),
+        ("const f=Fnc.compose(score,positive); const g=f::and_then positive; const h=g::and_then score; return h(1);","score(positive(score(positive(1))))"),
+        ("const f=same_string::and_then check_string; const g=f::and_then score; return g(\"yes\");","score(check_string(same_string(\"yes\")))"),
+        ("const f=same_float::ref; return f::arity!;","1"),
+    ] {
+        assert_eq!(compile(body),compile(&format!("return {expected};")),"{body}");
+    }
+}
+
+#[test]
+fn invalid_typed_plans_reject_even_when_only_arity_is_observed() {
+    for body in [
+        "const f=positive::and_then positive; return f::arity!;",
+        "const f=choose::partial 1,$; return f::arity!;",
+        "const f=choose::curry!; const g=f(1); return g::arity!;",
+        "const f=same_float::and_then check_string; return f::arity!;",
+        "const f=choose::partial $,42; return f(1);",
+    ] {
+        assert!(atto_compiler::compile(&format!("{TYPED} pub fnc main(): int {{ {body} }}")).is_err(),"{body}");
+    }
+}
