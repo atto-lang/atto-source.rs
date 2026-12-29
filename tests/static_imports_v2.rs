@@ -678,3 +678,15 @@ fn dotted_package_identity_matches_quoted_mixed_import() {
     assert!(compile_with_imports(src, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn dotted_scoped_package_identity_is_exact() {
+    let parsed = parse_v2("import (module parser) from pkg '@foo.bar.baz';");
+    assert_eq!(parsed.mixed_imports[0].source, Source::Package("@foo.bar.baz".into()));
+    for name in ["@", "@foo", "@.foo", "@foo.", "@foo..bar", "@foo.b%ar", "@foo.-bar"] {
+        let src = format!("import (module parser) from pkg '{name}';");
+        assert!(parse_target_declarations(&lex(&src).unwrap()).is_err(), "{src}");
+    }
+    let legacy = parse_v2("import (module parser) from pkg '@foo/bar/baz';");
+    assert_eq!(legacy.mixed_imports[0].source, Source::Package("@foo/bar/baz".into()));
+}
