@@ -662,3 +662,19 @@ fn builtin_tree_validates_every_leaf_and_does_not_leak_unit_bindings() {
         "import core.num.{clamp as bound}; pub fnc main(): int {return bound;}",
     ] {assert!(compile(source).is_err(),"{source}");}
 }
+
+#[test]
+fn dotted_package_identity_matches_quoted_mixed_import() {
+    let bare = parse_v2("import (module bar.foo as f) from pkg org.baz.bar;");
+    let quoted = parse_v2("import (module bar.foo as f) from pkg 'org.baz.bar';");
+    assert_eq!(bare.mixed_imports, quoted.mixed_imports);
+    assert_eq!(bare.mixed_imports[0].source, Source::Package("org.baz.bar".into()));
+    assert_eq!(bare.mixed_imports[0].selectors[0].path, "bar.foo");
+    for src in ["import (module f) from pkg org..bar;", "import (module f) from pkg org.bar.;"] {
+        assert!(parse_target_declarations(&lex(src).unwrap()).is_err(), "{src}");
+    }
+    let src = "import (module bar.foo as f) from pkg org.baz.bar; pub fnc main(): int { return 42; }";
+    let mut calls = 0;
+    assert!(compile_with_imports(src, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+    assert_eq!(calls, 0);
+}
