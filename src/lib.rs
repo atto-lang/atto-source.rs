@@ -28,6 +28,15 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+// Checked host components. No guest ABI or runtime dispatch is added.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod actor_spawn_reservation;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proxy_receipt_gate_v1;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proxy_mailbox_ticket_v1;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod callable_effect_spelling_v1;
 mod slab_owned_bytes;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
