@@ -583,6 +583,8 @@ impl SupervisorSlot {
 pub struct ActorSpawn {
     pub actor: String,
     pub supervisor: SupervisorSlot,
+    /// An explicit supervisor.<slot> bypasses lexical DATA name ambiguity.
+    pub qualified: bool,
 }
 
 #[derive(Clone, Debug)]

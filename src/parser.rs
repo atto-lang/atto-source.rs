@@ -2238,6 +2238,43 @@ impl Parser {
 
     /// Receive exactly one typed message or an explicit ActorMail envelope.
     /// The envelope is the only spelling that exposes sequence metadata.
+    // Parse a closed schema, not a record expression. Both spellings
+    // select the same import and have no runtime options object.
+    fn parse_spawn_owner(&mut self) -> R<(SupervisorSlot, bool)> {
+        let duplicate = |pos| Diagnostic::new(pos, "E_SUPERVISOR_DUPLICATE",
+            "choose exactly one supervisor using either under or with");
+        let required = |pos| Diagnostic::new(pos, "E_SUPERVISOR_REQUIRED",
+            "expected with { supervisor = workers; } or under workers");
+        let unsupported = |pos| Diagnostic::new(pos, "E_SPAWN_OPTIONS_UNSUPPORTED",
+            "only the supervisor field is supported in this spawn profile");
+
+        let grouped = self.eat_word("with");
+        if grouped {
+            self.expect(Tok::LBrace, "'{' after with")?;
+            if *self.peek() == Tok::RBrace { return Err(required(self.pos())); }
+            if !self.eat_word("supervisor") { return Err(unsupported(self.pos())); }
+            self.expect(Tok::Assign, "'=' after supervisor")?;
+        } else if !self.eat_word("under") {
+            return Err(required(self.pos()));
+        }
+
+        let qualified = self.eat_word("supervisor");
+        if qualified { self.expect(Tok::Dot, "'.' before supervisor binding")?; }
+        let (slot, pos) = self.ident("a supervisor binding")?;
+        let supervisor = SupervisorSlot::new(&slot).ok_or_else(||
+            Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
+                "expected an ASCII binding starting with a letter, up to 32 bytes"))?;
+        if grouped {
+            self.expect(Tok::Semi, "';' after supervisor binding")?;
+            if self.is_word("supervisor") { return Err(duplicate(self.pos())); }
+            if !self.eat(&Tok::RBrace) { return Err(unsupported(self.pos())); }
+        }
+        if self.is_word("under") || self.is_word("with") {
+            return Err(duplicate(self.pos()));
+        }
+        Ok((supervisor, qualified))
+    }
+
     // Anonymous actors have a separate lexical scope. Reuse the named
     // mailbox checker and Wasm dispatcher, with no closure environment.
     fn parse_anonymous_actor(&mut self) -> R<String> {
@@ -2295,7 +2332,9 @@ impl Parser {
             self.expect_word("end")?;
         }
         // Dollar is outside the source identifier alphabet.
-        let name = format!("$atto_anonymous_{start}");
+        // Earlier spawn options may have different token lengths but must
+        // not change later actor names in the Wasm metadata.
+        let name = format!("$atto_anonymous_{}", self.anonymous_actors.len());
         let mut handler = Parser::new(tokens);
         let receive = handler.parse_receive(&name)?;
         if handler.peek() != &Tok::Eof || !receive.envelope || !handler.type_names.is_empty()
@@ -8561,37 +8600,8 @@ impl Parser {
                         self.advance();
                         actor
                     };
-                    if !self.eat_word("under") {
-                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_REQUIRED",
-                            "spawn requires one explicit owner: under supervisor.<binding>"));
-                    }
-                    if !self.eat_word("supervisor") || !self.eat(&Tok::Dot) {
-                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_BINDING",
-                            "expected a host supervisor binding, not a DATA value"));
-                    }
-                    let (slot, slot_pos) = self.ident("a supervisor binding")?;
-                    let supervisor = SupervisorSlot::new(&slot).ok_or_else(||
-                        Diagnostic::new(slot_pos, "E_SUPERVISOR_BINDING",
-                            "expected an ASCII binding starting with a letter, up to 32 bytes"))?;
-                    if self.is_word("under") {
-                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_DUPLICATE",
-                            "an actor must have exactly one owner"));
-                    }
-                    // A grouped spawn request is not a plain actor spawn.
-                    // Never emit the existing Spawn node while dropping the
-                    // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace
-                        && *self.peek_at(2) == Tok::RBrace {
-                        // Empty profile is exactly the existing spawn request.
-                        for _ in 0..3 { self.advance(); }
-                    } else if self.is_word("with") {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_SPAWN_OPTIONS_UNSUPPORTED",
-                            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
-                        ));
-                    }
-                    ExprKind::Spawn(ActorSpawn { actor, supervisor })
+                    let (supervisor, qualified) = self.parse_spawn_owner()?;
+                    ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified })
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));

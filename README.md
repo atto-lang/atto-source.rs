@@ -459,7 +459,7 @@ The compiler does not define any syntax of its own:
 | Match | legacy `match [first] x  P -> { } … end` with `else`, and canonical `match x over on P -> { } … end` / `do match x over …` / `over { on P { } }`. Patterns: `_`, int and bool literals, a lower-case binding, `Enum.Variant` (LLVM design spelling); `when` guards on literals and `_`, evaluated only after the pattern matched. Unreachable arms and non-exhaustive matches are `E_MATCH`; a match whose arms all return is a definite return |
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
-| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name() under supervisor.workers;` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
+| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name() under workers;` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -786,13 +786,25 @@ pub fnc main(): int {
         susp receive(ActorMail<int> mail) -> void {
             stdio.println(mail.value);
         }
-    }) under supervisor.workers;
+    }) with {
+        supervisor = workers;
+    };
     worker.send(42);
     return 0;
 }
 ```
 
-The equivalent native expression ends with `end under supervisor.workers`.
+Use `with { supervisor = workers; }` for the options form or `under workers`
+for the short form. Both emit the same Wasm. The native inline expression can
+end with `end under workers;`. Named actors use `spawn Worker() under workers`.
+
+The selector is a host binding name. A local or parameter of the same name
+makes the short name ambiguous. Use `under supervisor.workers` or
+`with { supervisor = supervisor.workers; }` to explicitly select the host
+binding. Dynamic expressions and local DATA values cannot provide authority.
+Unknown fields (including schedule, resources and init), duplicate owners,
+mixed forms and empty blocks are rejected. Each field requires a semicolon.
+
 Both inline spellings currently accept only a flat, capture-free, volatile
 int or bool handler with explicit suspension coloring and no suspension points.
 

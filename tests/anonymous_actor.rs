@@ -30,7 +30,14 @@ fn anonymous_dispatch_executes_in_separate_guest_instances() {
     assert_eq!(p.actors.len(), 2);
     assert_ne!(p.actors[0].name, p.actors[1].name);
     assert_eq!(p.actors[1].kind, atto_compiler::ast::ActorKind::Serial);
-    let wasm = compile(PROGRAM).unwrap();
+    let grouped = PROGRAM
+        .replace("under supervisor.workers", "with { supervisor = workers; }")
+        .replace("under supervisor.audit", "with { supervisor = audit; }");
+    let wasm = compile(&grouped).unwrap();
+    assert_eq!(
+        wasm,
+        compile(&PROGRAM.replace("under supervisor.", "under ")).unwrap()
+    );
     assert_eq!(wasm, compile(PROGRAM).unwrap());
     let mut child = Command::new("node")
         .args([
@@ -119,7 +126,7 @@ fn anonymous_rejections_and_named_regression() {
     }
     for (selection, code) in [
         ("", "E_SUPERVISOR_REQUIRED"),
-        (" under a", "E_SUPERVISOR_BINDING"),
+        (" under n", "E_SUPERVISOR_BINDING"),
         (
             " under supervisor.workers under supervisor.audit",
             "E_SUPERVISOR_DUPLICATE",
@@ -150,4 +157,62 @@ fn anonymous_rejections_and_named_regression() {
     let bare = "define actor Worker as receive(ActorMail<int> m): void {} end pub fnc main(): int { val w = spawn Worker(); return 0; }";
     assert_eq!(compile(bare).unwrap_err().code, "E_SUPERVISOR_REQUIRED");
     compile("define actor Worker as receive(ActorMail<int> m): void {} end pub fnc main(): int { val w = spawn Worker() under supervisor.workers; w.send(1); return 0; }").unwrap();
+}
+
+#[test]
+fn named_spawn_options_are_static_and_unambiguous() {
+    let source = |suffix: &str| {
+        format!(
+            "define actor Worker as receive(ActorMail<int> m): void {{}} end
+         pub fnc main(): int {{ val w = spawn Worker() {suffix}; w.send(1); return 0; }}"
+        )
+    };
+    let wasm = compile(&source("under workers")).unwrap();
+    for suffix in [
+        "under supervisor.workers",
+        "with { supervisor = workers; }",
+        "with { supervisor = supervisor.workers; }",
+    ] {
+        assert_eq!(wasm, compile(&source(suffix)).unwrap(), "{suffix}");
+    }
+    assert_ne!(wasm, compile(&source("under audit")).unwrap());
+    for (suffix, code) in [
+        ("with {}", "E_SUPERVISOR_REQUIRED"),
+        (
+            "with { supervisor = workers; supervisor = audit; }",
+            "E_SUPERVISOR_DUPLICATE",
+        ),
+        (
+            "under workers with { supervisor = audit; }",
+            "E_SUPERVISOR_DUPLICATE",
+        ),
+        (
+            "with { supervisor = workers; } under audit",
+            "E_SUPERVISOR_DUPLICATE",
+        ),
+        (
+            "with { supervisor = workers; } with { supervisor = workers; }",
+            "E_SUPERVISOR_DUPLICATE",
+        ),
+        (
+            "with { supervisor = workers; schedule {} }",
+            "E_SPAWN_OPTIONS_UNSUPPORTED",
+        ),
+        ("with { owner = workers; }", "E_SPAWN_OPTIONS_UNSUPPORTED"),
+    ] {
+        assert_eq!(compile(&source(suffix)).unwrap_err().code, code, "{suffix}");
+    }
+    for suffix in [
+        "with { supervisor = workers }",
+        "with { supervisor = workers(); }",
+        "with { supervisor = 1; }",
+        "with { supervisor = ref.owner; }",
+        "with { supervisor = workers; ",
+    ] {
+        assert!(compile(&source(suffix)).is_err(), "{suffix}");
+    }
+    let shadowed =
+        source("with { supervisor = workers; }").replace("val w =", "val workers = 7; val w =");
+    assert_eq!(compile(&shadowed).unwrap_err().code, "E_SUPERVISOR_BINDING");
+    compile(&shadowed.replace("= workers;", "= supervisor.workers;")).unwrap();
 }

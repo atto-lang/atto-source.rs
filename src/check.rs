@@ -6570,7 +6570,11 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(ActorSpawn { actor, supervisor }) => {
+            ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified }) => {
+                if !qualified && self.lookup(supervisor.name()).is_some() {
+                    return Err(Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
+                        "local DATA cannot supervise an actor; qualify the host binding as supervisor.<name>"));
+                }
                 if let Some(me) = self.actor_name() {
                     return Err(Diagnostic::new(
                         pos,
