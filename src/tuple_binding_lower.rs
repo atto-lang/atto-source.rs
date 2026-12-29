@@ -187,11 +187,13 @@ fn tuple_items(t: &[Token]) -> Option<Vec<&[Token]>> {
     // An explicit bare call owns its top-level commas. Leave this
     // grouped expression to the parser, including malformed call operands.
     // A parenthesized ordinary call followed by a tuple comma is unchanged.
-    if t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
-        && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
-        && t.get(3).is_some_and(|x| word(x, "call"))
-        && crate::parser::bare_call_operand_start(&t[3..])
-    { return None; }
+    if let Some(Token{tok:Tok::Ident(root),..})=t.get(1) {
+        let member=t.get(2).is_some_and(|x|x.tok==Tok::Dot);
+        if (!crate::parser::is_reserved(root) || (member && root=="self")) &&
+            crate::parser::bare_call_operand_start(if member {&t[3..]} else {&t[1..]}) {
+            return None;
+        }
+    }
     let mut start = 1usize;
     let mut items = Vec::new();
     let mut closers = Vec::new();

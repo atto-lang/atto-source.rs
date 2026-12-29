@@ -264,10 +264,15 @@ pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 // Do not intercept ordinary numeric member arithmetic in this slice.
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
-    if first.pos.line != member.pos.line
-        || first.pos.col <= member.pos.col.saturating_add(4) {
+    let Tok::Ident(name)=&member.tok else {return false};
+    if first.pos.line==member.pos.line &&
+        first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32) {
         return false;
     }
+    bare_operand(first)
+}
+
+fn bare_operand(first:&Token)->bool {
     match &first.tok {
         Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) => true,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
@@ -6038,26 +6043,31 @@ impl Parser {
     fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
         let pos = self.pos();
         let receiver = match self.peek() {
-            Tok::Ident(name) if !is_reserved(name) => name.clone(),
+            Tok::Ident(name) if !is_reserved(name) || (name=="self" && *self.peek_at(1)==Tok::Dot) => name.clone(),
             _ => return self.parse_expr(),
         };
-        if !self.erlang_body || grouped {
-            if let Some(e)=self.virtual_root(&receiver, grouped)? { return Ok(e); }
-        }
-        if (self.erlang_body && !grouped) || *self.peek_at(1) != Tok::Dot
-            || self.word_at(2) != Some("call") {
+        if self.erlang_body && !grouped { return self.parse_expr(); }
+        if let Some(e)=self.virtual_root(&receiver, grouped)? { return Ok(e); }
+
+        // The statement or matching group owns every comma. Never inspect
+        // callable arity, and leave operator-led expressions to ordinary parsing.
+        let (offset,member)=if *self.peek_at(1)==Tok::Dot {
+            match self.word_at(2) {
+                Some(w) if !is_reserved(w) && w!="do" => (2,Some(w.to_owned())),
+                _ => return self.parse_expr(),
+            }
+        } else {(0,None)};
+        if !bare_call_operand_start(&self.toks[self.i+offset..]) {
             return self.parse_expr();
         }
-        let member = &self.toks[self.i + 2];
-        if !bare_call_operand_start(&self.toks[self.i + 2..]) {
-            return self.parse_expr();
-        }
-        let line = member.pos.line;
-        for _ in 0..3 { self.advance(); }
+        for _ in 0..=offset { self.advance(); }
         let mut args = Vec::new();
         loop {
-            if self.pos().line != line || args.len() >= MAX_PARAMS {
-                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "bare call requires same-line arguments within the call limit"));
+            if args.len() >= MAX_PARAMS {
+                return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many bare arguments"));
+            }
+            if matches!(self.peek(),Tok::Comma|Tok::RParen|Tok::Semi|Tok::Eof) {
+                return Err(self.expected("argument after comma"));
             }
             if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
                 return Err(unsupported(self.pos(), "named arguments"));
@@ -6071,17 +6081,23 @@ impl Parser {
                     Tok::RParen | Tok::RBracket | Tok::RBrace => groups = groups.saturating_sub(1),
                     Tok::PipeGt | Tok::PipeLt if groups == 0 => return Err(Diagnostic::new(
                         token.pos, "E_SYNTAX", "group a pipeline argument or the whole bare call")),
-                    _ if groups == 0 && token.pos.line != line => return Err(Diagnostic::new(
-                        token.pos, "E_SYNTAX", "bare call arguments must stay on the logical line")),
                     _ => {}
                 }
             }
             args.push(arg);
             if !self.eat(&Tok::Comma) { break; }
         }
-        Ok(Expr { kind: ExprKind::MethodCall(
-            Box::new(Expr { kind: ExprKind::Var(receiver), pos }),
-            "$atto_bare_call".into(), args), pos })
+        let end=if grouped { Tok::RParen } else { Tok::Semi };
+        if *self.peek()!=end {
+            return Err(Diagnostic::new(self.pos(),"E_SYNTAX","bare invocation requires an explicit delimiter"));
+        }
+        let kind=match member {
+            None=>ExprKind::Call(receiver,args),
+            Some(name)=>ExprKind::MethodCall(
+                Box::new(Expr {kind:ExprKind::Var(receiver),pos}),
+                name, args),
+        };
+        Ok(Expr {kind,pos})
     }
 
     pub fn parse_expr(&mut self) -> R<Expr> {
