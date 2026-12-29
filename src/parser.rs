@@ -2979,24 +2979,22 @@ impl Parser {
                 Ok(Stmt::Assign { name, value, pos })
             }
             Some("set") if matches!(self.peek_at(1), Tok::Ident(_))
-                && *self.peek_at(2) == Tok::LeftArrow => {
+                && matches!(self.peek_at(2), Tok::LeftArrow | Tok::Assign) => {
                 self.advance();
-                let (name, _) = self.ident("a local variable name")?;
-                self.expect(Tok::LeftArrow, "'<-'")?;
-                let value = self.parse_expr()?;
-                // Preserve the established literal path; nonliteral arrows
-                // carry the existing typed binding-transfer gate into the
-                // checker. It only admits intrinsic int/bool results, not
-                // aggregate or affine ownership transfer.
-                let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
-                    value
-                } else {
-                    let rhs_pos = value.pos;
-                    Expr { kind: ExprKind::Ownership(OwnershipOp::BindingTransfer,
-                        false, Box::new(value)), pos: rhs_pos }
-                };
+                let (name, _) = self.ident("an existing local binding")?;
+                let transfer = self.eat(&Tok::LeftArrow);
+                if !transfer {
+                    self.expect(Tok::Assign, "'=' or '<-' after set target")?;
+                }
+                let mut value = self.parse_expr()?;
+                if transfer {
+                    if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
+                        return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot transfer a binding into itself"));
+                    }
+                    value = Expr { pos: value.pos, kind: ExprKind::Ownership(
+                        OwnershipOp::BindingTransfer, false, Box::new(value)) };
+                }
                 self.terminator()?;
-                // Existing checker owns mutability, exact type and scope.
                 Ok(Stmt::Assign { name, value, pos })
             }
             Some("val" | "const" | "let") => {
@@ -3540,15 +3538,22 @@ impl Parser {
         if ty == Some(Type::Void) {
             return Err(Diagnostic::new(pos, "E_TYPE", "a variable cannot have type void"));
         }
-        if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::new(
-                self.pos(),
-                "E_UNINITIALIZED",
-                format!("binding '{name}' needs an initializer"),
-            ));
+        let transfer = kind == BindKind::Let && !explicit_mut && self.eat(&Tok::LeftArrow);
+        if !transfer {
+            if *self.peek() != Tok::Assign {
+                return Err(Diagnostic::new(
+                    self.pos(),
+                    "E_UNINITIALIZED",
+                    format!("binding '{name}' needs an initializer"),
+                ));
+            }
+            self.advance();
         }
-        self.advance();
-        let init = self.parse_bare_root(false)?;
+        let mut init = self.parse_bare_root(false)?;
+        if transfer {
+            init = Expr { pos: init.pos, kind: ExprKind::Ownership(
+                OwnershipOp::BindingTransfer, false, Box::new(init)) };
+        }
         if (kind == BindKind::Val || explicit_mut) && kind != BindKind::Const {
             if let Some(bindings) = self.struct_value_bindings.as_mut() { bindings.push(pos); }
         }
@@ -5132,6 +5137,15 @@ impl Parser {
         Ok(result)
     }
 
+    // A colon separates bounds here. A parenthesized expression can
+    // still use a type ascription, just as in a ternary middle arm.
+    fn parse_slice_bound(&mut self) -> R<Expr> {
+        let old = std::mem::replace(&mut self.ascription_colon, false);
+        let result = self.parse_expr();
+        self.ascription_colon = old;
+        result
+    }
+
     fn parse_index_or_slice(&mut self, base: Expr) -> R<Expr> {
         let pos = self.pos();
         self.expect(Tok::LBracket, "'[' for indexing or slicing")?;
@@ -5142,7 +5156,7 @@ impl Parser {
         let start = if matches!(self.peek(), Tok::Colon | Tok::ColonColon) {
             None
         } else {
-            Some(Box::new(self.parse_expr()?))
+            Some(Box::new(self.parse_slice_bound()?))
         };
         if self.eat(&Tok::RBracket) {
             let index = start.expect("nonempty index expression");
@@ -5160,14 +5174,14 @@ impl Parser {
         let end = if adjacent || matches!(self.peek(), Tok::Colon | Tok::ColonColon | Tok::RBracket) {
             None
         } else {
-            Some(Box::new(self.parse_expr()?))
+            Some(Box::new(self.parse_slice_bound()?))
         };
         let step = if adjacent || self.eat(&Tok::Colon) {
             if matches!(self.peek(), Tok::RBracket | Tok::Colon | Tok::ColonColon) {
                 return Err(Diagnostic::new(self.pos(), "E_SLICE_SYNTAX",
                     "a second ':' requires a stride expression"));
             }
-            let stride = self.parse_expr()?;
+            let stride = self.parse_slice_bound()?;
             let zero = match &stride.kind {
                 ExprKind::Int(Some(0)) => true,
                 ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) =>

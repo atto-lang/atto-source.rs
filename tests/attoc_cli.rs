@@ -99,7 +99,7 @@ fn portable_jsonl_preserves_typed_unresolved_value() {
 }
 
 #[test]
-fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
+fn explicit_set_preserves_scalar_copy_and_mutability() {
     use std::fs;
     use std::path::PathBuf;
     struct Cleanup(PathBuf);
@@ -113,7 +113,8 @@ fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
         ("copy", "pub fnc main(): int { let mut int v = 21; const int y = v; set v <- 20; return v+y+1; }", true),
         ("fixed", "pub fnc main(): int { const int v = 21; set v <- 20; return v; }", false),
         ("wrong_type", "pub fnc main(): int { let bool v = true; set v <- 20; return 42; }", false),
-        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", false),
+        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", true),
+        ("self_transfer", "pub fnc main(): int { let int v = 21; set v <- v; return v; }", false),
     ] {
         let path = root.join(format!("{name}.atto"));
         let artifact = root.join(format!("{name}.wasm"));
@@ -123,6 +124,10 @@ fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
         assert_eq!(artifact.exists(), success, "{name}: artifact admission");
         if success {
             assert!(fs::read(&artifact).unwrap().starts_with(b"\0asm"));
+            let expected = if name == "nonliteral" { "22" } else { "42" };
+            assert!(std::process::Command::new("node")
+                .args(["-e", "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1])); if (new WebAssembly.Instance(m).exports.main() !== BigInt(process.argv[2])) process.exit(1)"])
+                .arg(&artifact).arg(expected).status().unwrap().success());
         } else {
             assert_eq!(out.status.code(), Some(1));
             assert!(!out.stderr.is_empty());
