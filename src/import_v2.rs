@@ -180,7 +180,7 @@ fn kind_token(t: Option<&Token>) -> bool {
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
 /// and direct-path forms. No source lookup is performed during classification.
-pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+fn has_mixed_grouping(tokens: &[Token], start: usize) -> bool {
     if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::LParen | Tok::LBracket)) {
         return true;
     }
@@ -191,6 +191,27 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
             Tok::Semi | Tok::Eof => break,
             Tok::LParen | Tok::LBracket => return true,
             Tok::Comma if kind_token(tokens.get(i + 1)) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Route new dotted package selectors through the same typed parser as groups.
+pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+    if has_mixed_grouping(tokens, start) { return true; }
+    if !kind_token(tokens.get(start)) { return false; }
+    for i in start + 1..tokens.len() {
+        match &tokens[i].tok {
+            Tok::Semi | Tok::Eof => break,
+            Tok::Ident(s) if s == "from" => {
+                if !matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "pkg") { return false; }
+                return match tokens.get(i+2).map(|t| &t.tok) {
+                    Some(Tok::Str(p)) => p.starts_with('@') && !p.contains('/') || (!p.contains('/') && p.contains('.')),
+                    Some(Tok::Ident(_)) => true,
+                    _ => false,
+                };
+            }
             _ => {}
         }
     }
@@ -228,7 +249,7 @@ pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
     // from source;` keeps one leading kind for every comma item. Only when the
     // clause has no group delimiter and no second kind; otherwise it is a
     // mixed list where every item must carry its own kind.
-    if kind_token(tokens.get(start)) && !is_mixed(tokens, start) {
+    if kind_token(tokens.get(start)) && !has_mixed_grouping(tokens, start) {
         let mut c = Cursor { tokens, i: start };
         let kind = c.kind()?;
         let mut selectors = Vec::new();
