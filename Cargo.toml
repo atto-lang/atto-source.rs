@@ -602,3 +602,11 @@ path = "tests/loan_binding_census.rs"
 [[test]]
 name = "nominal_enum_local_dispatch_v1"
 path = "tests/nominal_enum_local_dispatch_v1.rs"
+
+[[test]]
+name = "alloc_foundations_compiler_owned"
+path = "tests/alloc_foundations_compiler_owned.rs"
+
+[[test]]
+name = "stdlib_native_guest"
+path = "tests/stdlib_native_guest.rs"

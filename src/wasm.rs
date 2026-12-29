@@ -2325,3 +2325,11 @@ pub fn compile_interval_pair_v1() -> Result<Vec<u8>, crate::diag::Diagnostic> {
     if bytes.len() > MAX_OUTPUT { return Err(denied()); }
     Ok(bytes)
 }
+
+/// Compile a declaration and return its required projection alongside the code.
+/// The export consumes only the projected key and endpoints, never raw records.
+pub fn compile_exclusion_v1(source: &str, collection: &str, fields: &[(&str, crate::parser::exclusion_v1::FieldKind)])
+    -> Result<(crate::parser::exclusion_v1::Exclusion, Vec<u8>), crate::diag::Diagnostic> {
+    let plan = crate::parser::exclusion_v1::resolve(source, collection, fields)?;
+    Ok((plan, compile_interval_pair_v1()?))
+}

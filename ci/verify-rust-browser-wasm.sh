@@ -22,21 +22,21 @@ export CARGO_NET_OFFLINE=true
 # the compiled compiler exceeds the 1-MiB web-distribution size budget.
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
 cargo +1.85.1 check --locked --offline --all-targets
-cargo +1.85.1 test --locked --offline --lib
+cargo +1.85.1 test --locked --offline --lib --test alloc_foundations_compiler_owned --test stdlib_native_guest
 cargo +1.85.1 build --locked --offline --release --bin attoc
 cargo +1.85.1 rustc --locked --offline --release --lib \
   --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
 compiler="$root/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
 test -s "$compiler"
 node scripts/verify-browser-release.mjs "$compiler"
+export ATTO_RUST_WASM_COMPILER="$compiler"
+export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"
+node --test tests/rust_browser_compiler_e2e.mjs
+node tests/explicit-scalar-set-guest.mjs
 actual_bytes="$(wc -c < "$compiler")"
 if (( actual_bytes > 1048576 )); then
   echo "E_COMPILER_SIZE: Rust browser compiler exceeds 1 MiB: $actual_bytes bytes" >&2
   exit 1
 fi
-export ATTO_RUST_WASM_COMPILER="$compiler"
-export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"
-node --test tests/rust_browser_compiler_e2e.mjs
-node tests/explicit-scalar-set-guest.mjs
 sha256sum "$compiler" "$ATTO_RUST_NATIVE_CLI"
 echo "PASS: exact Rust compiler source -> real wasm32 compiler -> real executed Atto guest Wasm"

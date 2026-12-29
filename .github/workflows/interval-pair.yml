@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/**'
       - 'scripts/interval_pair.rs'
+      - 'scripts/interval_owner.cjs'
       - '.github/workflows/interval-pair.yml'
 permissions:
   contents: read
