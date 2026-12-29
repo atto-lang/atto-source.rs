@@ -1012,10 +1012,11 @@ mod abi {
         error: [u8; ERROR_CAP],
         line: u32,
         col: u32,
+        project_error_file: u32,
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -1087,6 +1088,26 @@ mod abi {
         compile_mode(length, 4, 0)
     }
 
+
+    /// Optional opt-in transitive direct-function project profile.
+    #[no_mangle]
+    pub extern "C" fn compile_project_transitive_v1(length: i32) -> i32 {
+        compile_mode(length, 5, 0)
+    }
+
+    /// Optional local package profile with an editable .atto.pkg.toml.
+    #[no_mangle]
+    pub extern "C" fn compile_project_package_v1(length: i32) -> i32 {
+        compile_mode(length, 6, 0)
+    }
+
+    /// Optional project diagnostics v1: one-based ATP1 file ordinal, or
+    /// zero for unknown/unattributed. Reset by every compilation mode.
+    #[no_mangle]
+    pub extern "C" fn project_error_file_v1() -> u32 {
+        STATE.with(|s| s.borrow().project_error_file)
+    }
+
     fn valid_index_unit(unit: &str) -> bool {
         !unit.is_empty() && !unit.chars().any(|c| c.is_control() || c == ':' || c == '\\')
             && unit.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
@@ -1126,6 +1147,7 @@ mod abi {
             st.error = [0; ERROR_CAP];
             st.line = 0;
             st.col = 0;
+            st.project_error_file = 0;
             let fail = |st: &mut State, d: Diagnostic| {
                 let msg = d.render();
                 let mut n = msg.len().min(ERROR_CAP - 1);
@@ -1152,10 +1174,18 @@ mod abi {
             let input: &[u8] = unsafe {
                 std::slice::from_raw_parts(std::ptr::addr_of!(INPUT).cast::<u8>(), length as usize)
             };
-            if mode == 4 {
-                return match super::browser_project_v1::compile_request(input) {
+            if matches!(mode, 4..=6) {
+                let result = match mode {
+                    6 => super::browser_project_v1::compile_package_request(input).map_err(Into::into),
+                    5 => super::browser_project_v1::compile_request_transitive_located(input),
+                    _ => super::browser_project_v1::compile_request_located(input),
+                };
+                return match result {
                     Ok(bytes) => { st.bytes = bytes; 0 }
-                    Err(d) => fail(&mut st, d),
+                    Err(d) => {
+                        st.project_error_file = d.file_index.map_or(0, |i| u32::from(i) + 1);
+                        fail(&mut st, d.diagnostic)
+                    },
                 };
             }
             let source = match std::str::from_utf8(input) {

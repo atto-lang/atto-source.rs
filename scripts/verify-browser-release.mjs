@@ -15,6 +15,7 @@ const module = new WebAssembly.Module(bytes);
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const api = new WebAssembly.Instance(module).exports;
 for (const key of ['compile', 'compile_project_v1', 'compile_index_facts_v1', 'compile_js',
+  'compile_project_transitive_v1', 'compile_project_package_v1', 'project_error_file_v1',
   'compile_strict_i64', 'input_ptr', 'input_capacity', 'result_ptr', 'result_length',
   'error_ptr', 'error_line_number', 'error_column_number']) {
   assert.equal(typeof api[key], 'function', 'lost compiler export ' + key);
