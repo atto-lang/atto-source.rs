@@ -144,6 +144,23 @@ impl Plan {
     }
 }
 fn var(e:&Expr)->R<&str>{if let ExprKind::Var(s)=&e.kind{Ok(s)}else{Err(err(e.pos))}}
+// Reordering a record must never reorder a trap. A signed literal is inert.
+fn literal(e: &Expr) -> bool {
+    scalar(e) || matches!(&e.kind,ExprKind::Unary(UnOp::Neg,x) if scalar(x))
+}
+
+// Direct invocation through an erased alias can keep checked arithmetic in
+// source order. No lexical reads, removed names or synthetic calls may escape.
+fn closed_argument(e:&Expr, sig:&BTreeMap<String,Option<usize>>, depth:u32)->bool {
+    if depth>MAX_DEPTH { return false }
+    let child=|x:&Expr|closed_argument(x,sig,depth+1);
+    match &e.kind {
+        ExprKind::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul,a,b)=>child(a)&&child(b),
+        ExprKind::Unary(UnOp::Neg,x)=>child(x),
+        ExprKind::Call(id,args)=>sig.get(id)==Some(&Some(args.len())) && args.iter().all(child),
+        _=>scalar(e),
+    }
+}
 fn scalar(e:&Expr)->bool{matches!(e.kind,ExprKind::Int(Some(n)) if n<=i64::MAX as u64)}
 fn selection(e:&Expr)->Option<(&Expr,&str,&[Expr])>{
     if let ExprKind::MethodCall(r,m,a)=&e.kind{Some((r,m.strip_prefix(PREFIX)?,a))}else{None}
@@ -190,7 +207,7 @@ fn normalize_library(body: &mut [Stmt], labels: &BTreeMap<String,Vec<String>>) -
                             for pair in fields.chunks_exact(2) {
                                 let ExprKind::Str(key)=&pair[0].kind else{return Err(err(e.pos))};
                                 // Only inert literals can safely change evaluation order.
-                                if !scalar(&pair[1]) || by_name.insert(key,&pair[1]).is_some(){return Err(err(e.pos))}
+                                if !literal(&pair[1]) || by_name.insert(key,&pair[1]).is_some(){return Err(err(e.pos))}
                             }
                             if fields.len()!=names.len()*2{return Err(err(e.pos))}
                             names.iter().map(|k|by_name.remove(k).cloned().ok_or_else(||err(e.pos))).collect::<R<Vec<_>>>()?
@@ -294,7 +311,7 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             Expr{kind:ExprKind::Int(Some(n as u64)),pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
             if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos)? }
-            else if arity(id)?==args.len() && args.iter().all(scalar) { result.clone() }
+            else if arity(id)?==args.len() && args.iter().all(|a|closed_argument(a,&sig,0)) { result.clone() }
             else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
         f.body=vec![Stmt::Return(Some(body),result.pos)];

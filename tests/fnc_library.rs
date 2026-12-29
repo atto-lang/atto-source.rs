@@ -11,6 +11,9 @@ fn library_reference_specializations() {
         ("and_then","const f=op(inc,twice);return f(5);","twice(inc(5))"),
         ("curry","const f=op(sub);const g=f(9);return g(5);","sub(9,5)"),
         ("arity","return op(sub);","2"),
+        ("apply","return op(sub,(6+3,5));","sub(6+3,5)"),
+        ("apply","return op(sub,(inc(8),5));","sub(inc(8),5)"),
+        ("apply","return op(sub,{b:5,a:-9});","sub(-9,5)"),
         ("apply","return op(sub,(9,5));","sub(9,5)"),
         ("apply","return op(sub,{b:5,a:9});","sub(9,5)"),
         ("call","return op(sub,9,5);","sub(9,5)"),
@@ -27,6 +30,9 @@ fn library_reference_specializations() {
 #[test]
 fn library_slots_require_a_proven_target() {
     for body in [
+        "const op=Fnc.apply;return op(sub,(op,5));",
+        "const op=Fnc.apply;return op(sub,(op(9),5));",
+        "const op=Fnc.apply;return op(sub,(9,$));",
         "return Fnc.apply(sub,9,5);",
         "return Fnc.apply((sub,5));",
         "return Fnc.apply(sub,(9,));",
