@@ -559,6 +559,32 @@ pub enum OwnershipOp {
     BindingTransfer,
 }
 
+/// Static host capability selector, never a runtime supervisor ID or DATA value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SupervisorSlot([u8; 32]);
+
+impl SupervisorSlot {
+    pub fn new(name: &str) -> Option<Self> {
+        if name.is_empty() || name.len() > 32 || !name.as_bytes()[0].is_ascii_alphabetic()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+        let mut bytes = [0; 32];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Some(Self(bytes))
+    }
+
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("ASCII slot").trim_end_matches('\0')
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActorSpawn {
+    pub actor: String,
+    pub supervisor: SupervisorSlot,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     /// Integer literal. `None` is 2^63, only legal as the operand of unary minus.
@@ -596,7 +622,7 @@ pub enum ExprKind {
     /// `new Class(args)`
     New(String, Vec<Expr>),
     /// `spawn Actor()`
-    Spawn(String),
+    Spawn(ActorSpawn),
     /// `base.name`: field read, `Enum.Variant`, or `mail.value`.
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.

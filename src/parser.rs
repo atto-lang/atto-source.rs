@@ -8561,6 +8561,22 @@ impl Parser {
                         self.advance();
                         actor
                     };
+                    if !self.eat_word("under") {
+                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_REQUIRED",
+                            "spawn requires one explicit owner: under supervisor.<binding>"));
+                    }
+                    if !self.eat_word("supervisor") || !self.eat(&Tok::Dot) {
+                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_BINDING",
+                            "expected a host supervisor binding, not a DATA value"));
+                    }
+                    let (slot, slot_pos) = self.ident("a supervisor binding")?;
+                    let supervisor = SupervisorSlot::new(&slot).ok_or_else(||
+                        Diagnostic::new(slot_pos, "E_SUPERVISOR_BINDING",
+                            "expected an ASCII binding starting with a letter, up to 32 bytes"))?;
+                    if self.is_word("under") {
+                        return Err(Diagnostic::new(self.pos(), "E_SUPERVISOR_DUPLICATE",
+                            "an actor must have exactly one owner"));
+                    }
                     // A grouped spawn request is not a plain actor spawn.
                     // Never emit the existing Spawn node while dropping the
                     // startup schema, resource limits or scheduling policy.
@@ -8575,7 +8591,7 @@ impl Parser {
                             "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
                         ));
                     }
-                    ExprKind::Spawn(actor)
+                    ExprKind::Spawn(ActorSpawn { actor, supervisor })
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));

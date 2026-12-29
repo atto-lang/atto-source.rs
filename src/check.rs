@@ -97,8 +97,8 @@ pub enum Import {
     PrintNewline,
     /// `print_f64(f64)`: the host renders it like Java `Double.toString`
     PrintF64,
-    /// `actor_spawn(type: i32) -> i32`: start one actor, return its reference
-    ActorSpawn,
+    /// Host-bound spawn_actor(type) returns a positive registered child reference.
+    ActorSpawn(SupervisorSlot),
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
     /// Private Worker-owned state-container creation/lexical admission hooks.
@@ -110,13 +110,13 @@ pub enum Import {
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    /// Fixed ABI entries only. Supervisor imports are specialized per binding.
+    pub const ALL: [Import; 11] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
         Import::PrintNewline,
         Import::PrintF64,
-        Import::ActorSpawn,
         Import::ActorSend,
         Import::StateRegister,
         Import::StateEnter,
@@ -131,7 +131,7 @@ impl Import {
             Import::PrintStr => "print_str",
             Import::PrintNewline => "print_newline",
             Import::PrintF64 => "print_f64",
-            Import::ActorSpawn => "actor_spawn",
+            Import::ActorSpawn(_) => "spawn_actor",
             Import::ActorSend => "actor_send",
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
@@ -293,7 +293,7 @@ pub enum TExpr {
     /// bump-allocate a zeroed object of `n` bytes; panics when the heap is full
     Alloc(u32),
     /// start an actor of the given type
-    Spawn(u32),
+    Spawn((u32, SupervisorSlot)),
     /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox
     Send {
         target: Box<TE>,
@@ -6570,7 +6570,7 @@ impl<'a> FnCx<'a> {
                 })
             }
             ExprKind::New(class, args) => self.new_object(class, args, pos)?,
-            ExprKind::Spawn(actor) => {
+            ExprKind::Spawn(ActorSpawn { actor, supervisor }) => {
                 if let Some(me) = self.actor_name() {
                     return Err(Diagnostic::new(
                         pos,
@@ -6591,9 +6591,9 @@ impl<'a> FnCx<'a> {
                     }
                     None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown actor '{actor}'"))),
                 };
-                self.imports.push(Import::ActorSpawn);
+                self.imports.push(Import::ActorSpawn(*supervisor));
                 TE {
-                    e: TExpr::Spawn(a),
+                    e: TExpr::Spawn((a, *supervisor)),
                     ty: Type::ActorRef(a),
                 }
             }
@@ -8009,8 +8009,8 @@ impl FnCx<'_> {
         let actor = |a: u32| self.g.actors.get(a as usize).map(|x| x.name.clone());
         Some(match (&e.kind, &te.e) {
             (ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..), TExpr::Call(i, _)) => Callee::Func(*i),
-            (ExprKind::Spawn(_), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
-            (ExprKind::Spawn(n), _) => Callee::Spawn(n.clone()),
+            (ExprKind::Spawn(_), TExpr::Spawn((a, _))) => Callee::Spawn(actor(*a)?),
+            (ExprKind::Spawn(n), _) => Callee::Spawn(n.actor.clone()),
             (ExprKind::MethodCall(..), TExpr::Send { target, .. }) => Callee::Send(match target.ty {
                 Type::ActorRef(a) => actor(a),
                 _ => None,
