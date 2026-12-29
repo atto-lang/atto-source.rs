@@ -707,3 +707,22 @@ fn grouped_and_ungrouped_dotted_packages_are_equivalent() {
         assert!(parse_target_declarations(&lex(&single).unwrap()).is_err(), "{single}");
     }
 }
+
+#[test]
+fn named_impl_and_struct_imports_normalize_without_activation() {
+    for (singular, plural) in [("impl", "impls"), ("struct", "structs"), ("trait", "traits"), ("interface", "interfaces"), ("actor", "actors")] {
+        let a = format!("import ({singular} Example) from pkg org.foo.bar;");
+        let b = format!("import ({plural} Example) from pkg org.foo.bar;");
+        let c = format!("import {singular} Example from pkg org.foo.bar;");
+        assert_eq!(parse_v2(&a).mixed_imports, parse_v2(&b).mixed_imports);
+        assert_eq!(parse_v2(&a).mixed_imports, parse_v2(&c).mixed_imports);
+        let src = format!("{c} pub fnc main(): int {{ return 42; }}");
+        let mut calls = 0;
+        assert!(compile_with_imports(&src, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+        assert_eq!(calls, 0);
+    }
+    let mixed = "import (interfaces parser), (traits f, a, z), (impl f as f_impl), (actor x), (structs Record) from pkg org.foo.bar;";
+    assert_eq!(parse_v2(mixed).mixed_imports[0].selectors.len(), 7);
+    let duplicate = "import (trait f), (impl f) from pkg org.foo.bar;";
+    assert!(parse_target_declarations(&lex(duplicate).unwrap()).is_err());
+}
