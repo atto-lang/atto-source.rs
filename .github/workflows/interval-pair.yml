@@ -1,0 +1,23 @@
+name: Browser interval pair AOT
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'scripts/interval_pair.rs'
+      - 'scripts/interval_owner.cjs'
+      - '.github/workflows/interval-pair.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --lib -j1 --offline
+          rustc --edition 2021 --test scripts/interval_pair.rs --extern atto_compiler=target/debug/libatto_compiler.rlib -o "$RUNNER_TEMP/interval-pair"
+          "$RUNNER_TEMP/interval-pair"

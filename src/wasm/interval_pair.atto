@@ -1,0 +1,10 @@
+// Browser ABI fixture. Always validate both intervals, even across cars.
+pure fnc interval_pair(int a, int lo, int hi, int b, int first, int last): int {
+    if lo >= hi then return -1; fi
+    if first >= last then return -1; fi
+    if a != b then return 0; fi
+    if lo >= last then return 0; fi
+    if first >= hi then return 0; fi
+    return 1;
+}
+pub fnc main(): int { return interval_pair(42, 1, 5, 42, 3, 7); }

@@ -1579,7 +1579,7 @@ pub(crate) fn emit_checked_range_program(p: &TProgram) -> Vec<u8> {
     assert_eq!(p.funcs.len(),3);
     assert_eq!(p.funcs[2].params,vec![Type::Int]);
     assert_eq!(p.funcs[2].ret,Type::Void);
-    emit_inner(p, true, false, Some(2), false, false, None)
+    emit_inner(p, true, false, Some((2, "__atto_sequence_run")), false, false, None)
 }
 
 /// Only the checked immutable quantity profile enables integer division.
@@ -1659,7 +1659,7 @@ pub(crate) fn emit_checked_task_wakes(p: &TProgram) -> Vec<u8> {
     emit_inner(p, false, false, None, false, true, None)
 }
 
-fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, sequence_runner: Option<u32>, host_task: bool, checked_wakes: bool, mobile_step: Option<u32>) -> Vec<u8> {
+fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, scalar_export: Option<(u32, &str)>, host_task: bool, checked_wakes: bool, mobile_step: Option<u32>) -> Vec<u8> {
     let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
     // Pilot admission excludes all other optional globals except panic and
     // recursion depth; counters precede the latter.
@@ -2069,7 +2069,7 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_step.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(scalar_export.is_some()) + u64::from(mobile_step.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2081,8 +2081,8 @@ fn emit_inner(p: &TProgram, quantity_division: bool, function_coverage: bool, se
         exp.push(0x00);
         uleb(&mut exp, layout.func(p.main) as u64);
     }
-    if let Some(index)=sequence_runner {
-        name(&mut exp,"__atto_sequence_run");
+    if let Some((index, symbol)) = scalar_export {
+        name(&mut exp, symbol);
         exp.push(0x00);
         uleb(&mut exp,layout.func(index) as u64);
     }
@@ -2301,3 +2301,35 @@ mod cleanup_activation_tests {
 
 // Explicit isolated continuation ABI; ordinary emission remains unchanged.
 pub(crate) mod owned_unwind_v1;
+
+/// AOT entry for the rental self-join predicate. Arguments are two
+/// (car, inclusive start, exclusive end) triples. The caller supplies distinct
+/// active identities and owns the revision fence and atomic publication.
+/// No borrowed rows or callbacks cross the ABI. Invalid ranges return -1.
+pub fn compile_interval_pair_v1() -> Result<Vec<u8>, crate::diag::Diagnostic> {
+    use crate::diag::{Diagnostic, Pos};
+    let source = include_str!("wasm/interval_pair.atto");
+    let mut checked = None;
+    crate::compile_inner_mode(source, None, false, false, Some(&mut checked))?;
+    let denied = || Diagnostic::new(Pos::default(), "E_INTERVAL_ABI", "expected closed scalar interval predicate");
+    let p = checked.ok_or_else(denied)?;
+    let index = p.funcs.iter().position(|f| f.name == "interval_pair").ok_or_else(denied)?;
+    let f = &p.funcs[index];
+    if p.funcs.len() != 2 || index == p.main as usize || p.task_main || p.heap
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || !p.globals.is_empty() || !p.data.is_empty() || !p.tasks.is_empty()
+        || f.params != vec![Type::Int; 6] || f.ret != Type::Int {
+        return Err(denied());
+    }
+    let bytes = emit_inner(&p, false, false, Some((index as u32, "atto_interval_pair_v1")), false, false, None);
+    if bytes.len() > MAX_OUTPUT { return Err(denied()); }
+    Ok(bytes)
+}
+
+/// Compile a declaration and return its required projection alongside the code.
+/// The export consumes only the projected key and endpoints, never raw records.
+pub fn compile_exclusion_v1(source: &str, collection: &str, fields: &[(&str, crate::parser::exclusion_v1::FieldKind)])
+    -> Result<(crate::parser::exclusion_v1::Exclusion, Vec<u8>), crate::diag::Diagnostic> {
+    let plan = crate::parser::exclusion_v1::resolve(source, collection, fields)?;
+    Ok((plan, compile_interval_pair_v1()?))
+}
