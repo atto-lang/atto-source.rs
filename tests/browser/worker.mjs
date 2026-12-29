@@ -1,5 +1,6 @@
 // This worker loads the *real* Rust-compiled compiler wasm; no JS evaluator.
 import {createStateRuntime,settleSynchronousTurn} from './state-runtime.mjs';
+import {instantiateStateGuest} from './state-turn.mjs';
 // Java Double.toString (JDK 19+ shortest round-trip); see tests/java-double.mjs
 function javaDouble(x){
   if(Number.isNaN(x))return 'NaN';
@@ -148,7 +149,7 @@ self.onmessage=async ({data})=>{
       print_f64:v=>{stdout+=javaDouble(v)},
       ...state.imports,
     };
-    instance=new WebAssembly.Instance(guest,{atto});
+    instance=instantiateStateGuest(state,guest,{atto});
     // Internal guest slot counts: real Wasm memory, not a JS-side span mock.
     const spanCounts=()=>{
       const memory=instance.exports.memory;
