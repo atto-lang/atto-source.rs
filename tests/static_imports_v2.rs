@@ -690,3 +690,20 @@ fn dotted_scoped_package_identity_is_exact() {
     let legacy = parse_v2("import (module parser) from pkg '@foo/bar/baz';");
     assert_eq!(legacy.mixed_imports[0].source, Source::Package("@foo/bar/baz".into()));
 }
+
+#[test]
+fn grouped_and_ungrouped_dotted_packages_are_equivalent() {
+    for package in ["'@foo.bar.baz'", "org.foo.bar", "'org.foo.bar'"] {
+        let single = format!("import module parser from pkg {package};");
+        let grouped = format!("import (module parser) from pkg {package};");
+        assert_eq!(parse_v2(&single).mixed_imports, parse_v2(&grouped).mixed_imports, "{package}");
+        let single = format!("{single} pub fnc main(): int {{ return 42; }}");
+        let mut calls = 0;
+        assert!(compile_with_imports(&single, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+        assert_eq!(calls, 0);
+    }
+    for name in ["@", "@foo", "@foo..bar", "@foo."] {
+        let single = format!("import module parser from pkg '{name}';");
+        assert!(parse_target_declarations(&lex(&single).unwrap()).is_err(), "{single}");
+    }
+}
