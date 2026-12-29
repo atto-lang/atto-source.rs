@@ -2499,6 +2499,27 @@ impl Parser {
             if !self.eat_word("as") { return Err(unsupported_actor()); }
             (kind, Some(protocol))
         };
+        // Keep field initializers independent of the enclosing expression.
+        // Accept only literal tokens before invoking the named-field parser:
+        // arbitrary expressions could lower a spawn or capture a parent local.
+        let mut fields = Vec::new();
+        while self.eat_word("state") {
+            if fields.len() >= MAX_MEMBERS - 1
+                || !matches!(self.word_at(2), Some("int" | "bool"))
+                || *self.peek_at(3) != Tok::Assign {
+                return Err(unsupported_actor());
+            }
+            let end = match self.peek_at(4) {
+                Tok::Int(_) => 5,
+                Tok::Minus if matches!(self.peek_at(5), Tok::Int(_)) => 6,
+                _ if matches!(self.word_at(4), Some("true" | "false")) => 5,
+                _ => return Err(unsupported_actor()),
+            };
+            if *self.peek_at(end) != Tok::Semi { return Err(unsupported_actor()); }
+            let mut field = self.parse_named_field(FieldVisibility::Private, true)?;
+            field.mode = FieldMode::ActorState;
+            fields.push(field);
+        }
         if !(self.eat_word("susp") || self.eat_word("suspends"))
             || !self.is_word("receive") {
             return Err(unsupported_actor());
@@ -2546,7 +2567,7 @@ impl Parser {
         self.anonymous_actors.push(ActorDecl {
             name: name.clone(), pos, kind, persistence: ActorPersistenceMode::Volatile,
             persistence_hooks: vec![], receives: Some(protocol), sends: Some(ActorSendEffect::Never),
-            fields: vec![], receive: Some(receive), methods: vec![],
+            fields, receive: Some(receive), methods: vec![],
         });
         Ok(name)
     }

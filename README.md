@@ -853,6 +853,26 @@ mixed forms and empty blocks are rejected. Each field requires a semicolon.
 Both inline spellings currently accept only a flat, capture-free, volatile
 int, bool or string handler with explicit suspension coloring and no suspension points.
 
+Both forms accept private `state` fields before the handler. Use an integer
+or boolean literal initializer. Each child initializes its fields once in
+its own guest instance, and a replacement child starts fresh. For example,
+
+```atto
+pub fnc counter(SupervisorRef owner): ActorRef<string> {
+    return spawn Actor.create({
+        state count: int = 0;
+        susp receive(ActorMail<string> mail) -> void {
+            self.count = self.count + 1;
+            stdio.println(self.count);
+        }
+    }) under owner;
+}
+```
+
+This is the synchronous browser guest profile. No state escapes the child,
+and no host callback may enter another turn on the same busy child.
+Enclosing variables cannot initialize fields.
+
 The import module is `atto.supervisor.workers` and its function is
 `spawn_actor`. A missing binding fails at instantiation. The host must
 authorize the actor type, initialize a separate instance, and register the

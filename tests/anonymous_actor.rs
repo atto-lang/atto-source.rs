@@ -444,3 +444,55 @@ fn bounded_string_inbox_preserves_accepted_messages() {
         assert!(child.wait().unwrap().success());
     }
 }
+
+#[test]
+fn inline_state_is_private_and_initialized_once_per_child() {
+    let source = STRING_FACTORY
+        .replace("susp receive", "state count: int = -1; state active: bool = true; susp receive")
+        .replace("stdio.println(mail.value);", "self.count = self.count + 1; stdio.println(self.count); stdio.println(self.active);");
+    for bad in [
+        source.replace("-1;", "owner;"),
+        source.replace("-1;", "false;"),
+        source.replace("-1;", "0; state count: int = 1;"),
+        source.replace("-1;", "0; state bad: string = \"x\";"),
+        source.replace("true;", "true; state"),
+        source.replace("return 0;", "return a.count;"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+    let native = source
+        .replace("Actor.create({", "serial actor receives string as")
+        .replace("}) with { supervisor = owner; }", "end under owner");
+    for program in [source, native] {
+        let bytes = compile(&program).unwrap();
+        let mut child = Command::new("node")
+            .args(["--input-type=module", "-e", r#"
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                import {supervisedHost} from './runtime/supervised-spawn.mjs';
+                const mod = new WebAssembly.Module(readFileSync(0));
+                const owner = {capacity:2, generation:1, active:true, authorize:()=>true};
+                const counts = [], flags = [], failures = [];
+                const host = supervisedHost(mod, {
+                    print_i64(n) { counts.push(Number(n)); },
+                    print_bool(b) { flags.push(Boolean(b)); },
+                    print_newline() {}
+                }, [['workers', owner]], {onFailure: e => failures.push(e)});
+                host.instantiate().main();
+                host.instantiate().main();
+                await host.whenIdle();
+                assert.deepEqual(failures, []);
+                assert.deepEqual(counts, [0, 0, 1, 1, 2, 2]);
+                assert.deepEqual(flags, Array(6).fill(true));
+                assert.ok(host.retire(1));
+                host.instantiate().main();
+                await host.whenIdle();
+                assert.deepEqual(counts.slice(6), [0, 1, 2]);
+            "#])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+}
