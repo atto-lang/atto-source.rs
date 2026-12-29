@@ -1,0 +1,30 @@
+name: Typed shared loan output checks
+on:
+  pull_request:
+    paths:
+      - 'src/loan_output_check.rs'
+      - 'src/loan_binding_census.rs'
+      - 'src/lib.rs'
+      - 'src/check.rs'
+      - '.github/workflows/typed-loan-output.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile actual Atto and reject altered loan evidence
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          cargo test --lib loan_output_check::tests -- --nocapture | tee "$RUNNER_TEMP/loan.log"
+          grep -F '4 passed; 0 failed' "$RUNNER_TEMP/loan.log"
+          cargo test --lib loan_binding_census::mutation_tests
+          cargo test --test borrow_export_l3
