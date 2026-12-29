@@ -540,6 +540,15 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             for a in args.iter_mut() { rewrite_expr(a, d)?; }
             Ok(())
         }
+        ExprKind::Index(base, idx) => { rewrite_expr(base, d)?; rewrite_expr(idx, d) }
+        ExprKind::Slice { base, start, end, step } => {
+            rewrite_expr(base, d)?;
+            if let Some(s) = start { rewrite_expr(s, d)?; }
+            if let Some(e) = end { rewrite_expr(e, d)?; }
+            if let Some(s) = step { rewrite_expr(s, d)?; }
+            Ok(())
+        }
+        ExprKind::Spread(inner) => rewrite_expr(inner, d),
         ExprKind::Duration(_) => Ok(()),
         ExprKind::Task { .. } | ExprKind::SuspLambda { .. } => Err(error(e.pos, "E_UNSUPPORTED",
             "task { } and suspending lambdas must be desugared before direct lambda conversion")),
@@ -638,6 +647,14 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
             return Ok(false);
         }
         ExprKind::Task { .. } | ExprKind::SuspLambda { .. } | ExprKind::Duration(_) => return Ok(false),
+        ExprKind::Index(base, idx) => return Ok(calls_any_named(base, names, d)? || calls_any_named(idx, names, d)?),
+        ExprKind::Slice { base, start, end, step } => {
+            if calls_any_named(base, names, d)? { return Ok(true); }
+            for part in start.iter().chain(end.iter()).chain(step.iter()) {
+                if calls_any_named(part, names, d)? { return Ok(true); }
+            }
+        }
+        ExprKind::Spread(inner) => return calls_any_named(inner, names, d),
         ExprKind::Call(name, args) => {
             if names.contains(name) { return Ok(true); }
             for arg in args {
@@ -670,7 +687,7 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         // eligible for independent direct-lambda lowering.
         ExprKind::Lambda { .. } => return Ok(true),
         ExprKind::StateRead(_) |
-        ExprKind::SelfRef | ExprKind::Spawn(_) |
+        ExprKind::SelfRef | ExprKind::Spawn(_) => return Ok(false),
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
         // A local callable used as a value or intrinsic receiver is also
@@ -797,6 +814,14 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         // Keep this match exhaustive. Newly introduced AST expression forms
         // must be reviewed here before direct closure conversion is enabled;
         // otherwise a missed free-variable use could escape capture analysis.
+        ExprKind::Index(base, idx) => { free_names(base, names, depth + 1)?; free_names(idx, names, depth + 1)?; }
+        ExprKind::Slice { base, start, end, step } => {
+            free_names(base, names, depth + 1)?;
+            if let Some(s) = start { free_names(s, names, depth + 1)?; }
+            if let Some(e) = end { free_names(e, names, depth + 1)?; }
+            if let Some(s) = step { free_names(s, names, depth + 1)?; }
+        }
+        ExprKind::Spread(inner) => free_names(inner, names, depth + 1)?,
         ExprKind::Int(_) | ExprKind::Float(_) |
         ExprKind::Bool(_) | ExprKind::Str(_) => {},
         ExprKind::Trap(a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |

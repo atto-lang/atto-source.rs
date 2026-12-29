@@ -252,6 +252,19 @@ pub(crate) const APPLY_RECORD_LITERAL_NAME: &str = "$atto_apply_record_literal";
 // disagree about which commas belong to a grouped bare invocation.
 // Signed operands are handled by the separate receiver-aware follow-up.
 // Do not intercept ordinary numeric member arithmetic in this slice.
+pub(crate) const SIGNED_BARE_CALL: &str = "$atto_signed_bare_call";
+pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
+pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
+    let [callee, first, ..] = tokens else { return false; };
+    let Tok::Ident(name) = &callee.tok else { return false; };
+    if is_reserved(name) || first.pos.line < callee.pos.line
+        || (first.pos.line == callee.pos.line
+            && first.pos.col <= callee.pos.col.saturating_add(name.chars().count() as u32)) {
+        return false;
+    }
+    matches!(&first.tok, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_))
+        || matches!(&first.tok, Tok::Ident(n) if n == "true" || n == "false")
+}
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     if first.pos.line != member.pos.line

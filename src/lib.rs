@@ -7,8 +7,15 @@
 //! rejected with a diagnostic and never produces an artifact. See README.md.
 
 pub mod ast;
+pub mod task_turn_bound;
+pub mod dependency_lock;
+pub mod actor_spawn_reservation;
+mod implicit_local_loan_profile;
 /// Fixed AOT numeric performance probe registry and no-allocation counter reference.
 pub mod perf_probe_registry;
+pub mod project_body_origin;
+pub mod incremental_declaration_id;
+pub mod left_right_metadata;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
@@ -58,8 +65,8 @@ pub mod diag;
 pub mod lsp_diagnostics;
 pub mod generator_cfg;
 pub mod generator_frame;
-pub mod lexer;
 mod js_scalar;
+pub mod lexer;
 pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
@@ -376,6 +383,39 @@ fn typed_quantity_header(tokens: &[lexer::Token]) -> bool {
         word(i + 4, "where")
 }
 
+/// Compile a project entry with a trusted loader, tracking which source
+/// file a link-time diagnostic came from in `origin`. On a successful link
+/// `origin` is cleared before checking; on a link error it names the file
+/// being processed when the error was raised.
+pub(crate) fn compile_with_import_origin<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    *origin = Some(logical_path.to_owned());
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
+            format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
+    }
+    let source = library::expand_for_file_linker(source)?;
+    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut load)? {
+        *origin = None;
+        return compile_prelexed(tokens, Some(logical_path));
+    }
+    let mut return_origins = import_link::ReturnOrigins::new();
+    let mut body_origins = project_body_origin::Bodies::new();
+    let tokens = import_link::lower_with_origin(
+        &source, logical_path, load, origin, &mut return_origins, &mut body_origins)?;
+    *origin = None;
+    let mut checked = None;
+    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked)));
+    if let (Err(d), Some((name, pos, true))) = (&result, checked) {
+        if d.pos == pos { *origin = body_origins.get(&name).map(|(path, _, _)| path.clone()); }
+    }
+    result
+}
+
+
 fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
     compile_inner_target(source, logical_path, false)
@@ -432,13 +472,13 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
-    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture)
+    compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
 /// Only a source explicitly requesting a suspending, imported using/timeout
 /// profile is eligible. All modern preflight and lowering gates still run.
-fn is_scoped_span_guest(tokens: &[lexer::Token]) -> bool {
+fn scoped_span_shape(tokens: &[lexer::Token]) -> bool {
     use lexer::Tok;
     let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
     let has_main = tokens.windows(4).any(|w|
@@ -471,10 +511,10 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
 
 fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode(tokens, logical_path, javascript, false, None)
+    compile_prelexed_mode(tokens, logical_path, javascript, false, None, None)
 }
 
-fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
+fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
     -> Result<Vec<u8>, Diagnostic> {
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
@@ -728,11 +768,16 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Permit the exact stdio.out << value statement form to lower through
     // that existing checked path. All other channels, streams, read
     // directions and select registrations fail closed until implemented.
-    for io in io_shorthand::inspect(&toks)? {
+    if let Some(pipe) = io_shorthand::inspect_pipe(&toks)?.first() {
+        return Err(Diagnostic::new(pipe.pos, "E_UNSUPPORTED",
+            "continuous pipe requires typed channel/actor/stream transport"));
+    }
+    for io in io_shorthand::inspect_for_compiler(&toks)? {
         if io.source_or_sink == "stdio.out"
             && io.direction == io_shorthand::Direction::Write
             && io.context == io_shorthand::Context::Standalone
             && io.mode == io_shorthand::Mode::Direct
+            && io.readable_rhs_candidate.as_deref() != Some("stdio.in")
             && !io.read_binder_on_left
         {
             continue;
@@ -743,7 +788,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
-    if is_scoped_span_guest(&toks) {
+    if scoped_span_shape(&toks) && is_scoped_span_guest(&toks)? {
         if coverage { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
@@ -838,7 +883,7 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
-    let typed = check::check(&program)?;
+    let typed = check::check_with_origins(&program, return_origin)?;
     actor_stack_bound::verify(&typed)?;
     if javascript {
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
@@ -897,7 +942,10 @@ mod abi {
     }
     #[no_mangle]
     pub extern "C" fn result_ptr() -> u32 {
-        STATE.with(|s| s.borrow().bytes.as_ptr() as usize as u32)
+        STATE.with(|s| {
+            let state = s.borrow();
+            if state.bytes.is_empty() { 0 } else { state.bytes.as_ptr() as usize as u32 }
+        })
     }
     #[no_mangle]
     pub extern "C" fn result_length() -> u32 {
@@ -1052,4 +1100,178 @@ mod abi {
             }
         })
     }
+}
+
+pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diagnostic> {
+    use lexer::Tok;
+    let word = |t: &lexer::Token, name: &str| matches!(&t.tok, Tok::Ident(s) if s == name);
+    let at = |i: usize, name: &str| tokens.get(i).is_some_and(|t| word(t,name));
+    let ident = |i: usize| match tokens.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(s)) => Some(s.as_str()), _ => None,
+    };
+    let has_main = tokens.windows(4).any(|w|
+        word(&w[0], "pub") && word(&w[1], "suspends")
+        && word(&w[2], "fnc") && word(&w[3], "main"));
+    let has_package = tokens.windows(2).any(|w| word(&w[0], "from") && word(&w[1], "pkg"));
+    let has_timeout = tokens.windows(2).any(|w| word(&w[0], "with") && word(&w[1], "timeout"));
+    const BANNED: &[&str] = &[
+        "task", "spawn", "actor", "supervisor", "channel", "rx", "Observable",
+        "Future", "AsyncGenerator", "ActorRef", "define", "declare", "class",
+        "struct", "interface", "trait", "module", "namespace", "new", "yield",
+        "try", "catch", "throw", "raise", "panic", "trap", "defer", "recover",
+        "select", "readch", "writech", "nb", "cb", "critical", "pipe",
+        "export", "external", "internal", "protected",
+    ];
+
+    if !has_main || !has_package || !has_timeout || !at(0,"import")
+        || !tokens.iter().any(|t| word(t,"using"))
+        || !tokens.iter().any(|t| word(t,"await"))
+        || tokens.iter().filter(|t| word(t,"fnc")).count()!=1
+        || tokens.iter().any(|t| matches!(&t.tok,Tok::Ident(s) if BANNED.contains(&s.as_str())))
+    { return Ok(false); }
+    // Closed, compiler-owned imports only. Validate the entire leading
+    // header before allowing either the library expander or the v2 emitter
+    // to select this lane. Optional simple aliases cannot grant any extra
+    // runtime export, namespace, filesystem or external-package authority.
+    let mut i=0usize;
+    let mut kinds=0u8;
+    let mut bindings=["span","sleep"];
+    let mut names=std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        if !at(i,"import"){return Ok(false);}
+        let pos=tokens[i].pos;
+        i+=1;
+        let mut selectors=Vec::new();
+        loop {
+            let Some(export)=ident(i) else{return Ok(false);};
+            i+=1;
+            let local=if at(i,"as"){
+                i+=1;
+                let Some(alias)=ident(i) else{return Ok(false);};
+                i+=1;
+                if parser::is_reserved(alias)||alias.starts_with("__"){
+                    return Err(Diagnostic::new(pos,"E_RESERVED","invalid scoped import alias"));
+                }
+                alias
+            }else{export};
+            if matches!(local,"stdio"|"time"|"telemetry"|"timeout"|"main")||!names.insert(local){
+                return Err(Diagnostic::new(pos,"E_DUPLICATE","conflicting scoped import binding"));
+            }
+            selectors.push((export,local));
+            if selectors.len()>2{return Ok(false);}
+            if !matches!(tokens.get(i).map(|t|&t.tok),Some(Tok::Comma)){break;}
+            i+=1;
+        }
+        if !at(i,"from")||!at(i+1,"pkg"){return Ok(false);}
+        let Some(Tok::Str(package))=tokens.get(i+2).map(|t|&t.tok) else{return Ok(false);};
+        if !matches!(tokens.get(i+3).map(|t|&t.tok),Some(Tok::Semi)){return Ok(false);}
+        i+=4;
+        for (export,local) in &selectors{
+            let kind=match (*export,package.as_str()){
+                ("span","core.telemetry")=>1,
+                ("sleep","std.time")=>2,
+                _=>return Err(Diagnostic::new(pos,"E_MODULE","unknown closed scoped resource export")),
+            };
+            if kinds&kind!=0{return Err(Diagnostic::new(pos,"E_DUPLICATE","duplicate scoped resource export"));}
+            kinds|=kind;
+            bindings[if kind==1{0}else{1}]=local;
+        }
+        // Do not admit grouped or wildcard selectors to execution.
+        if selectors.len()!=1{return Ok(false);}
+    }
+    let Some(body)=tokens.get(i..) else{return Ok(false);};
+    // The closed lane admits an alias only when the corresponding resource
+    // call is explicitly made through that alias, never via a bare original
+    // name resolved by a legacy fallback. Unused aliases are outside this lane.
+    for (index, (original,site)) in [("span","using"),("sleep","await")].into_iter().enumerate(){
+        let local=bindings[index];
+        if local!=original{
+            let uses_alias=body.windows(3).any(|w|word(&w[0],site)&&word(&w[1],local)&&w[2].tok==Tok::LParen);
+            let uses_old=body.windows(2).any(|w|word(&w[0],original)&&w[1].tok==Tok::LParen);
+            if !uses_alias||uses_old{return Err(Diagnostic::new(tokens[0].pos,"E_UNBOUND","scoped import alias must be used at its resource call"));}
+        }
+    }
+    Ok(kinds==3 && at(i,"pub")&&at(i+1,"suspends")&&at(i+2,"fnc")&&at(i+3,"main")
+        && !body.iter().any(|t|word(t,"import")||word(t,"use")))
+}
+/// Compile a closed scalar task and return an opt-in typed-node work bound.
+// Rejects unproven synchronous work; ordinary compile remains unchanged.
+pub fn compile_with_task_turn_bound(source:&str)->Result<(Vec<u8>,Vec<task_turn_bound::TurnBound>),Diagnostic>{
+    let expanded=library::expand(source)?;
+    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","closed source only"));}
+    let mut typed=None;
+    let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_TASK_WORK_UNPROVEN","specialized emission unavailable"))?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    Ok((bytes,bounds))
+}
+
+/// Opt-in checked scalar root task with one imported fixed 16-page memory.
+pub fn compile_host_backed_task_v1(source:&str)->Result<Vec<u8>,Diagnostic>{
+    let deny=||Diagnostic::new(Pos::default(),"E_TASK_BACKING_PROFILE","closed bounded scalar root timer task only");
+    if source.len()>SOURCE_CAP||source.starts_with('\u{feff}')||source.contains('\0'){return Err(deny());}
+    let expanded=library::expand(source)?;
+    if expanded!=source{return Err(deny());}
+    let mut typed=None;
+    let _=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
+    let p=typed.ok_or_else(deny)?;
+    let bounds=task_turn_bound::from_checked(&p)?;
+    if p.tasks.len()!=1||!p.heap||p.strings||!p.data.is_empty()||!p.globals.is_empty()||p.raise_tag||p.catch_depth
+        ||bounds.iter().any(|b|b.max_typed_node_visits>1_000_000)
+        ||p.tasks.iter().flat_map(|t|&t.steps).any(|s|matches!(s,check::TTaskStep::Suspend(op) if !matches!(op,check::TSuspend::Sleep(_)))){
+        return Err(deny());
+    }
+    let bytes=wasm::emit_host_backed_task(&p);
+    if bytes.len()>wasm::MAX_OUTPUT{return Err(deny());}
+    Ok(bytes)
+}
+
+/// Opt-in closed readonly class-local loan profile. Actual checked Wasm,
+/// not a host evaluator. Ordinary compile/CLI behavior remains unchanged.
+pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP || source.contains('\0') || source.starts_with('\u{feff}') {
+        return Err(Diagnostic::new(Pos::default(), "E_LOCAL_LOAN_PROFILE", "invalid bounded source"));
+    }
+    let tokens = lexer::lex(source)?;
+    lexer::reject_unsafe_guest_tokens(&tokens)?;
+    let program = implicit_local_loan_profile::elaborate(tokens)?;
+    let typed = check::check(&program)?;
+    actor_stack_bound::verify(&typed)?;
+    let bytes = wasm::emit(&typed);
+    if bytes.len() > wasm::MAX_OUTPUT {
+        return Err(Diagnostic::new(Pos::default(), "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+/// Compile a suspending Wasm entry point with checked per-turn wake epochs.
+/// The ordinary browser compiler keeps the original export surface.
+pub fn compile_checked_task_wakes(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WAKE_PROFILE", "closed scalar root timer task required");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let _ = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    if !p.task_main || p.tasks.len() != 1 || !p.heap || p.strings || !p.data.is_empty()
+        || !p.globals.is_empty() || p.raise_tag || p.catch_depth || p.guest_eh
+        || !p.imports.is_empty() || !p.actors.is_empty() || !p.generators.is_empty()
+        || p.tasks.iter().flat_map(|t| &t.steps).any(|s| matches!(s, check::TTaskStep::Suspend(op) if !matches!(op, check::TSuspend::Sleep(_)))) {
+        return Err(deny());
+    }
+    let bounds = task_turn_bound::from_checked(&p)?;
+    if bounds.iter().any(|b| b.max_typed_node_visits > 1_000_000) { return Err(deny()); }
+    let bytes = wasm::emit_checked_task_wakes(&p);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
+}
+pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check::scalar_frame_events::FrameGraph), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_FRAME_EVENTS", "closed scalar frame profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, graph))
 }

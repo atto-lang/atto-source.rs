@@ -671,6 +671,14 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
+        ExprKind::Index(base, idx) => { f(base); f(idx); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            if let Some(s) = start { f(s); }
+            if let Some(e) = end { f(e); }
+            if let Some(s) = step { f(s); }
+        }
+        ExprKind::Spread(inner) => f(inner),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
         ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |
@@ -865,6 +873,14 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
+        ExprKind::Index(base, idx) => { f(base); f(idx); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            if let Some(s) = start { f(s); }
+            if let Some(e) = end { f(e); }
+            if let Some(s) = step { f(s); }
+        }
+        ExprKind::Spread(inner) => f(inner),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) |
         ExprKind::Var(_) | ExprKind::SelfRef | ExprKind::StateRead(_) | ExprKind::Spawn(_) |
         ExprKind::Lambda { .. } | ExprKind::Task { .. } | ExprKind::Duration(_) |

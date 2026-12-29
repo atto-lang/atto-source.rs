@@ -213,19 +213,19 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, (name, ty)) in decl.fields.iter().enumerate() {
             let local = internal("receiver", i, j);
             fields.insert(name.clone(), local.clone());
-            flat.push(Param { name: local, ty: *ty, mutable: false, pos: m.pos });
+            flat.push(Param { name: local, ty: *ty, mutable: false, pos: m.pos, omittable: false, none_default: None, omission_default: None });
         }
         for (j, p) in m.params.iter().enumerate() {
             let local = internal("param", i, j);
             params.insert(p.name.clone(), local.clone());
-            flat.push(Param { name: local, ty: p.ty, mutable: false, pos: p.pos });
+            flat.push(Param { name: local, ty: p.ty, mutable: false, pos: p.pos, omittable: false, none_default: None, omission_default: None });
         }
         let function = internal("method", i, 0);
         let entry = MethodEntry { function: function.clone(), arity: flat.len() };
         if methods.insert((m.name.clone(), m.params.len()), entry).is_some() {
             return Err(denied(m.pos, "same-arity method overload requires nominal overload resolution"));
         }
-        lowered.push(Func { name: function, pos: m.pos, is_generator: false, is_pure: false,
+        lowered.push(Func { name: function, pos: m.pos, is_generator: false, is_suspending: false, is_pure: false,
             declared_effects: None, params: flat, ret: m.ret,
             body: vec![Stmt::Return(Some(member_expr(e, &params, &fields)?), *ret_pos)] });
     }
