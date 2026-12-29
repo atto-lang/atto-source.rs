@@ -471,6 +471,34 @@ mod index_cli_tests {
             .map(|(_,s)| s.split_once(",\"sites\"").unwrap().0.to_string()).collect::<Vec<_>>();
         assert_eq!(hashes(&recursive), hashes(&acyclic));
         std::fs::remove_file(&args[3]).unwrap();
+        // Distinguish an annotation from a checked escaping exception.
+        let project = |leaf: &str| {
+            let source = format!("{leaf}\nfnc caller(int x): int {{ return leaf(x); }}\nfnc main(): int {{ return 1; }}");
+            std::fs::write(&input, source).unwrap();
+            assert_eq!(index_check(&args).unwrap(), ExitCode::SUCCESS);
+            let facts = std::fs::read_to_string(&args[3]).unwrap();
+            std::fs::remove_file(&args[3]).unwrap();
+            let keys = hashes(&facts);
+            assert_eq!(keys.len(), 3);
+            keys.into_iter().map(|k| {
+                let (sig, effects) = k.split_once("\"effects\":").unwrap();
+                (sig.to_owned(), effects.to_owned())
+            }).collect::<Vec<_>>()
+        };
+        let base = project("fnc leaf(int x): int { return x; }");
+        let declared = project("fnc leaf(int x): int throws(Error) { return x; }");
+        let escapes = project(r#"fnc leaf(int x): int throws(Error) { throw Error("bad"); }"#);
+        let renamed = project("fnc leaf(int z): int { return z; }");
+        assert_eq!(base[0].0, declared[0].0);
+        assert_ne!(base[0].1, declared[0].1);
+        assert_eq!(base[1..], declared[1..]);
+        assert_ne!(declared[0].1, escapes[0].1);
+        assert_ne!(declared[1].1, escapes[1].1);
+        assert_eq!(declared[1].0, escapes[1].0);
+        assert_eq!(declared[2], escapes[2]);
+        assert_ne!(base[0].0, renamed[0].0);
+        assert_eq!(base[0].1, renamed[0].1);
+        assert_eq!(base[1..], renamed[1..]);
         let manifest = "[package]\nname=\"org.demo.db\"\nversion=\"1.2.3\"\n[namespaces]\nworker=\"src/task.atto\"\n";
         std::fs::write(&input, manifest).unwrap();
         index_scopes(&args[1], &args[3]).unwrap();
