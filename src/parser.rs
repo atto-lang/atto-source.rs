@@ -1375,7 +1375,7 @@ impl Parser {
             out.constructors.push((public, Constructor { pos, params, body }));
         } else if self.eat_word("mtd") {
             let CallableHeader { name, pos, params, ret, infer, return_first, colon_type, arrow_type } =
-                self.parse_named_callable_header("a method name")?;
+                self.parse_named_callable_header("a method name", false)?;
             if !(return_first || colon_type || arrow_type) || infer {
                 return Err(Diagnostic::new(pos, "E_SYNTAX",
                     "attached method requires a bullet, left-arrow, postfix arrow or colon return type"));
@@ -2164,7 +2164,7 @@ impl Parser {
     /// Normalize name-first and return-first headers to one callable signature.
     /// The left arrow is a single lexical token and never a value operator.
     fn parse_named_callable_header(
-        &mut self, what: &'static str,
+        &mut self, what: &'static str, allow_self: bool,
     ) -> R<CallableHeader> {
         let angle_type = self.eat(&Tok::Lt);
         let return_first = !angle_type && self.is_return_first_header();
@@ -2195,8 +2195,18 @@ impl Parser {
             return Err(unsupported(self.pos(), "generic named callables"));
         }
         self.expect(Tok::LParen, "'('")?;
-        if what == "a method name" && self.is_word("self") {
-            return Err(unsupported(self.pos(), "explicit 'self' receivers"));
+        if what == "a method name" {
+            if self.is_word("mut") && self.word_at(1)==Some("self") {
+                return Err(unsupported(self.pos(), "mutable explicit receivers"));
+            }
+            if self.is_word("self") {
+                if !allow_self { return Err(unsupported(self.pos(), "explicit receiver in static method")); }
+                self.advance();
+                if *self.peek()!=Tok::RParen {
+                    self.expect(Tok::Comma, "',' after self")?;
+                    if *self.peek()==Tok::RParen { return Err(self.expected("parameter after self,")); }
+                }
+            }
         }
         let params = self.parse_params(what == "a function name")?;
         if what == "a method name" && *self.peek() == Tok::LParen {
@@ -2222,7 +2232,7 @@ impl Parser {
     fn parse_method(&mut self, public: bool, is_static: bool, override_member: bool) -> R<Method> {
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
-        } = self.parse_named_callable_header("a method name")?;
+        } = self.parse_named_callable_header("a method name", !is_static)?;
         // For an explicit inferred result, the comma/end body still has a
         // checked tail return, never a silently discarded terminal expression.
         let body = self.parse_callable_body(arrow_type, colon_type, return_first,
@@ -2523,7 +2533,7 @@ impl Parser {
         };
         let CallableHeader {
             name, pos, params, ret, infer, arrow_type, colon_type, return_first,
-        } = self.parse_named_callable_header("a function name")?;
+        } = self.parse_named_callable_header("a function name", false)?;
         let declared_effects = self.parse_effect_clauses()?;
         if is_pure && is_generator {
             return Err(Diagnostic::new(pos, "E_PURE",
@@ -3654,6 +3664,19 @@ impl Parser {
             }
             // Java Parser.looksLikePrimitiveTypeFirstImmutableBinding: exactly
             // `int|bool|string|String name = expr` is an immutable binding.
+            Some("fnc") if matches!(self.peek_at(1),Tok::Ident(_)) && *self.peek_at(2)==Tok::Assign => {
+                self.advance();
+                let (name,_) = self.ident("a local function name")?;
+                self.expect(Tok::Assign, "'=' before a local function")?;
+                let at=self.pos();
+                let kind=match self.peek() {
+                    Tok::LParen => self.with_lambda_budget(|p|p.parse_lambda_inner(None,true))?,
+                    Tok::Pipe => self.parse_lambda()?,
+                    _ => return Err(self.expected("local function parameter list")),
+                };
+                self.terminator()?;
+                Ok(Stmt::Bind { kind:BindKind::Const, name, ty:None, init:Expr{kind,pos:at}, pos })
+            }
             Some("int" | "bool" | "string" | "String")
                 if matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Assign =>
             {
@@ -7231,7 +7254,7 @@ impl Parser {
     }
 
     fn parse_lambda_with_result(&mut self, leading_result: Option<String>) -> R<ExprKind> {
-        self.with_lambda_budget(|parser| parser.parse_lambda_inner(leading_result))
+        self.with_lambda_budget(|parser| parser.parse_lambda_inner(leading_result,false))
     }
 
     fn with_lambda_budget(&mut self, parse: impl FnOnce(&mut Self) -> R<ExprKind>) -> R<ExprKind> {
@@ -7245,7 +7268,7 @@ impl Parser {
         parsed
     }
 
-    fn parse_lambda_inner(&mut self, leading_result: Option<String>) -> R<ExprKind> {
+    fn parse_lambda_inner(&mut self, leading_result: Option<String>, explicit: bool) -> R<ExprKind> {
         // A leading result annotation is never a cast or a bare lambda head.
         // Keep all paths inside the existing lambda nesting budget.
         if leading_result.is_some() && *self.peek() != Tok::Pipe {
@@ -7260,9 +7283,10 @@ impl Parser {
         let mut params = Vec::new();
         let mut parameter_types = Vec::new();
         if !prefix_arrow {
-            self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
+            if explicit { self.expect(Tok::LParen, "'(' to start function parameters")?; } else { self.expect(Tok::Pipe, "'|' to start lambda parameters")?; };
         }
-        if !prefix_arrow && !self.eat(&Tok::Pipe) {
+        let close=if explicit {Tok::RParen} else {Tok::Pipe};
+        if !prefix_arrow && !self.eat(&close) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
@@ -7288,10 +7312,11 @@ impl Parser {
                 }
                 params.push(name);
                 parameter_types.push(parameter_type);
-                if self.eat(&Tok::Pipe) { break; }
+                if self.eat(&close) { break; }
                 self.expect(Tok::Comma, "',' or '|' after lambda parameter")?;
             }
         }
+        if explicit && *self.peek()!=Tok::Colon {return Err(self.expected("explicit lambda result after ':'"));}
         if leading_result.is_none() && !prefix_arrow && params.is_empty() && *self.peek() == Tok::LBrace {
             let body = LambdaBody::Block(self.parse_block()?);
             return Ok(ExprKind::Lambda { params, parameter_types, return_type: None, body });
@@ -7304,6 +7329,10 @@ impl Parser {
         } else if !prefix_arrow && self.eat(&Tok::Colon) {
             Some(self.parse_lambda_type()?)
         } else { None };
+        if explicit && parameter_types.iter().chain(std::iter::once(&return_type))
+            .any(|ty|ty.as_deref()==Some("String")) {
+            return Err(unsupported(self.pos(),"owned String in explicit scalar lambda"));
+        }
         if !prefix_arrow && self.eat(&Tok::FatArrow) {
             if return_type.is_some() {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
@@ -7318,7 +7347,14 @@ impl Parser {
             if return_type.is_some() && *self.peek() == Tok::Lt {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate lambda result annotation"));
             }
-            if return_type.is_none() && self.eat(&Tok::Lt) {
+            if return_type.is_none() && *self.peek()==Tok::LParen &&
+                matches!(self.word_at(1),Some("int"|"float"|"bool"|"string"|"void")) &&
+                *self.peek_at(2)==Tok::RParen && matches!(self.peek_at(3),
+                    Tok::LBrace|Tok::Ident(_)|Tok::Int(_)|Tok::Float(_)|Tok::Str(_)) {
+                self.advance();
+                return_type=Some(self.parse_lambda_type()?);
+                self.expect(Tok::RParen,"')' after result annotation")?;
+            } else if return_type.is_none() && self.eat(&Tok::Lt) {
                 return_type = Some(self.parse_lambda_type()?);
                 self.expect(Tok::Gt, "'>' after lambda return type")?;
             } else if return_type.is_none() && matches!(self.peek(), Tok::Ident(_)) {
@@ -7472,6 +7508,10 @@ impl Parser {
                 let declared = self.parse_lambda_type()?;
                 self.expect(Tok::SignatureBullet, "'•' after leading lambda result type")?;
                 self.parse_lambda_with_result(Some(declared))?
+            }
+            Tok::Ident(ref word) if word=="fnc" && *self.peek_at(1)==Tok::LParen => {
+                self.advance();
+                self.with_lambda_budget(|p|p.parse_lambda_inner(None,true))?
             }
             Tok::Ident(s) => match s.as_str() {
                 "if" => return self.parse_value_if(),

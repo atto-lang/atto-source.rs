@@ -400,6 +400,14 @@ fn lower_bindings(tokens: &mut Vec<Token>, functions: &BTreeMap<(String, usize),
 fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R<()> {
     let mut i = 0usize;
     while i < tokens.len() {
+        // A marked local function owns its formal list, including () and
+        // comma-separated parameters. Its body still receives tuple lowering.
+        if i >= 3 && tokens[i].tok == Tok::LParen && tokens[i-1].tok == Tok::Assign
+            && matches!(tokens[i-2].tok, Tok::Ident(_)) && word(&tokens[i-3], "fnc")
+        {
+            i += 1;
+            continue;
+        }
         if tokens[i].tok != Tok::LParen
             || !(i > 0 && (word(&tokens[i-1], "return") || tokens[i-1].tok == Tok::Assign))
         {
