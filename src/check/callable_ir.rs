@@ -96,6 +96,37 @@ impl CallableSignature {
             self.result.name())
     }
 
+    /// Each None leaves one parameter open, preserving its original type and order.
+    pub fn partial(&self, slots: &[Option<Type>], pos: Pos) -> R<Self> {
+        Self::scalar(self.params.clone(), self.result, pos)?;
+        if slots.len() != self.params.len() {
+            return Err(Diagnostic::new(pos, "E_ARITY", "expected one slot per parameter"));
+        }
+        let mut open = Vec::new();
+        for (want, slot) in self.params.iter().zip(slots) {
+            match slot {
+                None => open.push(*want),
+                Some(got) if got == want => (),
+                _ => return Err(Diagnostic::new(pos, "E_TYPE", "partial argument type mismatch")),
+            }
+        }
+        if open.is_empty() || open.len() == slots.len() {
+            return Err(Diagnostic::new(pos, "E_VIRTUAL_CALL", "partial requires both bound and open slots"));
+        }
+        Self::scalar(open, self.result, pos)
+    }
+
+    /// Validate both endpoints even for signatures constructed directly by tools.
+    pub fn and_then(&self, next: &Self, pos: Pos) -> R<Self> {
+        Self::scalar(self.params.clone(), self.result, pos)?;
+        Self::scalar(next.params.clone(), next.result, pos)?;
+        if self.params.len() != 1 {
+            return Err(Diagnostic::new(pos, "E_ARITY", "expected a unary composition operand"));
+        }
+        let result = next.check_arguments(&[self.result], pos)?;
+        Self::scalar(self.params.clone(), result, pos)
+    }
+
     pub fn check_arguments(&self, actual: &[Type], pos: Pos) -> R<Type> {
         if actual.len() != self.params.len() {
             return Err(Diagnostic::new(pos, "E_ARITY", format!(

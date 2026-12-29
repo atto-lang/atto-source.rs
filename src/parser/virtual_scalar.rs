@@ -148,13 +148,11 @@ fn scalar(e:&Expr)->bool{matches!(e.kind,ExprKind::Int(Some(n)) if n<=i64::MAX a
 fn selection(e:&Expr)->Option<(&Expr,&str,&[Expr])>{
     if let ExprKind::MethodCall(r,m,a)=&e.kind{Some((r,m.strip_prefix(PREFIX)?,a))}else{None}
 }
-fn library_name(s: &str) -> bool {
-    matches!(s,"arity"|"call"|"partial"|"curry"|"compose"|"and_then")
-}
+include!("fnc_names.rs");
 
 // Resolve only local aliases of the unshadowed prelude. No runtime function
 // object is required for this subset. All calls re-enter normal checked lowering.
-fn normalize_library(body: &mut [Stmt]) -> R<()> {
+fn normalize_library(body: &mut [Stmt], labels: &BTreeMap<String,Vec<String>>) -> R<()> {
     let mut aliases=BTreeMap::<String,String>::new();
     // An explicit local named Fnc always wins, including typed and mutable
     // bindings. Leave that entire body to ordinary receiver resolution.
@@ -182,7 +180,23 @@ fn normalize_library(body: &mut [Stmt]) -> R<()> {
                 if let Some((op,args))=call {
                     let (first,rest)=args.split_first().ok_or_else(||err(e.pos))?;
                     let target=var(first)?;
-                    e.kind=if op=="call" {
+                    e.kind=if op=="apply" {
+                        let [Expr{kind:ExprKind::Call(marker,fields),..}]=rest else{return Err(err(e.pos))};
+                        let values=if marker==APPLY_TUPLE_LITERAL_NAME {
+                            fields.clone()
+                        } else if marker==APPLY_RECORD_LITERAL_NAME {
+                            let names=labels.get(target).ok_or_else(||err(e.pos))?;
+                            let mut by_name=BTreeMap::new();
+                            for pair in fields.chunks_exact(2) {
+                                let ExprKind::Str(key)=&pair[0].kind else{return Err(err(e.pos))};
+                                // Only inert literals can safely change evaluation order.
+                                if !scalar(&pair[1]) || by_name.insert(key,&pair[1]).is_some(){return Err(err(e.pos))}
+                            }
+                            if fields.len()!=names.len()*2{return Err(err(e.pos))}
+                            names.iter().map(|k|by_name.remove(k).cloned().ok_or_else(||err(e.pos))).collect::<R<Vec<_>>>()?
+                        } else {return Err(err(e.pos))};
+                        ExprKind::Call(target.into(),values)
+                    } else if op=="call" {
                         ExprKind::Call(target.into(),rest.to_vec())
                     } else {
                         ExprKind::MethodCall(Box::new(first.clone()),format!("{PREFIX}{op}"),rest.to_vec())
@@ -202,9 +216,11 @@ pub(super) fn lower(p:&mut Program)->R<()>{
     }
     let prelude=!sig.contains_key("Fnc") && !p.classes.iter().any(|c|c.name=="Fnc") &&
         !p.actors.iter().any(|a|a.name=="Fnc") && !p.enums.iter().any(|e|e.name=="Fnc") && p.actor_interface.is_none();
+    let labels=p.funcs.iter().filter(|f|sig[&f.name].is_some())
+        .map(|f|(f.name.clone(),f.params.iter().map(|a|a.name.clone()).collect())).collect();
     for f in &mut p.funcs{
         if prelude && f.params.is_empty() && f.body.len()<=65 {
-            normalize_library(&mut f.body)?;
+            normalize_library(&mut f.body,&labels)?;
         }
         if let [Stmt::Return(Some(e),_)]=f.body.as_mut_slice(){
             if let Some((r,"arity",args))=selection(e){
@@ -237,9 +253,13 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 match op {
                     "ref" if args.is_empty() => left,
                     "partial" if !left.curried => {
-                        let n=left.remaining();
+                        let signature=crate::check::callable_ir::CallableSignature::scalar(
+                            vec![Type::Int;left.remaining()], Type::Int, init.pos)?;
+                        let slots=args.iter().map(|a| (var(a).ok()!=Some(HOLE)).then_some(Type::Int))
+                            .collect::<Vec<_>>();
+                        let reduced=signature.partial(&slots,init.pos).map_err(|_|err(init.pos))?;
                         left.bind(args,init.pos)?;
-                        if left.remaining()==0 || left.remaining()==n {return Err(err(init.pos))}
+                        debug_assert_eq!(left.remaining(),reduced.params.len());
                         left
                     }
                     "curry" if !left.curried && left.remaining()>=2 => {

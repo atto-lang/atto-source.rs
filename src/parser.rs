@@ -6769,16 +6769,16 @@ impl Parser {
     // parenthesized tuple operand to apply as a compiler-owned marker;
     // ordinary grouped scalars and nominal method calls keep their grammar.
     // The checker must consume this marker before any executable lowering.
-    fn immediate_apply_tuple_ahead(&self) -> bool {
-        if *self.peek() != Tok::LParen || *self.peek_at(1) != Tok::LParen {
+    fn immediate_apply_tuple_ahead(&self, offset: usize) -> bool {
+        if *self.peek_at(offset) != Tok::LParen {
             return false;
         }
-        if *self.peek_at(2) == Tok::RParen {
+        if *self.peek_at(offset+1) == Tok::RParen {
             return true;
         }
         // Bounded lookahead prevents quadratic work on nested grouped calls.
         let mut depth = 0usize;
-        for tok in self.toks.iter().skip(self.i + 2).take(512) {
+        for tok in self.toks.iter().skip(self.i + offset + 1).take(512) {
             match &tok.tok {
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return false,
@@ -6792,7 +6792,6 @@ impl Parser {
     }
 
     fn parse_immediate_apply_tuple(&mut self) -> R<Vec<Expr>> {
-        self.expect(Tok::LParen, "'(' after apply")?;
         let pos = self.pos();
         self.expect(Tok::LParen, "'(' to open the tuple")?;
         self.enter()?;
@@ -6823,7 +6822,6 @@ impl Parser {
     // Bounded immediate Record profile. This is not a general Record value ABI.
     // Preserve source order and labels until the checked lexical callable is resolved.
     fn parse_immediate_apply_record(&mut self) -> R<Vec<Expr>> {
-        self.expect(Tok::LParen, "'(' after apply")?;
         let pos = self.pos();
         self.expect(Tok::LBrace, "'{' to open the Record")?;
         self.enter()?;
@@ -6889,6 +6887,18 @@ impl Parser {
                 // Adjacent spread is one Ellipsis token; lone dot is malformed.
                 if *self.peek() == Tok::Ellipsis {
                     return Err(unsupported(self.pos(), "spread arguments"));
+                }
+                // Only the library resolver can consume a second-position
+                // product. The existing private markers cannot be user names.
+                if args.len()==1 && matches!(args[0], Expr{kind:ExprKind::Var(_),..}) {
+                    if self.immediate_apply_tuple_ahead(0) {
+                        args.extend(self.parse_immediate_apply_tuple()?);
+                        return Ok(args);
+                    }
+                    if *self.peek()==Tok::LBrace {
+                        args.extend(self.parse_immediate_apply_record()?);
+                        return Ok(args);
+                    }
                 }
                 // Candidate after a library target. An ordinary invocation
                 // cannot resolve this compiler-private placeholder.
@@ -7014,9 +7024,11 @@ impl Parser {
                     self.grow(1)?;
                     *chain += 1;
                     if *self.peek() == Tok::LParen {
-                        let args = if member == "apply" && self.immediate_apply_tuple_ahead() {
+                        let args = if member == "apply" && self.immediate_apply_tuple_ahead(1) {
+                            self.advance();
                             self.parse_immediate_apply_tuple()?
                         } else if member == "apply" && *self.peek_at(1) == Tok::LBrace {
+                            self.advance();
                             self.parse_immediate_apply_record()?
                         } else {
                             self.parse_args()?
