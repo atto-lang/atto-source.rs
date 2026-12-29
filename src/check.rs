@@ -5056,6 +5056,13 @@ impl<'a> FnCx<'a> {
                     ));
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
+                    // Record only checked integer operations. A candidate does
+                    // not assert that this expression is reachable or overflows.
+                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.overflow_sites.insert((pos.line, pos.col));
+                        }
+                    }
                     if *op == BinOp::Div {
                         // Same proof boundary as the LLVM bundled frontend.
                         // Never substitute a terminal Wasm trap for a guest

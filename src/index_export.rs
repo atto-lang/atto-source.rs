@@ -119,6 +119,7 @@ pub struct CheckedNewSite {
 
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    pub(crate) overflow_sites: BTreeSet<(u32, u32)>,
     pub checked_new_sites: Vec<CheckedNewSite>,
     pub checked_new_overflow: bool,
     /// (holder site ordinal, referent site ordinal, checked field offset).
@@ -424,6 +425,10 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
+    // Keep unrelated legacy streams stable. Include callers with empty
+    // summaries so exact same-unit calls can be traversed by the index.
+    let diagnostics = ctx.rejected.is_none() && records.iter().any(|r| !r.ix.overflow_sites.is_empty());
+    let lines = ctx.source.lines().count();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
     // resolved function index (valid within this exact build).
@@ -475,7 +480,17 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let keys = binding_keys(&r.ix);
         let bkey = |slot: u32| keys.iter().find(|(s, _)| *s == slot)
             .map(|(_, k)| format!("{fid}#{k}"));
-        let end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut end_line = r.ix.sites.iter().map(|(p, _)| p.line).max().unwrap_or(r.pos.line).max(r.pos.line);
+        let mut extra = String::new();
+        if diagnostics {
+            let mut sites = Vec::new();
+            for &(line,col) in &r.ix.overflow_sites {
+                if line == 0 || col == 0 || line < r.pos.line || line as usize > lines { continue; }
+                end_line = end_line.max(line);
+                sites.push(format!(r#"{{"line":{line},"col":{col},"code":"E_INT_OVERFLOW","relation":"may_trigger"}}"#));
+            }
+            extra = format!(r#","diagnostic_index_v1":{{"fingerprints":{{}},"sites":[{}]}}"#, sites.join(","));
+        }
         let mut gaps: Vec<String> = r.ix.gaps.iter().cloned().collect();
         if r.rejected.is_some() { gaps.push("body rejected by the checker; facts are a prefix".into()); }
         if r.ix.calls.iter().any(|c| c.args.iter().flatten().any(|s| bkey(*s).is_none())) {
@@ -489,7 +504,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
             None => "null".into(),
         };
         out.push_str(&format!(
-            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}}}"#,
+            r#"{{"kind":"function","id":{},"qname":{},"arity":{},"owner":{},"ret":{},"suspends":{},"line":{},"col":{},"end_line":{},"coverage":{},"gaps":[{}],"rejected":{}{extra}}}"#,
             esc(&fid), esc(&r.qname), r.arity, esc(&r.owner), esc(&r.ret), r.suspends,
             r.pos.line, r.pos.col, end_line,
             esc(if gaps.is_empty() { "full" } else { "partial" }),
@@ -707,5 +722,39 @@ mod dependency_evidence_tests {
         a.ix.call(Callee::Named("b".into()),pos,vec![],vec![]);
         assert!(dependency_evidence(&[a,b],&ctx).is_err());
         assert!(dependency_evidence(&[record(0,"a"),record(1,"a")],&ctx).is_err());
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn checked_arithmetic_reports_expression_positions_and_excludes_floats() {
+        let source = "fnc scale(int x): int {\n return (x + 1) * 2;\n}\nfnc main(): int { return scale(2); }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(source).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        let facts = facts_lines(&records, &FactsContext {
+            unit: "main.atto", source, source_sha256: &crate::sha256::hex_digest(source.as_bytes()),
+            compiler: "atto-source.rs", compiler_version: "test", compiler_git_sha: None, rejected: None,
+        });
+        assert_eq!(facts.matches("E_INT_OVERFLOW").count(), 2, "{facts}");
+        // Parentheses anchor the inner expression at its opening delimiter.
+        assert!(facts.contains(r#""line":2,"col":9,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""line":2,"col":17,"code":"E_INT_OVERFLOW""#), "{facts}");
+        assert!(facts.contains(r#""sites":[]"#));
+
+        let float = "fnc main(): int { val y = 2.0 + 3.0; return 1; }";
+        let program = crate::parser::Parser::new(crate::lexer::lex(float).unwrap())
+            .parse_program().unwrap();
+        begin();
+        let checked = crate::check::check(&program);
+        let records = finish();
+        checked.unwrap();
+        assert!(records.iter().all(|r| r.ix.overflow_sites.is_empty()));
     }
 }
