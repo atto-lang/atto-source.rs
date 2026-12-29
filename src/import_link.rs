@@ -855,3 +855,13 @@ pub(crate) fn scalar_header(t: &[Token]) -> bool {
                      crate::library::normalize(s).is_none())))
         })
 }
+
+/// In single-source mode, report a missing loader for direct file functions.
+/// Only compiler-owned scalar units may be supplied without a project.
+pub(crate) fn closed_header(t: &[Token]) -> bool {
+    scalar_header(t) || (word(t.first(), "import") && word(t.get(1), "fnc")
+        && t.split(|t| t.tok == Tok::Semi).next().is_some_and(|clause| {
+            matches!(clause, [.., from, Token { tok: Tok::Str(s), .. }] if word(Some(from), "from")
+                && (s.starts_with("./") || s.starts_with("../")) && s.ends_with(".atto"))
+        }))
+}

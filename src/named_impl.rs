@@ -63,6 +63,10 @@ pub struct Evidence {
     dependencies: Vec<Candidate>,
 }
 impl Evidence {
+    pub(crate) fn matches_pin(&self, goal: &Obligation, candidate: &Candidate) -> bool {
+        self.obligation == *goal && self.chosen == *candidate
+    }
+
     pub fn selected(&self) -> &Target {
         &self.chosen.implementation
     }

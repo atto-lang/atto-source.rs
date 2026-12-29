@@ -91,6 +91,7 @@ pub mod import_v2;
 pub mod import_tree;
 pub mod static_import_graph;
 pub mod named_impl;
+pub mod named_impl_guest;
 pub mod incremental_declaration_id;
 /// Checked physical layout metadata; does not admit guest reference operations.
 pub mod ref_layout;
@@ -170,7 +171,7 @@ pub fn compile_owned_unwind_v1(source: &str) -> Result<Vec<u8>, Diagnostic> {
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
-    if source.len() <= SOURCE_CAP && source.contains("import") && import_link::scalar_header(&lexer::lex(source)?) {
+    if source.len() <= SOURCE_CAP && source.contains("import") && import_link::closed_header(&lexer::lex(source)?) {
         return compile_with_imports(source, std::path::Path::new("main.atto"), |_| {
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "relative imports require a project loader"))
         });

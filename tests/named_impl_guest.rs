@@ -1,0 +1,116 @@
+use atto_compiler::{
+    import_v2::{parse_mixed, Kind},
+    lexer::lex,
+    named_impl::*,
+    named_impl_guest::{compile_call, ScalarPin},
+    sha256::sha256,
+    static_import_graph::{ExportView, Origin, PackageId},
+};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+#[test]
+fn scoped_impl_calls_link_only_the_exact_checked_provider() {
+    let mut model = ExportView::new(Origin::External(PackageId::new("org.foo.model", "1.0.0", &"a".repeat(64)).unwrap()));
+    for (name, kind) in [
+        ("Serialize", Kind::Trait),
+        ("Customer", Kind::Struct),
+        ("Json", Kind::Impl),
+        ("Xml", Kind::Impl),
+    ] {
+        model.add(name, name, kind, true).unwrap();
+    }
+    let goal = Obligation {
+        trait_id: model.lookup("Serialize").unwrap(),
+        receiver: model.lookup("Customer").unwrap(),
+        arguments: vec![],
+    };
+    let contract = Contract {
+        signature: [1; 32],
+        effects: [2; 32],
+        ownership: [3; 32],
+        invocation: [4; 32],
+        capabilities: [5; 32],
+        isolation: [6; 32],
+    };
+    let mut registry = Registry::new(goal.clone(), contract.clone(), Policy::Extensible(vec![]), &[&model]).unwrap();
+    let providers = [
+        ("Json", "pub fnc encode(int x): int { return x+1; }"),
+        ("Xml", "pub fnc encode(int x): int { return x+2; }"),
+    ]
+    .map(|(name, source)| {
+        let candidate = Candidate {
+            implementation: model.lookup(name).unwrap(),
+            contract: contract.clone(),
+            code: Specialization {
+                abi: [7; 32],
+                proof: [8; 32],
+                artifact: sha256(source.as_bytes()),
+                symbol: "encode".into(),
+            },
+        };
+        registry.register_checked(&goal, candidate.clone(), false, &[&model]).unwrap();
+        (candidate, source)
+    });
+    let mut scope = LexicalScope::default();
+    let imports = lex("import (impls Json, Xml) from pkg org.foo.model;").unwrap();
+    scope.import(&parse_mixed(&imports, 1).unwrap().0, &model).unwrap();
+    assert!(scope.select(&registry, None).is_err());
+    let fragment = lex("block { use impl Json; let a = customer.serialize(); }
+                        block { use impl Xml; let b = customer.serialize(); }")
+    .unwrap();
+    let plan = scope.plan_calls(&fragment, |_, _, _| Ok(&registry)).unwrap();
+    assert_eq!(plan.len(), 2);
+    for (i, site) in plan.iter().enumerate() {
+        let (candidate, source) = &providers[i];
+        let pin = ScalarPin {
+            goal: &goal,
+            method: "serialize",
+            candidate,
+            source,
+        };
+        let wasm = compile_call(site, 41, pin).unwrap();
+        let mut child = Command::new("node")
+            .args([
+                "-e",
+                r#"
+            const mod = new WebAssembly.Module(require('fs').readFileSync(0));
+            if (WebAssembly.Module.imports(mod).length) throw Error('unexpected host imports');
+            if (new WebAssembly.Instance(mod).exports.main() !== BigInt(process.argv[1])) throw Error('wrong implementation');
+        "#,
+                &(42 + i).to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&wasm).unwrap();
+        assert!(child.wait().unwrap().success());
+        let (other, other_source) = &providers[1 - i];
+        let mut stale = candidate.clone();
+        stale.code.proof[0] ^= 1;
+        let mut wrong_goal = goal.clone();
+        wrong_goal.arguments.push(goal.receiver.clone());
+        for (goal, method, candidate, source) in [
+            (&goal, "serialize", candidate, *other_source),
+            (&goal, "serialize", other, *other_source),
+            (&goal, "serialize", &stale, *source),
+            (&goal, "decode", candidate, *source),
+            (&wrong_goal, "serialize", candidate, *source),
+        ] {
+            let err = compile_call(
+                site,
+                41,
+                ScalarPin {
+                    goal,
+                    method,
+                    candidate,
+                    source,
+                },
+            )
+            .unwrap_err();
+            assert_eq!((err.code, err.pos), ("E_IMPL_ABI", site.pos));
+        }
+    }
+}
