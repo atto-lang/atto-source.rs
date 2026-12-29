@@ -119,6 +119,7 @@ pub struct CheckedNewSite {
 
 #[derive(Clone, Debug, Default)]
 pub struct FnIx {
+    pub(crate) heap_sites: BTreeSet<(u32, u32)>,
     pub(crate) overflow_sites: BTreeSet<(u32, u32)>,
     pub checked_new_sites: Vec<CheckedNewSite>,
     pub checked_new_overflow: bool,
@@ -427,7 +428,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     let mut out = String::new();
     // Keep unrelated legacy streams stable. Include callers with empty
     // summaries so exact same-unit calls can be traversed by the index.
-    let diagnostics = ctx.rejected.is_none() && records.iter().any(|r| !r.ix.overflow_sites.is_empty());
+    let diagnostics = ctx.rejected.is_none() && records.iter().any(|r| !r.ix.overflow_sites.is_empty() || !r.ix.heap_sites.is_empty());
     let lines = ctx.source.lines().count();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
@@ -484,10 +485,15 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         let mut extra = String::new();
         if diagnostics {
             let mut sites = Vec::new();
-            for &(line,col) in &r.ix.overflow_sites {
-                if line == 0 || col == 0 || line < r.pos.line || line as usize > lines { continue; }
-                end_line = end_line.max(line);
-                sites.push(format!(r#"{{"line":{line},"col":{col},"code":"E_INT_OVERFLOW","relation":"may_trigger"}}"#));
+            for (code, positions) in [
+                ("E_INT_OVERFLOW", &r.ix.overflow_sites),
+                ("E_HEAP_EXHAUSTED", &r.ix.heap_sites),
+            ] {
+                for &(line,col) in positions {
+                    if line == 0 || col == 0 || line < r.pos.line || line as usize > lines { continue; }
+                    end_line = end_line.max(line);
+                    sites.push(format!(r#"{{"line":{line},"col":{col},"code":"{code}","relation":"may_trigger"}}"#));
+                }
             }
             extra = format!(r#","diagnostic_index_v1":{{"fingerprints":{{}},"sites":[{}]}}"#, sites.join(","));
         }
