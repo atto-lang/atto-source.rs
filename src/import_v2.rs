@@ -62,10 +62,10 @@ impl Cursor<'_> {
     fn kind(&mut self) -> R<Kind> {
         let kind = match self.tok() {
             Tok::Ident(s) => match s.as_str() {
-                "class" => Kind::Class, "fnc" => Kind::Fnc, "module" => Kind::Module,
-                "const" => Kind::Const, "namespace" => Kind::Namespace, "actor" => Kind::Actor,
-                "enum" => Kind::Enum, "type" => Kind::Type, "trait" => Kind::Trait,
-                "interface" => Kind::Interface,
+                "class" | "classes" => Kind::Class, "fnc" | "fncs" => Kind::Fnc, "module" | "modules" => Kind::Module,
+                "const" | "consts" => Kind::Const, "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
+                "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
+                "interface" | "interfaces" => Kind::Interface,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
             },
             _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -174,8 +174,8 @@ impl Cursor<'_> {
 
 fn kind_token(t: Option<&Token>) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
-        "class" | "fnc" | "module" | "const" | "namespace" | "actor" |
-        "enum" | "type" | "trait" | "interface"))
+        "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
+        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces"))
 }
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
