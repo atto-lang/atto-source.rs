@@ -43,6 +43,8 @@ const positives = [
   ['nested-return-read-after', 'let mut x = 10; return (set x++) * 100 + x;', 1011n],
 ];
 const negatives = [
+  ['shadow-immutable', 'const x = 10; let x = 42; return x;', 'E_DUPLICATE'],
+  ['shadow-with-val', 'let x = 10; val x = 42; return x;', 'E_DUPLICATE'],
   ['fixed', 'const x = 10; let y = set x++; return y;', 'E_IMMUTABLE'],
   ['fixed-statement', 'val x = 10; set x += 1; return x;', 'E_IMMUTABLE'],
   ['missing', 'let y = set missing++; return y;', 'E_UNBOUND'],
