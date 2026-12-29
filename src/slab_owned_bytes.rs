@@ -2,6 +2,8 @@
 //! No guest linkage, no ambient owner issuance, no zero-GC claim.
 //! The heap is exclusively owned by this wrapper; raw Ref32 never escapes.
 #![allow(dead_code)]
+#[path = "slab_utf8.rs"]
+pub(crate) mod utf8;
 use crate::actor_slab_heap::{ActorSlabHeap, Config, Handle32, SlabError, Stats};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Domain { pub(crate) tenant: u64, pub(crate) actor: u64, pub(crate) incarnation: u64, pub(crate) epoch: u64 }
@@ -69,8 +71,13 @@ impl SlabOwnedBytes {
         self.grow_inner(caller,key,used,capacity,false)
     }
     fn grow_inner(&mut self,caller:Domain,key:RegionKey,used:usize,capacity:usize,fail:bool)->Result<RegionKey,Fault>{
+        if capacity < self.entry(caller,key)?.1.capacity { return Err(Fault::Bounds); }
+        self.resize_inner(caller,key,used,capacity,fail)
+    }
+    // Only a live owner can request compaction. Empty storage retires separately.
+    fn resize_inner(&mut self,caller:Domain,key:RegionKey,used:usize,capacity:usize,fail:bool)->Result<RegionKey,Fault>{
         let (i,old)=self.entry(caller,key)?;
-        if used>old.capacity || capacity<old.capacity { return Err(Fault::Bounds); }
+        if capacity==0 || used>old.capacity || used>capacity { return Err(Fault::Bounds); }
         if capacity==old.capacity { return Ok(key); }
         if capacity>self.logical_limit-self.charged { return Err(Fault::Quota); }
         let old_ref=self.heap.resolve_handle(old.handle).map_err(Fault::Heap)?;
