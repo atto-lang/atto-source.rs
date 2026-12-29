@@ -358,6 +358,7 @@ pub struct Parser {
     // Compiler-private closed named scalar stages, lifted after source declarations.
     named_stage_allowed: bool,
     named_stage_helpers: Vec<Func>,
+    anonymous_actors: Vec<ActorDecl>,
     pattern_constants: std::collections::BTreeMap<String, (bool, Pattern)>,
     named_pattern_enums: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NamedPatternTemplate>>,
     pattern_array_elements: std::collections::BTreeMap<String, Vec<Pattern>>,
@@ -529,6 +530,7 @@ impl Parser {
             struct_value_bindings: None,
             named_stage_allowed: false,
             named_stage_helpers: Vec::new(),
+            anonymous_actors: Vec::new(),
             pattern_constants: Default::default(),
             named_pattern_enums: Default::default(),
             pattern_array_elements: Default::default(),
@@ -864,6 +866,12 @@ impl Parser {
             }
             "ActorRef" => {
                 self.expect(Tok::Lt, "'<' after ActorRef")?;
+                if self.is_word("int") || self.is_word("bool") {
+                    let ty = if self.is_word("int") { Type::IntMailbox } else { Type::BoolMailbox };
+                    self.advance();
+                    self.expect(Tok::Gt, "'>'")?;
+                    return Ok(ty);
+                }
                 let (actor, apos) = self.ident("an actor name")?;
                 self.expect(Tok::Gt, "'>'")?;
                 Type::NamedRef(self.type_name(actor, apos))
@@ -1134,6 +1142,10 @@ impl Parser {
                 _ => prog.funcs.push(self.parse_func()?),
             }
         }
+        if decls + self.anonymous_actors.len() > MAX_FUNCS {
+            return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many actor definitions"));
+        }
+        prog.actors.append(&mut self.anonymous_actors);
         if denotation_prefix { self.resolve_scalar_denotations()?; }
         // The checker uses distinct nominal references: never let a scalar
         // alias silently shadow a later class, actor, or enum declaration.
@@ -2418,6 +2430,123 @@ impl Parser {
 
     /// Receive exactly one typed message or an explicit ActorMail envelope.
     /// The envelope is the only spelling that exposes sequence metadata.
+    // Parse a closed schema, not a record expression. Both spellings
+    // select the same import and have no runtime options object.
+    fn parse_spawn_owner(&mut self) -> R<(SupervisorSlot, bool)> {
+        let duplicate = |pos| Diagnostic::new(pos, "E_SUPERVISOR_DUPLICATE",
+            "choose exactly one supervisor using either under or with");
+        let required = |pos| Diagnostic::new(pos, "E_SUPERVISOR_REQUIRED",
+            "expected with { supervisor = workers; } or under workers");
+        let unsupported = |pos| Diagnostic::new(pos, "E_SPAWN_OPTIONS_UNSUPPORTED",
+            "only the supervisor field is supported in this spawn profile");
+
+        let grouped = self.eat_word("with");
+        if grouped {
+            self.expect(Tok::LBrace, "'{' after with")?;
+            if *self.peek() == Tok::RBrace { return Err(required(self.pos())); }
+            if !self.eat_word("supervisor") { return Err(unsupported(self.pos())); }
+            self.expect(Tok::Assign, "'=' after supervisor")?;
+        } else if !self.eat_word("under") {
+            return Err(required(self.pos()));
+        }
+
+        let qualified = *self.peek_at(1) == Tok::Dot && self.eat_word("supervisor");
+        if qualified { self.expect(Tok::Dot, "'.' before supervisor binding")?; }
+        let (slot, pos) = self.ident("a supervisor binding")?;
+        let supervisor = SupervisorSlot::new(&slot).ok_or_else(||
+            Diagnostic::new(pos, "E_SUPERVISOR_BINDING",
+                "expected an ASCII binding starting with a letter, up to 32 bytes"))?;
+        if grouped {
+            self.expect(Tok::Semi, "';' after supervisor binding")?;
+            if self.is_word("supervisor") { return Err(duplicate(self.pos())); }
+            if !self.eat(&Tok::RBrace) { return Err(unsupported(self.pos())); }
+        }
+        if self.is_word("under") || self.is_word("with") {
+            return Err(duplicate(self.pos()));
+        }
+        Ok((supervisor, qualified))
+    }
+
+    // Anonymous actors have a separate lexical scope. Reuse the named
+    // mailbox checker and Wasm dispatcher, with no closure environment.
+    fn parse_anonymous_actor(&mut self) -> R<String> {
+        let pos = self.pos();
+        let unsupported_actor = || Diagnostic::new(pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED",
+            "expected a capture-free actor receives int/bool with a susp receive handler");
+        if self.signed_alternative_depth != 0 || self.anonymous_actors.len() >= MAX_FUNCS {
+            return Err(unsupported_actor());
+        }
+        // Actor.create is contextual to spawn. Its ActorMail supplies the
+        // protocol, and its handler must still declare the execution color.
+        let factory = self.eat_word("Actor");
+        let (kind, declared) = if factory {
+            self.expect(Tok::Dot, "'.'")?;
+            self.expect_word("create")?;
+            self.expect(Tok::LParen, "'('")?;
+            self.expect(Tok::LBrace, "'{'")?;
+            (ActorKind::Default, None)
+        } else {
+            let kind = if self.eat_word("serial") { ActorKind::Serial } else { ActorKind::Default };
+            if !self.eat_word("actor") || !self.eat_word("receives")
+                || !matches!(self.word_at(0), Some("int" | "bool")) {
+                return Err(unsupported_actor());
+            }
+            let protocol = self.parse_type()?;
+            if !self.eat_word("as") { return Err(unsupported_actor()); }
+            (kind, Some(protocol))
+        };
+        if !(self.eat_word("susp") || self.eat_word("suspends"))
+            || !self.is_word("receive") {
+            return Err(unsupported_actor());
+        }
+
+        // Fence the handler from enclosing task, state and local parser
+        // contexts. Only a single flat, non-suspending body is admitted.
+        let start = self.i;
+        let mut opened = false;
+        loop {
+            match self.peek() {
+                Tok::LBrace if !opened => opened = true,
+                Tok::RBrace if opened => { self.advance(); break; }
+                Tok::LBrace | Tok::RBrace | Tok::Eof => return Err(unsupported_actor()),
+                Tok::Ident(w) if matches!(w.as_str(), "spawn" | "await" | "yield" | "select" | "task")
+                    => return Err(unsupported_actor()),
+                _ => {}
+            }
+            self.advance();
+        }
+        let mut tokens = self.toks[start..self.i].to_vec();
+        tokens.push(Token { tok: Tok::Eof, pos: self.pos() });
+        if factory {
+            self.expect(Tok::RBrace, "'}'")?;
+            self.expect(Tok::RParen, "')'")?;
+        } else {
+            self.expect_word("end")?;
+        }
+        // Dollar is outside the source identifier alphabet.
+        // Earlier spawn options may have different token lengths but must
+        // not change later actor names in the Wasm metadata.
+        let name = format!("$atto_anonymous_{}", self.anonymous_actors.len());
+        let mut handler = Parser::new(tokens);
+        let receive = handler.parse_receive(&name)?;
+        if handler.peek() != &Tok::Eof || !receive.envelope || !handler.type_names.is_empty()
+            || !handler.array_types.is_empty() || !handler.named_stage_helpers.is_empty() {
+            return Err(unsupported_actor());
+        }
+        let protocol = receive.payload;
+        if !matches!(protocol, Type::Int | Type::Bool) { return Err(unsupported_actor()); }
+        if declared.is_some_and(|ty| ty != protocol) {
+            return Err(Diagnostic::new(pos, "E_ACTOR_RECEIVES", "receive payload must match receives"));
+        }
+        self.warnings.append(&mut handler.warnings);
+        self.anonymous_actors.push(ActorDecl {
+            name: name.clone(), pos, kind, persistence: ActorPersistenceMode::Volatile,
+            persistence_hooks: vec![], receives: Some(protocol), sends: Some(ActorSendEffect::Never),
+            fields: vec![], receive: Some(receive), methods: vec![],
+        });
+        Ok(name)
+    }
+
     fn parse_receive(&mut self, owner: &str) -> R<Receive> {
         let pos = self.pos();
         self.advance();
@@ -3122,11 +3251,11 @@ impl Parser {
             let (name, pos) = self.ident("a parameter name")?;
             let omittable = !self.default_pair() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
-            let ty = self.parse_type()?;
+            let ty = if self.eat_word("SupervisorRef") { Type::SupervisorRef } else { self.parse_type()? };
             let mutable = self.eat_word("mut");
             return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
         }
-        let ty = self.parse_type()?;
+        let ty = if self.eat_word("SupervisorRef") { Type::SupervisorRef } else { self.parse_type()? };
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
         let omittable = !self.default_pair() && self.eat(&Tok::Question);
@@ -8669,42 +8798,28 @@ impl Parser {
                 }
                 "spawn" => {
                     self.advance();
-                    // Anonymous actor definitions require capture verification and
-                    // sealed AOT lowering. Never reinterpret them as named spawns.
-                    if self.is_word("actor") || ["serial", "shared", "isolated", "untrusted", "durable", "persistent"].iter().any(|word| self.is_word(word)) && *self.peek_at(1) != Tok::LParen {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_ANONYMOUS_ACTOR_UNSUPPORTED",
-                            "anonymous actor spawn requires verified capture and AOT actor lowering",
-                        ));
-                    }
-                    let (actor, _) = self.ident("an actor name after 'spawn'")?;
-                    self.expect(Tok::LParen, "'(' after the actor name")?;
-                    if *self.peek() != Tok::RParen {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_ACTOR",
-                            format!(
-                                "actor '{actor}' does not accept constructor/startup arguments; initialize actor-local state with fields"
-                            ),
-                        ));
-                    }
-                    self.advance();
-                    // A grouped spawn request is not a plain actor spawn.
-                    // Never emit the existing Spawn node while dropping the
-                    // startup schema, resource limits or scheduling policy.
-                    if self.is_word("with") && *self.peek_at(1) == Tok::LBrace
-                        && *self.peek_at(2) == Tok::RBrace {
-                        // Empty profile is exactly the existing spawn request.
-                        for _ in 0..3 { self.advance(); }
-                    } else if self.is_word("with") {
-                        return Err(Diagnostic::new(
-                            self.pos(),
-                            "E_SPAWN_OPTIONS_UNSUPPORTED",
-                            "actor spawn options require typed initialization, scheduling/resource admission and runtime lowering",
-                        ));
-                    }
-                    ExprKind::Spawn(actor)
+                    let actor = if self.is_word("actor")
+                        || (self.is_word("Actor") && *self.peek_at(1) == Tok::Dot && self.word_at(2) == Some("create"))
+                        || (matches!(self.word_at(0), Some("serial" | "shared" | "isolated" | "untrusted" | "durable" | "persistent"))
+                            && *self.peek_at(1) != Tok::LParen) {
+                        self.parse_anonymous_actor()?
+                    } else {
+                        let (actor, _) = self.ident("an actor name after 'spawn'")?;
+                        self.expect(Tok::LParen, "'(' after the actor name")?;
+                        if *self.peek() != Tok::RParen {
+                            return Err(Diagnostic::new(
+                                self.pos(),
+                                "E_ACTOR",
+                                format!(
+                                    "actor '{actor}' does not accept constructor/startup arguments; initialize actor-local state with fields"
+                                ),
+                            ));
+                        }
+                        self.advance();
+                        actor
+                    };
+                    let (supervisor, qualified) = self.parse_spawn_owner()?;
+                    ExprKind::Spawn(ActorSpawn { actor, supervisor, qualified })
                 }
                 "task" if matches!(self.peek_at(1), Tok::Lt | Tok::LBrace) => {
                     return Err(unsupported(pos, "typed or inferred task expressions"));

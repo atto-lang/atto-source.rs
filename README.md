@@ -472,7 +472,7 @@ The compiler does not define any syntax of its own:
 | Match | legacy `match [first] x  P -> { } … end` with `else`, and canonical `match x over on P -> { } … end` / `do match x over …` / `over { on P { } }`. Patterns: `_`, int and bool literals, a lower-case binding, `Enum.Variant` (LLVM design spelling); `when` guards on literals and `_`, evaluated only after the pattern matched. Unreachable arms and non-exhaustive matches are `E_MATCH`; a match whose arms all return is a definite return |
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
-| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
+| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name() under workers;` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -552,7 +552,7 @@ These are recorded in fixtures and checked by the differential run:
 v2 extends v1. Every v1 guest is still a valid v2 guest.
 
 - **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
-- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
+- **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `atto.supervisor.<binding>.spawn_actor(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
 - **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
 
@@ -817,3 +817,86 @@ Pinned at atto-common-source `f3a44e2a`: 41 shared units, 57.2% of library code 
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
+
+## Explicit supervisor bindings in the browser guest
+
+Every named or inline spawn in this parser requires exactly one owner. Bare
+spawns fail with `E_SUPERVISOR_REQUIRED`. There is no implicit root.
+The experimental syntax selects a static host import. The binding name is
+an ASCII letter followed by up to 31 ASCII letters, digits or underscores.
+
+```atto
+pub fnc main(): int {
+    val worker = spawn Actor.create({
+        susp receive(ActorMail<int> mail) -> void {
+            stdio.println(mail.value);
+        }
+    }) with {
+        supervisor = workers;
+    };
+    worker.send(42);
+    return 0;
+}
+```
+
+Use `with { supervisor = workers; }` for the options form or `under workers`
+for the short form. Both emit the same Wasm. The native inline expression can
+end with `end under workers;`. Named actors use `spawn Worker() under workers`.
+
+The selector can be an immutable SupervisorRef parameter or a host binding.
+A DATA local with the same name makes the short name ambiguous. Use `under supervisor.workers` or
+`with { supervisor = supervisor.workers; }` to explicitly select the host
+binding. Dynamic expressions and local DATA values cannot provide authority.
+Unknown fields (including schedule, resources and init), duplicate owners,
+mixed forms and empty blocks are rejected. Each field requires a semicolon.
+
+Both inline spellings currently accept only a flat, capture-free, volatile
+int or bool handler with explicit suspension coloring and no suspension points.
+
+The import module is `atto.supervisor.workers` and its function is
+`spawn_actor`. A missing binding fails at instantiation. The host must
+authorize the actor type, initialize a separate instance, and register the
+child before returning a positive signed i32 reference. Zero or a negative
+result traps with panic code 10. Typed recovery is pending.
+
+See [the synchronous host adapter](runtime/supervised-spawn.mjs) and
+[the executable example](tests/anonymous_actor.rs). Supply one registry per
+trusted module instance group and a distinct owner per binding. The host owns
+capacity, active status, monotonic generation and a synchronous authorization
+predicate. Retire stopped children explicitly. Resolve the reference through
+`lookup` again before delivery to fence stale children. The adapter does not
+implement cross-thread scheduling, durable restart, TenantVM authorization or
+a supervisor CONTROL queue. Existing hosts using only `atto.actor_spawn`
+must migrate before running these guests.
+
+### Passing supervision authority into a factory
+
+```atto
+pub fnc make_worker(SupervisorRef owner): ActorRef<int> {
+    return spawn Actor.create({
+        susp receive(ActorMail<int> mail) -> void { stdio.println(mail.value); }
+    }) with { supervisor = owner; };
+}
+
+pub fnc main(): int {
+    val a = make_worker(supervisor.workers);
+    val b = make_worker(supervisor.audit);
+    a.send(41);
+    b.send(99);
+    return 0;
+}
+```
+
+A synchronous free function can accept an immutable, required
+`SupervisorRef` parameter and forward it to another factory. Use a host
+binding such as `supervisor.workers` at the call site. The factory can also
+write `under owner`. Supervisor parameters cannot be read as DATA or sent
+in mail. The Wasm host supplies an opaque `externref` through
+`atto.supervisor.<binding>.reference()`. The `atto.spawn_under(ref, type)`
+import accepts only references issued by this host and uses the same admission
+checks as direct spawning. Hosts must support Wasm reference types.
+
+A factory can expose `ActorRef<int>` or `ActorRef<bool>` for a matching
+mailbox without revealing the concrete actor type. Only `send` is exposed.
+Strings, arbitrary captures, suspended factories and typed spawn recovery
+are outside this profile.

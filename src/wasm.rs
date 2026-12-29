@@ -12,8 +12,10 @@
 //!   with classes it is a fixed, non-growable [`HEAP_PAGES`]-page memory
 //! * imports, only those used, from module `atto`:
 //!   `print_i64(i64)`, `print_bool(i32)`, `print_str(i32 offset, i32 len)`,
-//!   `print_newline()`, `actor_spawn(i32 type) -> i32 ref`,
+//!   `print_newline()`,
 //!   `actor_send(i32 ref, i64 value)`
+//! * each explicit owner imports atto.supervisor.<binding>.spawn_actor(i32 type)
+//!   returning a positive registered child ref. No ambient spawn fallback.
 //! * with actors, also export `actor_init(i32 type)` and
 //!   `actor_receive(i32 type, i64 value, i64 sequence)`, plus a custom section
 //!   `atto.actors` listing actor type names by type index. The host runs each
@@ -54,6 +56,7 @@ pub const PANIC_REFINEMENT: i32 = 7;
 pub const PANIC_SHIFT_DISTANCE: i32 = 8;
 /// Terminal ADT expectation failure; distinct from refinement and shift panics.
 pub const PANIC_EXPECT: i32 = 9;
+pub const PANIC_SPAWN_REJECTED: i32 = 10;
 /// Live recursive guest frames per receive invocation (or `main`). Same
 /// default quota as the Java backend, so a program overflows at the same
 /// source depth in every browser instead of at each engine's native limit.
@@ -103,7 +106,8 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 fn vt(t: Type) -> Option<u8> {
     match t {
         Type::Int | Type::Error => Some(I64),
-        Type::Bool => Some(I32),
+        Type::Bool | Type::IntMailbox | Type::BoolMailbox => Some(I32),
+        Type::SupervisorRef => Some(0x6f), // externref
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
@@ -1163,9 +1167,30 @@ impl Emit<'_> {
                 self.i32c(*n as i32);
                 self.call(self.l.helper(H_ALLOC));
             }
-            TExpr::Spawn(a) => {
+            TExpr::SupervisorBinding(slot) => self.call(self.l.import(Import::SupervisorBinding(*slot))),
+            TExpr::Spawn((a, owner)) => {
+                let import = match owner {
+                    crate::check::SpawnOwner::Binding(slot) => Import::ActorSpawn(*slot),
+                    crate::check::SpawnOwner::Parameter(local) => {
+                        self.get(*local);
+                        Import::SpawnUnder
+                    }
+                };
                 self.i32c(*a as i32);
-                self.call(self.l.import(Import::ActorSpawn));
+                self.call(self.l.import(import));
+                // Reuse the expression scratch local. Never retry admission
+                // or let a rejected reference reach a caller or DATA send.
+                self.shift_used = true;
+                self.op(0xAC); // i64.extend_i32_s
+                self.op(0x22); // local.tee
+                uleb(&mut self.code, self.shift_slot as u64);
+                self.i64c(0);
+                self.op(0x57); // i64.le_s
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_SPAWN_REJECTED);
+                self.close();
+                self.get(self.shift_slot);
+                self.op(0xA7); // i32.wrap_i64
             }
             TExpr::Send { target, value } => {
                 self.expr(target);
@@ -1872,7 +1897,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintStr => Sig(vec![I32, I32], vec![]),
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
-            Import::ActorSpawn => Sig(vec![I32], vec![I32]),
+            Import::SupervisorBinding(_) => Sig(vec![], vec![0x6f]),
+            Import::SpawnUnder => Sig(vec![0x6f, I32], vec![I32]),
+            Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
@@ -1880,7 +1907,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::TraceSpanBegin => Sig(vec![I32, I32], vec![I64]),
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
-        name(&mut import_sec, "atto");
+        if let Import::ActorSpawn(slot) | Import::SupervisorBinding(slot) = imp {
+            name(&mut import_sec, &format!("atto.supervisor.{}", slot.name()));
+        } else {
+            name(&mut import_sec, "atto");
+        }
         name(&mut import_sec, imp.name());
         import_sec.push(0x00);
         uleb(&mut import_sec, types.idx(sig) as u64);
@@ -2320,7 +2351,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let mut all: Vec<String> = p
         .imports
         .iter()
-        .map(|i| format!("atto.{}", i.name()))
+        .map(|i| match i {
+            Import::SupervisorBinding(slot) => format!("atto.supervisor.{}.reference", slot.name()),
+            Import::ActorSpawn(slot) => format!("atto.supervisor.{}.spawn_actor", slot.name()),
+            _ => format!("atto.{}", i.name()),
+        })
         .chain(helper_names.into_iter().map(String::from))
         .chain(p.funcs.iter().map(|f| f.name.clone()))
         .collect();
