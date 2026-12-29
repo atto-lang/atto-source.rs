@@ -121,8 +121,7 @@ impl Cursor<'_> {
         let package = self.word("pkg");
         let text = match self.tok() {
             Tok::Str(s) if !s.is_empty() => { let s = s.clone(); self.i += 1; s }
-            _ if !package => self.path()?.join("."),
-            _ => return Err(self.err("E_SYNTAX", "pkg requires a quoted dependency identity")),
+            _ => self.path()?.join("."),
         };
         // Decoded strings can contain escaped controls even if source bytes
         // have no literal NUL. Never forward such selectors to a resolver.
