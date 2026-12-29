@@ -407,7 +407,21 @@ pub fn bind_registry_aliases(scope: &mut Scope, declarations: &str,
 /// namespace objects are possible. The ordinary compiler still handles
 /// type checking, private module lowering and Wasm emission.
 pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, None, None, None)
+    compile_registry_guest_inner(source, packages, None, None, None, &[])
+}
+
+#[path = "located_package.rs"]
+mod located_package;
+pub use located_package::LocatedPackage;
+
+/// Compile against verified snapshots. Located packages never enter the
+/// ordinary pkg lookup table, even when their manifests claim the same name.
+pub fn compile_located_guest(
+    source: &str,
+    packages: &[&FrozenRegistry],
+    locations: &[&LocatedPackage],
+) -> R<Vec<u8>> {
+    compile_registry_guest_inner(source, packages, None, None, None, locations)
 }
 
 /// Compile an application root using an explicitly supplied, verified current
@@ -416,7 +430,7 @@ pub fn compile_registry_guest(source: &str, packages: &[&FrozenRegistry]) -> R<V
 /// is trusted package-relative metadata for default namespace normalization.
 pub fn compile_contextual_guest(source: &str, current: &FrozenRegistry,
     packages: &[&FrozenRegistry], logical: Option<&Path>) -> R<Vec<u8>> {
-    compile_registry_guest_inner(source, packages, Some(current), logical, None)
+    compile_registry_guest_inner(source, packages, Some(current), logical, None, &[])
 }
 
 /// A bounded process-local memo of successful isolated namespace checks.
@@ -450,7 +464,7 @@ impl RegistryCheckSession {
             next:BTreeSet::new(),checked:0,reused:0,
         };
         let bytes=crate::library::with_target_os(target,||
-            compile_registry_guest_inner(source,packages,None,None,Some(&mut pass)))?;
+            compile_registry_guest_inner(source,packages,None,None,Some(&mut pass),&[]))?;
         let result=RegistryCheckBuild {bytes,checked_namespaces:pass.checked,reused_namespaces:pass.reused};
         // Do not let a failed build or report-mode compilation replace a
         // previous ordinary successful generation.
@@ -463,7 +477,8 @@ impl RegistryCheckSession {
 }
 
 fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry],
-    current: Option<&'a FrozenRegistry>, logical: Option<&Path>, mut memo: Option<&mut RegistryCheckPass<'_>>) -> R<Vec<u8>> {
+    current: Option<&'a FrozenRegistry>, logical: Option<&Path>, mut memo: Option<&mut RegistryCheckPass<'_>>,
+    locations: &[&'a LocatedPackage]) -> R<Vec<u8>> {
     use crate::lexer::{self, Tok, Token};
     use crate::import_v2::{self, Source};
     fn word(t: Option<&Token>, value: &str) -> bool {
@@ -494,7 +509,7 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         if !namespace(&path) { return Err(err("E_IMPORT_PATH","invalid registry binding path")); }
         Ok(path)
     }
-    if source.len()>crate::SOURCE_CAP || (packages.is_empty() && current.is_none()) || packages.len()+usize::from(current.is_some())>16 {
+    if source.len()>crate::SOURCE_CAP || (packages.is_empty() && locations.is_empty() && current.is_none()) || packages.len()+locations.len()+usize::from(current.is_some())>16 {
         return Err(err("E_SOURCE_LIMIT","registry guest source or package budget exceeded"));
     }
     let mut available=BTreeMap::new();
@@ -505,6 +520,15 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
     }
     if let Some(p)=current {
         if available.insert(p.name.as_str(),p).is_some() {return Err(err("E_AMBIGUOUS","current package must not also be supplied as an external dependency"));}
+    }
+    let mut identities = BTreeSet::new();
+    for (i, location) in locations.iter().enumerate() {
+        let name = location.package.name.as_str();
+        if available.contains_key(name) || !identities.insert(name)
+            || locations[..i].iter().any(|prior| prior.source == location.source)
+        {
+            return Err(err("E_AMBIGUOUS", "duplicate package name or pinned source locator"));
+        }
     }
     let tokens=crate::namespace::normalize(&lexer::lex(source)?,logical)?;
     for t in &tokens {
@@ -548,12 +572,21 @@ fn compile_registry_guest_inner<'a>(source: &str, packages: &[&'a FrozenRegistry
         } else if import_v2::is_mixed(&tokens,start)
             || ((word(tokens.get(start),"const") || word(tokens.get(start),"fnc") || word(tokens.get(start),"class") || word(tokens.get(start),"enum"))
                 && (start+1..end).any(|j|word(tokens.get(j),"from"))) {
-            let (parsed,next)=import_v2::parse_mixed(&tokens,start)?;
+            let (mut parsed,next)=import_v2::parse_mixed(&tokens,start)?;
             if next!=end+1 { return Err(Diagnostic::new(pos,"E_SYNTAX","invalid import extent")); }
-            let Source::Package(name)=&parsed.source else {
-                return Err(Diagnostic::new(pos,"E_UNSUPPORTED","registry guest requires explicit pkg domain"));
+            let p = match &parsed.source {
+                Source::Package(name) => *available.get(name.as_str()).ok_or_else(||
+                    Diagnostic::new(pos, "E_UNBOUND", "package is not in authenticated snapshot set"))?,
+                Source::PackageRoot(_) | Source::Web(_) => {
+                    let location = locations.iter().find(|pin| pin.source == parsed.source)
+                        .ok_or_else(|| Diagnostic::new(pos,"E_IMPORT_PATH","no exact pinned source locator"))?;
+                    // Only after matching the source domain and exact locator,
+                    // bind against the verified canonical declaration identity.
+                    parsed.source = Source::Package(location.package.name.clone());
+                    &location.package
+                }
+                _ => return Err(Diagnostic::new(pos,"E_UNSUPPORTED","expected a verified package source")),
             };
-            let p=*available.get(name.as_str()).ok_or_else(||Diagnostic::new(pos,"E_UNBOUND","package is not in authenticated snapshot set"))?;
             if parsed.selectors.iter().any(|s| !matches!(s.kind,Kind::Fnc|Kind::Namespace|Kind::View|Kind::Const|Kind::Class|Kind::Enum)) {
                 return Err(Diagnostic::new(pos,"E_UNSUPPORTED","registry guest admits function, namespace, literal constant, class and enum selectors only"));
             }

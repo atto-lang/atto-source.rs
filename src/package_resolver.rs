@@ -133,6 +133,9 @@ impl PackageManifest {
             if let Some((key, path)) = self.namespaces.get_key_value(name) {
                 return Ok((key.as_str(), path.as_str()));
             }
+            if !self.name.contains('/') {
+                return Err(error("E_UNBOUND", "dotted packages require an exact namespace export"));
+            }
             if let Some((_, leaf)) = name.rsplit_once('.') {
                 let mut matches = self.namespaces.iter().filter(|(key, _)|
                     key.rsplit('.').next() == Some(leaf));
@@ -785,4 +788,15 @@ pub(crate) fn verify_registry_snapshot<'a>(
         }
     }
     Ok(sources)
+}
+
+/// Authenticate the complete lock before using its inventory for host I/O.
+#[cfg(target_os = "linux")]
+pub(crate) fn registry_source_paths(lock: &str, expected: &str) -> R<Vec<String>> {
+    if lock.len() > MAX_MANIFEST * 4 || !valid_sha256(expected)
+        || crate::sha256::hex_digest(lock.as_bytes()) != expected
+    {
+        return Err(error("E_LOCK_HASH", "package root lock digest mismatch"));
+    }
+    Ok(parse_source_lock(lock)?.files.into_keys().collect())
 }

@@ -130,18 +130,13 @@ impl Cursor<'_> {
         }
         if text.contains('$') { return Err(self.err("E_IMPORT_PATH", "import interpolation is forbidden")); }
         if web {
-            let host = text.strip_prefix("https://").and_then(|r| r.split(['/', '?']).next()).unwrap_or("");
-            if text.len() > 2048 || !text.is_ascii() || text.contains('#') || text.contains(char::is_whitespace)
-                || host.len() > 253 || !host.contains('.') || !host.split('.').all(|label|
-                    !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
-                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+            if !valid_web_locator(&text) {
                 return Err(self.err("E_IMPORT_PATH", "expected a static HTTPS locator"));
             }
             return Ok(Source::Web(text));
         }
         if root {
-            if !text.strip_prefix("./").is_some_and(|tail| tail.split('/').all(|p|
-                !p.is_empty() && !matches!(p, "." | "..") && !p.contains(':'))) {
+            if !valid_package_root(&text) {
                 return Err(self.err("E_IMPORT_PATH", "expected a relative manifest root"));
             }
             return Ok(Source::PackageRoot(text));
@@ -403,4 +398,20 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
         i = j.saturating_add(1);
     }
     Ok(())
+}
+
+pub(crate) fn valid_package_root(text: &str) -> bool {
+    text.len() <= 1024 && !text.contains(['\\', '$']) && !text.contains(char::is_control)
+        && text.strip_prefix("./").is_some_and(|tail| tail.split('/').all(|part|
+            !part.is_empty() && !matches!(part, "." | "..") && !part.contains(':')))
+}
+
+pub(crate) fn valid_web_locator(text: &str) -> bool {
+    let Some(url) = text.strip_prefix("https://") else { return false; };
+    let host = url.split(['/', '?']).next().unwrap_or("");
+    text.len() <= 2048 && text.is_ascii() && !text.contains(['#', '$', '\\'])
+        && !text.contains(char::is_whitespace) && !text.contains(char::is_control)
+        && host.len() <= 253 && host.contains('.') && host.split('.').all(|label|
+            !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }

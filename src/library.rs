@@ -453,7 +453,7 @@ fn library_imports(source: &str) -> R<Vec<LibImport>> {
             return Err(err(toks[start_tok].pos, "E_SYNTAX", "unterminated import"));
         }
         if matches!(toks.get(i+1).map(|t| &t.tok), Some(Tok::Star))
-            && matches!(toks.get(j-1).map(|t| &t.tok), Some(Tok::Str(s)) if is_reserved(s))
+            && matches!(toks.get(j-1).map(|t| &t.tok), Some(Tok::Str(s)) if is_reserved(s) && !crate::import_link::TEST_SCALAR_ALIASES.contains(&s.as_str()))
             && ident(toks.get(j-2)) == Some("from") {
             return Err(err(toks[i].pos, "E_STDLIB_UNLINKED", "wildcard requires a linked builtin export view"));
         }

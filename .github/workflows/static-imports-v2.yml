@@ -17,11 +17,14 @@ on:
       - 'src/module_lower.rs'
       - 'src/lexer.rs'
       - 'scripts/check-static-imports.sh'
+      - 'scripts/verify-browser-cargo-tests.mjs'
+      - 'scripts/check-import-prerequisites.sh'
       - 'src/const_import_link.rs'
       - 'src/ref_layout.rs'
       - 'src/import_tree.rs'
       - 'tests/import_tree.rs'
       - 'src/registry_namespace.rs'
+      - 'src/located_package.rs'
       - 'src/package_resolver.rs'
       - 'tests/registry_namespace.rs'
       - 'src/import_link.rs'
@@ -79,6 +82,7 @@ jobs:
             --test architecture_metadata_v1 \
             --test attoc_cli \
             --test bare_callable_root_v1 \
+            --test bare_receiver \
             --test browser_project_v1 \
             --test callable_metadata_closed_guest_v1 \
             --test checked_const_overflow_boundary \

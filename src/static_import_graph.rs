@@ -91,6 +91,7 @@ impl PackageId {
         { return Err(err("E_IMPORT_PATH", "invalid pinned canonical package identity")); }
         Ok(Self { name: name.into(), version: version.into(), digest: digest.into() })
     }
+    pub(crate) fn name(&self) -> &str { &self.name }
     pub(crate) fn digest(&self) -> &str { &self.digest }
 
     pub fn suffixes(&self) -> Vec<String> {

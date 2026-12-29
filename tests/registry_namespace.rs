@@ -979,3 +979,113 @@ fn dotted_registry_guest_executes_verified_exports_and_flat_modules() {
     }
     run(atto_compiler::compile("define module com.example.database { pub fnc answer(): int { return 42; } } pub fnc main(): int { return com.example.database.answer(); }").unwrap());
 }
+#[test]
+fn web_imports_require_an_exact_independently_pinned_locator() {
+    use atto_compiler::registry_namespace::{
+        compile_located_guest, compile_registry_guest, LocatedPackage,
+    };
+    let manifest = MANIFEST.replace("@org/project/package", "com.example.lib");
+    let l = lock(&manifest, &INPUTS);
+    let digest = hex_digest(l.as_bytes());
+    let make = |url, pin: &str| {
+        LocatedPackage::verify_https(url, "com.example.lib", pin, &manifest, &l, &INPUTS)
+    };
+    let url = "https://example.com/lib";
+    let web = make(url, &digest).unwrap();
+    let entry = "import http.* as api from www 'https://example.com/lib'; pub fnc main(): int { return api.get(41); }";
+    let direct = entry.replace("www 'https://example.com/lib'", "pkg com.example.lib");
+    let registry =
+        FrozenRegistry::verify("com.example.lib", &manifest, &l, &digest, &INPUTS).unwrap();
+    assert_eq!(
+        compile_located_guest(entry, &[], &[&web]).unwrap(),
+        compile_registry_guest(&direct, &[&registry]).unwrap()
+    );
+    for changed in [
+        entry.replace("/lib'", "/lib2'"),
+        entry.replace("api.get", "api.secret"),
+        entry.replace("www 'https://example.com/lib'", "path './lib'"),
+        direct,
+    ] {
+        assert!(
+            compile_located_guest(&changed, &[], &[&web]).is_err(),
+            "{changed}"
+        );
+    }
+    assert!(make(url, &"0".repeat(64)).is_err());
+    assert!(make("http://example.com", &digest).is_err());
+    assert!(compile_located_guest(entry, &[], &[&web, &web]).is_err());
+    assert!(compile_located_guest(entry, &[&registry], &[&web]).is_err());
+    assert!(compile_registry_guest(entry, &[&registry]).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn local_package_root_joins_pinned_files_and_rejects_source_replacement() {
+    use atto_compiler::registry_namespace::{
+        compile_located_guest, compile_registry_guest, LocatedPackage,
+    };
+    use std::{fs, os::unix::fs::symlink};
+    let root = std::env::temp_dir().join(format!("atto-import-root-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let dep = root.join("libs/db");
+    let manifest = "[package]\nname = \"org.example.db\"\nversion = \"1.0.0\"\n[namespaces]\nhttp = \"src/http/\"\n";
+    let inputs = [
+        INPUTS[0],
+        SnapshotSource {
+            path: "src/http/add.atto",
+            source: "use namespace http; pub fnc add(int x): int { return x+2; }",
+        },
+    ];
+    let l = lock(manifest, &inputs);
+    let digest = hex_digest(l.as_bytes());
+    fs::create_dir_all(dep.join("src/http")).unwrap();
+    fs::write(dep.join(".atto.pkg.toml"), manifest).unwrap();
+    fs::write(dep.join(".atto.pkg.lock"), &l).unwrap();
+    for file in &inputs {
+        fs::write(dep.join(file.path), file.source).unwrap();
+    }
+    let load = |path| LocatedPackage::load_root(&root, path, "org.example.db", &digest);
+    let local = load("./libs/db").unwrap();
+    let entry =
+        "import http from path './libs/db'; pub fnc main(): int { return http.add(http.get(39)); }";
+    let registry =
+        FrozenRegistry::verify("org.example.db", manifest, &l, &digest, &inputs).unwrap();
+    let expected = compile_registry_guest(
+        &entry.replace("path './libs/db'", "pkg org.example.db"),
+        &[&registry],
+    )
+    .unwrap();
+    assert_eq!(
+        compile_located_guest(entry, &[], &[&local]).unwrap(),
+        expected
+    );
+    symlink(&dep, root.join("alias")).unwrap();
+    for invalid in [
+        "./alias",
+        "./libs/../libs/db",
+        "./libs/db/src",
+        "./libs/db/src/http/main.atto",
+        "/libs/db",
+    ] {
+        assert!(load(invalid).is_err(), "{invalid}");
+    }
+    let file = dep.join(inputs[1].path);
+    fs::write(&file, inputs[1].source.replace("+2", "+3")).unwrap();
+    assert_eq!(load("./libs/db").err().unwrap().code, "E_LOCK_HASH");
+    assert_eq!(
+        compile_located_guest(entry, &[], &[&local]).unwrap(),
+        expected
+    );
+    fs::remove_file(&file).unwrap();
+    symlink(dep.join(inputs[0].path), file).unwrap();
+    assert!(load("./libs/db").is_err());
+    fs::write(dep.join(".atto.pkg.lock"), "untrusted").unwrap();
+    assert_eq!(load("./libs/db").err().unwrap().code, "E_LOCK_HASH");
+}

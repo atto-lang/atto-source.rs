@@ -18,7 +18,7 @@ fn equivalent_bare_and_delimited_bytes() {
     assert_eq!(compile(&body("val n = f.call 4,2; return n;")).unwrap(), expected);
 }
 #[test]
-fn explicit_boundaries_and_no_nominal_dispatch() {
+fn explicit_boundaries_and_checked_nominal_dispatch() {
     for text in ["return f.call 4,2 |> f;", "return f(f.call 4,2,0);",
                  "return f.call 4;", "return f.call 4, true;",
                  "return f.call 4,2,0;", "return f.call 4,2",
@@ -26,8 +26,11 @@ fn explicit_boundaries_and_no_nominal_dispatch() {
         assert!(compile(&body(text)).is_err(), "{text}");
     }
     let nominal = "define class Calculator as int bias: 1; end pub mtd (self: Calculator) call(int n) -> int :: self.bias+n end pub fnc main():int { val c = new Calculator(); return c.call(41); }";
-    assert!(compile(nominal).is_ok());
-    assert!(compile(&nominal.replace("c.call(41)", "c.call 41")).is_err());
+    let expected = compile(nominal).unwrap();
+    assert_eq!(compile(&nominal.replace("c.call(41)", "c.call 41")).unwrap(), expected);
+    for bad in ["c.call true", "c.missing 41", "c.call 41,42"] {
+        assert!(compile(&nominal.replace("c.call(41)", bad)).is_err(), "{bad}");
+    }
 }
 
 #[test]

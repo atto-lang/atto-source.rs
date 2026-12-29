@@ -99,6 +99,34 @@ fn scoped_impl_calls_link_only_the_exact_checked_provider() {
         })
         .collect();
     let guest = compile_calls(&calls).unwrap();
+    use atto_compiler::named_impl_guest::{compile_scoped_source, CheckedMethod};
+    let pins = providers.iter().rev().map(|(candidate,source)| ScalarPin {
+        goal: &goal, method: "serialize", candidate, source,
+    }).collect::<Vec<_>>();
+    let checked = CheckedMethod {
+        receiver: "customer", value: 41, method: "serialize",
+        registry: &registry, providers: &pins,
+    };
+    let program = "import impl Json as J from pkg org.foo.model;
+        import (impl Xml) from pkg:zed org.foo.model;
+        block { use impl J; let a = customer.serialize(); }
+        block { use impl Xml; let b = customer.serialize(); }";
+    let compiled = compile_scoped_source(program, &[&model], &checked).unwrap();
+    assert_eq!(compiled,guest);
+    run(compiled,43);
+    assert!(compile_scoped_source(program, &[&model,&model], &checked).is_err());
+    for bad in [
+        program.replace("use impl Xml;", ""),
+        program.replace("customer.serialize", "different.serialize"),
+        program.replace("customer.serialize", "customer.other"),
+        program.replace("let a", "let customer"),
+        program.replace("block", "init"),
+        program.replace("block { use impl J;", "use impl J; block {"),
+        program.replace("org.foo.model", "org.fake.model"),
+        program.replace("impl Json as J", "* as J"),
+    ] {
+        assert!(compile_scoped_source(&bad, &[&model], &checked).is_err(), "{bad}");
+    }
     assert_eq!(guest, compile_calls(&calls).unwrap());
     run(guest, 43);
     // An unused result cannot erase a checked trap in an earlier block.
