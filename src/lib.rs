@@ -116,6 +116,7 @@ pub mod registry_namespace;
 #[cfg(target_os = "linux")]
 mod secure_fs;
 pub mod sha256;
+pub mod dependency_lock;
 /// Canonical cache-key envelope only; no artifact reuse authority.
 pub mod compiler_cache_key;
 pub mod incremental;

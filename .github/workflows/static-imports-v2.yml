@@ -4,6 +4,9 @@ on:
     paths:
       - 'src/import_v2.rs'
       - 'src/named_impl.rs'
+      - 'src/dependency_lock.rs'
+      - 'tests/dependency_lock.rs'
+      - 'tests/dependency_lock_graph_oracle.rs'
       - 'src/named_impl_guest.rs'
       - 'tests/named_impl_guest.rs'
       - 'src/module_lower.rs'
@@ -57,7 +60,7 @@ jobs:
           rustc --version
       - name: Run focused and compatibility compiler suites
         run: |
-          cargo test --locked --no-fail-fast --test layout_plan --test import_tree --test registry_namespace --test named_impl_guest --test static_import_graph --test static_imports_v2 --test unified_imports --test constant_import_syntax --test relative_file_imports --test const_import_link --test package_resolver --test package_cli --test namespace_storefront
+          cargo test --locked --no-fail-fast --test layout_plan --test import_tree --test registry_namespace --test named_impl_guest --test dependency_lock --test dependency_lock_graph_oracle --test static_import_graph --test static_imports_v2 --test unified_imports --test constant_import_syntax --test relative_file_imports --test const_import_link --test package_resolver --test package_cli --test namespace_storefront
       - name: Isolated static graph, module and implementation selection
         if: ${{ !cancelled() && steps.identity.outcome == 'success' }}
         run: bash scripts/check-static-imports.sh
