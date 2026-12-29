@@ -234,6 +234,12 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
         match &tokens[i].tok {
             Tok::Semi | Tok::Eof => break,
             Tok::Ident(s) if s == "from" => {
+                // A file wildcard is a legacy direct-function view, not a
+                // registry wildcard. Preserve its local linker and budgets.
+                if tokens[start].tok == Tok::Star && matches!(tokens.get(i+1).map(|t| &t.tok),
+                    Some(Tok::Str(p)) if p.starts_with("./") || p.starts_with("../")) {
+                    return false;
+                }
                 if tokens[start..i].iter().any(|t| t.tok == Tok::Star)
                     || matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "path" || p == "www") {
                     return true;

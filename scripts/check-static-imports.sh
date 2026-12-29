@@ -11,7 +11,7 @@ trap 'rm -rf "$tmp"' EXIT
     sed -n '/^const RESERVED:/,/^];/p; /^pub fn is_reserved(/,/^}/p' src/parser.rs
     echo '}'
     sed -n '/^fn is_scoped_span_guest(/,/^}/p' src/lib.rs
-    for module in diag lexer library import_v2 import_tree static_import_graph incremental_declaration_id named_impl; do
+    for module in diag lexer library import_v2 import_tree static_import_graph incremental_declaration_id named_impl module_lower; do
         printf '#[path="%s/src/%s.rs"] pub mod %s;\n' "$PWD" "$module" "$module"
     done
 } > "$tmp/focus.rs"

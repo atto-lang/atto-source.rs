@@ -10,6 +10,8 @@ use crate::diag::{Diagnostic, Pos};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
+    /// Internal marker inserted only after file export validation.
+    CheckedFileExport,
     Ident(String),
     /// Decimal integer literal. `None` means it exceeds 2^63 (only valid
     /// directly after unary minus as `-9223372036854775808`).

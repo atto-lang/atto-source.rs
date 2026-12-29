@@ -211,7 +211,7 @@ impl Scope {
         // A shorter alias cannot expose a different flat module.
         if !base.is_empty() {
             for end in key.match_indices('.').map(|(i,_)| i).chain(std::iter::once(key.len())) {
-                if end > base.len() && view.entries.get(&key[..end]).is_some_and(|e| e.target.kind == Kind::Module) {
+                if end > base.len() && view.entries.get(&key[..end]).is_some_and(|e| e.flat_module) {
                     return Err(err("E_IMPORT_KIND", "modules cannot be nested"));
                 }
             }
@@ -372,7 +372,7 @@ impl Scope {
 }
 
 #[derive(Clone, Debug)]
-struct Export { target: Target, public: bool }
+struct Export { target: Target, public: bool, flat_module: bool }
 /// Caller-verified source-owned export graph view. No filesystem walking.
 /// Parent namespace visibility must be represented in the supplied view.
 pub struct ExportView { origin: Origin, entries: BTreeMap<String, Export> }
@@ -386,7 +386,15 @@ impl ExportView {
         if self.entries.len() >= LIMIT { return Err(err("E_SOURCE_LIMIT", "export view budget exceeded")); }
         if self.entries.contains_key(export) { return Err(err("E_DUPLICATE", "duplicate export")); }
         self.entries.insert(export.into(), Export { target: Target {
-            origin: self.origin.clone(), declaration: declaration.into(), kind }, public });
+            origin: self.origin.clone(), declaration: declaration.into(), kind }, public, flat_module: false });
+        Ok(())
+    }
+
+    /// Only a verified flat module declaration can omit namespace parents.
+    /// A legacy hierarchical module retains every ancestor visibility check.
+    pub fn add_flat_module(&mut self, name: &str, public: bool) -> R<()> {
+        self.add(name, name, Kind::Module, public)?;
+        self.entries.get_mut(name).expect("inserted module").flat_module = true;
         Ok(())
     }
 
@@ -395,11 +403,11 @@ impl ExportView {
         let found = self.entries.get(export).ok_or_else(|| err("E_UNBOUND", "unknown export"))?;
         if !found.public { return Err(err("E_PRIVATE", "private export")); }
         // An exact module is a flat declaration, never a child of a prefix.
-        if found.target.kind == Kind::Module { return Ok(found.target.clone()); }
+        if found.flat_module { return Ok(found.target.clone()); }
         for (i, _) in export.rmatch_indices('.') {
             let parent = self.entries.get(&export[..i]).ok_or_else(|| err("E_UNBOUND", "missing parent namespace"))?;
             if !parent.public { return Err(err("E_PRIVATE", "private parent namespace")); }
-            if parent.target.kind == Kind::Module { break; }
+            if parent.flat_module { break; }
             if !namespace(parent.target.kind) { return Err(err("E_IMPORT_KIND", "non-namespace export prefix")); }
         }
         Ok(found.target.clone())

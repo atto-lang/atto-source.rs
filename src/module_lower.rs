@@ -108,20 +108,31 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             if modules.len() >= MAX_MODULES {
                 return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many modules"));
             }
-            let owner = ident(&toks, name_index, "module name")?;
-            if !word(&toks, name_index + 1, "as") {
+            let mut owner = ident(&toks, name_index, "module name")?;
+            let mut delimiter = name_index + 1;
+            while matches!(toks.get(delimiter).map(|t| &t.tok), Some(Tok::Dot)) {
+                if owner.split('.').count() >= 8 {
+                    return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "module name exceeds eight components"));
+                }
+                owner.push('.');
+                owner.push_str(&ident(&toks, delimiter + 1, "module component")?);
+                delimiter += 2;
+            }
+            let braced = matches!(toks.get(delimiter).map(|t| &t.tok), Some(Tok::LBrace));
+            if !braced && !word(&toks, delimiter, "as") {
                 return Err(Diagnostic::new(
                     toks[name_index].pos,
                     "E_SYNTAX",
-                    "file-local module must start with 'define [pub] module Name as'",
+                    "expected as or opening brace after module name",
                 ));
             }
             if modules.contains_key(&owner) {
                 return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate module '{owner}'")));
             }
-            i = name_index + 2;
+            i = delimiter + 1;
             let mut module = Module::default();
-            while !word(&toks, i, "end") {
+            while !(if braced { matches!(toks.get(i).map(|t| &t.tok), Some(Tok::RBrace)) }
+                    else { word(&toks, i, "end") }) {
                 let Some(current) = toks.get(i) else {
                     return Err(Diagnostic::new(pos, "E_EOF", "unterminated module"));
                 };
@@ -280,7 +291,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 module.members.insert(name, Member { generated, public, class: false });
                 i = close;
             }
-            i += 1; // consume module's own 'end'
+            i += 1; // consume the matching module terminator
             declarations.push(ModuleDecl {
                 name: owner.clone(),
                 inline_public,
@@ -302,6 +313,41 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             tokens: toks,
             modules: vec![],
         }); // Normal class/actor syntax remains untouched.
+    }
+
+    // Collapse exact dotted owners before the existing privacy and
+    // direct-call checks. No prefix module or path is synthesized.
+    let roots: std::collections::BTreeSet<_> = modules.keys()
+        .filter_map(|name| name.split_once('.').map(|(root, _)| root)).collect();
+    if !roots.is_empty() {
+        let mut normalized = Vec::with_capacity(expanded.len());
+        let mut at = 0;
+        while at < expanded.len() {
+            let (mut token, context) = expanded[at].clone();
+            if let Tok::Ident(root) = &token.tok {
+                if roots.contains(root.as_str()) && (at == 0 || expanded[at - 1].0.tok != Tok::Dot) {
+                    let mut owner = root.clone();
+                    let mut exact = None;
+                    for n in 1..8 {
+                        let end = at + 2 * n;
+                        if !matches!(expanded.get(end - 1).map(|x| &x.0.tok), Some(Tok::Dot)) { break; }
+                        let Some(Tok::Ident(part)) = expanded.get(end).map(|x| &x.0.tok) else { break };
+                        owner.push('.');
+                        owner.push_str(part);
+                        if modules.contains_key(&owner) { exact = Some((end, owner.clone())); }
+                    }
+                    if let Some((end, name)) = exact {
+                        token.tok = Tok::Ident(name);
+                        at = end;
+                    } else if !modules.contains_key(root) {
+                        return Err(unsupported(token.pos, "unresolved or shadowed dotted module root"));
+                    }
+                }
+            }
+            normalized.push((token, context));
+            at += 1;
+        }
+        expanded = normalized;
     }
 
     // Unqualified sibling function calls inside their own module (`a()` in

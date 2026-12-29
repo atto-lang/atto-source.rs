@@ -399,7 +399,10 @@ fn flat_modules_and_wildcards_respect_exact_package_and_visibility() {
         ("bar.foo.hidden", Kind::Fnc, false), ("bar.foo.other", Kind::Module, true),
         ("bar.foo.other.f", Kind::Fnc, true), ("secret", Kind::Module, false),
         ("secret.f", Kind::Fnc, true),
-    ] { g.add(path, path, kind, visible).unwrap(); }
+    ] {
+        if kind == Kind::Module { g.add_flat_module(path, visible).unwrap(); }
+        else { g.add(path, path, kind, visible).unwrap(); }
+    }
     let mut scope = Scope::new();
     for src in [
         "import module bar.foo as direct from pkg org.baz.bar;",
@@ -531,4 +534,35 @@ mod named {
             assert!(s.activate(&t[..t.len()-1]).is_err());
         }
     }
+}
+
+#[test]
+fn dotted_declarations_lower_only_exact_visible_calls() {
+    use atto_compiler::module_lower::lower_with_manifest;
+    for (open, close) in [("{", "}"), ("as", "end")] {
+        let decl = format!("define module com.example.database {open} pub fnc read(): int {{ return 42; }} fnc hidden(): int {{ return 0; }} {close}");
+        let program = |call: &str| lex(&format!("{decl} pub fnc main(): int {{ return {call}(); }}")).unwrap();
+        let lowered = lower_with_manifest(program("com.example.database.read")).unwrap();
+        assert_eq!(lowered.modules[0].name, "com.example.database");
+        assert_eq!(lowered.modules.len(), 1);
+        assert_eq!(lowered.tokens.iter().filter(|t| matches!(&t.tok, atto_compiler::lexer::Tok::Ident(n) if n.contains("com.example.database") && n.ends_with("_read"))).count(), 2);
+        assert_eq!(lower_with_manifest(program("com.example.database.hidden")).err().unwrap().code, "E_PRIVATE");
+        assert!(lower_with_manifest(program("com.example.read")).is_err());
+        assert!(lower_with_manifest(lex(&format!("{decl} {decl}")).unwrap()).is_err());
+    }
+    for bad in ["define module a..b {}", "define module a.b { define module c {} }", "define module a.b { end", "define module a.b.c.d.e.f.g.h.i {}"] {
+        assert!(lower_with_manifest(lex(bad).unwrap()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn hierarchical_modules_cannot_bypass_private_parent_or_change_file_linker() {
+    let mut g = ExportView::new(external("org.foo.bar"));
+    g.add("internal", "internal", Kind::Namespace, false).unwrap();
+    g.add("internal.modx", "internal.modx", Kind::Module, true).unwrap();
+    g.add("internal.modx.f", "internal.modx.f", Kind::Fnc, true).unwrap();
+    assert_eq!(g.lookup("internal.modx").unwrap_err().code, "E_PRIVATE");
+    assert_eq!(g.lookup("internal.modx.f").unwrap_err().code, "E_PRIVATE");
+    let file = lex("import * as helpers from './helpers.atto';").unwrap();
+    assert!(!atto_compiler::import_v2::is_mixed(&file, 1));
 }
