@@ -11,7 +11,12 @@ trap 'rm -rf "$tmp"' EXIT
     sed -n '/^const RESERVED:/,/^];/p; /^pub fn is_reserved(/,/^}/p' src/parser.rs
     echo '}'
     sed -n '/^fn is_scoped_span_guest(/,/^}/p' src/lib.rs
-    for module in diag lexer library import_v2 import_tree static_import_graph incremental_declaration_id named_impl module_lower; do
+    # Include the actual diagnostic types and formatting. Report generation
+    # invokes the full compiler, which is outside this resolver-only harness.
+    echo 'pub mod diag {'
+    awk '{ print } /^impl std::fmt::Display for Diagnostic / { display=1 } display && /^}/ { exit }' src/diag.rs
+    echo '}'
+    for module in lexer library import_v2 import_tree static_import_graph incremental_declaration_id named_impl module_lower; do
         printf '#[path="%s/src/%s.rs"] pub mod %s;\n' "$PWD" "$module" "$module"
     done
 } > "$tmp/focus.rs"
