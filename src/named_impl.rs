@@ -281,3 +281,117 @@ impl LexicalScope {
         })
     }
 }
+
+/// Resolved direct-call site for the bounded zero-argument method profile.
+/// Position identifies the receiver in the original token stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallSite {
+    pub pos: Pos,
+    pub receiver: String,
+    pub method: String,
+    pub evidence: Evidence,
+}
+
+fn word(token: &Token) -> Option<&str> {
+    if let Tok::Ident(name) = &token.tok {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+impl LexicalScope {
+    /// Resolve an already admitted executable fragment. The host checker must
+    /// resolve each receiver and method to its specific obligation. No scope
+    /// grants package execution or causes an initializer to run.
+    pub fn plan_calls<'a>(
+        &self,
+        tokens: &[Token],
+        mut obligation: impl FnMut(Pos, &str, &str) -> Result<&'a Registry>,
+    ) -> Result<Vec<CallSite>> {
+        if tokens.len() > crate::lexer::MAX_TOKENS {
+            return Err(error("E_SOURCE_LIMIT", "too many tokens in evidence plan"));
+        }
+        let mut scopes = vec![self.clone()];
+        let mut calls = Vec::new();
+        let mut i = 0;
+        while let Some(token) = tokens.get(i) {
+            let pos = token.pos;
+            let syntax = || Diagnostic::new(pos, "E_SYNTAX", "invalid scoped implementation statement");
+            match (&token.tok, word(token)) {
+                (Tok::Eof, _) if i + 1 == tokens.len() => break,
+                (_, Some("block" | "init")) => {
+                    if !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::LBrace)) || (word(token) == Some("init") && scopes.len() != 1)
+                    {
+                        return Err(syntax());
+                    }
+                    if scopes.len() >= 64 {
+                        return Err(Diagnostic::new(pos, "E_NESTING", "too many implementation scopes"));
+                    }
+                    scopes.push(scopes.last().unwrap().clone());
+                    i += 2;
+                }
+                (Tok::RBrace, _) if scopes.len() > 1 => {
+                    scopes.pop();
+                    i += 1;
+                }
+                (_, Some("use")) => {
+                    let current = scopes.last_mut().unwrap();
+                    *current = current.activate(tokens.get(i..i + 4).ok_or_else(syntax)?)?;
+                    i += 4;
+                }
+                (_, Some("let")) => {
+                    if calls.len() == LIMIT {
+                        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many evidence sites"));
+                    }
+                    let stmt = tokens.get(i..i + 8).ok_or_else(syntax)?;
+                    let name = |t: &Token| word(t).is_some_and(crate::static_import_graph::valid_component);
+                    if !name(&stmt[1])
+                        || stmt[2].tok != Tok::Assign
+                        || !name(&stmt[3])
+                        || stmt[4].tok != Tok::Dot
+                        || !name(&stmt[5])
+                        || stmt[6].tok != Tok::LParen
+                        || stmt[7].tok != Tok::RParen
+                    {
+                        return Err(syntax());
+                    }
+                    let receiver = word(&stmt[3]).unwrap();
+                    let method = word(&stmt[5]).unwrap();
+                    i += 8;
+                    let explicit = if tokens.get(i).and_then(word) == Some("using") {
+                        if tokens.get(i + 1).and_then(word) != Some("impl") {
+                            return Err(syntax());
+                        }
+                        let alias = tokens.get(i + 2).and_then(word).ok_or_else(syntax)?;
+                        i += 3;
+                        Some(alias)
+                    } else {
+                        None
+                    };
+                    if !matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Semi)) {
+                        return Err(syntax());
+                    }
+                    i += 1;
+                    let pos = stmt[3].pos;
+                    let registry = obligation(pos, receiver, method)?;
+                    let evidence = scopes.last().unwrap().select(registry, explicit).map_err(|mut e| {
+                        e.pos = pos;
+                        e
+                    })?;
+                    calls.push(CallSite {
+                        pos,
+                        receiver: receiver.into(),
+                        method: method.into(),
+                        evidence,
+                    });
+                }
+                _ => return Err(syntax()),
+            }
+        }
+        if scopes.len() != 1 {
+            return Err(error("E_EOF", "unterminated implementation scope"));
+        }
+        Ok(calls)
+    }
+}

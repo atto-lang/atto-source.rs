@@ -486,6 +486,24 @@ mod named {
         scope.import(&mixed("import (impls XmlSerializer) from pkg org.foo.xml;"), &xml).unwrap();
         assert_eq!(scope.select(&reg, None).unwrap().selected(), &default.implementation);
         let a = activate(&scope, "J");
+        let src = "block { use impl J; let json = customer.serialize();
+                        block { let inherited = customer.serialize(); } }
+                   block { use impl XmlSerializer; let xml = customer.serialize(); }
+                   init { use impl J; let override_result = customer.serialize() using impl XmlSerializer; }
+                   let plain = customer.serialize();";
+        let plan = scope.plan_calls(&lex(src).unwrap(), |_, receiver, method| {
+            assert_eq!((receiver, method), ("customer", "serialize"));
+            Ok(&reg)
+        }).unwrap();
+        assert_eq!(plan.iter().map(|s| s.evidence.selected().declaration.as_str()).collect::<Vec<_>>(),
+                   ["JsonSerializer", "JsonSerializer", "XmlSerializer", "XmlSerializer", "DefaultSerializer"]);
+        for bad in [
+            "block { use impl J; block { use impl XmlSerializer; let v = customer.serialize(); } }",
+            "block { use impl J; let v = customer.serialize() using impl Missing; }",
+            "block { use impl J;", "block { init {} }", "{ use impl J; }", "use impl J; }",
+        ] {
+            assert!(scope.plan_calls(&lex(bad).unwrap(), |_,_,_| Ok(&reg)).is_err(), "{bad}");
+        }
         let b = activate(&scope, "XmlSerializer");
         let first = a.select(&reg, None).unwrap();
         assert_eq!(first.direct_symbol(&j.code).unwrap(), "JsonSerializer");
@@ -565,4 +583,37 @@ fn hierarchical_modules_cannot_bypass_private_parent_or_change_file_linker() {
     assert_eq!(g.lookup("internal.modx.f").unwrap_err().code, "E_PRIVATE");
     let file = lex("import * as helpers from './helpers.atto';").unwrap();
     assert!(!atto_compiler::import_v2::is_mixed(&file, 1));
+}
+
+#[test]
+fn import_kind_grammar_is_shared_by_groups_trees_and_singletons() {
+    for (one, many) in [
+        ("class", "classes"), ("struct", "structs"), ("trait", "traits"),
+        ("interface", "interfaces"), ("actor", "actors"), ("impl", "impls"),
+        ("fnc", "fncs"), ("module", "modules"), ("const", "consts"),
+        ("namespace", "namespaces"), ("type", "types"), ("enum", "enums"),
+    ] {
+        let a = mixed(&format!("import ({many} Example) from pkg '@foo.bar.baz';"));
+        let b = mixed(&format!("import {one} Example from pkg:zed '@foo.bar.baz';"));
+        assert_eq!(a, b);
+        let tree = lex(&format!("import alpha.{{{many} Example}};")).unwrap();
+        assert_eq!(atto_compiler::import_tree::parse(&tree, 1).unwrap().0[0].kind, Some(a.selectors[0].kind));
+    }
+    let parsed = mixed("import (interface parser), (traits f, a, z), (impl f as f_impl), (actor x) from pkg org.foo.bar;");
+    assert_eq!(parsed.selectors.len(), 6);
+    let clash = lex("import (trait f), (impl f) from pkg org.foo.bar;").unwrap();
+    assert_eq!(parse_mixed(&clash, 1).unwrap_err().code, "E_DUPLICATE");
+}
+
+#[test]
+fn malformed_package_names_and_lookalike_hosts_do_not_enter_resolution() {
+    for value in ["@", "@foo", "@.foo", "@foo.", "@foo..bar", "@foo.b%ar", "@foo.-bar",
+                  "org.foo../bar", "@foo.bar/baz", "org.foo.$ENV", "org.foo@bar", "org..bar"] {
+        let src = format!("import module parser from pkg '{value}';");
+        assert!(parse_mixed(&lex(&src).unwrap(), 1).is_err(), "{src}");
+    }
+    for host in ["user@xyz.z", "xyz.z%40example.org", ".example.org", "a..z", "xyz.z#other", "xyz.z:bad"] {
+        let src = format!("import networking.* as net from www 'https://{host}';");
+        assert!(parse_mixed(&lex(&src).unwrap(), 1).is_err(), "{src}");
+    }
 }
