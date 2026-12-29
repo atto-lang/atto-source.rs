@@ -723,6 +723,7 @@ fn named_impl_and_struct_imports_normalize_without_activation() {
     }
     let mixed = "import (interfaces parser), (traits f, a, z), (impl f as f_impl), (actor x), (structs Record) from pkg org.foo.bar;";
     assert_eq!(parse_v2(mixed).mixed_imports[0].selectors.len(), 7);
+    assert_eq!(parse_v2(mixed).mixed_imports[0].selectors.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Interface, Kind::Trait, Kind::Trait, Kind::Trait, Kind::Impl, Kind::Actor, Kind::Struct]);
     let duplicate = "import (trait f), (impl f) from pkg org.foo.bar;";
     assert!(parse_target_declarations(&lex(duplicate).unwrap()).is_err());
 }
