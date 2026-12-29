@@ -264,3 +264,12 @@ pub fnc main(): int {{ return 0; }}
         assert_eq!(wasm, compile("suspends fnc main(): int { return 42; }").unwrap(), "{spelling}");
     }
 }
+
+#[test]
+fn anonymous_actor_spawn_fails_closed_before_emission() {
+    for operand in ["actor", "serial actor", "isolated durable actor", "untrusted actor"] {
+        let src = format!("pub fnc main(): int {{ let a = spawn {operand} as end; return 0; }}");
+        assert_eq!(parse(&src).unwrap_err().code, "E_ANONYMOUS_ACTOR_UNSUPPORTED");
+        assert_eq!(compile(&src).unwrap_err().code, "E_ANONYMOUS_ACTOR_UNSUPPORTED");
+    }
+}

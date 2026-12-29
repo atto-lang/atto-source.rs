@@ -27,6 +27,8 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+/// Host-only bounded byte-region adapter; guest linkage remains gated.
+mod slab_owned_bytes;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
 /// Trusted logical host escrow ledger; not guest lowering or physical allocation.

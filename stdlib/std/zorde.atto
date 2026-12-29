@@ -35,7 +35,7 @@ define module zorde as
 
     pub constructor(int maximum) {
       if maximum < 1 || maximum > 1048576; do
-        rt fail("zorde: writer maximum must be 1..1048576");
+        throw! new Error("zorde: writer maximum must be 1..1048576");
       fi
       self.maximum = maximum;
     }
@@ -114,12 +114,12 @@ define module zorde as
     let mut int position = 0;
 
     pub constructor(Array<int> bytes) {
-      if bytes.size > 1048576; do rt fail("zorde: oversized reader"); fi
+      if bytes.size > 1048576; do throw! new Error("zorde: oversized reader"); fi
       let mut Array<int> detached = new Array<int>();
       for (let int i = 0; i < bytes.size; i = i + 1) {
         let int value = bytes.get(i);
         if value < 0 || value > 255; do
-          rt fail("zorde: nonbyte input");
+          throw! new Error("zorde: nonbyte input");
         fi
         detached.add(value);
       }

@@ -7445,6 +7445,15 @@ impl Parser {
                 }
                 "spawn" => {
                     self.advance();
+                    // Anonymous actor definitions require capture verification and
+                    // sealed AOT lowering. Never reinterpret them as named spawns.
+                    if self.is_word("actor") || ["serial", "shared", "isolated", "untrusted", "durable", "persistent"].iter().any(|word| self.is_word(word)) && *self.peek_at(1) != Tok::LParen {
+                        return Err(Diagnostic::new(
+                            self.pos(),
+                            "E_ANONYMOUS_ACTOR_UNSUPPORTED",
+                            "anonymous actor spawn requires verified capture and AOT actor lowering",
+                        ));
+                    }
                     let (actor, _) = self.ident("an actor name after 'spawn'")?;
                     self.expect(Tok::LParen, "'(' after the actor name")?;
                     if *self.peek() != Tok::RParen {
