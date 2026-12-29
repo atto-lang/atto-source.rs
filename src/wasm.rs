@@ -106,7 +106,7 @@ pub(crate) fn section(out: &mut Vec<u8>, id: u8, body: Vec<u8>) {
 fn vt(t: Type) -> Option<u8> {
     match t {
         Type::Int | Type::Error => Some(I64),
-        Type::Bool | Type::IntMailbox | Type::BoolMailbox => Some(I32),
+        Type::Bool | Type::IntMailbox | Type::BoolMailbox | Type::StringMailbox => Some(I32),
         Type::SupervisorRef => Some(0x6f), // externref
         Type::Void => None,
         Type::Float => Some(F64),
@@ -1198,7 +1198,9 @@ impl Emit<'_> {
                 if value.ty == Type::Bool {
                     self.op(0xAD); // i64.extend_i32_u
                 }
-                self.call(self.l.import(Import::ActorSend));
+                self.call(self.l.import(if value.ty == Type::Str {
+                    Import::ActorSendString
+                } else { Import::ActorSend }));
             }
             TExpr::PrintObj { obj, tmp, pieces, newline } => {
                 self.expr(obj);
@@ -1900,7 +1902,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::SupervisorBinding(_) => Sig(vec![], vec![0x6f]),
             Import::SpawnUnder => Sig(vec![0x6f, I32], vec![I32]),
             Import::ActorSpawn(_) => Sig(vec![I32], vec![I32]),
-            Import::ActorSend => Sig(vec![I32, I64], vec![]),
+            Import::ActorSend | Import::ActorSendString => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
             Import::StateLeave => Sig(vec![I64], vec![]),
@@ -2064,6 +2066,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
     // actor_init(type) / actor_receive(type, value, sequence) dispatchers
     let has_actors = !p.actors.is_empty();
+    let string_mail = p.actors.iter().any(|a| a.payload == Type::Str);
+    // One dedicated inbox page beyond all static data and the allocator limit.
+    let base_pages = if p.heap { HEAP_PAGES } else { 1 };
     let actor_init_idx = layout.func(p.funcs.len() as u32
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
@@ -2120,6 +2125,16 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 // The i64 mail transport is untagged. Only canonical 0/1
                 // encodes bool; treating any nonzero number as true would
                 // admit forged, ill-typed host messages.
+                if a.payload == Type::Str {
+                    // Packed (offset << 32) | byte length. Only the private
+                    // inbox base is legal, even for a zero-length message.
+                    c.extend_from_slice(&[0x20, 1, 0x42, 32, 0x88, 0x42]);
+                    sleb(&mut c, i64::from(base_pages) * 65536);
+                    c.extend_from_slice(&[0x52, 0x04, 0x40, 0x00, 0x0B]);
+                    c.extend_from_slice(&[0x20, 1, 0xA7, 0x41]);
+                    sleb(&mut c, 65536);
+                    c.extend_from_slice(&[0x4B, 0x04, 0x40, 0x00, 0x0B]);
+                }
                 if a.payload == Type::Bool {
                     // (value == 0 || value == 1) else unreachable.
                     c.extend_from_slice(&[
@@ -2206,7 +2221,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
-        let pages = if p.heap { HEAP_PAGES } else { 1 };
+        let pages = base_pages + u32::from(string_mail);
         let mut m = vec![1, 0x01];
         uleb(&mut m, pages as u64);
         uleb(&mut m, pages as u64);
@@ -2412,6 +2427,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             });
         }
         section(&mut out, 0, modes);
+        if string_mail {
+            let mut flags = Vec::new();
+            name(&mut flags, "atto.string_mail.v1");
+            flags.extend(p.actors.iter().map(|a| u8::from(a.payload == Type::Str)));
+            section(&mut out, 0, flags);
+        }
     }
     if function_coverage {
         let mut map=Vec::new();

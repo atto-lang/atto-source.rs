@@ -472,7 +472,7 @@ The compiler does not define any syntax of its own:
 | Match | legacy `match [first] x  P -> { } … end` with `else`, and canonical `match x over on P -> { } … end` / `do match x over …` / `over { on P { } }`. Patterns: `_`, int and bool literals, a lower-case binding, `Enum.Variant` (LLVM design spelling); `when` guards on literals and `_`, evaluated only after the pattern matched. Unreachable arms and non-exhaustive matches are `E_MATCH`; a match whose arms all return is a definite return |
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
-| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name() under workers;` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
+| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool\|string> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name() under workers;` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -851,7 +851,7 @@ Unknown fields (including schedule, resources and init), duplicate owners,
 mixed forms and empty blocks are rejected. Each field requires a semicolon.
 
 Both inline spellings currently accept only a flat, capture-free, volatile
-int or bool handler with explicit suspension coloring and no suspension points.
+int, bool or string handler with explicit suspension coloring and no suspension points.
 
 The import module is `atto.supervisor.workers` and its function is
 `spawn_actor`. A missing binding fails at instantiation. The host must
@@ -896,7 +896,44 @@ in mail. The Wasm host supplies an opaque `externref` through
 import accepts only references issued by this host and uses the same admission
 checks as direct spawning. Hosts must support Wasm reference types.
 
-A factory can expose `ActorRef<int>` or `ActorRef<bool>` for a matching
+A factory can expose `ActorRef<int>`, `ActorRef<bool>` or `ActorRef<string>` for a matching
 mailbox without revealing the concrete actor type. Only `send` is exposed.
-Strings, arbitrary captures, suspended factories and typed spawn recovery
+Arbitrary captures, suspended factories and typed spawn recovery
 are outside this profile.
+
+### String mail in the synchronous Wasm host
+
+```atto
+pub fnc run_custom_actor(SupervisorRef owner): ActorRef<string> {
+    return spawn Actor.create({
+        susp receive(ActorMail<string> mail) -> void {
+            stdio.println(mail.value);
+        }
+    }) with { supervisor = owner; };
+}
+pub fnc main(): int {
+    val worker = run_custom_actor(supervisor.workers);
+    worker.send("café 🦀");
+    return 0;
+}
+```
+
+Use `host.instantiate().main()` on the object returned by
+`supervisedHost` so each instance reads its own string data. Supply
+`print_utf8(text)` and `print_newline()` for the example. The host driver
+calls `host.deliverNextString(id)` once per turn with the registered child
+reference. This adapter has no automatic scheduler.
+
+The `atto.string_mail.v1` custom section has one byte per actor type.
+A value of 1 selects UTF-8 mail. The `atto.actor_send_string` import takes
+a child reference and the sender-local packed string descriptor. It validates
+and snapshots the bytes immediately. Each child holds at most 64 messages
+and 65,536 queued bytes. Full or stale mailboxes throw RangeError. No waiting
+or automatic retry occurs. A delivery consumes the queued message even if
+the handler traps. Reentrant delivery to that child is refused.
+
+Modules with string mail reserve one extra 64 KiB page per instance beyond
+the allocator limit. The host copies a message into the recipient's page
+for one synchronous turn and clears the occupied bytes on exit. The guest
+requires the exact inbox base and a length of at most one page. The host is
+responsible for UTF-8 validation. Suspended entrypoints are unsupported.

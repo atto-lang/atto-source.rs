@@ -137,7 +137,7 @@ fn anonymous_rejections_and_named_regression() {
     }
     for bad in [
         PROGRAM.replace(" under supervisor.audit", ""),
-        PROGRAM.replace("ActorMail<int>", "ActorMail<string>"),
+        PROGRAM.replace("ActorMail<int>", "ActorMail<float>"),
         PROGRAM.replace("ActorMail<bool>", "ActorMail<int>"),
         PROGRAM.replace("spawn Actor.create", "Actor.create"),
         PROGRAM.replace("serial actor", "serial serial actor"),
@@ -317,5 +317,118 @@ fn bool_protocol_factory_preserves_the_send_type() {
         source.replace("post(flag)", "make(flag)"),
     ] {
         assert!(compile(&bad).is_err(), "{bad}");
+    }
+}
+
+const STRING_FACTORY: &str = r#"
+pub fnc run_custom_actor(SupervisorRef owner): ActorRef<string> {
+    return spawn Actor.create({
+        susp receive(ActorMail<string> mail) -> void {
+            stdio.println(mail.value);
+        }
+    }) with { supervisor = owner; };
+}
+pub fnc main(): int {
+    val a = run_custom_actor(supervisor.workers);
+    a.send("café 🦀");
+    a.send("");
+    a.send("last");
+    return 0;
+}
+"#;
+
+#[test]
+fn string_mail_snapshots_utf8_and_fences_delivery() {
+    let wasm = compile(STRING_FACTORY).unwrap();
+    let native = STRING_FACTORY
+        .replace("Actor.create({", "actor receives string as")
+        .replace("}) with { supervisor = owner; }", "end under owner");
+    compile(&native).unwrap();
+    for bad in [
+        STRING_FACTORY.replace("ActorRef<string>", "ActorRef<int>"),
+        STRING_FACTORY.replace("ActorMail<string>", "ActorMail<bool>"),
+        STRING_FACTORY.replace("a.send(\"last\")", "a.send(42)"),
+        native.replace("receives string", "receives int"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+    let mut child = Command::new("node")
+        .args([
+            "--input-type=module",
+            "-e",
+            r#"
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        import {supervisedHost} from './runtime/supervised-spawn.mjs';
+        const mod = new WebAssembly.Module(readFileSync(0));
+        const owner = {capacity: 2, active: true, generation: 1, authorize: t => t === 0};
+        const output = [];
+        let fail = false;
+        const host = supervisedHost(mod, {
+            print_utf8(s) {
+                if (fail) throw new Error('handler failed');
+                output.push(s);
+                assert.equal(host.deliverNextString(1), false);
+            },
+            print_newline() {}
+        }, [['workers', owner]]);
+        const sender = host.instantiate();
+        assert.equal(sender.main(), 0n);
+        const {guest, type} = host.lookup(1);
+        assert.notEqual(sender.memory, guest.memory);
+        new Uint8Array(sender.memory.buffer).fill(0xff);
+        const base = guest.memory.buffer.byteLength - 65536;
+        const packed = BigInt(base) << 32n;
+        for (const invalid of [1n, packed | 65537n, packed + (1n << 32n)]) {
+            assert.throws(() => guest.actor_receive(type, invalid, 1n), WebAssembly.RuntimeError);
+        }
+        for (let n = 0; n < 3; n++) {
+            assert.equal(host.deliverNextString(1), true);
+            assert.equal(new Uint8Array(guest.memory.buffer, base).some(Boolean), false);
+        }
+        assert.equal(host.deliverNextString(1), false);
+        assert.deepEqual(output, ['café 🦀', '', 'last']);
+        assert.equal(host.instantiate().main(), 0n);
+        fail = true;
+        assert.throws(() => host.deliverNextString(2), /handler failed/);
+        const second = host.lookup(2).guest;
+        assert.equal(new Uint8Array(second.memory.buffer, base).some(Boolean), false);
+        fail = false;
+        assert.equal(host.deliverNextString(2), true);
+        assert.equal(output.at(-1), '');
+        owner.generation++;
+        assert.equal(host.deliverNextString(2), false);
+        assert.equal(host.retire(2), true);
+    "#,
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn bounded_string_inbox_preserves_accepted_messages() {
+    for (msg, expected) in [(String::new(), 64), ("x".repeat(2048), 32)] {
+        let src = STRING_FACTORY
+            .replace("a.send(\"café 🦀\");", &format!("val v = \"{msg}\";"))
+            .replace("a.send(\"\");", &"a.send(v);".repeat(65))
+            .replace("a.send(\"last\");", "");
+        let bytes = compile(&src).unwrap();
+        let mut child = Command::new("node").args(["--input-type=module", "-e", r#"
+            import assert from 'node:assert/strict';
+            import {readFileSync} from 'node:fs';
+            import {supervisedHost} from './runtime/supervised-spawn.mjs';
+            const mod = new WebAssembly.Module(readFileSync(0));
+            const owner = {capacity:1, generation:1, active:true, authorize:()=>true};
+            let count = 0;
+            const host = supervisedHost(mod, {print_utf8(){count++},print_newline(){}}, [['workers',owner]]);
+            assert.throws(() => host.instantiate().main(), /mailbox full/);
+            while (host.deliverNextString(1)) {}
+            assert.equal(count, Number(process.argv[1]));
+        "#, &expected.to_string()]).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        assert!(child.wait().unwrap().success());
     }
 }

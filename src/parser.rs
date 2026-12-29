@@ -866,8 +866,12 @@ impl Parser {
             }
             "ActorRef" => {
                 self.expect(Tok::Lt, "'<' after ActorRef")?;
-                if self.is_word("int") || self.is_word("bool") {
-                    let ty = if self.is_word("int") { Type::IntMailbox } else { Type::BoolMailbox };
+                if matches!(self.word_at(0), Some("int" | "bool" | "string" | "String")) {
+                    let ty = match self.word_at(0) {
+                        Some("int") => Type::IntMailbox,
+                        Some("bool") => Type::BoolMailbox,
+                        _ => Type::StringMailbox,
+                    };
                     self.advance();
                     self.expect(Tok::Gt, "'>'")?;
                     return Ok(ty);
@@ -2472,7 +2476,7 @@ impl Parser {
     fn parse_anonymous_actor(&mut self) -> R<String> {
         let pos = self.pos();
         let unsupported_actor = || Diagnostic::new(pos, "E_ANONYMOUS_ACTOR_UNSUPPORTED",
-            "expected a capture-free actor receives int/bool with a susp receive handler");
+            "expected a capture-free actor receives int/bool/string with a susp receive handler");
         if self.signed_alternative_depth != 0 || self.anonymous_actors.len() >= MAX_FUNCS {
             return Err(unsupported_actor());
         }
@@ -2488,7 +2492,7 @@ impl Parser {
         } else {
             let kind = if self.eat_word("serial") { ActorKind::Serial } else { ActorKind::Default };
             if !self.eat_word("actor") || !self.eat_word("receives")
-                || !matches!(self.word_at(0), Some("int" | "bool")) {
+                || !matches!(self.word_at(0), Some("int" | "bool" | "string" | "String")) {
                 return Err(unsupported_actor());
             }
             let protocol = self.parse_type()?;
@@ -2534,7 +2538,7 @@ impl Parser {
             return Err(unsupported_actor());
         }
         let protocol = receive.payload;
-        if !matches!(protocol, Type::Int | Type::Bool) { return Err(unsupported_actor()); }
+        if !matches!(protocol, Type::Int | Type::Bool | Type::Str) { return Err(unsupported_actor()); }
         if declared.is_some_and(|ty| ty != protocol) {
             return Err(Diagnostic::new(pos, "E_ACTOR_RECEIVES", "receive payload must match receives"));
         }

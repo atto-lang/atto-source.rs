@@ -7,6 +7,40 @@ export function supervisedHost(mod, atto, bindings) {
     imports.atto = Object.create(atto, {
         spawn_under: {value: (ref, type) => authorities.get(ref)?.(type) ?? 0}
     });
+    const sections = WebAssembly.Module.customSections(mod, 'atto.string_mail.v1');
+    if (sections.length > 1) throw new TypeError('duplicate string mailbox metadata');
+    const strings = new Uint8Array(sections[0] ?? 0);
+    const page = 65536;
+    const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+    const live = c => c && c.owner.active === true && c.owner.generation === c.generation;
+
+    // Bind these imports separately for every instance. Source offsets have
+    // meaning only in the sending instance and never enter the queue.
+    function instantiate() {
+        if (!strings.length) return new WebAssembly.Instance(mod, imports).exports;
+        let guest;
+        const local = Object.create(imports.atto);
+        Object.defineProperty(local, 'actor_send_string', {value(id, packed) {
+            const c = children.get(id);
+            if (!live(c) || !c.inbox) throw new RangeError('invalid string mailbox');
+            const offset = Number(BigInt.asUintN(64, packed) >> 32n);
+            const length = Number(packed & 0xffffffffn);
+            if (c.inbox.length >= 64 || length > page - c.bytes)
+                throw new RangeError('string mailbox full');
+            const bytes = new Uint8Array(guest.memory.buffer, offset, length).slice();
+            utf8.decode(bytes);
+            c.inbox.push(bytes);
+            c.bytes += length;
+        }});
+        if (typeof atto.print_utf8 === 'function') {
+            Object.defineProperty(local, 'print_str', {value(offset, length) {
+                atto.print_utf8(utf8.decode(new Uint8Array(guest.memory.buffer, offset, length)));
+            }});
+        }
+        guest = new WebAssembly.Instance(mod, {...imports, atto: local}).exports;
+        return guest;
+    }
+
     let next = 1;
     let initializing = false;
     const owners = new Set();
@@ -35,13 +69,15 @@ export function supervisedHost(mod, atto, bindings) {
                 initializing = true;
                 try {
                     if (!admitted(type)) return 0;
-                    const guest = new WebAssembly.Instance(mod, imports).exports;
+                    if (strings.length && type >= strings.length) return 0;
+                    const guest = instantiate();
                     guest.actor_init(type);
                     // Initialization can re-enter host code and revoke authority.
                     if (!admitted(type) || owned.size >= capacity) return 0;
                     const id = next++;
                     owned.add(id);
-                    children.set(id, {type, guest, owner, generation, owned});
+                    children.set(id, {type, guest, owner, generation, owned,
+                        inbox: strings[type] === 1 ? [] : null, bytes: 0, sequence: 0n, busy: false});
                     return id;
                 } finally {
                     initializing = false;
@@ -52,9 +88,29 @@ export function supervisedHost(mod, atto, bindings) {
     }
     return Object.freeze({
         imports: Object.freeze(imports),
+        instantiate,
+        deliverNextString(id) {
+            const c = children.get(id);
+            if (!live(c) || !c.inbox?.length || c.busy) return false;
+            if (c.sequence === 0x7fffffffffffffffn) throw new RangeError('mail sequence exhausted');
+            const memory = c.guest.memory.buffer;
+            const offset = memory.byteLength - page;
+            const data = c.inbox.shift();
+            c.bytes -= data.length;
+            const target = new Uint8Array(memory, offset, data.length);
+            c.busy = true;
+            try {
+                target.set(data);
+                c.guest.actor_receive(c.type, (BigInt(offset) << 32n) | BigInt(data.length), ++c.sequence);
+                return true;
+            } finally {
+                target.fill(0);
+                c.busy = false;
+            }
+        },
         lookup(id) {
             const c = children.get(id);
-            if (!c || c.owner.active !== true || c.owner.generation !== c.generation) return;
+            if (!live(c)) return;
             return {type: c.type, guest: c.guest, owner: c.owner};
         },
         retire(id) {

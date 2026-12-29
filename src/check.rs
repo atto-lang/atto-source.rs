@@ -107,6 +107,7 @@ pub enum Import {
     SpawnUnder,
     /// `actor_send(ref: i32, value: i64)`: enqueue one message
     ActorSend,
+    ActorSendString,
     /// Private Worker-owned state-container creation/lexical admission hooks.
     StateRegister,
     StateEnter,
@@ -117,7 +118,7 @@ pub enum Import {
 
 impl Import {
     /// Fixed ABI entries only. Supervisor imports are specialized per binding.
-    pub const ALL: [Import; 12] = [
+    pub const ALL: [Import; 13] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -125,6 +126,7 @@ impl Import {
         Import::PrintF64,
         Import::SpawnUnder,
         Import::ActorSend,
+        Import::ActorSendString,
         Import::StateRegister,
         Import::StateEnter,
         Import::StateLeave,
@@ -142,6 +144,7 @@ impl Import {
             Import::SupervisorBinding(_) => "reference",
             Import::SpawnUnder => "spawn_under",
             Import::ActorSend => "actor_send",
+            Import::ActorSendString => "actor_send_string",
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
             Import::StateLeave => "state_leave",
@@ -1669,12 +1672,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
+                if !matches!(t, Type::Int | Type::Bool | Type::Str) {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
+                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int, bool or string",
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
@@ -1699,9 +1702,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 return Err(Diagnostic::new(a.pos, "E_ACTOR_SEND_CONTRACT",
                     "void is not an outbound DATA payload"));
             }
-            if !matches!(declared, Type::Int | Type::Bool) {
+            if !matches!(declared, Type::Int | Type::Bool | Type::Str) {
                 return Err(Diagnostic::new(a.pos, "E_UNSUPPORTED_TYPE",
-                    "outbound DATA payload requires the verified int/bool mailbox profile"));
+                    "outbound DATA payload requires the verified int/bool/string mailbox profile"));
             }
         }
         actors.push(ActorInfo {
@@ -1881,6 +1884,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         funcs[i] = Some(tfunc);
     }
     let task_main = p.funcs[main as usize].is_suspending;
+    if task_main && p.actors.iter().any(|a| a.receive.as_ref().is_some_and(|r| r.payload == Type::Str)) {
+        return Err(Diagnostic::new(p.funcs[main as usize].pos, "E_UNSUPPORTED",
+            "string mailboxes need private guest memory and synchronous entry"));
+    }
     if !tasks.is_empty() && !task_main {
         return Err(Diagnostic::new(p.funcs[main as usize].pos, "E_SUSPEND",
             "susp callables run on the task scheduler: declare 'pub susp fnc main()'"));
@@ -2724,7 +2731,7 @@ fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
-        Type::BoolMailbox | Type::IntMailbox | Type::SupervisorRef =>
+        Type::BoolMailbox | Type::IntMailbox | Type::StringMailbox | Type::SupervisorRef =>
             Err(type_err(pos, "mailbox and supervisor capabilities cannot enter actor state")),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
         _ => Ok(()),
@@ -5678,7 +5685,7 @@ impl<'a> FnCx<'a> {
                 let mut value = self.consume(e)?;
                 if let Type::ActorRef(index) = value.ty {
                     if matches!((want, self.g.actors[index as usize].payload),
-                        (Type::IntMailbox, Type::Int) | (Type::BoolMailbox, Type::Bool)) {
+                        (Type::IntMailbox, Type::Int) | (Type::BoolMailbox, Type::Bool) | (Type::StringMailbox, Type::Str)) {
                         value.ty = want;
                     }
                 }
@@ -7199,7 +7206,7 @@ impl<'a> FnCx<'a> {
                         }),
                         "value" => Ok(TE {
                             e: TExpr::Local(0),
-                            ty: Type::Int,
+                            ty: payload,
                         }),
                         "sequence" => Ok(TE {
                             e: TExpr::Local(1),
@@ -7627,13 +7634,17 @@ impl<'a> FnCx<'a> {
                 }
                 self.instance_call(recv, c, name, args, pos)
             }
-            Type::IntMailbox | Type::BoolMailbox => {
+            Type::IntMailbox | Type::BoolMailbox | Type::StringMailbox => {
                 if name != "send" { return Err(type_err(pos, "a mailbox exposes only send")); }
-                let payload = if recv.ty == Type::IntMailbox { Type::Int } else { Type::Bool };
+                let payload = match recv.ty {
+                    Type::IntMailbox => Type::Int,
+                    Type::BoolMailbox => Type::Bool,
+                    _ => Type::Str,
+                };
                 self.arity("ActorRef.send", 1, args.len(), pos)?;
                 let value = self.value(&args[0])?;
                 if value.ty != payload { return Err(type_err(args[0].pos, "wrong mailbox payload")); }
-                self.imports.push(Import::ActorSend);
+                self.imports.push(if payload == Type::Str { Import::ActorSendString } else { Import::ActorSend });
                 Ok(TE { e: TExpr::Send { target: Box::new(recv), value: Box::new(value) }, ty: Type::Void })
             }
             Type::ActorRef(a) => {
@@ -7670,7 +7681,7 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                self.imports.push(Import::ActorSend);
+                self.imports.push(if payload == Type::Str { Import::ActorSendString } else { Import::ActorSend });
                 Ok(TE {
                     e: TExpr::Send {
                         target: Box::new(recv),

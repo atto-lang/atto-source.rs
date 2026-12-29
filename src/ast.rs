@@ -35,6 +35,7 @@ pub enum Type {
     /// Protocol-only send capabilities, independent of the concrete actor.
     IntMailbox,
     BoolMailbox,
+    StringMailbox,
     /// Non-DATA authority for a synchronous factory parameter.
     SupervisorRef,
     /// First executable ADT profiles; their payloads use the checked module heap.
@@ -79,6 +80,7 @@ impl Type {
             Type::Error => "Error",
             Type::IntMailbox => "ActorRef<int>",
             Type::BoolMailbox => "ActorRef<bool>",
+            Type::StringMailbox => "ActorRef<string>",
             Type::SupervisorRef => "SupervisorRef",
             Type::Callable(_) => "fnc(...)->...",
             Type::Array(_) => "Array<T,layout=...>",
