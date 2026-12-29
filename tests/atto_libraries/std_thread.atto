@@ -1,0 +1,25 @@
+// expect-exit: 42
+import module thread from "atto.std/thread";
+pub fnc main(): int {
+  // Execution bounds: 1 is the only portable value; 0 and 1025 are rejected.
+  if thread.bound_admissible(1) == false do return 1; fi
+  if thread.single_threaded(1) == false do return 2; fi
+  if thread.single_threaded(4) != false do return 3; fi
+  if thread.bound_admissible(0) != false do return 4; fi
+  if thread.bound_admissible(1025) != false do return 5; fi
+  // Capture admission: only owned moves (mode 0) are admissible.
+  if thread.capture_admissible(0) == false do return 6; fi
+  if thread.capture_admissible(1) != false do return 7; fi
+  if thread.capture_admissible(2) != false do return 8; fi
+  if thread.capture_admissible(3) != false do return 9; fi
+  // Borrow capabilities: READ+READ compatible, WRITE pairs are not.
+  if thread.access_compatible(0, 0) == false do return 10; fi
+  if thread.access_compatible(0, 1) != false do return 11; fi
+  if thread.access_compatible(1, 1) != false do return 12; fi
+  // Join/quiescence accounting.
+  if thread.outstanding(3, 1) != 2 do return 13; fi
+  if thread.outstanding(-1, 0) != 0 do return 14; fi
+  if thread.quiescent(2, 2) == false do return 15; fi
+  if thread.quiescent(2, 1) != false do return 16; fi
+  return 42;
+}
