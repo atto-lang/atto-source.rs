@@ -187,7 +187,7 @@ fn checked_exports_have_an_independent_budget() {
     }
     let too_many = format!("{exports}{declarations}fnc overflow(): int {{ return 0; }}");
     let lowered = lower(lex(&too_many).unwrap()).unwrap();
-    let failure = Parser::new(lowered.tokens).parse_program().err().expect("declaration cap");
+    let failure = Parser::new(lowered.tokens).parse_program().expect_err("declaration cap");
     assert_eq!(failure.code, "E_SOURCE_LIMIT");
     let too_many_exports = format!("{}{}", "export pub fnc f0;\n".repeat(129), declarations);
     let failure = lower(lex(&too_many_exports).unwrap()).err().expect("export cap");

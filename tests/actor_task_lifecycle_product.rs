@@ -1,4 +1,6 @@
 // Actual trusted-host ledger differential, not scheduler authentication or guest ABI.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/actor_task_lifecycle.rs"]
 mod actor_task_lifecycle;
 use actor_task_lifecycle::{ActorIncarnation, ActorTaskLedger, TaskError as E, TaskStage as S, TaskWakeTicket};

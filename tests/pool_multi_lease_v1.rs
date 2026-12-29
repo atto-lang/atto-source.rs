@@ -1,4 +1,6 @@
 // HOST_ONLY regression against the existing registry, not a second implementation.
+// Shared production source; this test exercises only part of its API.
+#[allow(dead_code)]
 #[path = "../src/pool_retirement_registry_v1.rs"]
 mod registry;
 use registry::{Error, Registry};

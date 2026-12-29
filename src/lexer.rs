@@ -18,6 +18,7 @@ pub enum Tok {
     Int(Option<u64>),
     /// Float literal, stored as `f64::to_bits` so `Tok` stays `Eq`.
     Float(u64),
+    /// Duration literal normalized to milliseconds: `100ms`, `2s`.
     Duration(u64),
     Str(String),
     /// A value-only pipe template. Never a quoted import path or metadata literal.
@@ -33,9 +34,10 @@ pub enum Tok {
     Colon,
     ColonColon,
     Arrow,
-    /// Exact contiguous return-first callable delimiter `<-`.
+    /// Return-first callable delimiters `<-` and `•`; same parser token.
     LeftArrow,
-    Bullet,
+    /// U+2022 return-first signature delimiter, never a binding transfer.
+    SignatureBullet,
     FatArrow,
     Dot,
     /// Exact contiguous `...` token. Interpretation is restricted to pattern context.
@@ -57,16 +59,19 @@ pub enum Tok {
     YieldStar,
     Slash,
     Bang,
+    Dollar,
     UnicodeNot,
     Question,
     Pipe,
     PipeGt,
+    /// Right-associative functional application: f <| value.
     PipeLt,
     Amp,
     Caret,
     Tilde,
     At,
-    // Compiler-only marker; never emitted by lex.
+    /// Compiler-generated proof marker. The lexer never emits this token;
+    /// only a validated file-export directive can create it.
     CheckedFileExport,
     Eof,
 }
@@ -147,17 +152,34 @@ pub(crate) fn reject_unsafe_guest_tokens(tokens: &[Token]) -> Result<(), Diagnos
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    // Scan raw source before comments or quoted literals can hide controls.
+    let (mut raw_line, mut raw_col) = (1u32, 1u32);
+    let mut raw_previous_cr = false;
+    for c in source.chars() {
+        // Report the first prohibited raw scalar before comment/string elision.
+        let raw_pos = Pos { line: raw_line, col: raw_col };
+        if c == '\0' {
+            return Err(Diagnostic::new(raw_pos, "E_NUL", "NUL characters are not allowed in source"));
+        }
+        if matches!(c, '\u{001b}' | '\u{007f}') {
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "source contains terminal control"));
+        }
+        if matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}') {
+            return Err(Diagnostic::new(raw_pos, "E_SOURCE_CONTROL", "unsupported Unicode line separator in source"));
+        }
+        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
+                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
+        }
+        advance_source_position(c, &mut raw_previous_cr, &mut raw_line, &mut raw_col);
+    }
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let mut previous_cr = false;
     macro_rules! bump {
         () => {{
-            if chars[i] == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
+            advance_source_position(chars[i], &mut previous_cr, &mut line, &mut col);
             i += 1;
         }};
     }
@@ -167,7 +189,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == '\0' {
             return Err(Diagnostic::new(pos, "E_NUL", "NUL characters are not allowed in source"));
         }
-        if matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}') {
+        if matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c') {
             bump!();
             continue;
         }
@@ -215,10 +237,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             out.push(Token { tok: Tok::PipeStr(value), pos });
             continue;
         }
-        // Exact standalone suspension-effect aliases, outside literals/comments.
         if matches!(c, '⧖' | '∂') {
             bump!();
-            out.push(Token { tok: Tok::Ident("suspends".into()), pos });
+            out.push(Token { tok: Tok::Ident("suspends".to_owned()), pos });
             continue;
         }
         if c.is_alphabetic() || c == '_' || c == '〇' {
@@ -227,19 +248,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 s.push(chars[i]);
                 bump!();
             }
-            // Mandatory separator for complete Atto keyword suffixes.
-            // Keep != and exact !eq comparison token boundaries unchanged.
+            // Mandatory separator for complete Atto keyword suffixes (#449).
+            // Keep != and exact !eq comparison token boundaries unchanged, and
+            // keep the blocked trap!? candidate separate (spec #468).
             if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "copy"
                 | "take" | "move" | "borrow" | "share" | "mut" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand"
                 | "checkpoint" | "fork" | "migrate" | "hibernate" | "restore"
                 | "suspend" | "resume" | "terminate")
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
+                && !(s == "trap" && chars.get(i + 1) == Some(&'?'))
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+                    && chars.get(i + 3).is_none_or(|c| !(c.is_alphanumeric() || *c == '_' || *c == '〇')))
             {
                 let after = i + if s == "copy" && chars.get(i + 1) == Some(&'!') { 2 } else { 1 };
-                if !chars.get(after).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}')) {
+                if !chars.get(after).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c')) {
                     return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
                         "whitespace required after bang keyword"));
                 }
@@ -252,7 +275,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             if s == "mut" && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+                    && chars.get(i + 3).is_none_or(|c| !c.is_alphanumeric() && *c != '_'))
             {
                 bump!();
             }
@@ -262,25 +285,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic")
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
+                && chars.get(i + 1) != Some(&'?')
                 && !(chars.get(i + 1) == Some(&'e')
                     && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
+                    && chars.get(i + 3).is_none_or(|c| !c.is_alphanumeric() && *c != '_'))
             {
-                s.push('!');
-                bump!();
-            }
-            // Reconcile the exception-keyword subset of #449/#331 here.
-            // Do not change existing ownership-bang spellings or comparisons.
-            if matches!(s.as_str(), "trap" | "throw" | "raise" | "panic")
-                && chars.get(i) == Some(&'!')
-                && chars.get(i + 1) != Some(&'=')
-                && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                    && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
-            {
-                if !chars.get(i + 1).is_some_and(|c| matches!(*c, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}')) {
-                    return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
-                        "whitespace required after bang keyword"));
-                }
                 s.push('!');
                 bump!();
             }
@@ -299,7 +308,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 bump!();
                 Tok::YieldStar
             } else {
-                Tok::Ident(s)
+                Tok::Ident(if s == "susp" { "suspends".to_owned() } else { s })
             };
             out.push(Token { tok, pos });
             continue;
@@ -376,7 +385,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     bump!();
                 }
             }
-            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_') {
+            if i < chars.len() && chars[i] == 'i' && !chars.get(i + 1).is_some_and(|d| d.is_alphanumeric() || *d == '_' || *d == '〇') {
                 return Err(Diagnostic::new(
                     pos,
                     "E_UNSUPPORTED_TYPE",
@@ -516,15 +525,20 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('=', Some('>')) => (Tok::FatArrow, 2),
             ('=', _) => (Tok::Assign, 1),
             ('!', Some('=')) => (Tok::NotEq, 2),
-            ('¬', _) => (Tok::UnicodeNot, 1),
+            // Keep compiler-private identifiers outside the source alphabet.
+            ('$', Some(next)) if next == '_' || next.is_alphanumeric() => {
+                return Err(Diagnostic::new(pos, "E_TOKEN", "unexpected character"));
+            }
+            ('$', _) => (Tok::Dollar, 1),
             ('!', _) => (Tok::Bang, 1),
+            ('¬', _) => (Tok::UnicodeNot, 1),
             // Keep the last bracket of '<<<=' / '>>>=' separate from
             // '='. This also protects unspaced triple generic closers
             // (e.g. T<U<V<W>>>=value) from becoming comparison tokens.
             ('<', Some('=')) if i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<' =>
                 (Tok::Lt, 1),
             ('<', Some('-')) => (Tok::LeftArrow, 2),
-            ('•', _) => (Tok::Bullet, 1),
+            ('•', _) => (Tok::SignatureBullet, 1),
             ('<', Some('|')) => (Tok::PipeLt, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('<', _) => (Tok::Lt, 1),
@@ -564,21 +578,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             _ => return Err(Diagnostic::new(pos, "E_TOKEN", "unexpected character")),
         };
-        // Do not fuse a separated unary bang into an ownership operation.
-        // Exact !eq and != remain comparison syntax.
-        if tok == Tok::Bang
-            && !(chars.get(i + 1) == Some(&'e') && chars.get(i + 2) == Some(&'q')
-                && chars.get(i + 3).map_or(true, |c| !c.is_alphanumeric() && *c != '_'))
-        {
-            if let Some(Token { tok: Tok::Ident(word), pos: previous }) = out.last() {
-                if matches!(word.as_str(), "copy" | "borrow" | "take" | "move" | "share" | "freeze" | "weak" | "pin" | "drop")
-                    && (previous.line != pos.line || previous.col + word.chars().count() as u32 != pos.col)
-                {
-                    return Err(Diagnostic::new(pos, "E_BANG_KEYWORD_WHITESPACE",
-                        "ownership bang must be attached to its contextual keyword"));
-                }
-            }
-        }
         for _ in 0..len {
             bump!();
         }
@@ -588,16 +587,92 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         tok: Tok::Eof,
         pos: Pos { line, col },
     });
-    let (mut raw_line, mut raw_col) = (1u32, 1u32);
-    for &c in &chars {
-        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-            return Err(Diagnostic::new(Pos { line: raw_line, col: raw_col },
-                "E_SOURCE_BIDI", "bidirectional Unicode control in source"));
-        }
-        if c == '\n' { raw_line += 1; raw_col = 1; } else { raw_col += 1; }
-    }
     reject_unsafe_guest_tokens(&out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod suspension_alias_lex_tests {
+    use super::*;
+    #[test]
+    fn exact_aliases_share_the_existing_effect_word() {
+        for spelling in ["suspends", "susp", "⧖", "∂"] {
+            let source = format!("{spelling} fnc");
+            let tokens = lex(&source).expect("valid alias");
+            assert_eq!(tokens[0].tok, Tok::Ident("suspends".into()));
+            assert_eq!(tokens[1].tok, Tok::Ident("fnc".into()));
+            assert_eq!(tokens[0].pos.col, 1);
+            assert_eq!(tokens[1].pos.col, spelling.chars().count() as u32 + 2);
+        }
+        let tokens = lex("suspension susp2 π \"⧖ ∂ susp\" // ⧖ ∂").unwrap();
+        for (i, name) in ["suspension", "susp2", "π"].iter().enumerate() {
+            assert_eq!(tokens[i].tok, Tok::Ident((*name).into()));
+        }
+        assert_eq!(tokens[3].tok, Tok::Str("⧖ ∂ susp".into()));
+        assert_eq!(tokens[4].tok, Tok::Eof);
+    }
+}
+
+#[cfg(test)]
+mod ownership_arrow_lex_tests {
+    use super::*;
+
+    #[test]
+    fn bullet_and_contiguous_arrow_are_distinct() {
+        let tokens = lex("<- • < - -> <=").unwrap();
+        let actual: Vec<_> = tokens.into_iter().map(|t| t.tok).collect();
+        assert_eq!(actual, vec![Tok::LeftArrow, Tok::SignatureBullet, Tok::Lt, Tok::Minus, Tok::Arrow, Tok::Le, Tok::Eof]);
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_produce_arrows() {
+        let tokens = lex("\"<- •\" // <- •\n42").unwrap();
+        assert_eq!(tokens[0].tok, Tok::Str("<- •".into()));
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(tokens[2].tok, Tok::Eof);
+    }
+}
+
+
+#[cfg(test)]
+mod pipe_template_admission_tests {
+    use super::*;
+
+    #[test]
+    fn static_pipe_templates_publish_only_value_tokens() {
+        for (source, value) in [("@|x|", "x"), ("@@333|A | B333|", "A | B"), ("@@EOF|α😀 EOF|", "α😀 ")] {
+            assert!(matches!(&lex(source).unwrap()[0].tok, Tok::PipeStr(s) if s == value));
+        }
+        assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
+        assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
+        // The source-wide bidirectional-control gate runs before template admission.
+        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_SOURCE_BIDI");
+        assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
+        assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
+        assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
+        assert!(lex("/* @@bad tag| */ 7").is_ok());
+        assert!(matches!(&lex("\"@@EOF| @|\"").unwrap()[0].tok, Tok::Str(s) if s == "@@EOF| @|"));
+    }
+}
+
+#[cfg(test)]
+mod removed_rt_fail_v1_tests {
+    use super::*;
+    #[test]
+    fn rejects_removed_operation_across_trivia_and_unreachable_source() {
+        for source in ["rt fail", "rt\tfail", "rt\nfail", "rt /* outer /* nested */ */ fail",
+                       "rt // comment\n fail", "return 42; rt fail"] {
+            let diagnostic = lex(source).expect_err(source);
+            assert_eq!(diagnostic.code, "E_REMOVED_RT_FAIL", "{source}");
+        }
+    }
+    #[test]
+    fn preserves_comments_literals_identifiers_and_punctuation() {
+        for source in ["// rt fail\n42", "/* rt fail /* nested */ */ 42", "\"rt fail\"",
+                       "rt_failure", "fail", "rt + fail", "rt /* fail */ other"] {
+            assert!(lex(source).is_ok(), "{source}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -673,49 +748,127 @@ fn mandatory_bang_keyword_separator_rejects_compact_forms() {
     }
 }
 
-
 #[cfg(test)]
-mod pipe_template_admission_tests {
+mod line_ending_parity_tests {
     use super::*;
 
     #[test]
-    fn static_pipe_templates_publish_only_value_tokens() {
-        for (source, value) in [("@|x|", "x"), ("@@333|A | B333|", "A | B"), ("@@EOF|α😀 EOF|", "α😀 ")] {
-            assert!(matches!(&lex(source).unwrap()[0].tok, Tok::PipeStr(s) if s == value));
+    fn line_comment_and_position_parity() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let source = format!("// fake /*{newline}  next");
+            let tokens = lex(&source).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Ident("next".into()), "{source:?}");
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 3 });
+            assert_eq!(tokens[1].tok, Tok::Eof);
+            let bad = format!("// fake /*{newline}  \0");
+            let error = lex(&bad).unwrap_err();
+            assert_eq!(error.code, "E_NUL");
+            assert_eq!(error.pos, Pos { line: 2, col: 3 });
+            let block = format!("/*{newline}*/ next");
+            let tokens = lex(&block).unwrap();
+            assert_eq!(tokens[0].pos, Pos { line: 2, col: 4 });
         }
-        assert!(matches!(&lex("sql<>@@SQL|SELECT 1SQL|").unwrap()[3].tok, Tok::PipeStr(s) if s == "SELECT 1"));
-        assert_eq!(lex(&format!("@|{}|", "é".repeat(2049))).unwrap_err().code, "E_SOURCE_LIMIT");
-        assert_eq!(lex("@|\u{202e}|").unwrap_err().code, "E_PIPE_TEMPLATE_SOURCE_CONTROL");
-        assert_eq!(lex("@@|x|").unwrap_err().code, "E_PIPE_TEMPLATE_EMPTY_TAG");
-        assert_eq!(lex("@|${x}|").unwrap_err().code, "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED");
-        assert!(matches!(&lex("@Doc").unwrap()[0].tok, Tok::At));
-        assert!(lex("/* @@bad tag| */ 7").is_ok());
-        assert!(matches!(&lex("\"@@EOF| @|\"").unwrap()[0].tok, Tok::Str(s) if s == "@@EOF| @|"));
+        let tokens = lex("a\r\nb\r\rc\n d").unwrap();
+        let positions: Vec<_> = tokens[..4].iter().map(|t| t.pos).collect();
+        assert_eq!(positions, vec![
+            Pos { line: 1, col: 1 }, Pos { line: 2, col: 1 },
+            Pos { line: 4, col: 1 }, Pos { line: 5, col: 2 },
+        ]);
     }
+}
+
+fn advance_source_position(c: char, previous_cr: &mut bool, line: &mut u32, col: &mut u32) {
+    match c {
+        '\r' => { *line += 1; *col = 1; }
+        '\n' if *previous_cr => {}
+        '\n' => { *line += 1; *col = 1; }
+        _ => { *col += 1; }
+    }
+    *previous_cr = c == '\r';
 }
 
 #[cfg(test)]
-mod removed_rt_fail_v1_tests {
+mod lexical_refinement_tests {
     use super::*;
-    #[test]
-    fn rejects_removed_operation_across_trivia_and_unreachable_source() {
-        for source in ["rt fail", "rt\tfail", "rt\nfail", "rt /* outer /* nested */ */ fail",
-                       "rt // comment\n fail", "return 42; rt fail"] {
-            let diagnostic = lex(source).expect_err(source);
-            assert_eq!(diagnostic.code, "E_REMOVED_RT_FAIL", "{source}");
-        }
-    }
-    #[test]
-    fn preserves_comments_literals_identifiers_and_punctuation() {
-        for source in ["// rt fail\n42", "/* rt fail /* nested */ */ 42", "\"rt fail\"",
-                       "rt_failure", "fail", "rt + fail", "rt /* fail */ other"] {
-            assert!(lex(source).is_ok(), "{source}");
-        }
-    }
-}
 
-// Both collection spread and rest patterns use the same three-dot token.
-impl Tok {
-    #[allow(non_upper_case_globals)]
-    pub const Spread: Self = Self::Ellipsis;
+    // Independent prefix normalization: intentionally does not reuse
+    // advance_source_position, its previous-CR flag or its counters.
+    fn oracle(prefix: &str) -> Pos {
+        let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n");
+        Pos {
+            line: normalized.chars().filter(|&c| c == '\n').count() as u32 + 1,
+            col: normalized.rsplit('\n').next().unwrap().chars().count() as u32 + 1,
+        }
+    }
+
+    #[test]
+    fn production_positions_refine_normalized_prefixes() {
+        let alphabet = ['x', ' ', '\r', '\n', 'π', '🚀'];
+        let mut cases = 0usize;
+        let mut boundaries = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                let mut source = String::new();
+                let mut line = 1u32;
+                let mut col = 1u32;
+                let mut prior = false;
+                assert_eq!(Pos { line, col }, oracle(&source));
+                boundaries += 1;
+                for _ in 0..len {
+                    let c = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                    source.push(c);
+                    advance_source_position(c, &mut prior, &mut line, &mut col);
+                    assert_eq!(Pos { line, col }, oracle(&source), "{source:?}");
+                    boundaries += 1;
+                }
+                // Raw preflight sees the exact same prefix even inside a comment.
+                let input = format!("/*{source}\0");
+                let error = lex(&input).unwrap_err();
+                assert_eq!(error.code, "E_NUL");
+                assert_eq!(error.pos, oracle(&format!("/*{source}")), "{source:?}");
+                // Token-path positions use the same transition but a separate loop.
+                let prefix = format!("/*{source}*/ ");
+                let tokens = lex(&format!("{prefix}next")).unwrap();
+                assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                assert_eq!(tokens[0].pos, oracle(&prefix), "{source:?}");
+                assert_eq!(tokens[1].tok, Tok::Eof);
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 55_987);
+        assert_eq!(boundaries, 380713);
+        println!("LEXICAL_REFINEMENT cases={cases} boundaries={boundaries}");
+    }
+
+    #[test]
+    fn production_nested_comment_depth_and_quote_shielding() {
+        for newline in ["\n", "\r", "\r\n"] {
+            for depth in 1..=65usize {
+                let prefix = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth));
+                let input = format!("{prefix} next");
+                if depth <= 64 {
+                    let tokens = lex(&input).unwrap();
+                    assert_eq!(tokens[0].tok, Tok::Ident("next".into()));
+                    assert_eq!(tokens[0].pos, oracle(&format!("{prefix} ")));
+                    assert_eq!(tokens[1].tok, Tok::Eof);
+                    let unfinished = format!("{}{}{}", "/*".repeat(depth), newline, "*/".repeat(depth - 1));
+                    let error = lex(&unfinished).unwrap_err();
+                    assert_eq!(error.code, "E_COMMENT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                } else {
+                    let error = lex(&input).unwrap_err();
+                    assert_eq!(error.code, "E_SOURCE_LIMIT");
+                    assert_eq!(error.pos, Pos { line: 1, col: 1 });
+                }
+            }
+            let quoted = format!("\"/* // */\" '/* // */' // fake /*{newline}next");
+            let tokens = lex(&quoted).unwrap();
+            assert_eq!(tokens[0].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[1].tok, Tok::Str("/* // */".into()));
+            assert_eq!(tokens[2].tok, Tok::Ident("next".into()));
+            assert_eq!(tokens[2].pos, Pos { line: 2, col: 1 });
+            assert_eq!(tokens[3].tok, Tok::Eof);
+        }
+    }
 }

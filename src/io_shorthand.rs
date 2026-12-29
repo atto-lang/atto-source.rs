@@ -22,6 +22,9 @@ pub struct IoShorthand {
     pub mode: Mode,
     pub source_or_sink: String,
     pub binder: Option<String>,
+    /// Qualified RHS of one checked write: never a hidden stream pump.
+    /// The guest must reject known stream handles (e.g. stdio.in) as values.
+    pub readable_rhs_candidate: Option<String>,
     /// True for reversed read-binding syntax with the binder on the left.
     pub read_binder_on_left: bool,
     /// Operator start position. Payload is intentionally not evaluated.
@@ -77,6 +80,45 @@ fn path(tokens: &[Token], start: usize, end: usize) -> Option<String> {
         if i == end { return None; }
     }
     Some(components.join("."))
+}
+
+/// Restricted syntax candidate only: prefix bang followed by a qualified
+/// value path. Computed operands require the real expression parser.
+fn explicit_owned_path(tokens: &[Token], start: usize, end: usize) -> bool {
+    let Some(verb) = tokens.get(start).and_then(word) else { return false; };
+    if !matches!(verb, "copy" | "take" | "share" | "borrow") {
+        return false;
+    }
+    let Some(first) = tokens.get(start + 1) else { return false; };
+    if first.tok != Tok::Bang
+        || start + 1 >= end
+        || tokens[start].pos.line != first.pos.line
+        || tokens[start].pos.col.checked_add(verb.len() as u32) != Some(first.pos.col)
+    {
+        return false;
+    }
+    let mut cursor = start + 2;
+    if verb == "copy" && cursor < end && tokens[cursor].tok == Tok::Bang {
+        if first.pos.line != tokens[cursor].pos.line
+            || first.pos.col.checked_add(1) != Some(tokens[cursor].pos.col)
+        {
+            return false;
+        }
+        cursor += 1;
+    }
+    if cursor >= end {
+        return false;
+    }
+    let bang = &tokens[cursor - 1];
+    if bang.pos.line == tokens[cursor].pos.line
+        && bang.pos.col.checked_add(1) == Some(tokens[cursor].pos.col)
+    {
+        return false;
+    }
+    if verb == "borrow" && word(&tokens[cursor]) == Some("mut") {
+        cursor += 1;
+    }
+    path(tokens, cursor, end).is_some()
 }
 
 /// A `when` I/O guard belongs to the immediately enclosing select body.
@@ -297,30 +339,43 @@ fn inspect_inner(tokens: &[Token], scalar_declarations: bool) -> Result<Vec<IoSh
             // The parser inserts a checked int ascription and normal binding.
             continue;
         }
-        let (direction, subject, binder) = if reversed_read {
+        let (direction, subject, binder, readable_rhs_candidate) = if reversed_read {
             let binding = read_binder(tokens, lhs_start, i, op_pos)?;
             let source = path(tokens, rhs_start, end)
                 .ok_or_else(|| syntax(op_pos,
                     "reversed read requires a qualified readable source; computed expressions are not yet supported"))?;
-            (Direction::Read, source, Some(binding))
+            (Direction::Read, source, Some(binding), None)
         } else if operator == Direction::Read {
-            let binding = read_binder(tokens, rhs_start, end, op_pos)?;
-            (Direction::Read, lhs_path.unwrap(), Some(binding))
+            if matches!(tokens.get(rhs_start).and_then(word), Some("val" | "let" | "const")) {
+                let binding = read_binder(tokens, rhs_start, end, op_pos)?;
+                (Direction::Read, lhs_path.unwrap(), Some(binding), None)
+            } else {
+                // '>>' is always ONE read to a fresh val/let binder.
+                // Continuous connections use the 'pipe' keyword, not
+                // a bare source >> sink or an existing-local assignment.
+                return Err(syntax(op_pos,
+                    "read shorthand requires val/let binder; use 'pipe' for a continuous connection"));
+            }
         } else {
             for j in rhs_start..end {
                 if op_at(tokens, j).is_some() {
                     return Err(syntax(op_pos, "chained I/O direction operators are not allowed in v1"));
                 }
             }
-            (Direction::Write, lhs_path.unwrap(), None)
+            // Exactly one write. A readable endpoint must not be promoted
+            // to an implicit continuous pump by the capability checker.
+            let candidate = path(tokens, rhs_start, end);
+            (Direction::Write, lhs_path.unwrap(), None, candidate)
         };
         found.push(IoShorthand {
             direction, context, mode, source_or_sink: subject, binder,
+            readable_rhs_candidate,
             read_binder_on_left: reversed_read, pos: op_pos,
         });
     }
     Ok(found)
 }
+
 
 /// Parse-only continuous connection. The complete typed and cancellable
 /// guest runtime is not available in the browser compiler.
@@ -377,43 +432,4 @@ pub fn inspect_pipe(tokens: &[Token]) -> Result<Vec<PipeCandidate>, Diagnostic> 
         out.push(PipeCandidate { source: source?, sink: sink?, pos });
     }
     Ok(out)
-}
-
-/// Restricted syntax candidate only: prefix bang followed by a qualified
-/// value path. Computed operands require the real expression parser.
-fn explicit_owned_path(tokens: &[Token], start: usize, end: usize) -> bool {
-    let Some(verb) = tokens.get(start).and_then(word) else { return false; };
-    if !matches!(verb, "copy" | "take" | "share" | "borrow") {
-        return false;
-    }
-    let Some(first) = tokens.get(start + 1) else { return false; };
-    if first.tok != Tok::Bang
-        || start + 1 >= end
-        || tokens[start].pos.line != first.pos.line
-        || tokens[start].pos.col.checked_add(verb.len() as u32) != Some(first.pos.col)
-    {
-        return false;
-    }
-    let mut cursor = start + 2;
-    if verb == "copy" && cursor < end && tokens[cursor].tok == Tok::Bang {
-        if first.pos.line != tokens[cursor].pos.line
-            || first.pos.col.checked_add(1) != Some(tokens[cursor].pos.col)
-        {
-            return false;
-        }
-        cursor += 1;
-    }
-    if cursor >= end {
-        return false;
-    }
-    let bang = &tokens[cursor - 1];
-    if bang.pos.line == tokens[cursor].pos.line
-        && bang.pos.col.checked_add(1) == Some(tokens[cursor].pos.col)
-    {
-        return false;
-    }
-    if verb == "borrow" && word(&tokens[cursor]) == Some("mut") {
-        cursor += 1;
-    }
-    path(tokens, cursor, end).is_some()
 }

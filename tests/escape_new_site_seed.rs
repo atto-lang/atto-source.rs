@@ -99,8 +99,6 @@ fn checked_new_receipt_emits_explicit_class_kind(){
     assert!(report.retains.is_empty());
     assert_eq!(report.coverage,"partial");
     assert!(!report.placement_authorized);
-    assert!(report.gap.contains("original allocation provenance"));
-    assert_eq!(report.sites[0].boundary_mask,32);
     let site=&report.sites[0];
     assert_eq!(site.class,"C");
     assert_eq!(site.function,"main");
@@ -128,4 +126,27 @@ fn checked_new_receipt_preserves_independent_return_and_unknown_bits(){
         atto_compiler::sha256::hex_digest(&guest),
         report.gap,site.id,site.function,site.arity,site.ordinal,site.class,site.line,site.col);
     assert_eq!(receipt,expected);
+}
+
+#[test]
+fn checked_new_receipt_is_valid_json_and_remains_partial(){
+    let source="define class C as pub let int x = 21; end pub fnc main(): int { val a = new C(); return a.x; }";
+    let bytes=compile(source).unwrap();
+    let receipt=atto_compiler::escape_new_site_seed::compile_checked_new_receipt(source,"src/main.atto").unwrap();
+    assert!(receipt.starts_with('{') && receipt.ends_with('}'));
+    for field in [
+        r#""schema":"atto-checked-new-seed-v1""#,
+        r#""producer":"atto-source.rs""#,
+        r#""unit":"src/main.atto""#,
+        r#""coverage":"partial""#,
+        r#""placement_authorized":false"#,
+        r#""class":"C""#,
+        r#""boundary_mask":32"#,
+        r#""retains":[]"#,
+    ] {
+        assert!(receipt.contains(field), "missing {field} in {receipt}");
+    }
+    assert!(receipt.contains("original allocation provenance"));
+    assert!(receipt.contains(&format!(r#""guest_sha256":"{}""#, atto_compiler::sha256::hex_digest(&bytes))));
+    assert_eq!(receipt.matches(r#""kind":"#).count(), 1);
 }

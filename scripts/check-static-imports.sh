@@ -7,10 +7,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 {
     echo 'pub const SOURCE_CAP: usize = 65536; pub use diag::{Diagnostic,Pos};'
+    echo "pub mod import_link {"
+    sed -n "/^pub(crate) const TEST_SCALAR_ALIASES:/,/^];/p" src/import_link.rs
+    echo "}"
     echo 'pub mod parser {'
     sed -n '/^const RESERVED:/,/^];/p; /^pub fn is_reserved(/,/^}/p' src/parser.rs
     echo '}'
-    sed -n '/^fn is_scoped_span_guest(/,/^}/p' src/lib.rs
+    sed -n '/^pub(crate) fn is_scoped_span_guest(/,/^}/p' src/lib.rs
     # Include the actual diagnostic types and formatting. Report generation
     # invokes the full compiler, which is outside this resolver-only harness.
     echo 'pub mod diag {'

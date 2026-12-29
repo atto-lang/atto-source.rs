@@ -87,7 +87,7 @@ fn typed_and_untyped_imports_share_the_same_collision_domain() {
         "E_DUPLICATE"
     );
     reject(
-        "import const ok as local from \"std.http\"; import const fail as local from pkg \"other.pkg\";",
+        "import const ok as local from \"std.http\"; import const fail as local from \"other.pkg\";",
         "E_DUPLICATE"
     );
     reject(
@@ -153,5 +153,7 @@ fn parser_only_does_not_claim_executable_package_linker() {
 fn public_const_prefix_does_not_admit_other_public_definitions() {
     reject("define pub let int x = 1;", "E_SYNTAX");
     reject("define pub const mut int x = 1;", "E_SYNTAX");
-    reject("import const a from \"other.pkg\";", "E_SYNTAX");
+    // Dotted selectors name packages without `pkg`; non-dotted ones need it
+    // (atto-spec constant-imports-v1).
+    reject("import const a from \"other\";", "E_SYNTAX");
 }

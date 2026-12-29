@@ -13,9 +13,10 @@ const RESERVED: &str = "__atto_file_import_";
 const MAX_FILES: usize = 16;
 const MAX_BINDINGS: usize = 256;
 const MAX_TOKENS: usize = 32768;
+
 const BUILTIN_TEST_SCALAR_KEY: &str = "__atto_compiler_owned_testing_scalar";
 const BUILTIN_TEST_SCALAR_SOURCE: &str = include_str!("../stdlib/testing_scalar.atto");
-const TEST_SCALAR_ALIASES: [&str; 4] = [
+pub(crate) const TEST_SCALAR_ALIASES: [&str; 4] = [
     "std/testing_scalar", "std/testing_scalar.atto",
     "atto.std/testing_scalar", "atto.std/testing_scalar.atto"
 ];
@@ -135,8 +136,7 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         let explicit_selector = (word(toks.get(i), "fnc") || word(toks.get(i), "class"))
             && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(name))
                 if name != "from" && name != "as");
-        let scalar = scalar_header(&toks[i-1..]);
-        if (explicit_selector && !scalar) || crate::import_v2::is_mixed(toks, i) {
+        if explicit_selector || crate::import_v2::is_mixed(toks, i) {
             let (mut typed, end) = crate::import_v2::parse_mixed(toks, i)?;
             if !crate::import_v2::local_file_view_group(&typed) {
                 return Err(diagnostic(pos, "E_UNSUPPORTED", "only flat local direct-function selections and one file namespace view are linked"));
@@ -156,10 +156,6 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             if result.len() > MAX_BINDINGS { return Err(diagnostic(pos, "E_SOURCE_LIMIT", "too many import declarations")); }
             i = end;
             continue;
-        }
-        if scalar && word(toks.get(i), "fnc") {
-            if !explicit_selector { return Err(diagnostic(pos, "E_IMPORT", "expected a named scalar function")); }
-            i += 1;
         }
         let mut namespace = None;
         let mut names = Vec::new();
@@ -200,7 +196,6 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
             }
         }
         require_word(toks, &mut i, "from", pos)?;
-
         if word(toks.get(i), "pkg") {
             return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver"));
         }
@@ -842,26 +837,4 @@ fn build_project_graph(
         Some(LinkedProject { tokens:combined,bodies })
     } else { None };
     Ok((ProjectGraphPlan { entry:id,postorder:plan.postorder,edges:plan.edges },linked))
-}
-
-/// Only direct compiler-owned slash-form selectors use this compatibility
-/// linker. An explicit pkg domain must never acquire builtin authority.
-pub(crate) fn scalar_header(t: &[Token]) -> bool {
-    word(t.first(), "import") && (word(t.get(1), "fnc") || matches!(t.get(1).map(|t| &t.tok), Some(Tok::Star)))
-        && t.split(|t| t.tok == Tok::Semi).next().is_some_and(|clause| {
-            matches!(clause, [.., from, Token { tok: Tok::Str(s), .. }] if word(Some(from), "from")
-                && (TEST_SCALAR_ALIASES.contains(&s.as_str()) ||
-                    (word(t.get(1), "fnc") && (s.starts_with("std/") || s.starts_with("atto.std/")) &&
-                     crate::library::normalize(s).is_none())))
-        })
-}
-
-/// In single-source mode, report a missing loader for direct file functions.
-/// Only compiler-owned scalar units may be supplied without a project.
-pub(crate) fn closed_header(t: &[Token]) -> bool {
-    scalar_header(t) || (word(t.first(), "import") && word(t.get(1), "fnc")
-        && t.split(|t| t.tok == Tok::Semi).next().is_some_and(|clause| {
-            matches!(clause, [.., from, Token { tok: Tok::Str(s), .. }] if word(Some(from), "from")
-                && (s.starts_with("./") || s.starts_with("../")) && s.ends_with(".atto"))
-        }))
 }

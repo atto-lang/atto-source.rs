@@ -57,12 +57,23 @@ fn unsupported_host_remainder_operator_never_emits_a_guest() {
 }
 
 #[test]
-fn unqualified_internal_module_call_does_not_gain_ambient_authority() {
+fn sibling_calls_are_lexical_and_do_not_grant_importers_ambient_authority() {
     const QUALIFIED: &str = "websocket.websocket_valid_opcode(";
     assert!(WS.contains(QUALIFIED), "expected explicit module-owned helper call");
     let unqualified = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
-    let err = link(GUEST, &unqualified, QUIC, COMPUTE)
-        .expect_err("unqualified same-module helper must not be ambient");
+    // module_lower resolves direct unshadowed sibling calls in the defining module.
+    let qualified = link(GUEST, WS, QUIC, COMPUTE).unwrap();
+    let local = link(GUEST, &unqualified, QUIC, COMPUTE).unwrap();
+    assert_eq!(local, qualified);
+
+    // The same member remains unavailable as a free function in the entry file.
+    let entry = GUEST.replacen("pub fnc main(): int {",
+        "pub fnc main(): int { if !websocket_valid_opcode(1) then return 99; fi", 1);
+    assert_ne!(entry, GUEST);
+    let control = entry.replacen("websocket_valid_opcode(", QUALIFIED, 1);
+    link(&control, WS, QUIC, COMPUTE).expect("explicitly qualified importer");
+    let err = link(&entry, WS, QUIC, COMPUTE)
+        .expect_err("importing a module must not inject its functions into the root scope");
     assert!(matches!(err.code, "E_UNBOUND" | "E_UNKNOWN_NAME" | "E_TYPE" | "E_CALL"),
         "unexpected unqualified call rejection: {err}");
 }

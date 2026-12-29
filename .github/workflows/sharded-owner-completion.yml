@@ -24,6 +24,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           rustc --version
+          rustc --edition=2021 --crate-type lib -D warnings src/owner_completion_pump.rs -o "$RUNNER_TEMP/libpump.rlib"
           lscpu
           for opt in 0 3; do
             rustc --edition=2021 --test -D warnings -C opt-level="$opt" src/sharded_owner_completion.rs -o "$RUNNER_TEMP/tests-$opt"

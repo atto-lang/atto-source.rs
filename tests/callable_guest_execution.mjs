@@ -455,7 +455,8 @@ try {
   for (const [id,body] of [
     ['mutable-source','let offset = 10; val f = |x| -> x+offset; return f(32);'],
     ['forward-source','val f = |x| -> x+offset; const offset = 10; return f(32);'],
-    ['const-callable','const offset = 10; const f = |x| -> x+offset; return f(32);'],
+    // A const callable may capture only a preceding const int literal.
+    ['const-callable','const offset = 5+5; const f = |x| -> x+offset; return f(32);'],
     ['typed-closed','const offset = 10; val f: fnc(int)->int = |x| -> x+offset; return f(32);'],
   ]) {
     const source = join(work,'immutable-capture-reject-'+id+'.atto');
@@ -496,11 +497,11 @@ try {
   }
   for (const [id, body, diagnostic] of [
     ['const-capture','val offset = 2; const f = |x| -> x+offset; return f(40);','E_CAPTURE'],
-    // Const callable bindings remain closed; capturing val bindings use
-    // definition-site scalar snapshots under the separate narrow profile.
-    ['immutable-capture','const offset = 10; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
-    ['capture-repeat','const offset = 10; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
-    ['capture-two','const a = 20; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
+    // A const callable may capture only preceding const int literals; computed
+    // sources need a capturing val with a definition-site scalar snapshot.
+    ['immutable-capture','const offset = 5+5; const f = |x| -> x+offset; return f(32);','E_CAPTURE'],
+    ['capture-repeat','const offset = 5+5; const f = |x| -> offset+x+offset; return f(22);','E_CAPTURE'],
+    ['capture-two','const a = 4*5; const b = 3; const f = |x| -> b-a+x; return f(34);','E_CAPTURE'],
     ['mutable-binding','let f = -> 42; return f();','E_UNSUPPORTED'],
     ['escaping-const','const f = -> 42; val g = f; return 0;','E_UNSUPPORTED'],
   ]) {

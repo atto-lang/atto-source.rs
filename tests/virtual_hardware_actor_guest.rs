@@ -106,7 +106,7 @@ if (got !== process.argv[1])
 console.log('VHW_ACTOR_EXECUTED '+lines.length+' lines panic=0 actors='+actors.length);
 "#;
     let expected = expected_lines.join(",");
-    let mut child = Command::new("node").args(["-e", script, &expected,
+    let mut child = Command::new("node").args(["-e", script, "--", &expected,
             if interleaved { "round-robin" } else { "serial" }])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("Node.js is required for real actor WebAssembly tests");

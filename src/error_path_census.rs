@@ -76,9 +76,9 @@ impl Builder {
                     let candidate=self.add(Kind::Step,vec![handler,throw_target,gap])?;
                     self.sequence(body,next,candidate,depth+1)?
                 },
-                TStmt::Throw(_) | TStmt::Rethrow(_)|TStmt::Raise(_)=>{
+                TStmt::Throw(_)|TStmt::Raise(_)=>{
                     let gap=self.gap()?;
-                    let (kind,target)=if matches!(stmt,TStmt::Throw(_) | TStmt::Rethrow(_)){
+                    let (kind,target)=if matches!(stmt,TStmt::Throw(_)){
                         (Kind::Throw,throw_target)
                     }else{(Kind::Raise,self.add(Kind::Propagate,vec![])?)};
                     // Payload evaluation and dynamic routing may be unknown.
@@ -154,21 +154,27 @@ fn local_type(params: &[Type], locals: &[Type], slot: u32) -> Option<Type> {
     (slot as usize).checked_sub(params.len()).and_then(|index| locals.get(index)).copied()
 }
 
-// This guest stores a string snapshot, with a distinct checked rethrow
-// instruction. Re-wrapping the same message still constructs a fresh Error.
-fn operand_origin(error: &TE, rethrow: bool, params: &[Type], locals: &[Type], active: &[u32]) -> R<OperandOrigin> {
-    if error.ty != Type::Str { return Err(denied("invalid guest error message")); }
-    if !rethrow { return Ok(OperandOrigin::FreshBuiltinError); }
-    match error.e {
-        TExpr::Local(slot) if active.contains(&slot) && local_type(params, locals, slot) == Some(Type::Str) =>
-            Ok(OperandOrigin::CaughtBuiltinError { handle_slot: slot }),
-        _ => Err(denied("rethrow requires a live catch snapshot")),
+fn operand_origin(error: &TE, params: &[Type], locals: &[Type], active: &[u32], owners: &[u32]) -> R<OperandOrigin> {
+    if error.ty != Type::Error { return Err(denied("non-nominal checked error operand")); }
+    let local = |slot| local_type(params, locals, slot);
+    match &error.e {
+        TExpr::ErrorNew { message, message_tmp, handle_tmp }
+            if message.ty == Type::Str && local(*message_tmp) == Some(Type::Str)
+                && local(handle_tmp.index()) == Some(Type::Error)
+                && *message_tmp != handle_tmp.index() => Ok(OperandOrigin::FreshBuiltinError),
+        TExpr::ErrorHandle(slot) if local(slot.index()) == Some(Type::Error)
+            && active.contains(&slot.index()) =>
+                Ok(OperandOrigin::CaughtBuiltinError { handle_slot: slot.index() }),
+        TExpr::ErrorHandle(slot) if local(slot.index()) == Some(Type::Error)
+            && owners.contains(&slot.index()) =>
+                Ok(OperandOrigin::LocalBuiltinError { handle_slot: slot.index() }),
+        _ => Err(denied("unsupported checked error operand or lexical slot")),
     }
 }
 
 fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<LexicalHandlers> {
     let pending = match body.first() {
-        Some(TStmt::UnwindFrame { msg, .. }) if local_type(params, locals, *msg) == Some(Type::Int) => Some(*msg),
+        Some(TStmt::UnwindFrame { msg, .. }) if local_type(params, locals, *msg) == Some(Type::Error) => Some(*msg),
         Some(TStmt::UnwindFrame { .. }) => return Err(denied("invalid pending error slot")),
         _ => None,
     };
@@ -209,9 +215,9 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
                         return Err(denied("invalid catch depth slot"));
                     }
                     let snapshot_slot = match handler.first() {
-                        Some(TStmt::Set(dst, TE { e: TExpr::Local(src), ty: Type::Str }))
-                            if Some(*src) == pending && *dst != *src
-                            && local_type(params, locals, *dst) == Some(Type::Str)
+                        Some(TStmt::Set(dst, TE { e: TExpr::ErrorHandle(src), ty: Type::Error }))
+                            if Some(src.index()) == pending && *dst != src.index()
+                            && local_type(params, locals, *dst) == Some(Type::Error)
                             && !active.contains(dst) && !owners.contains(dst) => *dst,
                         _ => return Err(denied("missing checked catch snapshot")),
                     };
@@ -223,11 +229,45 @@ fn lexical_handlers(body: &[TStmt], params: &[Type], locals: &[Type]) -> R<Lexic
                     walk(handler, WalkPosition { outer, depth: depth+1 }, ordinal, out, input, active, owners)?;
                     active.pop();
                 }
+                TStmt::Set(dst, error @ TE { e: TExpr::ErrorNew { handle_tmp, .. }, .. }) => {
+                    if local_type(params, locals, *dst) != Some(Type::Error)
+                        || Some(*dst) == pending || *dst == handle_tmp.index()
+                        || active.contains(dst) || owners.contains(dst) {
+                        return Err(denied("invalid lexical Error owner"));
+                    }
+                    operand_origin(error, params, locals, active, owners)?;
+                    owners.push(*dst);
+                    // Construction can still fail; no normal-flow proof.
+                    out.opaque_regions += 1;
+                }
+                TStmt::Set(dst, TE { e: TExpr::ErrorHandle(src), ty: Type::Error }) => {
+                    let source = src.index();
+                    if Some(source) == pending && active.last() == Some(dst) {
+                        // Compiler-issued catch snapshot, validated on handler entry.
+                        out.opaque_regions += 1;
+                    } else {
+                        // The parent compiler admits moves only in the sequential
+                        // function body. Never infer moves across control-flow joins.
+                        if depth != 0 || !active.is_empty()
+                            || local_type(params, locals, *dst) != Some(Type::Error)
+                            || *dst == source || Some(*dst) == pending
+                            || owners.contains(dst) {
+                            return Err(denied("invalid lexical Error move"));
+                        }
+                        let index = owners.iter().position(|&s| s == source)
+                            .ok_or_else(|| denied("move from inactive Error owner"))?;
+                        if local_type(params, locals, source) != Some(Type::Error) {
+                            return Err(denied("invalid Error move source"));
+                        }
+                        owners[index] = *dst;
+                        out.opaque_regions += 1;
+                    }
+                }
                 TStmt::Set(_, TE { ty: Type::Error, .. }) =>
                     return Err(denied("unsupported nominal Error assignment")),
-                TStmt::Throw(error) | TStmt::Rethrow(error) | TStmt::Raise(error) => {
-                    let operand = operand_origin(error, matches!(stmt, TStmt::Rethrow(_)), params, locals, active)?;
-                    let ordinary = matches!(stmt, TStmt::Throw(_) | TStmt::Rethrow(_));
+                TStmt::Throw(error) | TStmt::Raise(error) => {
+                    let operand = operand_origin(error.as_expr(), params, locals, active, owners)?;
+                    let ordinary = matches!(stmt, TStmt::Throw(_));
                     if !ordinary && !matches!(operand, OperandOrigin::FreshBuiltinError) {
                         return Err(denied("existing Error raise not admitted"));
                     }
@@ -317,12 +357,15 @@ mod tests {
 
     #[test]
     fn operand_frame_types_are_not_interchangeable(){
-        let op = TE { e: TExpr::Local(0), ty: Type::Str };
-        assert_eq!(operand_origin(&op, true, &[], &[Type::Str], &[0]).unwrap(),
-            OperandOrigin::CaughtBuiltinError { handle_slot: 0 });
-        assert_eq!(operand_origin(&op, false, &[], &[Type::Str], &[0]).unwrap(), OperandOrigin::FreshBuiltinError);
-        assert!(operand_origin(&op, true, &[], &[Type::Int], &[0]).is_err());
-        assert!(operand_origin(&op, true, &[], &[Type::Str], &[]).is_err());
-        assert!(operand_origin(&op, true, &[Type::Str], &[], &[0]).is_err());
+        use crate::check::CheckedErrorOperand;
+        let op=CheckedErrorOperand::literal_message(0,0,0,1);
+        assert_eq!(operand_origin(op.as_expr(), &[], &[Type::Str,Type::Error], &[], &[]).unwrap(),
+            OperandOrigin::FreshBuiltinError);
+        for locals in [vec![Type::Int,Type::Error],vec![Type::Str,Type::Int],vec![Type::Str],vec![]] {
+            assert!(operand_origin(op.as_expr(), &[], &locals, &[], &[]).is_err());
+        }
+        assert!(operand_origin(op.as_expr(), &[Type::Str], &[Type::Error], &[], &[]).is_err());
+        let alias=CheckedErrorOperand::literal_message(0,0,0,0);
+        assert!(operand_origin(alias.as_expr(), &[], &[Type::Str,Type::Error], &[], &[]).is_err());
     }
 }

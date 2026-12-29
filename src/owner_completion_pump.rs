@@ -101,6 +101,7 @@ impl OwnerCompletionPump {
     }
     // Owner-only logical limit. Shrinking below current debt is legal:
     // existing tickets survive; new reservations wait for debt to fall.
+    #[allow(dead_code, reason = "Internal adapter entry point used by sharded_owner_completion.rs")]
     pub(crate) fn set_admission_limit(&self,limit:usize)->Result<bool,Error>{
         if thread::current().id()!=self.owner{return Ok(false);}
         let mut s=self.state.lock().map_err(|_|Error::Poisoned)?;
@@ -108,6 +109,7 @@ impl OwnerCompletionPump {
         if s.sealed{return Ok(false);}
         s.admission_limit=limit;Ok(true)
     }
+    #[allow(dead_code, reason = "Internal adapter entry point used by sharded_owner_completion.rs")]
     pub(crate) fn admission_snapshot(&self)->Result<(usize,usize,usize,usize),Error>{
         let s=self.state.lock().map_err(|_|Error::Poisoned)?;
         Ok((s.slots.len(),s.admission_limit,s.live,s.queued))
