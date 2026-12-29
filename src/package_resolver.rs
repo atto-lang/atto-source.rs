@@ -53,6 +53,9 @@ pub struct PackageManifest {
 }
 
 fn package_name_ok(name: &str) -> bool {
+    if name.contains('.') && !name.contains('/') {
+        return crate::import_v2::dotted_package(name);
+    }
     if let Some(scoped) = name.strip_prefix('@') {
         let parts: Vec<_> = scoped.split('/').collect();
         parts.len() == 3 && parts.iter().all(|p| package_segment(p))
@@ -143,7 +146,7 @@ impl PackageManifest {
             return Err(error("E_UNBOUND", format!("namespace '{name}' is not exported")));
         }
         if let Some(subpath) = selector.strip_prefix(self.name.as_str()).and_then(|s| s.strip_prefix('/')) {
-            if !self.name.starts_with('@') {
+            if !self.name.starts_with('@') || !self.name.contains('/') {
                 return Err(error("E_UNSUPPORTED", "legacy package subpaths require explicit registry identity"));
             }
             return self.exported_subpath(subpath);

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Isolate the resolver from code generation. Use the compiler's actual
+# reserved words and span predicate without pulling in the full AST checker.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+{
+    echo 'pub const SOURCE_CAP: usize = 65536; pub use diag::{Diagnostic,Pos};'
+    echo 'pub mod parser {'
+    sed -n '/^const RESERVED:/,/^];/p; /^pub fn is_reserved(/,/^}/p' src/parser.rs
+    echo '}'
+    sed -n '/^fn is_scoped_span_guest(/,/^}/p' src/lib.rs
+    for module in diag lexer library import_v2 import_tree static_import_graph incremental_declaration_id; do
+        printf '#[path="%s/src/%s.rs"] pub mod %s;\n' "$PWD" "$module" "$module"
+    done
+} > "$tmp/focus.rs"
+rustc --edition=2021 --crate-name atto_compiler --crate-type rlib "$tmp/focus.rs" -o "$tmp/libatto_compiler.rlib"
+for suite in static_import_graph import_tree; do
+    rustc --edition=2021 --test "tests/$suite.rs" --extern atto_compiler="$tmp/libatto_compiler.rlib" -o "$tmp/$suite"
+    "$tmp/$suite" --quiet
+done

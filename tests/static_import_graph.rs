@@ -390,3 +390,47 @@ fn incremental_decl_id_rechecks_canonical_alias_after_view_revision() {
     }
     assert_eq!(canonical,scope.resolve_incremental_nominal_decl_id("p.n.Item",&good).unwrap());
 }
+
+#[test]
+fn flat_modules_and_wildcards_respect_exact_package_and_visibility() {
+    let mut g = ExportView::new(external("org.baz.bar"));
+    for (path, kind, visible) in [
+        ("bar.foo", Kind::Module, true), ("bar.foo.open", Kind::Fnc, true),
+        ("bar.foo.hidden", Kind::Fnc, false), ("bar.foo.other", Kind::Module, true),
+        ("bar.foo.other.f", Kind::Fnc, true), ("secret", Kind::Module, false),
+        ("secret.f", Kind::Fnc, true),
+    ] { g.add(path, path, kind, visible).unwrap(); }
+    let mut scope = Scope::new();
+    for src in [
+        "import module bar.foo as direct from pkg org.baz.bar;",
+        "import * as allpkg from pkg:zed 'org.baz.bar';",
+        "import bar.foo.* as api from pkg org.baz.bar;",
+    ] { scope.bind_mixed(&g, &mixed(src)).unwrap(); }
+    let target = scope.resolve_export("direct.open", &g).unwrap();
+    assert_eq!(scope.resolve_export("allpkg.bar.foo.open", &g).unwrap(), target);
+    assert_eq!(scope.resolve_export("api.open", &g).unwrap(), target);
+    assert_eq!(scope.resolve_export("api.hidden", &g).unwrap_err().code, "E_PRIVATE");
+    assert_eq!(scope.resolve_export("allpkg.secret.f", &g).unwrap_err().code, "E_PRIVATE");
+    assert!(scope.resolve_export("api.other.f", &g).is_err());
+    assert!(scope.resolve("open").is_err());
+    assert!(scope.bind_mixed(&g, &mixed("import * as spoof from pkg '@org.baz.bar';")).is_err());
+}
+
+#[test]
+fn source_domains_are_distinct_and_never_fetched() {
+    use atto_compiler::import_v2::{Source, is_mixed};
+    for src in [
+        "import networking.* as net from www 'https://xyz.z';",
+        "import namespace db from path './libs/db';",
+        "import db from pkg org.foo.bar;",
+    ] { assert!(is_mixed(&lex(src).unwrap(), 1)); }
+    assert!(matches!(mixed("import db from path './libs/db';").source, Source::PackageRoot(_)));
+    assert!(matches!(mixed("import networking.* as net from www 'https://xyz.z';").source, Source::Web(_)));
+    for src in [
+        "import * from pkg org.foo.bar;", "import * as x from './foo.atto';",
+        "import impl A.* as x from pkg org.foo.bar;",
+        "import db from pkg 'org..bad';", "import db from pkg 'org.foo/bar';",
+        "import db from path './a/../b';", "import db from www 'http://xyz.z';",
+        "import db from www 'https://user@xyz.z';", "import db from pkg:unknown org.foo.bar;",
+    ] { assert!(parse_mixed(&lex(src).unwrap(), 1).is_err(), "{src}"); }
+}

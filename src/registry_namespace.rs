@@ -346,6 +346,7 @@ impl FrozenRegistry {
             if self.namespaces.contains(selector) {
                 Some(selector.to_string())
             } else {
+                if !self.name.contains('/') { return Err(err("E_UNBOUND", "expected exact exported namespace")); }
                 let leaf = selector.rsplit('.').next().unwrap_or("");
                 let mut candidates = self.namespaces.iter().filter(|n| n.rsplit('.').next() == Some(leaf));
                 let first = candidates.next();
@@ -357,6 +358,7 @@ impl FrozenRegistry {
                 else { return Err(err("E_UNBOUND", "namespace is not exported")); }
             }
         } else {
+            if !self.name.contains('/') { return Err(err("E_IMPORT_PATH", "dotted packages have no subpaths")); }
             let suffix = source.strip_prefix(self.name.as_str()).and_then(|s| s.strip_prefix('/'))
                 .ok_or_else(|| err("E_IMPORT_PATH", "source is not the pinned package"))?;
             if !subpath(suffix) { return Err(err("E_IMPORT_PATH", "noncanonical exported subpath")); }

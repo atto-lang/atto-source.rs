@@ -9,7 +9,7 @@ pub(crate) const MAX_ITEMS: usize = 256;
 const MAX_PATH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Impl, Struct }
+pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Impl, Struct, View }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub kind: Kind,
@@ -18,7 +18,7 @@ pub struct Selection {
     pub explicit_alias: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Source { Builtin(String), Local(String), Package(String) }
+pub enum Source { Builtin(String), Local(String), Package(String), PackageRoot(String), Web(String) }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MixedImport { pub selectors: Vec<Selection>, pub source: Source }
 
@@ -60,17 +60,8 @@ impl Cursor<'_> {
         }
     }
     fn kind(&mut self) -> R<Kind> {
-        let kind = match self.tok() {
-            Tok::Ident(s) => match s.as_str() {
-                "class" | "classes" => Kind::Class, "fnc" | "fncs" => Kind::Fnc, "module" | "modules" => Kind::Module,
-                "const" | "consts" => Kind::Const, "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
-                "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
-                "interface" | "interfaces" => Kind::Interface,
-                "impl" | "impls" => Kind::Impl, "struct" | "structs" => Kind::Struct,
-                _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
-            },
-            _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
-        };
+        let kind = import_kind(self.tokens.get(self.i))
+            .ok_or_else(|| self.err("E_SYNTAX", "mixed import item needs an explicit kind"))?;
         self.i += 1;
         Ok(kind)
     }
@@ -120,6 +111,14 @@ impl Cursor<'_> {
     }
     fn source(&mut self) -> R<Source> {
         let package = self.word("pkg");
+        if package && self.take(&Tok::Colon) && !self.word("zed") {
+            return Err(self.err("E_UNSUPPORTED", "unknown package manager"));
+        }
+        let root = !package && self.word("path");
+        let web = !package && !root && self.word("www");
+        if (root || web) && !matches!(self.tok(), Tok::Str(_)) {
+            return Err(self.err("E_SYNTAX", "path and www require a quoted literal"));
+        }
         let text = match self.tok() {
             Tok::Str(s) if !s.is_empty() => { let s = s.clone(); self.i += 1; s }
             _ => self.path()?.join("."),
@@ -129,25 +128,39 @@ impl Cursor<'_> {
         if text.chars().any(|ch| ch.is_control()) || text.contains('\\') {
             return Err(self.err("E_IMPORT_PATH", "import selector contains control or backslash"));
         }
+        if text.contains('$') { return Err(self.err("E_IMPORT_PATH", "import interpolation is forbidden")); }
+        if web {
+            let host = text.strip_prefix("https://").and_then(|r| r.split(['/', '?']).next()).unwrap_or("");
+            if text.len() > 2048 || !text.is_ascii() || text.contains('#') || text.contains(char::is_whitespace)
+                || host.len() > 253 || !host.contains('.') || !host.split('.').all(|label|
+                    !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                return Err(self.err("E_IMPORT_PATH", "expected a static HTTPS locator"));
+            }
+            return Ok(Source::Web(text));
+        }
+        if root {
+            if !text.strip_prefix("./").is_some_and(|tail| tail.split('/').all(|p|
+                !p.is_empty() && !matches!(p, "." | "..") && !p.contains(':'))) {
+                return Err(self.err("E_IMPORT_PATH", "expected a relative manifest root"));
+            }
+            return Ok(Source::PackageRoot(text));
+        }
         if package {
-            // New dotted scoped names are exact identities, never subpaths.
-            // Keep legacy slash spellings unchanged pending explicit migration.
-            if let Some(scoped) = text.strip_prefix('@') {
-                if !scoped.contains('/') {
-                    let parts: Vec<_> = scoped.split('.').collect();
-                    if parts.len() < 2 || parts.len() > MAX_PATH || parts.iter().any(|p|
-                        p.is_empty() || p.len() > 64 ||
-                        !p.as_bytes()[0].is_ascii_alphanumeric() ||
-                        !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
-                        return Err(self.err("E_IMPORT_PATH", "invalid dotted scoped package identity"));
-                    }
-                }
+            if !text.contains('/') && !dotted_package(&text) && !crate::static_import_graph::valid_component(&text) {
+                return Err(self.err("E_IMPORT_PATH", "invalid package identity"));
             }
             if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
             }
             if text.chars().any(char::is_whitespace) {
                 return Err(self.err("E_IMPORT_PATH", "package selector contains whitespace"));
+            }
+            if text.contains('/') && !text.contains("://") &&
+                !(text.starts_with('@') && text.split('/').count() >= 3 &&
+                  text[1..].split('/').all(|p| !p.is_empty() && p.len() <= 64 &&
+                    p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')))) {
+                return Err(self.err("E_IMPORT_PATH", "invalid legacy registry identity"));
             }
             if text.contains("://") {
                 let authority = text.strip_prefix("https://").and_then(|rest|
@@ -173,10 +186,25 @@ impl Cursor<'_> {
     }
 }
 
-fn kind_token(t: Option<&Token>) -> bool {
-    matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
-        "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
-        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces" | "impl" | "impls" | "struct" | "structs"))
+pub(crate) fn import_kind(t: Option<&Token>) -> Option<Kind> {
+    let Tok::Ident(s) = &t?.tok else { return None };
+    Some(match s.as_str() {
+                "class" | "classes" => Kind::Class, "fnc" | "fncs" => Kind::Fnc, "module" | "modules" => Kind::Module,
+                "const" | "consts" => Kind::Const, "ns" | "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
+                "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
+                "interface" | "interfaces" => Kind::Interface,
+                "impl" | "impls" => Kind::Impl, "struct" | "structs" => Kind::Struct,
+        _ => return None,
+    })
+}
+fn kind_token(t: Option<&Token>) -> bool { import_kind(t).is_some() }
+
+pub(crate) fn dotted_package(name: &str) -> bool {
+    let raw = name.strip_prefix('@').unwrap_or(name);
+    (2..=MAX_PATH).contains(&raw.split('.').count()) && raw.split('.').all(|p| {
+        p.len() <= 64 && p.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
 }
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
@@ -201,15 +229,19 @@ fn has_mixed_grouping(tokens: &[Token], start: usize) -> bool {
 /// Route new dotted package selectors through the same typed parser as groups.
 pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
     if has_mixed_grouping(tokens, start) { return true; }
-    if !kind_token(tokens.get(start)) { return false; }
+    if !matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::Star)) { return false; }
     for i in start + 1..tokens.len() {
         match &tokens[i].tok {
             Tok::Semi | Tok::Eof => break,
             Tok::Ident(s) if s == "from" => {
+                if tokens[start..i].iter().any(|t| t.tok == Tok::Star)
+                    || matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "path" || p == "www") {
+                    return true;
+                }
                 if !matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "pkg") { return false; }
                 return match tokens.get(i+2).map(|t| &t.tok) {
                     Some(Tok::Str(p)) => p.starts_with('@') && !p.contains('/') || (!p.contains('/') && p.contains('.')),
-                    Some(Tok::Ident(_)) => true,
+                    Some(Tok::Ident(_) | Tok::Colon) => true,
                     _ => false,
                 };
             }
@@ -246,6 +278,35 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
 /// Parse after the import keyword, returning the offset just after ';'.
 /// No mutation or binding is published until the entire list is valid.
 pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
+    if tokens.get(start..).unwrap_or_default().iter()
+        .take_while(|t| !matches!(t.tok, Tok::Semi | Tok::Eof)).any(|t| t.tok == Tok::Star) {
+        let mut c = Cursor { tokens, i: start };
+        let kind = if kind_token(tokens.get(start)) { c.kind()? } else { Kind::View };
+        if !matches!(kind, Kind::View | Kind::Module | Kind::Namespace) {
+            return Err(c.err("E_IMPORT_KIND", "expected module or namespace wildcard"));
+        }
+        let mut parts = Vec::new();
+        while !c.take(&Tok::Star) {
+            if parts.len() >= MAX_PATH { return Err(c.err("E_SOURCE_LIMIT", "wildcard path too long")); }
+            parts.push(c.ident()?);
+            c.need(&Tok::Dot)?;
+        }
+        if (parts.is_empty() && kind != Kind::View) || !c.word("as") {
+            return Err(c.err("E_SYNTAX", "wildcard requires a named alias and valid prefix"));
+        }
+        let binding = c.ident()?;
+        let result = finish(&mut c, vec![Selection { kind, path: parts.join("."), binding, explicit_alias: true }])?;
+        if matches!(result.0.source, Source::Local(_)) {
+            return Err(c.err("E_IMPORT_PATH", "file imports cannot aggregate exports"));
+        }
+        return Ok(result);
+    }
+    if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::Ident(_))) && !kind_token(tokens.get(start)) {
+        let mut c = Cursor { tokens, i: start };
+        let mut selectors = Vec::new();
+        c.selector(Kind::Namespace, &mut selectors)?;
+        return finish(&mut c, selectors);
+    }
     // Spec §2.1: the unbracketed homogeneous shorthand `import fnc a, b as c
     // from source;` keeps one leading kind for every comma item. Only when the
     // clause has no group delimiter and no second kind; otherwise it is a

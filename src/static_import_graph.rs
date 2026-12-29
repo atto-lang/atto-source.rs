@@ -82,9 +82,9 @@ pub struct PackageId { name: String, version: String, digest: String }
 impl PackageId {
     pub fn new(name: &str, version: &str, digest: &str) -> R<Self> {
         let parts: Vec<_> = name.strip_prefix('@').unwrap_or("").split('/').collect();
-        if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.len() <= 64
+        if (!crate::import_v2::dotted_package(name) && (parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.len() <= 64
             && p.as_bytes()[0].is_ascii_alphanumeric()
-            && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+            && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))))
             || version.is_empty() || version.len() > 64
             || !version.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'+'))
             || digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -94,7 +94,7 @@ impl PackageId {
     pub(crate) fn digest(&self) -> &str { &self.digest }
 
     pub fn suffixes(&self) -> Vec<String> {
-        let parts: Vec<_> = self.name[1..].split('/').map(|p| p.replace('-', "_")).collect();
+        let parts: Vec<_> = self.name.trim_start_matches('@').split(['/', '.']).map(|p| p.replace('-', "_")).collect();
         (0..parts.len()).rev().map(|i| parts[i..].join(".")).filter(|p| path(p)).collect()
     }
 }
@@ -208,6 +208,14 @@ impl Scope {
         if resolved.remainder.is_empty() { return Ok(resolved.target); }
         let key = if base.is_empty() { resolved.remainder }
             else { format!("{base}.{}", resolved.remainder) };
+        // A shorter alias cannot expose a different flat module.
+        if !base.is_empty() {
+            for end in key.match_indices('.').map(|(i,_)| i).chain(std::iter::once(key.len())) {
+                if end > base.len() && view.entries.get(&key[..end]).is_some_and(|e| e.target.kind == Kind::Module) {
+                    return Err(err("E_IMPORT_KIND", "modules cannot be nested"));
+                }
+            }
+        }
         view.lookup(&key)
     }
 
@@ -225,8 +233,8 @@ impl Scope {
     /// rules are checked. The authenticated package digest is part of identity.
     pub fn resolve_nominal(&self, reference: &str, view: &ExportView) -> R<NominalId> {
         let target = self.resolve_export(reference, view)?;
-        if !matches!(target.kind, Kind::Class | Kind::Enum | Kind::Actor) {
-            return Err(err("E_IMPORT_KIND", "expected nominal class, enum or actor"));
+        if !matches!(target.kind, Kind::Class | Kind::Enum | Kind::Actor | Kind::Struct) {
+            return Err(err("E_IMPORT_KIND", "expected nominal class, struct, enum or actor"));
         }
         Ok(NominalId(target))
     }
@@ -341,8 +349,20 @@ impl Scope {
         let mut seen = BTreeSet::new();
         for selector in selectors {
             if !seen.insert(&selector.binding) { return Err(err("E_DUPLICATE", "duplicate mixed binding")); }
+            if selector.kind == Kind::View {
+                if selectors.len() != 1 || !selector.explicit_alias || !ident(&selector.binding) {
+                    return Err(err("E_IMPORT_KIND", "wildcard requires one explicit alias"));
+                }
+                if selector.path.is_empty() {
+                    let Origin::External(id) = &exports.origin else {
+                        return Err(err("E_IMPORT_PATH", "whole wildcard requires a verified package"));
+                    };
+                    staged.package(id.clone(), Some(&selector.binding))?;
+                    continue;
+                }
+            }
             let target = exports.lookup(&selector.path)?;
-            if target.kind != selector.kind { return Err(err("E_IMPORT_KIND", "export kind does not match typed selector")); }
+            if !(target.kind == selector.kind || (selector.kind == Kind::View && namespace(target.kind))) { return Err(err("E_IMPORT_KIND", "export kind does not match typed selector")); }
             let tier = if selector.explicit_alias { Tier::Explicit } else { Tier::Deliberate };
             staged.insert(&selector.binding, tier, target)?;
         }
@@ -360,6 +380,7 @@ impl ExportView {
     pub fn new(origin: Origin) -> Self { Self { origin, entries: BTreeMap::new() } }
 
     pub fn add(&mut self, export: &str, declaration: &str, kind: Kind, public: bool) -> R<()> {
+        if kind == Kind::View { return Err(err("E_IMPORT_KIND", "wildcards are not declarations")); }
         if !path(export) || !path(declaration) { return Err(err("E_IMPORT_PATH", "invalid export identity")); }
         if self.entries.len() >= LIMIT { return Err(err("E_SOURCE_LIMIT", "export view budget exceeded")); }
         if self.entries.contains_key(export) { return Err(err("E_DUPLICATE", "duplicate export")); }
@@ -372,9 +393,12 @@ impl ExportView {
         if !path(export) { return Err(err("E_IMPORT_PATH", "invalid export path")); }
         let found = self.entries.get(export).ok_or_else(|| err("E_UNBOUND", "unknown export"))?;
         if !found.public { return Err(err("E_PRIVATE", "private export")); }
-        for (i, _) in export.match_indices('.') {
+        // An exact module is a flat declaration, never a child of a prefix.
+        if found.target.kind == Kind::Module { return Ok(found.target.clone()); }
+        for (i, _) in export.rmatch_indices('.') {
             let parent = self.entries.get(&export[..i]).ok_or_else(|| err("E_UNBOUND", "missing parent namespace"))?;
             if !parent.public { return Err(err("E_PRIVATE", "private parent namespace")); }
+            if parent.target.kind == Kind::Module { break; }
             if !namespace(parent.target.kind) { return Err(err("E_IMPORT_KIND", "non-namespace export prefix")); }
         }
         Ok(found.target.clone())
