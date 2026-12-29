@@ -565,8 +565,8 @@ fn shorthand_manifest_imports_fail_closed_on_wrong_kind_scope_or_selector() {
         ("import missing from pkg '@org/project/package';", "E_UNBOUND"),
         ("import HTTP from pkg '@org/project/package';", "E_UNBOUND"),
         ("import http from pkg '@org/project/package/src/network/http';", "E_UNBOUND"),
-        ("import http from pkg '@org/project/package/../network/http';", "E_UNBOUND"),
-        ("import http from pkg '@org/project/package/network/http/';", "E_UNBOUND"),
+        ("import http from pkg '@org/project/package/../network/http';", "E_IMPORT_PATH"),
+        ("import http from pkg '@org/project/package/network/http/';", "E_IMPORT_PATH"),
         ("import http from pkg '@org/project/packageevil';", "E_UNSUPPORTED"),
         ("import http from pkg '@other/project/package';", "E_UNSUPPORTED"),
         ("import http from pkg 'https://example.test/package';", "E_UNSUPPORTED"),
@@ -759,8 +759,14 @@ fn dotted_local_manifest_requires_the_exact_namespace() {
     let f = Fixture::new();
     f.write(".atto.pkg.toml", &NAMESPACE_MANIFEST.replace("@org/project/package", "org.example.database"));
     f.write("src/network/http/namespace.atto", "use namespace http; pub fnc answer(): int { return 42; }");
-    f.write("src/main.atto", "import http from pkg 'org.example.database'; pub fnc main(): int { return http.answer(); }");
-    compile_package(f.root(), "src/main.atto").unwrap();
+    let mut outputs = Vec::new();
+    for source in ["pkg 'org.example.database'", "pkg org.example.database", "pkg:zed org.example.database"] {
+        f.write("src/main.atto", &format!("import http from {source}; pub fnc main(): int {{ return http.answer(); }}"));
+        outputs.push(compile_package(f.root(), "src/main.atto").unwrap());
+    }
+    assert!(outputs.windows(2).all(|pair| pair[0] == pair[1]));
+    f.write("src/main.atto", "import http from pkg:unknown org.example.database; pub fnc main(): int { return http.answer(); }");
+    rejects(f.root(), "src/main.atto", "E_UNSUPPORTED");
     f.write("src/main.atto", "import fake.http from pkg 'org.example.database'; pub fnc main(): int { return fake.http.answer(); }");
     rejects(f.root(), "src/main.atto", "E_UNBOUND");
 }

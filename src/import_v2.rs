@@ -400,6 +400,17 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
     Ok(())
 }
 
+/// Parse only the package source of a manifest namespace import. The
+/// surrounding linker checks selector bindings and the terminating semicolon.
+pub(crate) fn manifest_package(tokens: &[Token], start: usize, end: usize) -> R<String> {
+    let mut c = Cursor { tokens, i: start };
+    let source = c.source()?;
+    match source {
+        Source::Package(name) if c.i == end => Ok(name),
+        _ => Err(c.err("E_SYNTAX", "expected one manifest package selector")),
+    }
+}
+
 pub(crate) fn valid_package_root(text: &str) -> bool {
     text.len() <= 1024 && !text.contains(['\\', '$']) && !text.contains(char::is_control)
         && text.strip_prefix("./").is_some_and(|tail| tail.split('/').all(|part|
