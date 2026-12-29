@@ -13,6 +13,21 @@ impl Parser {
         let spaced=self.word_at(1)==Some("do") && *self.peek_at(2)==Tok::Bang;
         let scoped=*self.peek_at(1)==Tok::ColonColon;
         let dot=*self.peek_at(1)==Tok::Dot;
+        // Preserve declaration identity until the closed local alias pass.
+        if name=="Fnc" && dot && self.word_at(2).is_some_and(library_name) {
+            let op=self.word_at(2).unwrap().to_owned();
+            let explicit=*self.peek_at(3)==Tok::ColonColon && self.word_at(4)==Some("ref");
+            let end=if group {Tok::RParen} else {Tok::Semi};
+            if explicit || *self.peek_at(3)==end {
+                let t=&self.toks;
+                if !adjacent(&t[i],&t[i+1],3) || !adjacent(&t[i+1],&t[i+2],1) ||
+                    (explicit && (!adjacent(&t[i+2],&t[i+3],op.len() as u32) ||
+                    !adjacent(&t[i+3],&t[i+4],2))) {return Err(err(pos))}
+                self.i+=if explicit {5} else {3};
+                if *self.peek()!=end {return Err(err(pos))}
+                return Ok(Some(Expr{kind:ExprKind::Var(format!("$library_{op}")),pos}))
+            }
+        }
         if !(scoped||spaced||dot){return Ok(None)}
         let mut op=if spaced||dot&&*self.peek_at(2)==Tok::Bang {"do".to_owned()}
             else if let Some(s)=self.word_at(2){s.to_owned()}else{return Ok(None)};
@@ -133,6 +148,51 @@ fn scalar(e:&Expr)->bool{matches!(e.kind,ExprKind::Int(Some(n)) if n<=i64::MAX a
 fn selection(e:&Expr)->Option<(&Expr,&str,&[Expr])>{
     if let ExprKind::MethodCall(r,m,a)=&e.kind{Some((r,m.strip_prefix(PREFIX)?,a))}else{None}
 }
+fn library_name(s: &str) -> bool {
+    matches!(s,"arity"|"call"|"partial"|"curry"|"compose"|"and_then")
+}
+
+// Resolve only local aliases of the unshadowed prelude. No runtime function
+// object is required for this subset. All calls re-enter normal checked lowering.
+fn normalize_library(body: &mut [Stmt]) -> R<()> {
+    let mut aliases=BTreeMap::<String,String>::new();
+    // An explicit local named Fnc always wins, including typed and mutable
+    // bindings. Leave that entire body to ordinary receiver resolution.
+    if body.iter().any(|s| matches!(s,Stmt::Bind{name,..} if name=="Fnc")) {
+        return Ok(());
+    }
+    for stmt in body {
+        let (binding,e)=match stmt {
+            Stmt::Bind{kind:BindKind::Const,name,ty:None,init,..}=>(Some(name.clone()),init),
+            Stmt::Return(Some(e),_)=>(None,e),
+            _=>continue,
+        };
+        {
+            let decl=var(e).ok().and_then(|s|s.strip_prefix("$library_").or_else(||aliases.get(s).map(String::as_str)));
+            if let (Some(name),Some(op))=(binding.as_ref(),decl) {
+                let op=op.to_owned();
+                aliases.insert(name.clone(),op);
+                e.kind=ExprKind::Var("$library_binding".into());
+            } else {
+                let call=match &e.kind {
+                    ExprKind::Call(name,args)=>aliases.get(name).map(|op|(op.as_str(),args)),
+                    ExprKind::MethodCall(base,op,args) if var(base).ok()==Some("Fnc")&&library_name(op)=>Some((op.as_str(),args)),
+                    _=>None,
+                };
+                if let Some((op,args))=call {
+                    let (first,rest)=args.split_first().ok_or_else(||err(e.pos))?;
+                    let target=var(first)?;
+                    e.kind=if op=="call" {
+                        ExprKind::Call(target.into(),rest.to_vec())
+                    } else {
+                        ExprKind::MethodCall(Box::new(first.clone()),format!("{PREFIX}{op}"),rest.to_vec())
+                    };
+                }
+            }
+        }
+    }
+    Ok(())
+}
 pub(super) fn lower(p:&mut Program)->R<()>{
     let mut sig=BTreeMap::new();
     for f in &p.funcs{
@@ -140,7 +200,12 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             f.params.iter().all(|a|a.ty==Type::Int&&!a.mutable&&!a.omittable&&a.none_default.is_none()&&a.omission_default.is_none());
         sig.entry(f.name.clone()).and_modify(|n|*n=None).or_insert(ok.then_some(f.params.len()));
     }
+    let prelude=!sig.contains_key("Fnc") && !p.classes.iter().any(|c|c.name=="Fnc") &&
+        !p.actors.iter().any(|a|a.name=="Fnc") && !p.enums.iter().any(|e|e.name=="Fnc") && p.actor_interface.is_none();
     for f in &mut p.funcs{
+        if prelude && f.params.is_empty() && f.body.len()<=65 {
+            normalize_library(&mut f.body)?;
+        }
         if let [Stmt::Return(Some(e),_)]=f.body.as_mut_slice(){
             if let Some((r,"arity",args))=selection(e){
                 let name=var(r)?;
@@ -150,15 +215,17 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             }
         }
         let Some(Stmt::Bind{init,..})=f.body.first() else{continue};
-        if selection(init).is_none(){continue}
+        if selection(init).is_none() && var(init).ok()!=Some("$library_binding"){continue}
         let pos=f.pos;
         if sig.get(&f.name)!=Some(&Some(0))||f.body.len()>65{return Err(err(pos))}
         let mut plans=BTreeMap::<String,Plan>::new();
         let arity=|s:&str|sig.get(s).copied().flatten().ok_or_else(||err(pos));
         let Some((Stmt::Return(Some(result),_),bindings))=f.body.split_last() else{return Err(err(pos))};
+        let mut seen=std::collections::BTreeSet::new();
         for b in bindings{
             let Stmt::Bind{kind:BindKind::Const,name,ty:None,init,..}=b else{return Err(err(pos))};
-            if sig.contains_key(name)||plans.contains_key(name)||name=="_"{return Err(err(init.pos))}
+            if sig.contains_key(name)||!seen.insert(name)||name=="_"{return Err(err(init.pos))}
+            if var(init).ok()==Some("$library_binding"){continue}
             let plan=if let Some((receiver,op,args))=selection(init){
                 let target=var(receiver)?;
                 let resolve=|s:&str| -> R<Plan> {
@@ -202,10 +269,13 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             plans.insert(name.clone(),plan);
         }
         let body=if let Some((r,"arity",[]))=selection(result) {
-            let plan=plans.get(var(r)?).ok_or_else(||err(result.pos))?;
-            Expr{kind:ExprKind::Int(Some(plan.arity() as u64)),pos:result.pos}
+            let name=var(r)?;
+            let n=match plans.get(name){Some(plan)=>plan.arity(),None=>arity(name)?};
+            Expr{kind:ExprKind::Int(Some(n as u64)),pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
-            plans.remove(id).ok_or_else(||err(result.pos))?.emit(args.clone(),result.pos)?
+            if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos)? }
+            else if arity(id)?==args.len() && args.iter().all(scalar) { result.clone() }
+            else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
         f.body=vec![Stmt::Return(Some(body),result.pos)];
     }

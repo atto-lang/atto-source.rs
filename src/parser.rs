@@ -6890,7 +6890,15 @@ impl Parser {
                 if *self.peek() == Tok::Ellipsis {
                     return Err(unsupported(self.pos(), "spread arguments"));
                 }
-                args.push(self.parse_expr()?);
+                // Candidate after a library target. An ordinary invocation
+                // cannot resolve this compiler-private placeholder.
+                if !args.is_empty() && *self.peek()==Tok::Dollar {
+                    let pos=self.pos();
+                    self.advance();
+                    args.push(Expr{kind:ExprKind::Var("$atto_slot".into()),pos});
+                } else {
+                    args.push(self.parse_expr()?);
+                }
                 if args.len() > MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many call arguments"));
                 }
