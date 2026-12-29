@@ -9,7 +9,7 @@ pub(crate) const MAX_ITEMS: usize = 256;
 const MAX_PATH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface }
+pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Impl, Struct }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub kind: Kind,
@@ -66,6 +66,7 @@ impl Cursor<'_> {
                 "const" | "consts" => Kind::Const, "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
                 "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
                 "interface" | "interfaces" => Kind::Interface,
+                "impl" | "impls" => Kind::Impl, "struct" | "structs" => Kind::Struct,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
             },
             _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -175,7 +176,7 @@ impl Cursor<'_> {
 fn kind_token(t: Option<&Token>) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
         "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
-        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces"))
+        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces" | "impl" | "impls" | "struct" | "structs"))
 }
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
