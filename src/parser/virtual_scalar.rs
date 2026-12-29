@@ -29,6 +29,20 @@ impl Parser {
                 return Ok(Some(Expr{kind:ExprKind::Var(format!("$library_{op}")),pos}))
             }
         }
+        // Ordinary dotted members can have the same names as intrinsics.
+        if dot && *self.peek_at(3)==Tok::ColonColon && self.word_at(4)==Some("ref") &&
+            !matches!(name,"pkg"|"imports") {
+            let member=self.word_at(2).ok_or_else(||err(pos))?.to_owned();
+            for (j,width) in [name.chars().count(),1,member.chars().count(),2].into_iter().enumerate(){
+                if !adjacent(&self.toks[i+j],&self.toks[i+j+1],width as u32){return Err(err(pos))}
+            }
+            self.i+=5;
+            if *self.peek()!=if group{Tok::RParen}else{Tok::Semi}{return Err(err(pos))}
+            let root=Expr{kind:ExprKind::Var(name.into()),pos};
+            let field=Expr{kind:ExprKind::Var(member),pos};
+            let kind=ExprKind::MethodCall(Box::new(root),format!("{PREFIX}bound"),vec![field]);
+            return Ok(Some(Expr{kind,pos}))
+        }
         if !(scoped||spaced||dot){return Ok(None)}
         let mut op=if spaced||dot&&*self.peek_at(2)==Tok::Bang {"do".to_owned()}
             else if let Some(s)=self.word_at(2){s.to_owned()}else{return Ok(None)};
@@ -102,10 +116,11 @@ impl Parser {
     }
 }
 
-// A stage is a checked int^N -> int function. None marks an open input.
+// A stage names a scalar function or a method on a retained local. None marks an open input.
 // Keep slots in declaration order even across multiple partial applications.
 #[derive(Clone)]
 struct Stage {
+    receiver: Option<String>,
     target: String,
     slots: Vec<Option<Expr>>,
 }
@@ -142,7 +157,11 @@ impl Plan {
             let slots=stage.slots.into_iter().map(|x| x.or_else(||inputs.next()).ok_or_else(||err(pos)))
                 .collect::<R<Vec<_>>>()?;
             if inputs.next().is_some() { return Err(err(pos)) }
-            args=vec![Expr{kind:ExprKind::Call(stage.target,slots),pos}];
+            let kind=match stage.receiver {
+                Some(name)=>ExprKind::MethodCall(Box::new(Expr{kind:ExprKind::Var(name),pos}),stage.target,slots),
+                None=>ExprKind::Call(stage.target,slots)
+            };
+            args=vec![Expr{kind,pos}];
         }
         args.pop().ok_or_else(||err(pos))
     }
@@ -239,6 +258,28 @@ fn normalize_library(body: &mut [Stmt], labels: &BTreeMap<String,Vec<String>>) -
     }
     Ok(())
 }
+// This profile exposes declared effects only. Absence of an annotation is
+// not evidence of purity. Never inspect bound values to build the descriptor.
+fn metadata(op:&str,s:&CallableSignature,curried:bool)->ExprKind {
+    if op=="arity" {return ExprKind::Int(Some(if curried {1} else {s.params.len() as u64}))}
+    let inputs=s.params.iter().map(|ty|format!("value {}",ty.name())).collect::<Vec<_>>();
+    let result=s.result.name();
+    let text=if curried {
+        inputs.iter().rev().fold(result.to_owned(),|tail,a|format!("fnc({a})->{tail}"))
+    }else{format!("fnc({})->{result}",inputs.join(","))};
+    ExprKind::Str(format!("{text};effects=undeclared"))
+}
+fn bound_plan(class:&ClassDecl,receiver:&str,member:&str,pos:Pos)->R<Plan>{
+    let mut family=class.methods.iter().filter(|m|m.name==member);
+    let m=family.next().ok_or_else(||err(pos))?;
+    if family.next().is_some() || !m.public || m.is_static || m.override_member ||
+        class.state_container || !class.bases.is_empty() || !class.implements.is_empty() ||
+        m.ret==Type::Void || m.params.iter().any(|a|a.mutable || a.omittable ||
+            a.none_default.is_some() || a.omission_default.is_some()) {return Err(err(pos))}
+    let signature=CallableSignature::scalar(m.params.iter().map(|a|a.ty).collect(),m.ret,pos)?;
+    let stage=Stage{receiver:Some(receiver.into()),target:member.into(),slots:vec![None;m.params.len()]};
+    Ok(Plan{signature,stages:vec![stage],curried:false})
+}
 pub(super) fn lower(p:&mut Program)->R<()>{
     let mut signatures=BTreeMap::new();
     for f in &p.funcs {
@@ -261,14 +302,19 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             normalize_library(&mut f.body,&labels)?;
         }
         if let [Stmt::Return(Some(e),_)]=f.body.as_mut_slice(){
-            if let Some((r,"arity",args))=selection(e){
+            if let Some((r,op @ ("arity"|"signature"),args))=selection(e){
                 let name=var(r)?;
                 if !args.is_empty()||f.params.iter().any(|a|a.name==name){return Err(err(e.pos))}
-                let n=sig.get(name).copied().flatten().ok_or_else(||err(e.pos))?;
-                e.kind=ExprKind::Int(Some(n as u64));
+                let signature=signatures.get(name).and_then(Option::as_ref).ok_or_else(||err(e.pos))?;
+                e.kind=metadata(op,signature,false);
             }
         }
-        let Some(Stmt::Bind{init,..})=f.body.first() else{continue};
+        // Keep fresh receiver declarations in their original order. Restrict
+        // the rest of the scope to erased plans and one terminal expression.
+        let prefix=f.body.iter().take_while(|b|matches!(b,Stmt::Bind{kind:BindKind::Val|BindKind::Const,
+            ty:None,init:Expr{kind:ExprKind::New(..),..},..})).count();
+        let Some(Stmt::Bind{init,..})=f.body.get(prefix) else{continue};
+        if prefix>0 && !matches!(selection(init),Some((_,"bound",_))){continue}
         if selection(init).is_none() && var(init).ok()!=Some("$library_binding"){continue}
         let pos=f.pos;
         if sig.get(&f.name)!=Some(&Some(0))||f.body.len()>65{return Err(err(pos))}
@@ -276,7 +322,15 @@ pub(super) fn lower(p:&mut Program)->R<()>{
         let arity=|s:&str|sig.get(s).copied().flatten().ok_or_else(||err(pos));
         let Some((Stmt::Return(Some(result),_),bindings))=f.body.split_last() else{return Err(err(pos))};
         let mut seen=std::collections::BTreeSet::new();
-        for b in bindings{
+        let mut receivers=BTreeMap::new();
+        for b in &bindings[..prefix] {
+            let Stmt::Bind{name,init:Expr{kind:ExprKind::New(id,args),..},..}=b else{return Err(err(pos))};
+            if !seen.insert(name)||sig.contains_key(name)||name=="_"||name=="Fnc"||
+                args.iter().any(|a|literal_type(a).is_err()){return Err(err(pos))}
+            let c=p.classes.iter().find(|c|c.name==*id).ok_or_else(||err(pos))?;
+            receivers.insert(name.as_str(),c);
+        }
+        for b in &bindings[prefix..]{
             let Stmt::Bind{kind:BindKind::Const,name,ty:None,init,..}=b else{return Err(err(pos))};
             if sig.contains_key(name)||!seen.insert(name)||name=="_"{return Err(err(init.pos))}
             if var(init).ok()==Some("$library_binding"){continue}
@@ -284,10 +338,15 @@ pub(super) fn lower(p:&mut Program)->R<()>{
                 let target=var(receiver)?;
                 let resolve=|s:&str| -> R<Plan> {
                     if let Some(plan)=plans.get(s) { return Ok(plan.clone()) }
-                    let stage=Stage{target:s.into(),slots:vec![None;arity(s)?]};
+                    let stage=Stage{receiver:None,target:s.into(),slots:vec![None;arity(s)?]};
                     let signature=signatures[s].clone().ok_or_else(||err(init.pos))?;
                     Ok(Plan{signature,stages:vec![stage],curried:false})
                 };
+                if let ("bound",[member])=(op,args) {
+                    let class=receivers.get(target).ok_or_else(||err(init.pos))?;
+                    plans.insert(name.clone(),bound_plan(class,target,var(member)?,init.pos)?);
+                    continue
+                }
                 let mut left=resolve(target)?;
                 match op {
                     "ref" if args.is_empty() => left,
@@ -329,16 +388,21 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             } else {return Err(err(init.pos))};
             plans.insert(name.clone(),plan);
         }
-        let body=if let Some((r,"arity",[]))=selection(result) {
+        let body=if let Some((r,op @ ("arity"|"signature"),[]))=selection(result) {
             let name=var(r)?;
-            let n=match plans.get(name){Some(plan)=>plan.arity(),None=>arity(name)?};
-            Expr{kind:ExprKind::Int(Some(n as u64)),pos:result.pos}
+            let kind=match plans.get(name){
+                Some(plan)=>metadata(op,&plan.signature,plan.curried),
+                None=>metadata(op,signatures.get(name).and_then(Option::as_ref).ok_or_else(||err(pos))?,false)
+            };
+            Expr{kind,pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
             if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos)? }
             else if arity(id)?==args.len() && args.iter().all(|a|closed_argument(a,&sig,0)) { result.clone() }
             else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
-        f.body=vec![Stmt::Return(Some(body),result.pos)];
+        let at=result.pos;
+        f.body.truncate(prefix);
+        f.body.push(Stmt::Return(Some(body),at));
     }
     Ok(())
 }
