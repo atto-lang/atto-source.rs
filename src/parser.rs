@@ -28,7 +28,8 @@ pub const MAX_DEPTH: u32 = 128;
 /// Guard the much heavier recursive lambda-type / lambda-body frames on
 /// small Rust test-worker stacks before generic parser depth is exhausted.
 const MAX_LAMBDA_TYPE_DEPTH: u32 = 48;
-const MAX_LAMBDA_NESTING: u32 = 32;
+// Share the eight-level stack budget across ordinary and suspending lambdas.
+const MAX_LAMBDA_NESTING: u32 = 8;
 pub const MAX_FUNCS: usize = 1024;
 pub const MAX_PARAMS: usize = 32;
 /// Members (fields, methods, constructor, receive) in one class or actor,
@@ -5658,10 +5659,13 @@ impl Parser {
     }
 
     fn parse_lambda_inner(&mut self) -> R<ExprKind> {
-        self.expect(Tok::Pipe, "'|' to start lambda parameters")?;
+        // A leading arrow denotes a zero-parameter lambda. Consume it below
+        // so all forms share body parsing and the same active depth counter.
+        let nullary = *self.peek() == Tok::Arrow;
+        if !nullary { self.expect(Tok::Pipe, "lambda parameter list")?; }
         let mut params = Vec::new();
         let mut parameter_types = Vec::new();
-        if !self.eat(&Tok::Pipe) {
+        if !nullary && !self.eat(&Tok::Pipe) {
             loop {
                 if params.len() >= MAX_PARAMS {
                     return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many lambda parameters"));
@@ -5922,7 +5926,7 @@ impl Parser {
                     ExprKind::Var(s)
                 }
             },
-            Tok::Pipe => self.parse_lambda()?,
+            Tok::Pipe | Tok::Arrow => self.parse_lambda()?,
             Tok::LBracket => self.parse_array_literal()?,
             Tok::LBrace => return Err(unsupported(pos, "record literals")),
             _ => return Err(self.expected("an expression")),
