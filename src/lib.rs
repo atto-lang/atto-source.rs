@@ -310,45 +310,10 @@ pub fn compile_with_path(source: &str, logical_path: &std::path::Path)
 
 /// Compile a project entry with trusted caller-supplied relative source loading.
 pub fn compile_with_imports<F>(
-    source: &str, logical_path: &std::path::Path, mut load: F,
+    source: &str, logical_path: &std::path::Path, load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
-    if source.len() > SOURCE_CAP {
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
-            format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
-    }
-    let lexical = lexer::lex(source)?;
-    if raw_pointer_slot::present(&lexical) {
-        return compile_inner(source, Some(logical_path));
-    }
-    if allocation_guarantees::present(&lexical) {
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
-            "annotated linked-source compilation requires a verified cross-file effect contract"));
-    }
-    // The CLI uses this entry even for files with no imports. Preserve the
-    // same closed typed lane as the ordinary browser entry. Its complete
-    // source grammar rejects imports before any loader can be invoked.
-    // Do not restore the retired closed-expression evaluator.
-    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
-        return compile_inner(source, Some(logical_path));
-    }
-    let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
-        let loaded = load(path)?;
-        if lexer::lex(&loaded).ok().is_some_and(|t| allocation_guarantees::present(&t)) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "annotated dependency requires a verified cross-file effect contract"));
-        }
-        Ok(loaded)
-    };
-    let source = library::expand_for_file_linker(source)?;
-    // Bounded relative-file scalar `import const` can substitute only
-    // verified literal values, before the existing checker and guest emitter.
-    // Full package and environment-backed initialization still fail closed.
-    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        return compile_prelexed(tokens, Some(logical_path));
-    }
-    let tokens = import_link::lower(&source, logical_path, checked_load)?;
-    compile_prelexed(tokens, Some(logical_path))
+    compile_with_import_origin(source, logical_path, load, &mut None)
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
@@ -398,24 +363,126 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT",
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
-    let source = library::expand_for_file_linker(source)?;
-    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut load)? {
-        *origin = None;
-        return compile_prelexed(tokens, Some(logical_path));
+    let lexical = lexer::lex(source)?;
+    if raw_pointer_slot::present(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
+    if allocation_guarantees::present(&lexical) {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_ANNOTATION_LINK_UNVERIFIED",
+            "annotated linked-source compilation requires a verified cross-file effect contract"));
+    }
+    reject_unlowered_ensemble_publication(&lexical)?;
+    parser::Parser::check_named_stage_profile(&lexical)?;
+    *origin = None;
+    if parser::Parser::has_named_stage(&lexical) { return compile_inner(source, Some(logical_path)); }
+    // The CLI uses this entry even for files with no imports. Preserve the
+    // same closed typed lane as the ordinary browser entry. Its complete
+    // source grammar rejects imports before any loader can be invoked.
+    // Do not restore the retired closed-expression evaluator.
+    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
+    let capture_borrow = borrow_export::enabled();
+    let mut provider_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<borrow_export::SourceOrigin>> = std::collections::BTreeMap::new();
+    let mut checked_load = |path: &std::path::Path| -> std::io::Result<String> {
+        let loaded = load(path)?;
+        let dependency = lexer::lex(&loaded).ok();
+        if dependency.as_deref().is_some_and(parser::Parser::has_named_stage) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "named pipeline stages require a closed single-file source"));
+        }
+        if dependency.as_deref().is_some_and(allocation_guarantees::present) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "annotated dependency requires a verified cross-file effect contract"));
+        }
+        if capture_borrow {
+            let digest = sha256::hex_digest(loaded.as_bytes());
+            if let Some(previous) = provider_sources.get(path) {
+                if previous.sha256 != digest {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                        "dependency changed during borrow collection"));
+                }
+                return Ok(loaded);
+            }
+            let canonical = path.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
+                    "borrow reports require UTF-8 dependency paths"))?.join("/");
+            let unit_id = provider_sources.len() + 2;
+            provider_sources.insert(path.to_owned(), std::sync::Arc::new(borrow_export::SourceOrigin {
+                path: canonical, sha256: digest, unit_id,
+            }));
+        }
+        Ok(loaded)
+    };
+    let expanded = library::expand_for_file_linker(source)?;
+    let unchanged = expanded == source;
+    let source = expanded;
+    // Bounded relative-file scalar `import const` can substitute only
+    // verified literal values, before the existing checker and guest emitter.
+    // Full package and environment-backed initialization still fail closed.
+    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
+        // Const substitution changes the evidence source; no original body
+        // mapping is available in this lane.
+        return if capture_borrow {
+            borrow_export::with_import_origins(Default::default(), true,
+                || compile_prelexed(tokens, Some(logical_path)))
+        } else { compile_prelexed(tokens, Some(logical_path)) };
     }
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
-    let tokens = import_link::lower_with_origin(
-        &source, logical_path, load, origin, &mut return_origins, &mut body_origins)?;
+    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
+    let tokens = lowered?;
     *origin = None;
-    let mut checked = None;
-    let result = compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked)));
-    if let (Err(d), Some((name, pos, true))) = (&result, checked) {
-        if d.pos == pos { *origin = body_origins.get(&name).map(|(path, _, _)| path.clone()); }
+    let mut checked_origin = None;
+    let mut evidence_origins = borrow_export::ImportOrigins::new();
+    if capture_borrow {
+        for (symbol, (path, _, _)) in &body_origins {
+            if let Some(provider) = provider_sources.get(path) {
+                evidence_origins.insert(symbol.clone(), provider.clone());
+            }
+        }
+    }
+    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let result = if capture_borrow {
+        borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
+    } else { compile() };
+    if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
+        if d.pos == pos {
+            if verified_body {
+                if let Some((path, _, _)) = body_origins.get(&name) { *origin = Some(path.clone()); }
+            } else if d.code == "E_TYPE" {
+                if let Some((path, sites)) = return_origins.get(&name) {
+                    if sites.contains(&pos) { *origin = Some(path.clone()); }
+                }
+            }
+        }
     }
     result
 }
 
+// The canonical Ensemble publication fixture is not yet a lowered typed Topic
+// call in this compiler. Match real lexer tokens (not comments or strings).
+// Do not reserve the ordinary method name try_publish: this narrow candidate
+// gate is limited to the share-bang publication shape.
+fn reject_unlowered_ensemble_publication(tokens: &[lexer::Token]) -> Result<(), Diagnostic> {
+    use lexer::Tok;
+    for w in tokens.windows(5) {
+        if w[0].tok == Tok::Dot
+            && matches!(&w[1].tok, Tok::Ident(name) if name == "try_publish")
+            && w[2].tok == Tok::LParen
+            && matches!(&w[3].tok, Tok::Ident(name) if name == "share")
+            && w[4].tok == Tok::Bang
+        {
+            return Err(Diagnostic::new(
+                w[1].pos,
+                "E_ACTOR_PUBSUB_UNSUPPORTED",
+                "typed Ensemble Topic.try_publish(share! ...) requires verified guest lowering",
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn compile_inner(source: &str, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
@@ -437,6 +504,8 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
         ));
     }
     let tokens = lexer::lex(source)?;
+    reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if coverage && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
@@ -473,6 +542,25 @@ fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, java
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
+    let tokens = if matches!(
+        tokens.first(),
+        Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
+    ) && tokens.windows(2).any(|pair| matches!((&pair[0].tok, &pair[1].tok),
+        (lexer::Tok::Ident(from), lexer::Tok::Str(path)) if from == "from"
+            && (crate::import_link::TEST_SCALAR_ALIASES.contains(&path.as_str())
+                || path.starts_with("./") || path.starts_with("../")))) {
+        // The single-source/browser API can resolve compiler-owned .atto
+        // libraries, but NEVER implicit filesystem imports. Real relative
+        // source loading still requires compile_with_imports + a trusted loader.
+        import_link::lower(source, logical_path.unwrap_or(std::path::Path::new("main.atto")), |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "relative imports require a trusted project loader",
+            ))
+        })?
+    } else {
+        tokens
+    };
     compile_prelexed_mode(tokens, logical_path, javascript, coverage, capture, None)
 }
 
@@ -517,6 +605,8 @@ fn compile_prelexed_target(tokens: Vec<lexer::Token>, logical_path: Option<&std:
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<(&project_body_origin::Bodies, &mut Option<(String, Pos, bool)>)>)
     -> Result<Vec<u8>, Diagnostic> {
+    reject_unlowered_ensemble_publication(&tokens)?;
+    parser::Parser::check_named_stage_profile(&tokens)?;
     if contextual_specialization::present(&tokens) {
         let typed = contextual_specialization::checked_program(tokens)?;
         actor_stack_bound::verify(&typed)?;

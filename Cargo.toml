@@ -610,3 +610,11 @@ path = "tests/alloc_foundations_compiler_owned.rs"
 [[test]]
 name = "stdlib_native_guest"
 path = "tests/stdlib_native_guest.rs"
+
+[[test]]
+name = "ownership_arrow_token_boundary"
+path = "tests/ownership_arrow_token_boundary.rs"
+
+[[test]]
+name = "unsafe_g0_current_main"
+path = "tests/unsafe_g0_current_main.rs"

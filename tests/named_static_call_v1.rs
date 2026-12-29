@@ -161,3 +161,10 @@ fn ordinary_numeric_member_implicit_terminator_is_not_a_bare_call() {
     let callable = "fnc negate(a: int): int { return -a; } pub fnc main():int { return negate.call -42 }";
     assert!(compile(callable).is_err());
 }
+
+#[test]
+fn catch_binder_cannot_fall_back_to_global_callable() {
+    let source = body("try { return 0; } catch (Error combine) { return combine.call(4, 2); }");
+    assert!(compile(&source).is_err());
+    assert!(compile(&source.replace("Error combine", "Error other")).is_ok());
+}

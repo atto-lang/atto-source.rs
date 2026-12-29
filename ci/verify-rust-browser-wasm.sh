@@ -22,7 +22,13 @@ export CARGO_NET_OFFLINE=true
 # the compiled compiler exceeds the 1-MiB web-distribution size budget.
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
 cargo +1.85.1 check --locked --offline --all-targets
-cargo +1.85.1 test --locked --offline --lib --test alloc_foundations_compiler_owned --test stdlib_native_guest
+cargo +1.85.1 test --locked --offline --lib \
+  --test alloc_foundations_compiler_owned --test stdlib_native_guest \
+  --test borrow_export_l3 --test browser_project_v1 --test relative_file_imports \
+  --test actor_persistence_frontend --test direct_lambda --test direct_lambda_audit \
+  --test bare_callable_root_v1 --test callable_body_styles --test inline_method_body_matrix \
+  --test named_static_call_v1 --test return_first_callable_syntax \
+  --test ownership_arrow_token_boundary --test unsafe_g0_current_main
 cargo +1.85.1 build --locked --offline --release --bin attoc
 cargo +1.85.1 rustc --locked --offline --release --lib \
   --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864
