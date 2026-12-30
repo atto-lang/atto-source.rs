@@ -19,17 +19,17 @@ fn actor(decl: &str) -> atto_compiler::ast::ActorDecl {
 fn actor_kind_and_typed_payload_remain_distinct_after_mainline_merge() {
     let ordinary=actor("define actor Counter as receive(ActorMail<int> mail): void { return; } end");
     assert_eq!(ordinary.kind,ActorKind::Default);
-    assert!(ordinary.receive.unwrap().envelope);
+    assert!(ordinary.receive.is_some());
 
-    let serial=actor("define serial actor Counter as receive(msg: int): void { return; } end");
+    let serial=actor("define serial actor Counter as receive(ActorMail<int> msg): void { return; } end");
     assert_eq!(serial.kind,ActorKind::Serial);
     let recv=serial.receive.unwrap();
-    assert!(!recv.envelope);
+    assert_eq!(recv.payload, atto_compiler::ast::Type::Int);
     assert_eq!(recv.mail,"msg");
 
     let legacy=actor("serial actor Counter receive(ActorMail<bool> mail): void { return; } end");
     assert_eq!(legacy.kind,ActorKind::Serial);
-    assert!(legacy.receive.unwrap().envelope);
+    assert!(legacy.receive.is_some());
 }
 
 #[test]
@@ -48,9 +48,9 @@ fn newer_actor_persistence_qualifiers_survive_typed_receiver_merge() {
 #[test]
 fn unproved_shared_or_isolated_actors_cannot_lower_to_browser_wasm() {
     for (source, kind) in [
-        ("define isolated actor Guest as receive(msg: int): void { return; } end", ActorKind::Isolated),
-        ("define shared actor Guest as receive(msg: int): void { return; } end", ActorKind::Shared),
-        ("define untrusted actor Guest as receive(msg: int): void { return; } end", ActorKind::Untrusted),
+        ("define isolated actor Guest as receive(ActorMail<int> msg): void { return; } end", ActorKind::Isolated),
+        ("define shared actor Guest as receive(ActorMail<int> msg): void { return; } end", ActorKind::Shared),
+        ("define untrusted actor Guest as receive(ActorMail<int> msg): void { return; } end", ActorKind::Untrusted),
     ] {
         let source = format!("{source}\npub fnc main(): int {{ return 0; }}");
         let p = parse(&source);
@@ -61,8 +61,8 @@ fn unproved_shared_or_isolated_actors_cannot_lower_to_browser_wasm() {
     }
     // Mixed modifiers and obsolete spellings cannot downgrade to ordinary actors.
     for declaration in [
-        "define shared isolated actor Guest as receive(msg: int): void { return; } end",
-        "define isoactor Guest as receive(msg: int): void { return; } end",
+        "define shared isolated actor Guest as receive(ActorMail<int> msg): void { return; } end",
+        "define isoactor Guest as receive(ActorMail<int> msg): void { return; } end",
     ] {
         let source = format!("{declaration}\npub fnc main(): int {{ return 0; }}");
         assert!(atto_compiler::compile(&source).is_err());
@@ -70,10 +70,13 @@ fn unproved_shared_or_isolated_actors_cannot_lower_to_browser_wasm() {
 }
 
 #[test]
-fn direct_bool_ingress_needs_tagged_wire_transport() {
-    let src="define serial actor B as receive(msg: bool): void { return; } end\npub fnc main(): int { return 0; }";
-    let e=check::check(&parse(src)).expect_err("direct bool is not yet admitted");
-    assert_eq!(e.code,"E_UNSUPPORTED_TYPE");
+fn reject_payload_only_handlers() {
+    for param in ["msg: int", "msg: bool", "int msg", "msg"] {
+        let src = format!("define actor B as receive({param}) -> void {{ return; }} end\npub fnc main(): int {{ return 0; }}");
+        let error = atto_compiler::compile(&src).unwrap_err();
+        assert_eq!(error.code, "E_TYPE");
+        assert!(error.message.contains("ActorMail"));
+    }
 }
 
 #[test]

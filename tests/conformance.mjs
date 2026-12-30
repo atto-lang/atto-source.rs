@@ -253,7 +253,7 @@ const executedGuestCases = []; // recorded only after observed guest assertions 
 check('actors/typed-receive-modes-and-guest-wire-admission', () => {
   const source = [
     'define actor Scalar as',
-    '  receive(msg: int): void { return; }',
+    '  receive(ActorMail<int> msg): void { return; }',
     'end',
     'define serial actor BoolMail as',
     '  receive(ActorMail<bool> mail): void { return; }',

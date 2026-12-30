@@ -2,8 +2,8 @@
 // expect-exit: 0
 // expect-stdout: 42
 define actor Worker as
-    receive(msg: int): void {
-        stdio.println(msg + 2);
+    receive(ActorMail<int> msg): void {
+        stdio.println(msg.value + 2);
         return;
     }
 end

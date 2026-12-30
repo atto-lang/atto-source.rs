@@ -1693,7 +1693,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         if a.receive.is_none() {
             return Err(Diagnostic::new(a.pos, if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" },
-                format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
+                format!("actor '{}' requires exactly one receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
         globals.extend(fields.iter().map(|f| f.ty));
@@ -1721,10 +1721,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
-                }
-                if !r.envelope && t != Type::Int {
-                    return Err(Diagnostic::new(r.pos, "E_UNSUPPORTED_TYPE",
-                        "direct receive(msg: T) currently lowers only int; use ActorMail<bool> for bool"));
                 }
                 t
             }
@@ -2103,16 +2099,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
             let label = format!("{}.receive", a.name);
-            let named = if r.envelope {
-                [("$value", Type::Int, false), ("$sequence", Type::Int, false)]
-            } else {
-                [(r.mail.as_str(), Type::Int, false), ("$sequence", Type::Int, false)]
-            };
+            let named = [("$value", Type::Int, false), ("$sequence", Type::Int, false)];
             let body = body_check(
                 &g,
                 BodyCheckInput {
                     owner, index: ridx, named: &named,
-                    mail: if r.envelope { Some((r.mail.as_str(), info.payload)) } else { None },
+                    mail: Some((r.mail.as_str(), info.payload)),
                     ret: Type::Void, body: &r.body, label: &label, pos: r.pos,
                 },
                 &mut imports, &mut data,

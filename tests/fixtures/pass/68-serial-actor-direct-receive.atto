@@ -4,8 +4,8 @@
 // expect-stdout: 10
 define serial actor Counter as
     let int count = 0;
-    receive(msg: int): void {
-        self.count = self.count + msg;
+    receive(ActorMail<int> msg): void {
+        self.count = self.count + msg.value;
         stdio.println(self.count);
         return;
     }
