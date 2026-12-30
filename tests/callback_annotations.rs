@@ -492,3 +492,178 @@ fn concrete_paths_match_alias_budget() {
         }
     }
 }
+
+#[test]
+fn counted_loop_budget_matrix() {
+    for n in [0, 1, 2, 3, 64] {
+        let body = format!("val forward = callback::ref; for (let i = 2; i < {}; i++) {{ val y = forward(i); }} return x;", n+2);
+        for (annotation, min, max) in [
+            ("@never", 0, 0),
+            ("@once", 1, 1),
+            ("@optional", 0, 1),
+            ("@exactly(2)", 2, 2),
+            ("@between(1,3)", 1, 3),
+            ("@some", 1, 64),
+            ("@many", 0, 64),
+        ] {
+            let src = single(annotation, &body);
+            if n < min {
+                reject(&src, "E_CALLBACK_MIN");
+            } else if n > max {
+                reject(&src, "E_CALLBACK_MAX");
+            } else {
+                compile(&src).unwrap_or_else(|e| panic!("{e} {src}"));
+            }
+        }
+    }
+    run(
+        &single(
+            "@exactly(3)",
+            "for (let i = 0; i < 3; i++) { val y = callback(i); } return x;",
+        ),
+        21,
+    );
+    run(
+        &single(
+            "@once",
+            "for (let i = 0; i < 3; i++) { if i < 1 { return callback(x); } } return callback(x);",
+        ),
+        42,
+    );
+    reject(
+        &single(
+            "@once",
+            "for (let i = 0; i < 2; i++) { if i < 1 {return x;} } return callback(x);",
+        ),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn counted_loop_order_and_outcomes() {
+    let attrs = "@once Fnc a, @once @after(a) Fnc b";
+    let body = |n| format!("for (let i = 0; i < {n}; i++) {{ val y = a(i); }} return b(x);");
+    run(&pair("", attrs, &body(1)), 40);
+    reject(&pair("", attrs, &body(0)), "E_CALLBACK_ORDER");
+    reject(&pair("", attrs, &body(2)), "E_CALLBACK_MAX");
+    reject(
+        &pair(
+            "@exactly_one_of(a,b)",
+            "@optional Fnc a, @optional Fnc b",
+            &body(1),
+        ),
+        "E_CALLBACK_GROUP",
+    );
+    reject(
+        &pair(
+            "",
+            "@many Fnc a, @after(a) Fnc b",
+            "for (let i = 0; i < 2; i++) { if x < 10 {val y = a(i);} } return b(x);",
+        ),
+        "E_CALLBACK_ORDER",
+    );
+}
+
+#[test]
+fn unsupported_loop_paths_and_recursion_fail_closed() {
+    for control in [
+        "let i = 0; i < x; i++",
+        "let i = 0; i < 65; i++",
+        "let i = 0; i < 3; i--",
+        "let i = 0; i < 3; i = i + 2",
+        "let i = 0; x < 2; i++",
+        "let i = 0; i < 3; x++",
+    ] {
+        reject(
+            &single(
+                "@many",
+                &format!("for ({control}) {{ val y = callback(x); }} return x;"),
+            ),
+            "E_CALLBACK_PROFILE",
+        );
+    }
+    for stmt in [
+        "i = 0;",
+        "break;",
+        "continue;",
+        "for (let j = 0; j < 2; j++) {val y = callback(j);}",
+        "val y = apply(callback,x);",
+    ] {
+        for end in [0, 2] {
+            assert!(
+                compile(&single(
+                    "@many",
+                    &format!("for (let i = 0; i < {end}; i++) {{ {stmt} }} return x;")
+                ))
+                .is_err(),
+                "{stmt}"
+            );
+        }
+    }
+    reject(
+        &single("@once", "return callback(x);").replace("n * 2", "twice(n)"),
+        "E_CALLBACK_PROFILE",
+    );
+}
+
+#[test]
+fn callback_call_preserves_caller_loan_checks() {
+    let program = |body: &str| {
+        format!(
+            "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {{return callback(x);}}
+        fnc twice(int n): int {{return n * 2;}}
+        define class Cell as pub let int value = 21; end
+        pub fnc main(): int {{ let c = new Cell(); val loan = borrow! c; {body} }}"
+        )
+    };
+    run(&program("return apply(twice,loan.value);"), 42);
+    reject(
+        &program("c.value = 1; return apply(twice,loan.value);"),
+        "E_BORROW",
+    );
+    reject(
+        &program("val capture = |n| -> n + loan.value; return apply(capture,21);"),
+        "E_BORROW",
+    );
+    run(
+        &program("val double = |n| -> n*2; return apply(double::ref,loan.value);"),
+        42,
+    );
+    reject(
+        &program("val double = |n| -> n*2; c.value = 1; return apply(double,loan.value);"),
+        "E_BORROW",
+    );
+    run(
+        &program("val double = |loan| -> loan*2; return apply(double,loan.value);"),
+        42,
+    );
+}
+
+// If code generation drops the last invocation or executes an extra one,
+// the checked integer overflow occurs on the wrong side of this boundary.
+#[test]
+fn counted_loop_preserves_trapping_callback_execution() {
+    let guest = |n| {
+        single(
+            &format!("@exactly({n})"),
+            &format!("for (let i = 0; i < {n}; i++) {{ val y = callback(i); }} return x;"),
+        )
+        .replace("n * 2", "n + 9223372036854775806")
+    };
+    run(&guest(2), 21);
+    let bytes = compile(&guest(3)).unwrap();
+    let script = r#"
+        const assert = require('node:assert/strict');
+        const bytes = require('node:fs').readFileSync(0);
+        const guest = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+        assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+        assert.equal(guest.panic_code.value, 1);
+    "#;
+    let mut child = Command::new("node")
+        .args(["-e", script])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    assert!(child.wait().unwrap().success());
+}
