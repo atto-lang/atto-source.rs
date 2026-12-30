@@ -567,7 +567,7 @@ fn counted_loop_order_and_outcomes() {
 #[test]
 fn unsupported_loop_paths_and_recursion_fail_closed() {
     for control in [
-        "let i = 0; i < x; i++",
+        "let i = 0; i < x+1; i++",
         "let i = 0; i < 65; i++",
         "let i = 0; i < 3; i--",
         "let i = 0; i < 3; i = i + 2",
@@ -586,7 +586,7 @@ fn unsupported_loop_paths_and_recursion_fail_closed() {
         "i = 0;",
         "break;",
         "continue;",
-        "for (let j = 0; j < 2; j++) {val y = callback(j);}",
+        "for (let j = 0; j < 2; j++) {continue;}",
         "val y = apply(callback,x);",
     ] {
         for end in [0, 2] {
@@ -666,4 +666,128 @@ fn counted_loop_preserves_trapping_callback_execution() {
         .unwrap();
     child.stdin.take().unwrap().write_all(&bytes).unwrap();
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn dynamic_loop_separates_repeatable_and_returning_paths() {
+    let repeat =
+        "val forward = callback::ref; for (let i = 0; i < x; i++) {val y = forward(i);} return x;";
+    for tag in [
+        "@once",
+        "@optional",
+        "@exactly(3)",
+        "@at_most(4294967295)",
+        "@never",
+    ] {
+        reject(&single(tag, repeat), "E_CALLBACK_MAX");
+    }
+    reject(&single("@some", repeat), "E_CALLBACK_MIN");
+    run(&single("@many", repeat), 21);
+    run(
+        &single("@some", &repeat.replace("return x;", "return callback(x);")),
+        42,
+    );
+    let early = single("@once","val forward = callback::ref; for (let i = 0; i < x; i++) {if i < 1 {return forward(x);}} return callback(1);");
+    for (x, want) in [(-1, 2), (0, 2), (21, 42)] {
+        run(&early.replace("twice,21", &format!("twice,{x}")), want);
+    }
+    reject(
+        &single(
+            "@once",
+            "for (let i = 0; i < x; i++) {return callback(i);} return x;",
+        ),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn dynamic_order_and_joint_outcomes_use_all_entries() {
+    let ordered = "@many @before(b) Fnc a, @once Fnc b";
+    let body = "for (let i = 0; i < x; i++) {val t = a(i);} return b(x);";
+    reject(&pair("", ordered, body), "E_CALLBACK_ORDER");
+    run(
+        &pair("", ordered, &format!("val done_first = a(x); {body}")),
+        40,
+    );
+    let role = "@many Fnc a, @many Fnc b";
+    let group = "@exactly_one_of(a,b)";
+    reject(&pair(group, role, body), "E_CALLBACK_GROUP");
+    run(
+        &pair(
+            group,
+            role,
+            "for (let i = 0; i < x; i++) {if i < 1 {return a(x);}} return b(x);",
+        ),
+        21,
+    );
+    reject(&pair("","@many Fnc a, @optional Fnc b",
+        "for (let i = 0; i < x; i++) {if i < 2 {val y = b(i);} else {return b(i);} } return a(x);"),"E_CALLBACK_MAX");
+}
+
+#[test]
+fn nested_iterations_multiply_counts_without_resetting_aliases() {
+    for outer in [0, 1, 2, 4] {
+        for inner in [0, 1, 3] {
+            let n = outer * inner;
+            let body = format!("val f = callback::ref; for (let i = 0; i < {outer}; i++) {{for (let j = 0; j < {inner}; j++) {{val y = f(j);}}}} return x;");
+            let tag = if n == 0 {
+                "@never".to_string()
+            } else {
+                format!("@exactly({n})")
+            };
+            let src = single(&tag, &body);
+            compile(&src).unwrap_or_else(|e| panic!("{e} {src}"));
+            reject(
+                &single(&format!("@exactly({})", n + 1), &body),
+                "E_CALLBACK_MIN",
+            );
+            if n > 0 {
+                reject(
+                    &single(&format!("@at_most({})", n - 1), &body),
+                    "E_CALLBACK_MAX",
+                );
+            }
+        }
+    }
+    let dynamic = "for (let i = 0; i < x; i++) { for (let j = 0; j < i; j++) {val y = callback(j);} } return x;";
+    reject(&single("@optional", dynamic), "E_CALLBACK_MAX");
+    run(&single("@many", dynamic), 21);
+    let huge = single("@many", "for (let i = 0; i < 64; i++) {for (let j = 0; j < 64; j++) {for (let k = 0; k < 64; k++) {val y = callback(k);}}} return x;");
+    let e = compile(&huge).unwrap_err();
+    assert_eq!(e.code, "E_CALLBACK_PROFILE");
+    assert!(e.to_string().contains("work limit"), "{e}");
+}
+
+#[test]
+fn transitive_order_requires_completed_predecessors() {
+    let src = |body: &str| {
+        format!("fnc chain(@once Fnc start, @many @after(start) Fnc middle, @once @after(middle) Fnc finish, int x): int {{
+        val step = middle::ref; {body}
+    }}
+    fnc begin_value(int n): int {{return n+1;}}
+    fnc double_value(int n): int {{return n*2;}}
+    fnc end_value(int n): int {{return n;}}
+    pub fnc main(): int {{return chain(begin_value::ref,double_value,end_value::ref,20);}}")
+    };
+    run(&src("return finish(step(start(x)));"), 42);
+    reject(&src("return start(finish(step(x)));"), "E_CALLBACK_ORDER");
+    reject(
+        &src("val y = start(x); for (let i = 0; i < x; i++) {val z = step(i);} return finish(y);"),
+        "E_CALLBACK_ORDER",
+    );
+    run(&src("val y = step(start(x)); for (let i = 0; i < x; i++) {val z = step(i);} return finish(y);"),42);
+}
+
+#[test]
+fn indirect_recursion_and_alias_escape_in_dynamic_body_are_rejected() {
+    let src = single("@once", "return callback(x);").replace("n * 2", "other(n)");
+    reject(
+        &format!("{} fnc other(int n): int {{return twice(n);}}", src),
+        "E_CALLBACK_PROFILE",
+    );
+    let src = single(
+        "@many",
+        "val f = callback::ref; for (let i = 0; i < x; i++) {val escaped = f;} return x;",
+    );
+    reject(&src, "E_CALLBACK_PROFILE");
 }
