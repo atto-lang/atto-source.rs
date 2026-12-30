@@ -151,3 +151,13 @@ fn nested_signed_groups_preserve_resolved_receiver_semantics() {
         assert_eq!(compile(&source(candidate)).unwrap(), compile(&source(direct)).unwrap(), "{candidate}");
     }
 }
+
+#[test]
+fn ordinary_numeric_member_implicit_terminator_is_not_a_bare_call() {
+    let prefix = "define class CallCounter as pub let int call = 50; end pub fnc main():int { let counter = new CallCounter(); ";
+    let source = |s: &str| format!("{prefix}{s} }}");
+    let control = compile(&source("return (counter.call) - 8;")).unwrap();
+    assert_eq!(compile(&source("return counter.call - 8")).unwrap(), control);
+    let callable = "fnc negate(a: int): int { return -a; } pub fnc main():int { return negate.call -42 }";
+    assert!(compile(callable).is_err());
+}

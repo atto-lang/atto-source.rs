@@ -36,3 +36,5 @@ jobs:
           ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
           ATTOC="$PWD/target/debug/attoc" node tests/nested-closed-int-match-guest.mjs
           cargo test --locked --lib
+          cargo test --locked --test bare_callable_root_v1 --test named_static_call_v1
+          ATTOC="$PWD/target/debug/attoc" node tests/marker-free-invocation-guest.mjs

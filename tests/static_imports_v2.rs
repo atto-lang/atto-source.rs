@@ -662,3 +662,68 @@ fn builtin_tree_validates_every_leaf_and_does_not_leak_unit_bindings() {
         "import core.num.{clamp as bound}; pub fnc main(): int {return bound;}",
     ] {assert!(compile(source).is_err(),"{source}");}
 }
+
+#[test]
+fn dotted_package_identity_matches_quoted_mixed_import() {
+    let bare = parse_v2("import (module bar.foo as f) from pkg org.baz.bar;");
+    let quoted = parse_v2("import (module bar.foo as f) from pkg 'org.baz.bar';");
+    assert_eq!(bare.mixed_imports, quoted.mixed_imports);
+    assert_eq!(bare.mixed_imports[0].source, Source::Package("org.baz.bar".into()));
+    assert_eq!(bare.mixed_imports[0].selectors[0].path, "bar.foo");
+    for src in ["import (module f) from pkg org..bar;", "import (module f) from pkg org.bar.;"] {
+        assert!(parse_target_declarations(&lex(src).unwrap()).is_err(), "{src}");
+    }
+    let src = "import (module bar.foo as f) from pkg org.baz.bar; pub fnc main(): int { return 42; }";
+    let mut calls = 0;
+    assert!(compile_with_imports(src, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn dotted_scoped_package_identity_is_exact() {
+    let parsed = parse_v2("import (module parser) from pkg '@foo.bar.baz';");
+    assert_eq!(parsed.mixed_imports[0].source, Source::Package("@foo.bar.baz".into()));
+    for name in ["@", "@foo", "@.foo", "@foo.", "@foo..bar", "@foo.b%ar", "@foo.-bar"] {
+        let src = format!("import (module parser) from pkg '{name}';");
+        assert!(parse_target_declarations(&lex(&src).unwrap()).is_err(), "{src}");
+    }
+    let legacy = parse_v2("import (module parser) from pkg '@foo/bar/baz';");
+    assert_eq!(legacy.mixed_imports[0].source, Source::Package("@foo/bar/baz".into()));
+}
+
+#[test]
+fn grouped_and_ungrouped_dotted_packages_are_equivalent() {
+    for package in ["'@foo.bar.baz'", "org.foo.bar", "'org.foo.bar'"] {
+        let single = format!("import module parser from pkg {package};");
+        let grouped = format!("import (module parser) from pkg {package};");
+        assert_eq!(parse_v2(&single).mixed_imports, parse_v2(&grouped).mixed_imports, "{package}");
+        let single = format!("{single} pub fnc main(): int {{ return 42; }}");
+        let mut calls = 0;
+        assert!(compile_with_imports(&single, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+        assert_eq!(calls, 0);
+    }
+    for name in ["@", "@foo", "@foo..bar", "@foo."] {
+        let single = format!("import module parser from pkg '{name}';");
+        assert!(parse_target_declarations(&lex(&single).unwrap()).is_err(), "{single}");
+    }
+}
+
+#[test]
+fn named_impl_and_struct_imports_normalize_without_activation() {
+    for (singular, plural) in [("impl", "impls"), ("struct", "structs"), ("trait", "traits"), ("interface", "interfaces"), ("actor", "actors")] {
+        let a = format!("import ({singular} Example) from pkg org.foo.bar;");
+        let b = format!("import ({plural} Example) from pkg org.foo.bar;");
+        let c = format!("import {singular} Example from pkg org.foo.bar;");
+        assert_eq!(parse_v2(&a).mixed_imports, parse_v2(&b).mixed_imports);
+        assert_eq!(parse_v2(&a).mixed_imports, parse_v2(&c).mixed_imports);
+        let src = format!("{c} pub fnc main(): int {{ return 42; }}");
+        let mut calls = 0;
+        assert!(compile_with_imports(&src, Path::new("main.atto"), |_| { calls += 1; Ok(String::new()) }).is_err());
+        assert_eq!(calls, 0);
+    }
+    let mixed = "import (interfaces parser), (traits f, a, z), (impl f as f_impl), (actor x), (structs Record) from pkg org.foo.bar;";
+    assert_eq!(parse_v2(mixed).mixed_imports[0].selectors.len(), 7);
+    assert_eq!(parse_v2(mixed).mixed_imports[0].selectors.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Interface, Kind::Trait, Kind::Trait, Kind::Trait, Kind::Impl, Kind::Actor, Kind::Struct]);
+    let duplicate = "import (trait f), (impl f) from pkg org.foo.bar;";
+    assert!(parse_target_declarations(&lex(duplicate).unwrap()).is_err());
+}

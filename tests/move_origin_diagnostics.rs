@@ -37,3 +37,11 @@ fn if_join_preserves_only_unanimous_checked_origin() {
     assert_eq!(d.code, "E_MOVED");
     assert_eq!(d.checked_move_origin, Some(Pos { line: 6, col: 13 }));
 }
+
+#[test]
+fn reassignment_clears_old_origin_and_next_move_is_exact() {
+    let src = "pub fnc main(): int {\n  let mut x = 42;\n  val y = take! x;\n  set x <- 7;\n  val z = take! x;\n  return x;\n}";
+    let d=compile(src).unwrap_err();
+    assert_eq!(d.code,"E_MOVED","{d:?}");
+    assert_eq!(d.checked_move_origin,Some(Pos {line:5,col:11}));
+}

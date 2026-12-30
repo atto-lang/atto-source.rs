@@ -9,7 +9,7 @@ pub(crate) const MAX_ITEMS: usize = 256;
 const MAX_PATH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface }
+pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Impl, Struct }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub kind: Kind,
@@ -62,10 +62,11 @@ impl Cursor<'_> {
     fn kind(&mut self) -> R<Kind> {
         let kind = match self.tok() {
             Tok::Ident(s) => match s.as_str() {
-                "class" => Kind::Class, "fnc" => Kind::Fnc, "module" => Kind::Module,
-                "const" => Kind::Const, "namespace" => Kind::Namespace, "actor" => Kind::Actor,
-                "enum" => Kind::Enum, "type" => Kind::Type, "trait" => Kind::Trait,
-                "interface" => Kind::Interface,
+                "class" | "classes" => Kind::Class, "fnc" | "fncs" => Kind::Fnc, "module" | "modules" => Kind::Module,
+                "const" | "consts" => Kind::Const, "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
+                "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
+                "interface" | "interfaces" => Kind::Interface,
+                "impl" | "impls" => Kind::Impl, "struct" | "structs" => Kind::Struct,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
             },
             _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -121,8 +122,7 @@ impl Cursor<'_> {
         let package = self.word("pkg");
         let text = match self.tok() {
             Tok::Str(s) if !s.is_empty() => { let s = s.clone(); self.i += 1; s }
-            _ if !package => self.path()?.join("."),
-            _ => return Err(self.err("E_SYNTAX", "pkg requires a quoted dependency identity")),
+            _ => self.path()?.join("."),
         };
         // Decoded strings can contain escaped controls even if source bytes
         // have no literal NUL. Never forward such selectors to a resolver.
@@ -130,6 +130,19 @@ impl Cursor<'_> {
             return Err(self.err("E_IMPORT_PATH", "import selector contains control or backslash"));
         }
         if package {
+            // New dotted scoped names are exact identities, never subpaths.
+            // Keep legacy slash spellings unchanged pending explicit migration.
+            if let Some(scoped) = text.strip_prefix('@') {
+                if !scoped.contains('/') {
+                    let parts: Vec<_> = scoped.split('.').collect();
+                    if parts.len() < 2 || parts.len() > MAX_PATH || parts.iter().any(|p|
+                        p.is_empty() || p.len() > 64 ||
+                        !p.as_bytes()[0].is_ascii_alphanumeric() ||
+                        !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+                        return Err(self.err("E_IMPORT_PATH", "invalid dotted scoped package identity"));
+                    }
+                }
+            }
             if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
             }
@@ -145,7 +158,9 @@ impl Cursor<'_> {
             }
             return Ok(Source::Package(text));
         }
-        if text.starts_with("./") || text.starts_with("../") {
+        // The local linker resolves these exact aliases from embedded source only.
+        if crate::import_link::TEST_SCALAR_ALIASES.contains(&text.as_str())
+            || text.starts_with("./") || text.starts_with("../") {
             return Ok(Source::Local(text));
         }
         if let Some((layer, unit)) = crate::library::normalize(&text) {
@@ -156,19 +171,22 @@ impl Cursor<'_> {
             };
             return Ok(Source::Builtin(format!("{root}.{unit}")));
         }
+        if text.starts_with("std/") || text.starts_with("atto.std/") {
+            return Err(self.err("E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+        }
         Err(self.err("E_IMPORT", "expected registered builtin spelling or relative source"))
     }
 }
 
 fn kind_token(t: Option<&Token>) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
-        "class" | "fnc" | "module" | "const" | "namespace" | "actor" |
-        "enum" | "type" | "trait" | "interface"))
+        "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
+        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces" | "impl" | "impls" | "struct" | "structs"))
 }
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
 /// and direct-path forms. No source lookup is performed during classification.
-pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+fn has_mixed_grouping(tokens: &[Token], start: usize) -> bool {
     if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::LParen | Tok::LBracket)) {
         return true;
     }
@@ -179,6 +197,27 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
             Tok::Semi | Tok::Eof => break,
             Tok::LParen | Tok::LBracket => return true,
             Tok::Comma if kind_token(tokens.get(i + 1)) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Route new dotted package selectors through the same typed parser as groups.
+pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+    if has_mixed_grouping(tokens, start) { return true; }
+    if !kind_token(tokens.get(start)) { return false; }
+    for i in start + 1..tokens.len() {
+        match &tokens[i].tok {
+            Tok::Semi | Tok::Eof => break,
+            Tok::Ident(s) if s == "from" => {
+                if !matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "pkg") { return false; }
+                return match tokens.get(i+2).map(|t| &t.tok) {
+                    Some(Tok::Str(p)) => p.starts_with('@') && !p.contains('/') || (!p.contains('/') && p.contains('.')),
+                    Some(Tok::Ident(_)) => true,
+                    _ => false,
+                };
+            }
             _ => {}
         }
     }
@@ -216,7 +255,7 @@ pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
     // from source;` keeps one leading kind for every comma item. Only when the
     // clause has no group delimiter and no second kind; otherwise it is a
     // mixed list where every item must carry its own kind.
-    if kind_token(tokens.get(start)) && !is_mixed(tokens, start) {
+    if kind_token(tokens.get(start)) && !has_mixed_grouping(tokens, start) {
         let mut c = Cursor { tokens, i: start };
         let kind = c.kind()?;
         let mut selectors = Vec::new();

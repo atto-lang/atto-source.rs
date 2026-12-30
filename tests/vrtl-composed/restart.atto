@@ -1,0 +1,45 @@
+// Fixed-window, two-attempt supervisor policy actor.
+// Trusted host sends nonnegative monotonic timestamps, -1 observes used,
+// -2 observes last, -3 observes start. Other negative values are rejected.
+// Replies: accepted attempt count, -2 clock regression, -3 exhausted,
+// -4 unknown command. Observations do not change the policy.
+// No child spawning or host-clock authentication in this small profile.
+define serial actor VirtualRestartBudget as
+    let int start = 0;
+    let int last = 0;
+    let int used = 0;
+    receive(ActorMail<int> mail): void {
+        if mail.value == -1 then
+            stdio.println(self.used);
+            return;
+        fi
+        if mail.value == -2 then
+            stdio.println(self.last);
+            return;
+        fi
+        if mail.value == -3 then
+            stdio.println(self.start);
+            return;
+        fi
+        if mail.value < 0 then
+            stdio.println(-4);
+            return;
+        fi
+        if mail.value < self.last then
+            stdio.println(-2);
+            return;
+        fi
+        self.last = mail.value;
+        if mail.value - self.start >= 10 then
+            self.start = mail.value;
+            self.used = 0;
+        fi
+        if self.used == 2 then
+            stdio.println(-3);
+            return;
+        fi
+        self.used = self.used + 1;
+        stdio.println(self.used);
+        return;
+    }
+end

@@ -1,0 +1,22 @@
+name: Rust scalar regex DFA (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - verification/regex_scalar_dfa_v1.rs
+      - .github/workflows/regex-scalar-dfa-v1.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and run both optimization profiles
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C overflow-checks=yes -C opt-level="$opt" verification/regex_scalar_dfa_v1.rs -o "$RUNNER_TEMP/regex-dfa"
+            "$RUNNER_TEMP/regex-dfa"
+          done

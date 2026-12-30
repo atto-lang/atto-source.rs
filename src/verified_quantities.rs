@@ -313,7 +313,13 @@ impl Parser<'_> {
         let end = self.decimal_end(pos);
         if end.is_none() { return Err(self.err("E_SYNTAX", "expected decimal integer")); }
         self.at += 1;
-        let unit = if self.token().tok == Tok::Lt {
+        // In a strict guard, '<' can start a comparison. Only a closed
+        // <identifier> suffix belongs to the literal. Preserve adjacency
+        // checks for units and the ordinary quantity grammar.
+        let suffix = !self.strict || (self.tokens.get(self.at + 1)
+            .is_some_and(|t| matches!(t.tok, Tok::Ident(_)))
+            && self.tokens.get(self.at + 2).is_some_and(|t| t.tok == Tok::Gt));
+        let unit = if self.token().tok == Tok::Lt && suffix {
             if self.token().pos.line != pos.line || end != Some(self.token().pos.col) {
                 return Err(self.err("E_SYNTAX", "quantity suffix must immediately follow decimal integer"));
             }

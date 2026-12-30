@@ -32,7 +32,13 @@ impl Acceptor{
     }
     fn read(db:&Connection,r:&Roster,id:Id)->R<(u64,Option<Prior>)>{
         type Row=(Vec<u8>,Vec<u8>,Vec<u8>,Vec<u8>,Option<Vec<u8>>,Option<Vec<u8>>);
-        let (d,h,i,p,a,v):Row=db.query_row("SELECT domain,roster,signer,promise,accepted,value FROM state WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
+        let (d,h,i,p,a,v):Row=db.query_row("SELECT CASE WHEN typeof(domain)='blob' AND length(domain)=16 THEN domain END,
+            CASE WHEN typeof(roster)='blob' AND length(roster)=32 THEN roster END,
+            CASE WHEN typeof(signer)='blob' AND length(signer)=16 THEN signer END,
+            CASE WHEN typeof(promise)='blob' AND length(promise)=8 THEN promise END,
+            CASE WHEN accepted IS NULL THEN NULL WHEN typeof(accepted)='blob' AND length(accepted)=8 THEN accepted ELSE x'' END,
+            CASE WHEN value IS NULL THEN NULL WHEN typeof(value)='blob' AND length(value)=32 THEN value ELSE x'' END
+            FROM state WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
         if d.as_slice()!=r.domain||h.as_slice()!=r.digest()||i.as_slice()!=id{return Err("enrollment mismatch".into())}
         let promise=u64::from_be_bytes(p.as_slice().try_into()?);
         let prior=match(a,v){
@@ -51,7 +57,8 @@ impl Acceptor{
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (promise,prior)=Self::read(&tx,&self.roster,self.id)?;
         if ballot<promise{return Err("stale ballot".into())}
-        tx.execute("UPDATE state SET promise=?1 WHERE slot=1",[&ballot.to_be_bytes()[..]])?;
+        if tx.execute("UPDATE state SET promise=?1 WHERE slot=1",[&ballot.to_be_bytes()[..]])?!=1{return Err("promise not persisted".into())}
+        if Self::read(&tx,&self.roster,self.id)?!=(ballot,prior){return Err("promise readback mismatch".into())}
         tx.commit()?;
         Ok(PrepareVote{signer:self.id,ballot,prior,signature:self.key.sign(&self.roster.prepare_message(self.id,ballot,prior)).to_bytes()})
     }
@@ -61,7 +68,8 @@ impl Acceptor{
         let (promise,prior)=Self::read(&tx,&self.roster,self.id)?;
         if ballot!=promise{return Err("missing current local promise".into())}
         if prior.is_some_and(|p|p.ballot==ballot&&p.value!=value){return Err("same-ballot conflict".into())}
-        tx.execute("UPDATE state SET accepted=?1,value=?2 WHERE slot=1",params![&ballot.to_be_bytes()[..],&value[..]])?;
+        if tx.execute("UPDATE state SET accepted=?1,value=?2 WHERE slot=1",params![&ballot.to_be_bytes()[..],&value[..]])?!=1{return Err("acceptance not persisted".into())}
+        if Self::read(&tx,&self.roster,self.id)?!=(ballot,Some(Prior{ballot,value})){return Err("acceptance readback mismatch".into())}
         tx.commit()?;
         Ok(AcceptVote{signer:self.id,ballot,value,signature:self.key.sign(&self.roster.accept_message(self.id,ballot,value)).to_bytes()})
     }
@@ -115,5 +123,35 @@ mod tests{
         assert_eq!(Acceptor::read(&a.db,&a.roster,a.id).unwrap(),(1,None));
         a.db.execute_batch("DROP TRIGGER fail;").unwrap();
         assert!(a.accept(1,[8;32],&proof).is_ok());
+    }
+
+    #[test]
+    fn ignored_or_rewritten_updates_never_issue_votes(){
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("v1");
+        let mut a=Acceptor::provision(&path,roster(),[1;16],key(1)).unwrap();
+        a.db.execute_batch("CREATE TRIGGER ignore_update BEFORE UPDATE ON state BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        assert!(a.prepare(1).is_err());
+        assert_eq!(Acceptor::read(&a.db,&a.roster,a.id).unwrap(),(0,None));
+        a.db.execute_batch("DROP TRIGGER ignore_update;").unwrap();
+        let mut proof=vec![a.prepare(1).unwrap()];
+        for i in 2..=3{let mut b=Acceptor::provision(&tmp.path().join(format!("v{i}")),roster(),[i;16],key(i)).unwrap();proof.push(b.prepare(1).unwrap());}
+        a.db.execute_batch("CREATE TRIGGER ignore_update BEFORE UPDATE ON state BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        assert!(a.accept(1,[8;32],&proof).is_err());
+        a.db.execute_batch("DROP TRIGGER ignore_update; CREATE TRIGGER rewrite AFTER UPDATE OF accepted ON state BEGIN UPDATE state SET value=zeroblob(32) WHERE slot=1; END;").unwrap();
+        assert!(a.accept(1,[8;32],&proof).is_err());
+        assert_eq!(Acceptor::read(&a.db,&a.roster,a.id).unwrap(),(1,None));
+        a.db.execute_batch("DROP TRIGGER rewrite;").unwrap();
+        assert!(a.accept(1,[8;32],&proof).is_ok());
+    }
+    #[test]
+    fn malformed_storage_fields_fail_closed(){
+        for column in ["domain","roster","signer","promise","accepted","value"]{
+            let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("v1");
+            let mut a=Acceptor::provision(&path,roster(),[1;16],key(1)).unwrap();
+            a.db.execute_batch("PRAGMA ignore_check_constraints=ON;").unwrap();
+            a.db.execute(&format!("UPDATE state SET {column}=zeroblob(1048576) WHERE slot=1"),[]).unwrap();
+            assert!(a.prepare(2).is_err());
+            drop(a);assert!(Acceptor::open(&path,roster(),[1;16],key(1)).is_err());
+        }
     }
 }

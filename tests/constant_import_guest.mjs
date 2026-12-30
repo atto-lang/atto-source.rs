@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 
 const compiler = resolve(process.env.ATTOC || 'target/release/attoc');
 const dir = mkdtempSync(join(tmpdir(), 'atto-const-import-'));
+// The project root (and so `use default namespace` folders) comes from the
+// nearest manifest, not from the compiler's working directory.
+writeFileSync(join(dir, '.atto.pkg.toml'), '[package]\nname = "const_import"\nversion = "0.1.0"\n');
 
 function compile(main, provider, folder = '') {
   mkdirSync(join(dir, folder), { recursive: true });
@@ -85,7 +88,7 @@ try {
     'E_UNSUPPORTED');
   rejected(main, 'x'.repeat(65537), 'E_IMPORT'); // native loader rejects oversized source
   rejected('import const status_valid from "std.http"; pub fnc main(): int {return 0;}',
-    provider, '\\bE_IMPORT_PATH:');
+    provider, /\bE_IMPORT_PATH: constant file import needs a project-relative \.\/ or \.\.\/ \.atto path\b/);
   rejected('import const status_valid from "../escape.atto"; pub fnc main(): int {return 0;}',
     provider, 'E_IMPORT_PATH');
 

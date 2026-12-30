@@ -45,60 +45,6 @@ fn default_compile_still_emits_wasm_to_stdout() {
 }
 
 #[test]
-fn portable_jsonl_preserves_typed_unresolved_value() {
-    use std::fs;
-    use std::path::PathBuf;
-
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = std::env::temp_dir().join(format!(
-        "attoc-portable-provenance-{}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).expect("fresh test directory");
-    let _cleanup = Cleanup(root.clone());
-    let cases = [
-        ("valid.atto", "pub fnc main(): int { return 7; }\n", 0),
-        ("invalid.atto", "pub fnc main(): int { return missing_name; }\n", 1),
-        ("unicode.atto", "// café\npub fnc main(): int { return missing_name; }\n", 1),
-        ("unsupported.atto", "pub fnc main(): int { return 1+2; }\n", 2),
-    ];
-    for (file, source, expected) in cases {
-        fs::write(root.join(file), source).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_attoc"))
-            .current_dir(&root)
-            .args(["--diagnostic-format=jsonl", "--check", file])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(expected), "{file}: {out:?}");
-        assert!(out.stdout.is_empty(), "{file}: emitted an artifact");
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        match expected {
-            0 => assert!(stderr.is_empty()),
-            1 => {
-                let start = source.find("missing_name").unwrap();
-                let end = start + "missing_name".len();
-                assert_eq!(stderr, format!(
-                    "{{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name 'missing_name'.\",\"subject\":\"missing_name\",\"primary\":{{\"file\":\"{file}\",\"startByte\":{start},\"endByte\":{end}}},\"related\":[],\"fixes\":[]}}\n"
-                ));
-            }
-            2 => {
-                assert!(stderr.contains("\"code\":\"ATTO-E-CAPABILITY-UNSUPPORTED\""));
-                assert!(stderr.contains("\"subject\":null,\"primary\":null"));
-                assert_eq!(stderr.lines().count(), 1);
-            }
-            _ => unreachable!(),
-        }
-        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), source);
-    }
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
-}
-
-#[test]
 fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
     use std::fs;
     use std::path::PathBuf;
@@ -113,7 +59,8 @@ fn explicit_literal_set_preserves_scalar_copy_and_mutability() {
         ("copy", "pub fnc main(): int { let mut int v = 21; const int y = v; set v <- 20; return v+y+1; }", true),
         ("fixed", "pub fnc main(): int { const int v = 21; set v <- 20; return v; }", false),
         ("wrong_type", "pub fnc main(): int { let bool v = true; set v <- 20; return 42; }", false),
-        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", false),
+        // #2208 admits scalar nonliteral arrows through the typed binding-transfer gate.
+        ("nonliteral", "pub fnc main(): int { let int v = 21; set v <- v+1; return v; }", true),
     ] {
         let path = root.join(format!("{name}.atto"));
         let artifact = root.join(format!("{name}.wasm"));

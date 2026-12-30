@@ -148,3 +148,12 @@ fn parser_only_does_not_claim_executable_package_linker() {
     let source = "import const status_valid from \"std.http\"; pub fnc main(): int { return status_valid; }";
     assert!(atto_compiler::compile(source).is_err());
 }
+
+#[test]
+fn public_const_prefix_does_not_admit_other_public_definitions() {
+    reject("define pub let int x = 1;", "E_SYNTAX");
+    reject("define pub const mut int x = 1;", "E_SYNTAX");
+    // Dotted selectors name packages without `pkg`; non-dotted ones need it
+    // (atto-spec constant-imports-v1).
+    reject("import const a from \"other\";", "E_SYNTAX");
+}

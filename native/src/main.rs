@@ -302,8 +302,10 @@ fn main() -> ExitCode {
                 ),
                 "--static-call-sites" => println!(
                     "{}",
-                    serde_json::to_string(&oreslang_source_rs::static_facts::static_call_sites_v1(&source)?)
-                        .map_err(|e| e.to_string())?
+                    serde_json::to_string(&oreslang_source_rs::static_facts::static_call_sites_v1(
+                        &source
+                    )?)
+                    .map_err(|e| e.to_string())?
                 ),
                 "--static-facts" => println!(
                     "{}",

@@ -646,6 +646,26 @@ fn restrict(r: Range, op: BinOp, n: i64) -> Range {
     };
     candidate.and_then(|x|r.intersect(x)).unwrap_or(r)
 }
+// Project one comparison edge onto a single scalar interval. This does
+// not retain a relation between slots after either local is reassigned.
+fn project(r: Range, op: BinOp, peer: Range) -> Range {
+    match op {
+        BinOp::Lt | BinOp::Le => restrict(r, op, peer.hi),
+        BinOp::Gt | BinOp::Ge => restrict(r, op, peer.lo),
+        BinOp::Eq => r.intersect(peer).unwrap_or(r),
+        BinOp::Ne if peer.lo == peer.hi => restrict(r, op, peer.lo),
+        _ => r,
+    }
+}
+
+fn swapped(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt, BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt, BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
 fn join_facts(mut a: Locals, b: &Locals) -> Locals {
     for (name, (_, fact)) in &mut a {
         fact.range = fact.range.join(b.get(name).expect("same condition scope").1.range);
@@ -728,16 +748,18 @@ fn strict_predicate(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals,
         _ => return Err(p.err("E_VERIFY_UNSUPPORTED","condition comparison")),
     };
     let mut yes = locals.clone(); let mut no = locals.clone();
-    // Refine only a resolved local compared with a singleton value.
-    // Calls are closed, scalar by value and already safety-checked.
-    // Arithmetic or other RHSs cannot manufacture a refinement.
-    if let TExpr::Local(slot) = &left.ir.e {
-        if right.range.lo == right.range.hi {
-            if let Some((name,(_,fact))) = locals.iter().find(|(name, (s,_))| !name.starts_with("$array:") && s == slot) {
-                yes.get_mut(name).expect("resolved local").1.range = restrict(fact.range,op,right.range.lo);
-                no.get_mut(name).expect("resolved local").1.range = restrict(fact.range,inverse,right.range.lo);
-            }
-        }
+    // Read both bounds from the pre-branch environment. Never infer a
+    // fact about a subexpression, an array metadata slot or a call target.
+    for (operand, peer, on_true, on_false) in [
+        (&left, right.range, op, inverse),
+        (&right, left.range, swapped(op), swapped(inverse)),
+    ] {
+        let TExpr::Local(slot) = &operand.ir.e else { continue; };
+        let Some((name, (_, fact))) = locals.iter().find(|(name, (s, _))|
+            !name.starts_with("$array:") && s == slot && *s != u32::MAX
+        ) else { continue; };
+        yes.get_mut(name).expect("resolved local").1.range = project(fact.range, on_true, peer);
+        no.get_mut(name).expect("resolved local").1.range = project(fact.range, on_false, peer);
     }
     let cond = bool_ir(TExpr::Bin(op,Box::new(left.ir),Box::new(right.ir)));
     Ok((cond,yes,no))
@@ -928,6 +950,40 @@ mod strict_tests {
             assert_eq!(a.proves_binary(*b,BinOp::Div),all);
         }}
     }
+    #[test]
+    fn both_projections_cover_every_comparison_witness() {
+        let mut ranges = Vec::new();
+        for start in [i64::MIN, -3, i64::MAX - 5] {
+            for lo in start..=start+5 {
+                for hi in lo..=start+5 {
+                    for holes in 0..4 {
+                        if let Some(r) = (Range { lo, hi, holes }).normalized() {
+                            if !ranges.contains(&r) { ranges.push(r); }
+                        }
+                    }
+                }
+            }
+        }
+        for &a in &ranges { for &b in &ranges {
+            for op in [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge, BinOp::Eq, BinOp::Ne] {
+                let l = project(a, op, b);
+                let r = project(b, swapped(op), a);
+                assert!(a.contains(l) && b.contains(r));
+                for x in (a.lo..=a.hi).filter(|&x| a.has(x)) {
+                    for y in (b.lo..=b.hi).filter(|&y| b.has(y)) {
+                        let holds = match op {
+                            BinOp::Lt => x < y, BinOp::Le => x <= y,
+                            BinOp::Gt => x > y, BinOp::Ge => x >= y,
+                            BinOp::Eq => x == y, BinOp::Ne => x != y,
+                            _ => unreachable!(),
+                        };
+                        if holds { assert!(l.has(x) && r.has(y)); }
+                    }
+                }
+            }
+        }}
+    }
+
     #[test]
     fn branch_facts_cover_every_sampled_concrete_successor() {
         let mut samples = vec![i64::MIN, i64::MIN+1, i64::MIN+2];

@@ -1,7 +1,8 @@
-// Rust-backend-owned AttoLang child-process admission policy. Pure .atto only.
+// Shared AttoLang core source: stdlib/core/process_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// .atto process admission logic.
 // Host must check actual RUN capability and canonical command grants. Success
 // here never authorizes spawning or grants OS handles.
-// Browser wasm32 guests intentionally have no ambient OS process authority.
 define module ProcessPolicy as
   // 0=closed, 1=inherit, 2=pipe; other redirections require extra grants.
   pub fnc stdio_mode_valid(int mode): bool {

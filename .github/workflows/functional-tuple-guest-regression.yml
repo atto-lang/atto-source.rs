@@ -1,0 +1,38 @@
+name: Functional tuple guest regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and canonical fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
+          test "$(git hash-object tests/fixtures/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
+          echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Execute actual Rust-hosted Wasm guests in both profiles
+        run: |
+          set -euo pipefail
+          cargo test --locked --test callable_tuple_pattern_guest -- --nocapture
+          cargo build --locked --bin attoc
+          cargo build --locked --release --bin attoc
+          for profile in debug release; do
+            compiler="$(realpath target/$profile/attoc)"
+            pin="$(sha256sum "$compiler" | cut -d' ' -f1)"
+            node tests/functional_tuple_shared_guest.mjs "$compiler" "$pin" | tee "$RUNNER_TEMP/tuple-$profile.txt"
+            test "$(grep -Ec '^SHARED_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [0-9a-f]{64} [0-9a-f]{64}$' "$RUNNER_TEMP/tuple-$profile.txt")" -eq 23
+            grep -Fx "SHARED_TUPLE_COMPILER_SHA256 $pin" "$RUNNER_TEMP/tuple-$profile.txt"
+          done

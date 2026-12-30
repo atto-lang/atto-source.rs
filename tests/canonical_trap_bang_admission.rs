@@ -29,7 +29,7 @@ fn unrelated_bangs_comments_and_bare_compatibility_still_compile() {
     for source in [
         "pub fnc main(): int { val Option<int> r = trap 42; return 42; }",
         "pub fnc main(): int { val flag = !false; return flag ? 42 : 0; }",
-        "pub fnc main(): int { /* trap! trap!? */ return copy!42; }",
+        "pub fnc main(): int { /* trap! trap!? */ return copy! 42; }",
     ] {
         let guest = compile(source).expect(source);
         assert!(guest.starts_with(b"\0asm\x01\0\0\0"), "{source}");

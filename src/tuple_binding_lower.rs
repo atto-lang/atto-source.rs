@@ -187,7 +187,7 @@ fn tuple_items(t: &[Token]) -> Option<Vec<&[Token]>> {
 }
 
 fn signed_group_candidate(t: &[Token]) -> bool {
-    t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+    t.get(1).is_some_and(|x| matches!(&x.tok, Tok::Ident(n) if crate::parser::bare_receiver(n, true)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
         && t.get(3).is_some_and(|x| word(x, "call"))
         && t.get(4).is_some_and(|x| matches!(x.tok, Tok::Minus | Tok::Plus))
@@ -199,11 +199,11 @@ fn tuple_items_inner(t: &[Token], signed_alternative: bool) -> Option<Vec<&[Toke
     // An explicit bare call owns its top-level commas. Leave this
     // grouped expression to the parser, including malformed call operands.
     // A parenthesized ordinary call followed by a tuple comma is unchanged.
-    if t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+    if crate::parser::bare_direct_operand_start(&t[1..])
+        || (t.get(1).is_some_and(|x| matches!(&x.tok, Tok::Ident(n) if crate::parser::bare_receiver(n, true)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
-        && t.get(3).is_some_and(|x| word(x, "call"))
         && crate::parser::bare_call_operand_start(&t[3..])
-        && !(signed_alternative && signed_group_candidate(t))
+        && !(signed_alternative && signed_group_candidate(t)))
     { return None; }
     let mut start = 1usize;
     let mut items = Vec::new();
@@ -415,6 +415,8 @@ fn rewrite_literal_tuples(tokens: &mut Vec<Token>, shapes: &mut Vec<Shape>) -> R
     while i < tokens.len() {
         if tokens[i].tok != Tok::LParen
             || !(i > 0 && (word(&tokens[i-1], "return") || tokens[i-1].tok == Tok::Assign))
+            // `fnc name = (int x): int -> ...` opens a parameter list, not a tuple.
+            || (i > 2 && tokens[i-1].tok == Tok::Assign && word(&tokens[i-3], "fnc"))
         {
             i += 1;
             continue;

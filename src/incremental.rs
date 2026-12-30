@@ -278,7 +278,7 @@ fn encode_build_key(entry: &str, units: &[LinkUnit<'_>]) -> BuildKey {
 }
 
 // Reject ambiguous inventories before constructing the canonical key.
-// On invalid shape, bypass the cache and use cold linker diagnostic precedence.
+// On invalid shape, delegate to the linker for canonical diagnostic precedence.
 fn has_keyable_inventory(entry: &str, units: &[LinkUnit<'_>]) -> bool {
     if units.is_empty() || units.len() > MAX_UNITS {
         return false;
@@ -344,7 +344,7 @@ impl IncrementalCompiler {
         self.stats
     }
 
-    /// Count cache inventory/graph admission attempts (not linker-internal parsing).
+    /// Count cache graph admission attempts, including rejected inventory shapes.
     pub fn graph_validations(&self) -> u64 {
         self.graph_validations
     }
@@ -377,9 +377,8 @@ impl IncrementalCompiler {
         }
         if !has_keyable_inventory(entry, units) {
             self.graph_validations += 1;
-            // The editor graph/key validator is not the semantic compiler.
-            // Invalid inventory never gets a cache key or retained result; the
-            // cold linker owns exact diagnostic ordering, positions and text.
+            // The editor/key validator has a different diagnostic contract.
+            // Invalid inventory must use the same precedence as a cold linker.
             return linker::compile_linked(entry, units);
         }
         let key = encode_build_key(entry, units);
@@ -396,8 +395,8 @@ impl IncrementalCompiler {
         // including an order-sensitive diagnostic miss, must validate anew.
         self.graph_validations += 1;
         if ImportGraph::build(units).and_then(|graph| graph.reachable(entry)).is_err() {
-            // A graph-only rejection is not a substitute for the canonical
-            // linked compiler result. Do not insert an unadmitted cache entry.
+            // A graph admission failure is not a canonical compiler diagnostic.
+            // Return the cold linker result without touching retained cache state.
             return linker::compile_linked(entry, units);
         }
         if let Some((_, _, bytes)) = self.entries.remove(&key) {
@@ -468,14 +467,14 @@ mod tests {
         assert!(reader.read(2).is_none());
         let a=LinkUnit{path:"main.atto",package:"p@1",source:"use namespace app; import module Math from \"+math.atto\"; pub fnc main(): int { return Math.double(21); }"};
         let b=LinkUnit{path:"math.atto",package:"p@1",source:"use namespace maths; export pub module Math; define module Math as pub fnc double(int x): int { return x*2; } end"};
-        assert_eq!(planner.update(&[a.clone(),b.clone()]).unwrap().len(),2);
+        assert_eq!(planner.update(&[a,b]).unwrap().len(),2);
         let first=RefreshMetadata{generation:1,units:2,changed:2,affected:2,edges:1};
         assert_eq!(reader.read(0),Some(first));
         let other=reader.clone();
         std::thread::spawn(move||assert_eq!(other.read(1),Some(first))).join().unwrap();
-        assert!(planner.update(&[a.clone(),a.clone()]).is_err());
+        assert!(planner.update(&[a,a]).is_err());
         assert_eq!(reader.read(0),Some(first));
-        assert!(planner.update(&[a.clone(),b.clone()]).unwrap().is_empty());
+        assert!(planner.update(&[a,b]).unwrap().is_empty());
         assert_eq!(reader.read(0),Some(RefreshMetadata{generation:2,units:2,changed:0,affected:0,edges:1}));
         let removed=planner.update(&[a]).unwrap();
         assert_eq!(removed,BTreeSet::from(["math.atto".into(),"main.atto".into()]));
@@ -498,25 +497,93 @@ mod tests {
     }
 
     #[test]
-    fn target_specific_cache_hits_execute_current_target_guest() {
-        let units = [LinkUnit { path: "main.atto", package: "a@1.0.0", source: "pub fnc main(): int { return 42; }" }];
-        let mut c = IncrementalCompiler::default();
-        let a = with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap();
-        let b = with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap();
-        // Identical scalar behavior may produce identical bytes, but the target
-        // keys must still be distinct and each profile must miss once.
-        assert_eq!(a, with_target_os(TargetOs::Posix, || linker::compile_linked("main.atto", &units)).unwrap());
-        assert_eq!(b, with_target_os(TargetOs::Windows, || linker::compile_linked("main.atto", &units)).unwrap());
-        assert_eq!(with_target_os(TargetOs::Posix, || c.compile("main.atto", &units)).unwrap(),a);
-        assert_eq!(with_target_os(TargetOs::Windows, || c.compile("main.atto", &units)).unwrap(),b);
-        assert_eq!((c.stats().hits,c.stats().misses),(2,2));
+    fn target_scoped_edit_and_revert_cache_hits_execute_guests() {
+        use crate::linker::compile_linked;
         use std::io::Write;
-        use std::process::{Command,Stdio};
-        for (bytes,expected) in [(&a,"42"),(&b,"42")] {
-            let script="const fs=require('node:fs'),assert=require('node:assert/strict');const b=fs.readFileSync(0);assert.ok(WebAssembly.validate(b));const m=new WebAssembly.Module(b);assert.deepEqual(WebAssembly.Module.imports(m),[]);const i=new WebAssembly.Instance(m,{});assert.equal(i.exports.main(),BigInt(process.argv[1]));console.log('INCREMENTAL_TARGET_GUEST|result='+process.argv[1])";
-            let mut child=Command::new("node").args(["-e",script,expected]).stdin(Stdio::piped()).spawn().unwrap();
+        use std::process::{Command, Stdio};
+
+        const MAIN: &str = r#"
+        use namespace web;
+        import module Orders from "+lib/orders.atto";
+        pub fnc main(): int { return Orders.total(21); }
+        "#;
+        const ORDERS: &str = r#"
+        use namespace sales;
+        import module Math from "./math.atto";
+        export pub module Orders;
+        define module Orders as
+            pub fnc total(int x): int { return Math.double(x); }
+        end
+        "#;
+        const MATH: &str = r#"
+        use namespace maths;
+        export pub module Math;
+        define module Math as
+            pub fnc double(int x): int { return x * 2; }
+        end
+        "#;
+        const MATH_TRIPLE: &str = r#"
+        use namespace maths;
+        export pub module Math;
+        define module Math as
+            pub fnc double(int x): int { return x * 3; }
+        end
+        "#;
+        fn graph3(math: &str) -> [LinkUnit<'_>; 3] {
+            [
+                LinkUnit { path: "src/main.atto", package: "acme@1.0.0", source: MAIN },
+                LinkUnit { path: "lib/orders.atto", package: "acme@1.0.0", source: ORDERS },
+                LinkUnit { path: "lib/math.atto", package: "acme@1.0.0", source: math },
+            ]
+        }
+
+        fn execute(bytes: &[u8], expected: &str) {
+            let script = r#"const fs=require('node:fs'),assert=require('node:assert/strict');
+    const bytes=fs.readFileSync(0);
+    assert.ok(WebAssembly.validate(bytes));
+    const module=new WebAssembly.Module(bytes);
+    assert.deepEqual(WebAssembly.Module.imports(module),[]);
+    const instance=new WebAssembly.Instance(module,{});
+    assert.equal(instance.exports.main(),BigInt(process.argv[1]));"#;
+            let mut child = Command::new("node")
+                .args(["-e", script, expected])
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("Node is required for real Wasm guest execution");
             child.stdin.take().unwrap().write_all(bytes).unwrap();
             assert!(child.wait().unwrap().success());
         }
+
+        let mut cache = IncrementalCompiler::with_capacity(8).unwrap();
+        let mut keys = BTreeSet::new();
+        // Cold build and immediate warm hit for each of four distinct keys.
+        // Revisit the original source after an edit without discarding the cache.
+        for (source, expected, is_revisit) in [
+            (MATH, "42", false),
+            (MATH_TRIPLE, "63", false),
+            (MATH, "42", true),
+        ] {
+            let units = graph3(source);
+            for target in [TargetOs::Posix, TargetOs::Windows] {
+                with_target_os(target, || {
+                    let key = build_key("src/main.atto", &units).unwrap();
+                    assert_eq!(keys.insert(key), !is_revisit);
+                    let direct = compile_linked("src/main.atto", &units).unwrap();
+                    let before = cache.stats();
+                    let first = cache.compile("src/main.atto", &units).unwrap();
+                    let second = cache.compile("src/main.atto", &units).unwrap();
+                    assert_eq!(first, direct);
+                    assert_eq!(second, direct);
+                    let after = cache.stats();
+                    assert_eq!(after.misses - before.misses, if is_revisit { 0 } else { 1 });
+                    assert_eq!(after.hits - before.hits, if is_revisit { 2 } else { 1 });
+                    execute(&first, expected);
+                    execute(&second, expected);
+                });
+            }
+        }
+        assert_eq!(keys.len(), 4);
+        assert_eq!((cache.stats().hits, cache.stats().misses, cache.stats().evictions), (8, 4, 0));
+        assert_eq!(cache.graph_validations(), 4);
     }
 }

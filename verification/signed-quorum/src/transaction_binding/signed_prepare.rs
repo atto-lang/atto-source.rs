@@ -70,7 +70,7 @@ impl PrepareStore {
         tx.commit()?;Ok(s)
     }
     fn check_owner(db:&Connection,id:Id,epoch:u64,key:[u8;32])->R<()>{
-        let (a,b,c):(Vec<u8>,Vec<u8>,Vec<u8>)=db.query_row("SELECT id,epoch,key FROM owner WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let (a,b,c):(Vec<u8>,Vec<u8>,Vec<u8>)=db.query_row("SELECT CASE WHEN typeof(id)='blob' AND length(id)=16 THEN id END, CASE WHEN typeof(epoch)='blob' AND length(epoch)=8 THEN epoch END, CASE WHEN typeof(key)='blob' AND length(key)=32 THEN key END FROM owner WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         if a.as_slice()!=id||b.as_slice()!=epoch.to_be_bytes()||c.as_slice()!=key{return Err("owner mismatch".into())}
         Ok(())
     }
@@ -82,12 +82,15 @@ impl PrepareStore {
         let p=*plan.participants.iter().find(|p|p.id==self.id&&p.epoch==self.epoch).ok_or("not enrolled participant")?;
         let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check_owner(&tx,self.id,self.epoch,self.key.verifying_key().to_bytes())?;
-        let prior:Option<(Vec<u8>,Vec<u8>)>=tx.query_row("SELECT plan,intent FROM prepared WHERE domain=?1",[&plan.domain[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let read=|db:&Connection| -> R<Option<(Vec<u8>,Vec<u8>)>> {Ok(db.query_row("SELECT CASE WHEN typeof(plan)='blob' AND length(plan)=32 THEN plan END, CASE WHEN typeof(intent)='blob' AND length(intent)=32 THEN intent END FROM prepared WHERE domain=?1",[&plan.domain[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)};
+        let prior=read(&tx)?;
         match prior{
             Some((h,i)) if h.as_slice()==plan.digest()&&i.as_slice()==p.intent=>{},
             Some(_)=>return Err("decision domain reused".into()),
-            None=>{tx.execute("INSERT INTO prepared VALUES(?1,?2,?3)",params![&plan.domain[..],&plan.digest()[..],&p.intent[..]])?;}
+            None=>{if tx.execute("INSERT INTO prepared VALUES(?1,?2,?3)",params![&plan.domain[..],&plan.digest()[..],&p.intent[..]])?!=1{return Err("preparation not persisted".into())}}
         }
+        Self::check_owner(&tx,self.id,self.epoch,self.key.verifying_key().to_bytes())?;
+        if !read(&tx)?.is_some_and(|(h,i)|h.as_slice()==plan.digest()&&i.as_slice()==p.intent){return Err("preparation readback mismatch".into())}
         // A failed durable commit cannot return a signed receipt.
         tx.commit()?;
         let evidence=Prepared{plan_digest:plan.digest(),participant:p};
@@ -270,5 +273,26 @@ mod tests{
         let mut a=TransactionJournal::provision(&abort_path,roster(),plan(3),enrollment()).unwrap();
         assert!(matches!(a.publish(1,Decision::Abort,&[],&av).unwrap(),Publication::New(_)));drop(a);
         assert_eq!(TransactionJournal::open(&abort_path,roster(),plan(3),enrollment()).unwrap().recover().unwrap(),Some(Decision::Abort));
+    }
+
+    #[test]
+    fn suppressed_and_rewritten_prepare_inserts_never_issue_receipts(){
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("p1");
+        let part=parts()[0];let p=plan(3);
+        let mut store=PrepareStore::provision(&path,part.id,part.epoch,key(1)).unwrap();
+        store.db.execute_batch("CREATE TRIGGER ignore_insert BEFORE INSERT ON prepared BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        assert!(store.prepare(&p).is_err());
+        assert_eq!(store.db.query_row("SELECT count(*) FROM prepared",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        store.db.execute_batch("DROP TRIGGER ignore_insert; CREATE TRIGGER rewrite AFTER INSERT ON prepared BEGIN UPDATE prepared SET intent=zeroblob(32); END;").unwrap();
+        assert!(store.prepare(&p).is_err());
+        assert_eq!(store.db.query_row("SELECT count(*) FROM prepared",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        store.db.execute_batch("DROP TRIGGER rewrite;").unwrap();
+        let receipt=store.prepare(&p).unwrap();
+        assert_eq!(store.prepare(&p).unwrap().signature,receipt.signature);
+        store.db.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE prepared SET plan=zeroblob(1048576);").unwrap();
+        assert!(store.prepare(&p).is_err());
+        store.db.execute_batch("UPDATE owner SET key=zeroblob(1048576);").unwrap();
+        assert!(store.prepare(&p).is_err());drop(store);
+        assert!(PrepareStore::open(&path,part.id,part.epoch,key(1)).is_err());
     }
 }
