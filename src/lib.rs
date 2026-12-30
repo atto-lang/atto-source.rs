@@ -1903,6 +1903,7 @@ pub mod actor_spawn_reservation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod callable_effect_spelling_v1;
 pub mod hosted_stdin_match_v1;
+pub mod regex_pattern_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
 pub mod stdin_byte_framer;
 /// Owner-lane stdin descriptor lease; not guest lowering.

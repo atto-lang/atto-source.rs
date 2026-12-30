@@ -1,0 +1,33 @@
+name: Independent Rust regex Pattern guest
+on:
+  pull_request:
+    paths:
+      - src/regex_pattern_v1.rs
+      - src/lexer.rs
+      - src/bin/attoc.rs
+      - src/lib.rs
+      - fixtures/regex/**
+      - tests/regex-pattern-v1.mjs
+      - .github/workflows/regex-pattern-guest.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check revision and compile attoc
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          cargo build --locked --offline --bin attoc
+      - name: Execute import-free Wasm and negative compile cases
+        run: node tests/regex-pattern-v1.mjs target/debug/attoc
