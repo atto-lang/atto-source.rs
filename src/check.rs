@@ -19,6 +19,7 @@ use crate::diag::{Diagnostic, Pos};
 use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
+mod actor_loan_escape;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
 
@@ -1712,6 +1713,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
+                if let Type::Class(index) = t {
+                    actor_loan_escape::reject(p, &a.name, &class_names[index as usize])?;
+                }
                 if !matches!(t, Type::Int | Type::Bool) {
                     return Err(Diagnostic::new(
                         r.pos,

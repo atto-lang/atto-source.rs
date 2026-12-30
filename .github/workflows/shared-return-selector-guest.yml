@@ -24,7 +24,8 @@ jobs:
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cargo test --locked --test shared_return_lifetimes
+      - run: cargo test --locked --test shared_return_lifetimes --test borrow_pending_suspension
+      - run: cargo test --locked --features local-owner-permissions --test shared_return_lifetimes --test borrow_pending_suspension --test local_owner_permissions
       - run: cargo build --locked --release --bin attoc
       - run: |
           set -euo pipefail

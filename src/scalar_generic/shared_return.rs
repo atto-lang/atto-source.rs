@@ -5,6 +5,8 @@ use super::{scalar, word, Pos, Tok, Token, MAX_TOKENS};
 use crate::lifetime_regions_v1::{instantiate_shared_return, InputLoanRegion, SharedReturnSignature};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod nested;
+
 struct Cursor<'a> {
     tokens: &'a [Token],
     i: usize,
@@ -267,9 +269,29 @@ fn loan(out: &mut Vec<Token>, pos: Pos, owner: Token) {
 }
 
 pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
+    if let Some(lowered) = nested::lower(tokens) {
+        return Some(lowered);
+    }
     let mut c = Cursor { tokens, i: 0 };
     let mut classes = BTreeMap::new();
+    let mut actors = BTreeSet::new();
     while c.keyword("define").is_some() {
+        if c.keyword("actor").is_some() {
+            // Preserve the entire actor for the regular parser and type
+            // checker. Only a single braced receive handler is in scope.
+            let actor = c.id()?;
+            if !actors.insert(actor) || actors.len() > 16 {
+                return None;
+            }
+            c.keyword("as")?;
+            c.keyword("receive")?;
+            c.i = super::pair(tokens, c.i, Tok::LParen, Tok::RParen)? + 1;
+            c.eat(Tok::Colon).or_else(|| c.eat(Tok::Arrow))?;
+            c.keyword("void")?;
+            c.i = super::pair(tokens, c.i, Tok::LBrace, Tok::RBrace)? + 1;
+            c.keyword("end")?;
+            continue;
+        }
         c.keyword("class")?;
         let name = c.id()?;
         for kw in ["as", "pub", "let", "int"] {
@@ -292,7 +314,11 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
     // Validate even an uncalled template before omitting it from Wasm.
     plan.prove()?;
     let main = c.i;
-    for kw in ["pub", "fnc", "main"] {
+    c.keyword("pub")?;
+    if matches!(c.peek(), Some("susp" | "suspends")) {
+        c.i += 1;
+    }
+    for kw in ["fnc", "main"] {
         c.keyword(kw)?;
     }
     c.eat(Tok::LParen)?;
@@ -306,8 +332,42 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
     let mut calls = 0;
     let mut values = BTreeSet::new();
     let mut aliases = BTreeSet::new();
+    let mut refs = BTreeSet::new();
     loop {
         let start = c.i;
+        // Let the actual effect checker decide if a loan is live across
+        // this operation. A scalar ready await is not a pending timer.
+        if c.keyword("await").is_some() {
+            if c.keyword("sleeper").is_some() {
+                c.eat(Tok::LParen)?;
+                if !matches!(tokens.get(c.i)?.tok, Tok::Duration(_)) {
+                    return None;
+                }
+                c.i += 1;
+                c.eat(Tok::RParen)?;
+            } else if matches!(tokens.get(c.i)?.tok, Tok::Int(Some(_))) {
+                c.i += 1;
+            } else {
+                return None;
+            }
+            c.eat(Tok::Semi)?;
+            out.extend_from_slice(&tokens[start..c.i]);
+            continue;
+        }
+        if c.peek().is_some_and(|id| refs.contains(id)) {
+            c.id()?;
+            c.eat(Tok::Dot)?;
+            c.keyword("send")?;
+            c.eat(Tok::LParen)?;
+            let arg = c.id()?;
+            if !aliases.contains(arg) || plan.field.is_some() {
+                return None;
+            }
+            c.eat(Tok::RParen)?;
+            c.eat(Tok::Semi)?;
+            out.extend_from_slice(&tokens[start..c.i]);
+            continue;
+        }
         // Keep writes and drops as actual guest statements. For single
         // inputs the checker has the complete loan and can use last-use NLL.
         // Do not discard an unselected argument's ownership obligations.
@@ -363,6 +423,17 @@ pub(super) fn lower(tokens: &[Token]) -> Option<Vec<Token>> {
         } else {
             if rebind || explicit_mut || annotated.is_some() {
                 return None;
+            }
+            if c.keyword("spawn").is_some() {
+                if !actors.contains(c.id()?) {
+                    return None;
+                }
+                c.eat(Tok::LParen)?;
+                c.eat(Tok::RParen)?;
+                c.eat(Tok::Semi)?;
+                refs.insert(local);
+                out.extend_from_slice(&tokens[start..c.i]);
+                continue;
             }
             if plan.field.is_none() && c.peek().is_some_and(|id| aliases.contains(id)) {
                 c.id()?;

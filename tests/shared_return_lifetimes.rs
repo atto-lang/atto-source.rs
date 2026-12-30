@@ -128,3 +128,67 @@ fn diagnostics_identify_the_failed_lifetime_obligation() {
         assert!(err.message.contains(reason), "{err:?}");
     }
 }
+
+#[test]
+fn a_pending_timer_checks_the_returned_loan_at_the_actual_await() {
+    let src = program(VIEW, "val v = view(one); await sleeper(1ms); return v.value;").replace("pub fnc main", "pub susp fnc main");
+    assert_eq!(compile(&src).unwrap_err().code, "E_LOAN_SUSPEND");
+    compile(&src.replace(
+        "await sleeper(1ms); return v.value;",
+        "val n = v.value; await sleeper(1ms); return n;",
+    ))
+    .unwrap();
+    compile(&src.replace("sleeper(1ms)", "0")).unwrap();
+}
+
+#[test]
+fn class_mail_diagnostic_requires_a_proven_local_loan() {
+    let actor = "define actor Sink as receive(ActorMail<Item> mail): void { return; } end";
+    let src = format!("{CLASS} {actor} {VIEW} pub fnc main(): int {{ val item = new Item(); val alias = view(item); val sink = spawn Sink(); sink.send(alias); return item.value; }}");
+    assert_eq!(compile(&src).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
+    let direct = src.replace(VIEW, "").replace("view(item)", "borrow! item");
+    assert_eq!(compile(&direct).unwrap_err().code, "E_ACTOR_LOAN_ESCAPE");
+    // A fresh owned value still needs a real class-mail ABI.
+    assert_eq!(
+        compile(&direct.replace("send(alias)", "send(item)")).unwrap_err().code,
+        "E_UNSUPPORTED_TYPE"
+    );
+}
+
+#[test]
+fn embedded_child_loan_is_rooted_in_exactly_one_parent() {
+    let src = "define class Leaf as pub let int n = 21; end
+        define class Tree as pub let Leaf branch = new Leaf(); end
+        fnc get(Tree t): Borrow<Leaf> { return t.branch; }
+        fnc bump(Tree t): void { t.branch.n += 1; }
+        pub fnc main(): int { let mut a = new Tree(); let mut b = new Tree();
+          val v = get(a); bump(mut b); return v.n + b.branch.n - 1; }";
+    let (_, loans) = compile_with_loan_binding_census(src).unwrap();
+    assert_eq!(loans.len(), 1);
+    assert_eq!(loans[0].owner, 0);
+    assert_eq!(loans[0].kind, Kind::SharedClass);
+    assert_eq!(compile(&src.replace("bump(mut b)", "bump(mut a)")).unwrap_err().code, "E_BORROW");
+    for invalid in [
+        src.replace("get(a)", "get(v)"),
+        src.replace("bump(mut b)", "bump(b)"),
+        src.replace("b.branch.n", "b.n"),
+        src.replace("return t.branch", "return t.missing"),
+        src.replace("new Leaf()", "new Tree()"),
+        src.replace("let mut b", "val b"),
+        src.replace("v.n + b.branch.n - 1", "v"),
+    ] {
+        assert!(compile(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[cfg(feature = "local-owner-permissions")]
+#[test]
+fn lowered_selector_does_not_grant_implicit_mutation() {
+    let src = program(VIEW, "one.value = 42; return view(one).value;");
+    for binding in ["val", "let"] {
+        assert_eq!(
+            compile(&src.replace("let mut one", &format!("{binding} one"))).unwrap_err().code,
+            "E_IMMUTABLE"
+        );
+    }
+}
