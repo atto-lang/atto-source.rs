@@ -1,7 +1,7 @@
 //! Standalone host reference: fixed owner, bounded reservations, FIFO completion.
 //! Allocates tables only at construction; blocking mutex/condition variable.
 //! No guest entry authority, external I/O cancellation or physical retirement.
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicU64, Ordering as AtomicOrdering}};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ struct State {
     tail: usize,
     queued: usize,
     live: usize,
+    admission_limit: usize,
     active: bool,
     sealed: bool,
     generation_limit: u64,
@@ -84,12 +85,12 @@ impl OwnerCompletionPump {
         let slots = (0..capacity).map(|_| Slot { generation: initial_generation, value: 0, phase: Phase::Free }).collect();
         Ok(Self { owner: thread::current().id(), identity: Arc::new(()),
             state: Mutex::new(State { slots, free, ready: vec![0; capacity],
-                head: 0, tail: 0, queued: 0, live: 0, active: false,
+                head: 0, tail: 0, queued: 0, live: 0, admission_limit: capacity, active: false,
                 sealed: false, generation_limit }), changed: Condvar::new() })
     }
     pub fn reserve(&self) -> Result<Option<Ticket>, Error> {
         let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
-        if s.sealed { return Ok(None); }
+        if s.sealed || s.live >= s.admission_limit { return Ok(None); }
         let Some(i) = s.free.pop() else { return Ok(None); };
         let slot = &mut s.slots[i];
         slot.generation += 1;
@@ -98,20 +99,41 @@ impl OwnerCompletionPump {
         s.live += 1;
         Ok(Some(Ticket { identity: self.identity.clone(), slot: i, generation }))
     }
+    // Owner-only logical limit. Shrinking below current debt is legal:
+    // existing tickets survive; new reservations wait for debt to fall.
+    #[allow(dead_code, reason = "Internal adapter entry point used by sharded_owner_completion.rs")]
+    pub(crate) fn set_admission_limit(&self,limit:usize)->Result<bool,Error>{
+        if thread::current().id()!=self.owner{return Ok(false);}
+        let mut s=self.state.lock().map_err(|_|Error::Poisoned)?;
+        if limit==0||limit>s.slots.len(){return Err(Error::InvalidCapacity);}
+        if s.sealed{return Ok(false);}
+        s.admission_limit=limit;Ok(true)
+    }
+    #[allow(dead_code, reason = "Internal adapter entry point used by sharded_owner_completion.rs")]
+    pub(crate) fn admission_snapshot(&self)->Result<(usize,usize,usize,usize),Error>{
+        let s=self.state.lock().map_err(|_|Error::Poisoned)?;
+        Ok((s.slots.len(),s.admission_limit,s.live,s.queued))
+    }
     pub fn complete(&self, ticket: &Ticket, value: u64) -> Result<bool, Error> {
+        self.complete_with_hint(ticket,value,None).map(|(accepted,_)|accepted)
+    }
+    // Internal sharded reference: update ready bit while the local ledger is locked.
+    pub(crate) fn complete_with_hint(&self,ticket:&Ticket,value:u64,hint:Option<(&AtomicU64,u64)>)->Result<(bool,bool),Error>{
         let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
         if !Arc::ptr_eq(&ticket.identity, &self.identity) || !s.valid(ticket)
-            || s.slots[ticket.slot].phase != Phase::Reserved { return Ok(false); }
+            || s.slots[ticket.slot].phase != Phase::Reserved { return Ok((false,false)); }
         let i = ticket.slot;
         s.slots[i].phase = Phase::Ready;
         s.slots[i].value = value;
         let tail = s.tail;
         s.ready[tail] = i;
         s.tail = (tail + 1) % s.ready.len();
+        let became_ready=s.queued==0;
         s.queued += 1;
+        if became_ready{if let Some((bits,bit))=hint{bits.fetch_or(bit,AtomicOrdering::Release);}}
         drop(s);
         self.changed.notify_one();
-        Ok(true)
+        Ok((true,became_ready))
     }
     pub fn cancel(&self, ticket: &Ticket) -> Result<bool, Error> {
         let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
@@ -151,6 +173,9 @@ impl OwnerCompletionPump {
         Ok(!s.active)
     }
     pub fn run_one(&self, timeout: Duration, consume: impl FnOnce(u64)) -> Result<Outcome, Error> {
+        self.run_one_with_hint(timeout,None,consume)
+    }
+    pub(crate) fn run_one_with_hint(&self,timeout:Duration,hint:Option<(&AtomicU64,u64)>,consume:impl FnOnce(u64))->Result<Outcome,Error>{
         if thread::current().id() != self.owner { return Ok(Outcome::Foreign); }
         let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
         if s.active { return Ok(Outcome::Busy); }
@@ -166,6 +191,11 @@ impl OwnerCompletionPump {
         let i = s.ready[s.head];
         s.head = (s.head + 1) % s.ready.len();
         s.queued -= 1;
+        if s.queued == 0 {
+            if let Some((bits, bit)) = hint {
+                bits.fetch_and(!bit, AtomicOrdering::AcqRel);
+            }
+        }
         let value = s.slots[i].value;
         s.slots[i].phase = Phase::Running;
         s.active = true;
@@ -182,6 +212,48 @@ mod tests {
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::{AtomicUsize, Ordering};
     const WAIT: Duration = Duration::from_secs(2);
+    #[test]
+    fn immediate_dispatch_predicate() {
+        let p=OwnerCompletionPump::new(2).unwrap();
+        let no=|_|panic!("unexpected callback");
+        assert_eq!(p.run_one(Duration::ZERO,no).unwrap(),Outcome::Timeout);
+        let a=p.reserve().unwrap().unwrap();
+        assert_eq!(p.run_one(Duration::ZERO,no).unwrap(),Outcome::Timeout);
+        assert!(p.complete(&a,19).unwrap());
+        for timeout in [Duration::ZERO,Duration::MAX] {
+            assert_eq!(p.run_one(timeout,|v|assert_eq!(v,19)).unwrap(),Outcome::Ran);
+            let b=p.reserve().unwrap().unwrap();assert!(p.complete(&b,19).unwrap());
+        }
+        p.seal().unwrap();
+        assert_eq!(p.run_one(Duration::MAX,|v|assert_eq!(v,19)).unwrap(),Outcome::Ran);
+        assert_eq!(p.run_one(Duration::MAX,no).unwrap(),Outcome::Drained);
+        let q=OwnerCompletionPump::new(1).unwrap();
+        let t=q.reserve().unwrap().unwrap();q.seal().unwrap();
+        assert_eq!(q.run_one(Duration::ZERO,no).unwrap(),Outcome::Timeout);
+        thread::scope(|scope|{
+            scope.spawn(||{assert!(q.cancel(&t).unwrap());});
+            assert_eq!(q.run_one(WAIT,no).unwrap(),Outcome::Drained);
+        });
+    }
+
+
+    #[test]
+    fn logical_debt_preserves_physical_credits() {
+        let pump = OwnerCompletionPump::new(2).unwrap();
+        let a = pump.reserve().unwrap().unwrap();
+        let b = pump.reserve().unwrap().unwrap();
+        assert!(pump.set_admission_limit(1).unwrap());
+        assert_eq!(pump.admission_snapshot().unwrap(), (2, 1, 2, 0));
+        assert!(pump.cancel(&a).unwrap());
+        assert_eq!(pump.resource_snapshot().unwrap().free, 1);
+        assert!(pump.reserve().unwrap().is_none());
+        assert!(pump.complete(&b, 42).unwrap());
+        assert_eq!(pump.run_one(Duration::ZERO, |v| assert_eq!(v, 42)).unwrap(), Outcome::Ran);
+        assert_eq!(pump.admission_snapshot().unwrap(), (2, 1, 0, 0));
+        assert_eq!(pump.resource_snapshot().unwrap().free, 2);
+        let c = pump.reserve().unwrap().unwrap();
+        assert!(pump.cancel(&c).unwrap());
+    }
     #[test]
     fn lifecycle_and_exhaustion() {
         assert!(matches!(OwnerCompletionPump::new(0), Err(Error::InvalidCapacity)));

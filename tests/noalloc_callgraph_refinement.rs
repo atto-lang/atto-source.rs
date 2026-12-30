@@ -24,7 +24,7 @@ fn all_three_function_call_graphs_match_noalloc_admission_and_execute() {
                     }
                 }
                 if eligible & (1 << node) == 0 {
-                    terms.push("(x + 1)".to_owned());
+                    terms.push("(x / 2)".to_owned());
                 }
                 source.push_str(&format!("fnc f{node}(int x): int {{ return {}; }}\n", terms.join(" | ")));
             }

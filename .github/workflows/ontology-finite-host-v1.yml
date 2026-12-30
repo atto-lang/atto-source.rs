@@ -1,0 +1,32 @@
+name: Finite ontology Rust host qualification
+on:
+  pull_request:
+    paths:
+      - 'src/finite_ontology_v1.rs'
+      - 'src/lib.rs'
+      - 'verification/ontology/**'
+      - '.github/workflows/ontology-finite-host-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact fixture and execute independent Rust host tests
+        run: |
+          set -euo pipefail
+          rustc --version
+          echo "96ecbdca4d81b5bafe7b4c71c324fc7b446a675b466220e6e265209d4a9ce9d0  verification/ontology/js-trace-corpus-v1.txt" | sha256sum -c -
+          rustc --edition=2021 -D warnings --test src/finite_ontology_v1.rs -o "$RUNNER_TEMP/ontology-host"
+          "$RUNNER_TEMP/ontology-host" --nocapture
+          rustc --edition=2021 -D warnings -O --test src/finite_ontology_v1.rs -o "$RUNNER_TEMP/ontology-host-opt"
+          "$RUNNER_TEMP/ontology-host-opt" --nocapture
+      - name: Execute compiler library integration tests
+        run: cargo test --locked --lib finite_ontology_v1

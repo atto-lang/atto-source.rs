@@ -1,5 +1,9 @@
 //! Source positions and compiler diagnostics.
 
+mod bank {
+    include!("diagnostic_codes.rs");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Pos {
     pub line: u32,
@@ -40,7 +44,7 @@ impl Diagnostic {
     }
 
     pub(crate) fn unresolved_value(pos: Pos, name: &str) -> Self {
-        let mut d = Self::new(pos, "E_UNBOUND", format!("unknown name '{name}'"));
+        let mut d = Self::new(pos, bank::E_RS_UNBOUND, format!("unknown name '{name}'"));
         d.unresolved_identifier = Some(name.to_owned());
         d
     }
@@ -231,4 +235,12 @@ pub fn portable_move_spans_v1(source: &str) -> Option<PortableMoveSpans> {
         origin: origin..origin_end,
         source_sha256: crate::sha256::hex_digest(source.as_bytes()),
     })
+}
+
+#[test]
+fn unresolved_preserves_wire_identity() {
+    let d = Diagnostic::unresolved_value(Pos { line: 2, col: 3 }, "missing");
+    assert_eq!(d.code, "E_UNBOUND");
+    assert_eq!(d.unresolved_identifier.as_deref(), Some("missing"));
+    assert_eq!(d.to_string(), "2:3: E_UNBOUND: unknown name 'missing'");
 }

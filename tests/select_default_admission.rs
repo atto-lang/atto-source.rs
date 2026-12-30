@@ -140,3 +140,17 @@ fn only_nb_select_is_retired_nb_channel_operations_remain() {
         assert!(!error.message.contains("retired"), "{source}: {error}");
     }
 }
+
+#[test]
+fn bare_select_reports_unused_future_with_working_await_control() {
+    let control = "pub susp fnc main(): int { await select<int> { default: -> 7 }; return 42; }";
+    assert!(compile(control).unwrap().starts_with(b"\0asm"));
+    for source in [
+        "pub susp fnc main(): int { select<int> { default: -> 7 }; return 42; }",
+        "pub susp fnc main(): int { select<int> over default: -> 7 end; return 42; }",
+        "pub susp fnc main(): int { select<void> { default: -> {} }; return 42; }",
+    ] {
+        let d = compile(source).unwrap_err().to_string();
+        assert!(d.contains("E_SELECT_UNUSED"), "{d}");
+    }
+}

@@ -1,0 +1,843 @@
+//! Compile-time parameter attributes for the closed static callback profile.
+//! Only scan declaration parameters. Statement-leading @ stays a const binding.
+use super::*;
+use crate::ast::{BinOp, Expr, ExprKind, Stmt, Type};
+const LIMIT: usize = 8;
+const BAD: &str = "E_CALLBACK_ANNOTATION";
+const PROFILE: &str = "E_CALLBACK_PROFILE";
+
+struct Param {
+    name: String,
+    min: usize,
+    max: usize,
+    unary: bool,
+    needs: Vec<usize>,
+}
+struct Policy {
+    params: Vec<Param>,
+    group: Vec<usize>,
+}
+
+struct Cursor<'a> {
+    t: &'a [Token],
+    i: usize,
+}
+impl Cursor<'_> {
+    fn eat(&mut self, kind: Tok) -> bool {
+        if self.t.get(self.i).is_some_and(|x| x.tok == kind) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn pos(&self) -> Pos {
+        self.t
+            .get(self.i)
+            .unwrap_or_else(|| self.t.last().unwrap())
+            .pos
+    }
+    fn expect(&mut self, kind: Tok) -> R<()> {
+        if self.eat(kind.clone()) {
+            Ok(())
+        } else {
+            Err(fail(self.pos(), BAD, format!("expected {kind:?}")))
+        }
+    }
+    fn ident(&mut self) -> R<String> {
+        if let Some(Token {
+            tok: Tok::Ident(s), ..
+        }) = self.t.get(self.i)
+        {
+            self.i += 1;
+            Ok(s.clone())
+        } else {
+            Err(fail(self.pos(), BAD, "expected a name"))
+        }
+    }
+    fn bound(&mut self) -> R<usize> {
+        if let Some(Token {
+            tok: Tok::Int(Some(n)),
+            ..
+        }) = self.t.get(self.i)
+        {
+            if *n <= u32::MAX as u64 {
+                self.i += 1;
+                return Ok(*n as usize);
+            }
+        }
+        Err(fail(
+            self.pos(),
+            BAD,
+            "expected a nonnegative 32-bit invocation bound",
+        ))
+    }
+}
+fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
+    let mut c = Cursor {
+        t,
+        i: f.args_start + 1,
+    };
+    let mut params = Vec::<Param>::new();
+    let mut edges = Vec::new();
+    while c.i < f.args_end && (t[c.i].tok == Tok::At || is(t, c.i, "Fnc")) {
+        let pos = c.pos();
+        if params.len() == LIMIT {
+            return Err(fail(pos, PROFILE, "at most eight callback parameters"));
+        }
+        let mut bounds = None;
+        let mut seen = BTreeSet::new();
+        while c.eat(Tok::At) {
+            let tag = c.ident()?;
+            if !seen.insert(tag.clone()) {
+                return Err(fail(pos, BAD, "duplicate callback annotation"));
+            }
+            let pair = match tag.as_str() {
+                "once" => (1, 1),
+                "optional" => (0, 1),
+                "never" => (0, 0),
+                "many" => (0, usize::MAX),
+                "some" => (1, usize::MAX),
+                "at_least" | "at_most" | "between" | "exactly" => {
+                    c.expect(Tok::LParen)?;
+                    let n = c.bound()?;
+                    let b = match tag.as_str() {
+                        "at_least" => (n, usize::MAX),
+                        "at_most" => (0, n),
+                        "between" => {
+                            c.expect(Tok::Comma)?;
+                            (n, c.bound()?)
+                        }
+                        _ if n > 0 => (n, n),
+                        _ => return Err(fail(pos, BAD, "use @never for zero calls")),
+                    };
+                    c.expect(Tok::RParen)?;
+                    b
+                }
+                "after" | "before" => {
+                    c.expect(Tok::LParen)?;
+                    let other = c.ident()?;
+                    c.expect(Tok::RParen)?;
+                    edges.push((params.len(), other, tag == "before", pos));
+                    continue;
+                }
+                // These are verified by direct-only, synchronous, leaf dispatch.
+                "noescape" | "serial" | "nonreentrant" => continue,
+                _ => {
+                    return Err(fail(
+                        pos,
+                        BAD,
+                        format!("unknown callback annotation @{tag}"),
+                    ))
+                }
+            };
+            if pair.0 > pair.1 || bounds.replace(pair).is_some() {
+                return Err(fail(pos, BAD, "conflicting invocation bounds"));
+            }
+        }
+        c.expect(Tok::Ident("Fnc".into()))?;
+        let unary = c.eat(Tok::Lt);
+        if unary {
+            c.expect(Tok::Ident("int".into()))?;
+            c.expect(Tok::Comma)?;
+            c.expect(Tok::Ident("int".into()))?;
+            c.expect(Tok::Gt)?;
+        }
+        let name = c.ident()?;
+        if crate::parser::is_reserved(&name)
+            || params.iter().any(|p| p.name == name)
+            || name == f.name
+        {
+            return Err(fail(pos, BAD, "duplicate or reserved callback name"));
+        }
+        let (min, max) = bounds.unwrap_or((0, usize::MAX));
+        params.push(Param {
+            name,
+            min,
+            max,
+            unary,
+            needs: vec![],
+        });
+        if c.i == f.args_end {
+            break;
+        }
+        c.expect(Tok::Comma)?;
+        if c.i == f.args_end {
+            return Err(fail(pos, BAD, "missing parameter after comma"));
+        }
+    }
+    if params.is_empty() {
+        return Err(fail(c.pos(), BAD, "expected leading callback parameters"));
+    }
+    for (i, other, before, pos) in edges {
+        let j = params
+            .iter()
+            .position(|p| p.name == other)
+            .ok_or_else(|| fail(pos, BAD, "unknown prerequisite"))?;
+        let (a, b) = if before { (i, j) } else { (j, i) };
+        if a == b {
+            return Err(fail(pos, BAD, "self-dependent callback"));
+        }
+        params[b].needs.push(a);
+    }
+    let mut members = vec![];
+    for name in group {
+        let i = params
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or_else(|| fail(c.pos(), BAD, "unknown outcome"))?;
+        if members.contains(&i) {
+            return Err(fail(c.pos(), BAD, "duplicate outcome"));
+        }
+        members.push(i);
+    }
+    Ok((
+        Policy {
+            params,
+            group: members,
+        },
+        c.i,
+    ))
+}
+
+// Keep an independent interval for the group sum. Adding individual lower
+// bounds after a branch would lose the correlation between alternative outcomes.
+type Counts = [(usize, usize); LIMIT + 1];
+fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
+    match (a, b) {
+        (Some(mut x), Some(y)) => {
+            for (i, (lo, hi)) in x.iter_mut().enumerate() {
+                *lo = (*lo).min(y[i].0);
+                *hi = (*hi).max(y[i].1)
+            }
+            Some(x)
+        }
+        _ => a.or(b),
+    }
+}
+impl Policy {
+    fn expr(&self, e: &Expr, s: &mut Counts, depth: usize) -> R<()> {
+        if depth > 64 {
+            return Err(fail(e.pos, PROFILE, "callback expression nesting limit"));
+        }
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Var(_) => (),
+            ExprKind::Unary(_, x) => self.expr(x, s, depth + 1)?,
+            ExprKind::Binary(
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Lt,
+                a,
+                b,
+            ) => {
+                self.expr(a, s, depth + 1)?;
+                self.expr(b, s, depth + 1)?;
+            }
+            ExprKind::Call(name, args) => {
+                let i = self
+                    .params
+                    .iter()
+                    .position(|p| p.name == *name)
+                    .ok_or_else(|| {
+                        fail(e.pos, PROFILE, "only direct callback calls are admitted")
+                    })?;
+                for arg in args {
+                    self.expr(arg, s, depth + 1)?
+                }
+                let p = &self.params[i];
+                for j in &p.needs {
+                    if s[*j].0 == 0 {
+                        return Err(fail(
+                            e.pos,
+                            "E_CALLBACK_ORDER",
+                            format!("{name} requires prior success of {}", self.params[*j].name),
+                        ));
+                    }
+                }
+                if s[i].1 >= p.max {
+                    return Err(fail(
+                        e.pos,
+                        "E_CALLBACK_MAX",
+                        format!("{name} exceeds {} calls", p.max),
+                    ));
+                }
+                if self.group.contains(&i) {
+                    if s[LIMIT].1 > 0 {
+                        return Err(fail(
+                            e.pos,
+                            "E_CALLBACK_GROUP",
+                            "multiple terminal outcomes",
+                        ));
+                    }
+                    s[LIMIT] = (1, 1);
+                }
+                s[i].0 += 1;
+                s[i].1 += 1;
+            }
+            _ => return Err(fail(e.pos, PROFILE, "unverified callback expression")),
+        }
+        Ok(())
+    }
+    fn exit(&self, s: Counts, pos: Pos) -> R<()> {
+        for (p, (lo, _)) in self.params.iter().zip(s) {
+            if lo < p.min {
+                return Err(fail(
+                    pos,
+                    "E_CALLBACK_MIN",
+                    format!("{} needs {} successful calls", p.name, p.min),
+                ));
+            }
+        }
+        if !self.group.is_empty() && s[LIMIT].0 != 1 {
+            return Err(fail(pos, "E_CALLBACK_GROUP", "missing terminal outcome"));
+        }
+        Ok(())
+    }
+    fn block(&self, body: &[Stmt], entry: Counts, pos: Pos, depth: usize) -> R<Option<Counts>> {
+        if depth > 48 {
+            return Err(fail(pos, PROFILE, "callback nesting limit"));
+        }
+        let mut flow = Some(entry);
+        for stmt in body {
+            let Some(mut s) = flow else {
+                return Err(fail(pos, PROFILE, "unreachable callback statement"));
+            };
+            flow = match stmt {
+                Stmt::Bind { init: e, .. } | Stmt::Expr(e) => {
+                    self.expr(e, &mut s, 0)?;
+                    Some(s)
+                }
+                Stmt::Return(e, p) => {
+                    if let Some(e) = e {
+                        self.expr(e, &mut s, 0)?
+                    }
+                    self.exit(s, *p)?;
+                    None
+                }
+                Stmt::If {
+                    arms,
+                    otherwise,
+                    pos,
+                } => {
+                    let mut exits = None;
+                    for (cond, branch) in arms {
+                        self.expr(cond, &mut s, 0)?;
+                        exits = join(exits, self.block(branch, s, *pos, depth + 1)?);
+                    }
+                    join(
+                        exits,
+                        match otherwise {
+                            Some(other) => self.block(other, s, *pos, depth + 1)?,
+                            None => Some(s),
+                        },
+                    )
+                }
+                _ => return Err(fail(pos, PROFILE, "unverified callback control flow")),
+            };
+        }
+        Ok(flow)
+    }
+}
+
+// Validate leaf targets separately. No calls, escaping values, concurrency,
+// or callback dispatch from a target are admitted in this profile.
+fn parsed(tokens: &[Token], eof: &Token) -> R<crate::ast::Func> {
+    let mut src = tokens.to_vec();
+    src.push(eof.clone());
+    let mut p = crate::parser::Parser::new(src).parse_program()?;
+    if p.funcs.len() != 1 {
+        return Err(fail(tokens[0].pos, PROFILE, "expected one function"));
+    }
+    Ok(p.funcs.remove(0))
+}
+fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
+    let p = parsed(&t[f.start..f.end], t.last().unwrap())?;
+    if f.routine
+        || p.is_generator
+        || p.is_suspending
+        || !(scalar_fnc(t, f)
+            || (!unary && p.params.is_empty() && matches!(p.ret, Type::Void | Type::Int)))
+    {
+        return Err(fail(
+            p.pos,
+            "E_CALLBACK_TYPE",
+            "expected a synchronous scalar callback",
+        ));
+    }
+    Policy {
+        params: vec![],
+        group: vec![],
+    }
+    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0)?;
+    Ok(())
+}
+// Local lambdas are visible only in main, after their declaration. Each
+// specialization refers to a compiler-owned private leaf. No closure handles
+// or runtime capture storage are needed for immutable integer literals.
+struct Local {
+    end: usize,
+    target: String,
+    unary: bool,
+    code: Vec<Token>,
+}
+
+fn locals(
+    t: &[Token],
+    known: &BTreeMap<String, Func>,
+    template: &str,
+    arity: usize,
+) -> R<BTreeMap<String, Local>> {
+    let mut found = BTreeMap::new();
+    let Some(main) = known.get("main") else {
+        return Ok(found);
+    };
+    if t[main.body_start].tok != Tok::LBrace || main.args_end != main.args_start + 1 {
+        return Ok(found);
+    }
+    // Leave unrelated local lambdas to ordinary direct-lambda lowering.
+    let mut candidates = BTreeSet::new();
+    for site in main.body_start + 1..main.body_end {
+        if !is(t, site, template) || t[site + 1].tok != Tok::LParen {
+            continue;
+        }
+        let mut c = Cursor { t, i: site + 2 };
+        for _ in 0..arity {
+            let Ok(name) = c.ident() else { break };
+            candidates.insert(name);
+            if c.eat(Tok::ColonColon) {
+                c.expect(Tok::Ident("ref".into()))?;
+            }
+            if !c.eat(Tok::Comma) {
+                break;
+            }
+        }
+    }
+    let mut values = BTreeMap::new();
+    let mut i = main.body_start + 1;
+    while i + 4 < main.body_end {
+        // This pass runs before binding validation. Avoid reporting an
+        // unknown callback when the capture declaration itself is invalid.
+        if t[i].tok == Tok::At && t[i + 2].tok == Tok::Assign {
+            if let Tok::Ident(name) = &t[i + 1].tok {
+                return Err(fail(
+                    t[i].pos,
+                    "E_CONST_SIGIL_TYPE",
+                    format!("'@{name}' requires an explicit type; use 'int @{name}' for an integer or 'const {name}' for inference"),
+                ));
+            }
+        }
+        // Keep declarations in main for the normal binder and type checker.
+        // Only snapshot integer literals. Never infer a type for bare @name.
+        if i + 5 < main.body_end
+            && is(t, i, "int")
+            && t[i + 1].tok == Tok::At
+            && t[i + 3].tok == Tok::Assign
+            && matches!(t[i + 4].tok, Tok::Int(Some(_)))
+            && t[i + 5].tok == Tok::Semi
+        {
+            let Tok::Ident(name) = &t[i + 2].tok else {
+                break;
+            };
+            values.insert(name.clone(), t[i + 4].clone());
+            i += 6;
+            continue;
+        }
+        if !is(t, i, "val") && !is(t, i, "const") {
+            break;
+        }
+        let Tok::Ident(name) = &t[i + 1].tok else {
+            break;
+        };
+        if t[i + 2].tok != Tok::Assign {
+            break;
+        }
+        if matches!(t[i + 3].tok, Tok::Int(Some(_))) && t[i + 4].tok == Tok::Semi {
+            values.insert(name.clone(), t[i + 3].clone());
+            i += 5;
+            continue;
+        }
+        if !is(t, i, "val") || t[i + 3].tok != Tok::Pipe {
+            break;
+        }
+        if !candidates.contains(name) {
+            // Skip a simple unrelated expression lambda without consuming a
+            // nested scope. Leave its tokens for ordinary lambda lowering.
+            let mut end = i + 4;
+            while end < main.body_end
+                && !matches!(t[end].tok, Tok::Semi | Tok::LBrace | Tok::RBrace)
+            {
+                end += 1
+            }
+            if end >= main.body_end || t[end].tok != Tok::Semi {
+                break;
+            }
+            i = end + 1;
+            continue;
+        }
+        let pos = t[i + 1].pos;
+        if found.len() >= LIMIT
+            || known.contains_key(name)
+            || values.contains_key(name)
+            || found.contains_key(name)
+            || crate::parser::is_reserved(name)
+        {
+            return Err(fail(
+                pos,
+                PROFILE,
+                "ambiguous local callback or too many callbacks",
+            ));
+        }
+        let mut c = Cursor { t, i: i + 4 };
+        let param = if c.eat(Tok::Pipe) {
+            None
+        } else {
+            if is(t, c.i, "int") {
+                c.i += 1
+            }
+            let n = c.ident()?;
+            c.expect(Tok::Pipe)?;
+            Some(n)
+        };
+        if c.eat(Tok::Colon) {
+            c.expect(Tok::Ident("int".into()))?
+        }
+        c.expect(Tok::Arrow)?;
+        let target = format!("{PREFIX}local_{}", found.len());
+        let id = |n: &str| Tok::Ident(n.into());
+        let mut header = vec![id("fnc"), id(&target), Tok::LParen];
+        if let Some(n) = &param {
+            header.extend([id("int"), id(n)])
+        }
+        header.extend([
+            Tok::RParen,
+            Tok::Colon,
+            id("int"),
+            Tok::LBrace,
+            id("return"),
+        ]);
+        let mut code: Vec<_> = header.into_iter().map(|tok| Token { tok, pos }).collect();
+        while c.i < main.body_end && t[c.i].tok != Tok::Semi {
+            let mut tok = t[c.i].clone();
+            match &tok.tok {
+                Tok::Ident(n) if Some(n) == param.as_ref() => (),
+                Tok::Ident(n) => {
+                    let value = values.get(n).ok_or_else(|| {
+                        fail(
+                            tok.pos,
+                            "E_CALLBACK_CAPTURE",
+                            "expected a preceding immutable integer literal capture",
+                        )
+                    })?;
+                    tok.tok = value.tok.clone();
+                }
+                Tok::Int(Some(_))
+                | Tok::Plus
+                | Tok::Minus
+                | Tok::Star
+                | Tok::LParen
+                | Tok::RParen => (),
+                _ => return Err(fail(tok.pos, PROFILE, "unsupported callback body")),
+            }
+            code.push(tok);
+            c.i += 1;
+        }
+        c.expect(Tok::Semi)?;
+        code.extend([
+            Token {
+                tok: Tok::Semi,
+                pos,
+            },
+            Token {
+                tok: Tok::RBrace,
+                pos,
+            },
+        ]);
+        // Validate original lambda grammar as well as the specialized leaf.
+        let original = &t[i + 3..c.i - 1];
+        let mut expr = original.to_vec();
+        expr.push(t.last().unwrap().clone());
+        let parsed = crate::parser::Parser::new(expr).parse_expr()?;
+        if !matches!(parsed.kind, ExprKind::Lambda { .. }) {
+            return Err(fail(pos, PROFILE, "expected a scalar lambda"));
+        }
+        found.insert(
+            name.clone(),
+            Local {
+                end: c.i,
+                target,
+                unary: param.is_some(),
+                code,
+            },
+        );
+        i = c.i;
+    }
+    Ok(found)
+}
+
+pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec<Token>>> {
+    // Restrict recognition to parameter headers and an immediately preceding
+    // declaration group. In particular, never treat a local @once as metadata.
+    let mut selected = None;
+    for f in known.values() {
+        let annotated = t[f.args_start + 1..f.args_end]
+            .iter()
+            .any(|x| x.tok == Tok::At);
+        let mut start = if f.start > 0 && is(t, f.start - 1, "define") {
+            f.start - 1
+        } else {
+            f.start
+        };
+        let mut group = vec![];
+        if start >= 6 && t[start - 1].tok == Tok::RParen {
+            let mut j = start - 1;
+            while j > 0 && (matches!(t[j - 1].tok, Tok::Ident(_) | Tok::Comma)) {
+                j -= 1
+            }
+            if j >= 3
+                && t[j - 1].tok == Tok::LParen
+                && is(t, j - 2, "exactly_one_of")
+                && t[j - 3].tok == Tok::At
+            {
+                start = j - 3;
+                let mut c = Cursor { t, i: j };
+                loop {
+                    group.push(c.ident()?);
+                    if !c.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                c.expect(Tok::RParen)?;
+                if group.len() < 2 {
+                    return Err(fail(c.pos(), BAD, "expected distinct terminal outcomes"));
+                }
+            }
+        }
+        if !annotated && group.is_empty() {
+            continue;
+        }
+        let mut depth = 0usize;
+        for x in &t[..start] {
+            match x.tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or_else(|| fail(x.pos, PROFILE, "unbalanced template scope"))?
+                }
+                _ => (),
+            }
+        }
+        if depth != 0
+            || selected.is_some()
+            || f.routine
+            || f.name == "main"
+            || (start > 0 && t[start - 1].tok != Tok::RBrace)
+            || t[f.body_start].tok != Tok::LBrace
+        {
+            return Err(fail(
+                t[start].pos,
+                PROFILE,
+                "expected one private braced callback function",
+            ));
+        }
+        selected = Some((f, start, group));
+    }
+    let Some((f, start, group)) = selected else {
+        return Ok(None);
+    };
+    let (policy, rest) = parse(t, f, group)?;
+    let pos = t[f.start].pos;
+    // Drop the callback formals only in this private working copy. Normalize
+    // zero-argument bang calls before parsing the declaration with the real AST.
+    let mut decl = t[f.start..=f.args_start].to_vec();
+    let mut sites = Vec::new();
+    let mut j = rest;
+    while j < f.end {
+        let token = &t[j];
+        if let Some(i) = policy.params.iter().position(|p| is(t, j, &p.name)) {
+            if j <= f.body_start
+                || !matches!(t.get(j + 1).map(|x| &x.tok), Some(Tok::Bang | Tok::LParen))
+            {
+                return Err(fail(
+                    token.pos,
+                    PROFILE,
+                    "callback must be directly invoked",
+                ));
+            }
+            sites.push((decl.len(), i));
+            if t[j + 1].tok == Tok::Bang {
+                decl.push(token.clone());
+                for tok in [Tok::LParen, Tok::RParen] {
+                    decl.push(Token {
+                        tok,
+                        pos: t[j + 1].pos,
+                    })
+                }
+                j += 2;
+                continue;
+            }
+        }
+        decl.push(token.clone());
+        j += 1;
+    }
+    let ast = parsed(&decl, t.last().unwrap())?;
+    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0)? {
+        policy.exit(s, t[f.body_end].pos)?
+    }
+    let locals = locals(t, known, &f.name, policy.params.len())?;
+    let mut used = BTreeSet::new();
+    let scalar = rest != f.args_end;
+    let mut out = Vec::new();
+    let mut variants = BTreeMap::<Vec<String>, String>::new();
+    let mut validated = BTreeSet::new();
+    let mut i = 0;
+    while i < t.len() - 1 {
+        if i == start {
+            i = f.end;
+            continue;
+        }
+        if is(t, i, "val") {
+            if let Some(Token {
+                tok: Tok::Ident(n), ..
+            }) = t.get(i + 1)
+            {
+                if let Some(local) = locals.get(n) {
+                    if t[i + 1].pos == local.code[0].pos {
+                        i = local.end;
+                        continue;
+                    }
+                }
+            }
+        }
+        if !is(t, i, &f.name) {
+            if known
+                .get("main")
+                .is_some_and(|m| i > m.body_start && i < m.body_end)
+                && matches!(&t[i].tok,Tok::Ident(n) if locals.contains_key(n))
+            {
+                return Err(fail(
+                    t[i].pos,
+                    PROFILE,
+                    "local callback cannot escape its argument site",
+                ));
+            }
+            out.push(t[i].clone());
+            i += 1;
+            continue;
+        }
+        let mut c = Cursor { t, i: i + 1 };
+        c.expect(Tok::LParen)?;
+        let mut args = vec![];
+        for p in &policy.params {
+            if !args.is_empty() {
+                c.expect(Tok::Comma)?
+            }
+            let target = c.ident()?;
+            if c.eat(Tok::ColonColon) {
+                c.expect(Tok::Ident("ref".into()))?;
+            }
+            if let Some(local) = locals.get(&target) {
+                if i < local.end
+                    || i >= known["main"].body_end
+                    || (p.unary && !local.unary)
+                    || args.contains(&local.target)
+                {
+                    return Err(fail(
+                        t[i].pos,
+                        PROFILE,
+                        "invalid local callback scope, signature or alias",
+                    ));
+                }
+                used.insert(target);
+                args.push(local.target.clone());
+                continue;
+            }
+            let leaf = known
+                .get(&target)
+                .filter(|x| x.name != f.name && x.name != "main")
+                .ok_or_else(|| fail(t[i].pos, "E_CALLBACK_TYPE", "expected a named callback"))?;
+            if validated.insert((target.clone(), p.unary)) {
+                validate_leaf(t, leaf, p.unary)?
+            }
+            if args.contains(&target) {
+                return Err(fail(
+                    t[i].pos,
+                    PROFILE,
+                    "aliased callback roles need a shared budget",
+                ));
+            }
+            args.push(target);
+        }
+        if scalar {
+            c.expect(Tok::Comma)?
+        } else if !t.get(c.i).is_some_and(|x| x.tok == Tok::RParen) {
+            return Err(fail(t[i].pos, "E_ARITY", "unexpected argument"));
+        }
+        let index = variants.len();
+        let internal = variants
+            .entry(args)
+            .or_insert_with(|| format!("{PREFIX}annotated_{index}"));
+        out.push(Token {
+            tok: Tok::Ident(internal.clone()),
+            pos: t[i].pos,
+        });
+        out.push(t[i + 1].clone());
+        i = c.i;
+    }
+    if used.len() != locals.len() {
+        return Err(fail(
+            pos,
+            PROFILE,
+            "local callback must be used only as a direct callback argument",
+        ));
+    }
+    for local in locals.into_values() {
+        out.extend(local.code)
+    }
+    if variants.is_empty()
+        || variants.len() > MAX_SPECIALIZATIONS
+        || out.len() + variants.len() * decl.len() + 1 > crate::lexer::MAX_TOKENS
+    {
+        return Err(fail(
+            pos,
+            PROFILE,
+            "missing or excessive callback specialization",
+        ));
+    }
+    // Outside the specialization, target names must resolve unambiguously to
+    // top-level functions. Argument references have already been consumed.
+    let targets: BTreeSet<_> = validated.iter().map(|(name, _)| name.as_str()).collect();
+    for (i, token) in out.iter().enumerate() {
+        if let Tok::Ident(name) = &token.tok {
+            if targets.contains(name.as_str())
+                && !out.get(i + 1).is_some_and(|x| x.tok == Tok::LParen)
+            {
+                return Err(fail(
+                    token.pos,
+                    PROFILE,
+                    "shadowed or escaping callback target",
+                ));
+            }
+        }
+    }
+    for tok in &decl {
+        if let Tok::Ident(name) = &tok.tok {
+            if targets.contains(name.as_str()) && !policy.params.iter().any(|p| p.name == *name) {
+                return Err(fail(
+                    tok.pos,
+                    PROFILE,
+                    "callback target collides with template binding",
+                ));
+            }
+        }
+    }
+    // Name substitution must not capture a local or redirect the callback.
+    for (args, name) in variants {
+        let mut copy = decl.clone();
+        copy[1].tok = Tok::Ident(name);
+        for (at, slot) in &sites {
+            copy[*at].tok = Tok::Ident(args[*slot].clone())
+        }
+        out.extend(copy);
+    }
+    out.push(t.last().unwrap().clone());
+    Ok(Some(out))
+}

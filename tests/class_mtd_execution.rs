@@ -56,3 +56,39 @@ fn immutable_class_mtd_rejects_mutation_alias_escape_and_inline_mutators() {
         assert_eq!(d.code, expected, "{source}: {d}");
     }
 }
+
+#[test]
+fn grouped_methods_emit_the_same_wasm_as_explicit_receivers() {
+    let grouped = GOOD
+        .replacen("pub mtd (self: Counter)", "impl Counter as\npub mtd", 1)
+        .replace("pub mtd (self: Counter)", "pub mtd")
+        .replace("pub fnc main", "end\npub fnc main");
+    assert!(grouped.contains("impl Counter as"));
+    assert_eq!(compile(&grouped).unwrap(), compile(GOOD).unwrap());
+    let split = grouped.replace("pub mtd double_value", "end\nimpl Counter as\npub mtd double_value");
+    assert_eq!(compile(&split).unwrap(), compile(GOOD).unwrap());
+}
+
+#[test]
+fn impl_preserves_owner_and_duplicate_checks() {
+    for (extra, code) in [
+        ("impl Missing as pub mtd read(): int { return 1; } end", "E_UNBOUND"),
+        ("impl Counter as pub mtd get_value(): int { return 1; } end", "E_DUPLICATE"),
+        ("impl Counter as pub mtd (self: Counter) read(): int { return 1; } end", "E_SYNTAX"),
+        ("impl Counter as end", "E_SYNTAX"),
+        ("impl Counter as fnc read(): int { return 1; } end", "E_SYNTAX"),
+        ("impl Counter as mtd read(): int { return 1; }", "E_SYNTAX"),
+    ] {
+        let error = compile(&format!("{GOOD}\n{extra}")).unwrap_err();
+        assert_eq!(error.code, code, "{extra}: {error}");
+    }
+}
+
+#[test]
+fn impl_struct_receiver_is_parsed_without_inventing_class_identity() {
+    let src = "declare struct Point; impl Point as pub mtd zero(): int { return 0; } end";
+    let tokens = atto_compiler::lexer::lex(src).unwrap();
+    let headers = atto_compiler::target_syntax::parse_target_declarations(&tokens).unwrap();
+    assert_eq!(headers.receivers[0].owner, "Point");
+    assert!(compile(src).is_err());
+}

@@ -15,24 +15,32 @@ pub(crate) fn present(t: &[Token]) -> bool {
 fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool) }
 // Collect direct calls while checking the same closed scalar IR grammar.
 fn expr(e: &TE, count: usize, calls: &mut Vec<usize>) -> bool {
-    scalar(e.ty) && match &e.e {
-        TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => true,
-        TExpr::Bin(op, a, b) => matches!(op, BinOp::BitAnd | BinOp::BitOr |
-            BinOp::BitXor | BinOp::Shl | BinOp::LShr | BinOp::AShr |
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt |
-            BinOp::Ge | BinOp::And | BinOp::Or)
-            && expr(a, count, calls) && expr(b, count, calls),
-        TExpr::Not(a) => expr(a, count, calls),
-        TExpr::Ternary(c, a, b) => expr(c, count, calls)
-            && expr(a, count, calls) && expr(b, count, calls),
-        TExpr::Call(target, args) => {
-            let target = *target as usize;
-            if target >= count { return false; }
-            calls.push(target);
-            args.iter().all(|a| expr(a, count, calls))
+    // Iterative traversal keeps proof stack use independent of the admitted
+    // expression depth (#686). Compiler workspace is not guest storage.
+    let mut pending = vec![e];
+    while let Some(e) = pending.pop() {
+        if !scalar(e.ty) { return false; }
+        match &e.e {
+            TExpr::I64(_) | TExpr::Bool(_) | TExpr::Local(_) => {}
+            // Add/sub/mul/neg lower through the memoryless checked scalar
+            // helpers (local integer ops, panic_code global, trap). Division
+            // and every other helper remain denied.
+            TExpr::Bin(BinOp::Add | BinOp::Sub | BinOp::Mul |
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::LShr |
+                BinOp::AShr | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt |
+                BinOp::Ge | BinOp::And | BinOp::Or, a, b) => pending.extend([&**b, &**a]),
+            TExpr::Not(a) | TExpr::Neg(a) => pending.push(a),
+            TExpr::Ternary(c, a, b) => pending.extend([&**b, &**a, &**c]),
+            TExpr::Call(target, args) => {
+                let target = *target as usize;
+                if target >= count { return false; }
+                calls.push(target);
+                pending.extend(args);
+            }
+            _ => return false,
         }
-        _ => false,
     }
+    true
 }
 
 fn block(body: &[TStmt], count: usize, calls: &mut Vec<usize>, slots: usize) -> bool {
@@ -244,17 +252,57 @@ mod tests {
     }
 
     #[test]
-    fn signed_literal_is_not_dynamic_checked_negation() {
+    fn rank_queue_matches_synchronous_fixed_point() {
+        use super::call_ranks;
+        let mut checks = 0;
+        let mut certified = 0;
+        for edges in 0u16..512 {
+            let graph: Vec<Vec<usize>> = (0..3)
+                .map(|i| (0..3).filter(|&j| edges & (1 << (i * 3 + j)) != 0).collect())
+                .collect();
+            for mask in 0u8..8 {
+                let eligible: Vec<bool> = (0..3).map(|i| mask & (1 << i) != 0).collect();
+                let mut expected = vec![0; 3];
+                for round in 1..=3 {
+                    let mut next = expected.clone();
+                    for i in 0..3 {
+                        if expected[i] == 0 && eligible[i]
+                            && graph[i].iter().all(|&j| expected[j] != 0) {
+                            next[i] = round;
+                        }
+                    }
+                    expected = next;
+                }
+                let actual = call_ranks(&graph, &eligible).unwrap();
+                assert_eq!(actual, expected, "edges={edges} mask={mask}");
+                checks += 3;
+                certified += actual.iter().filter(|&&r| r != 0).count();
+            }
+        }
+        assert_eq!((checks, certified), (12_288, 879));
+        assert!(call_ranks(&[vec![1]], &[true]).is_none());
+        let size = 100_000;
+        let graph: Vec<Vec<usize>> = (0..size)
+            .map(|i| if i == 0 { vec![] } else { vec![i - 1] })
+            .collect();
+        let ranks = call_ranks(&graph, &vec![true; size]).unwrap();
+        assert_eq!(ranks[size - 1], size);
+    }
+
+    #[test]
+    fn signed_literals_and_checked_negation_are_memoryless() {
         let signed = crate::compile("@noalloc\n@nocopy\npub fnc main():int { return -130; }").unwrap();
         assert!(memoryless_sections(&signed));
         let minimum = crate::compile("@noalloc\npub fnc main():int { return -9223372036854775808; }").unwrap();
         assert!(memoryless_sections(&minimum));
+        // Checked negation traps through a memoryless helper (#686).
         for source in [
             "@noalloc\nfnc f(int x):int { return -x; } pub fnc main():int { return f(1); }",
             "@noalloc\npub fnc main():int { return -(-9223372036854775808); }",
         ] {
-            assert!(crate::compile(source).is_err(), "{source}");
+            assert!(memoryless_sections(&crate::compile(source).unwrap()), "{source}");
         }
+        assert!(crate::compile("@noalloc\nfnc f(int x):int { return x / 2; } pub fnc main():int { return f(1); }").is_err());
     }
     #[test]
     fn rejects_forbidden_sections_and_truncation() {

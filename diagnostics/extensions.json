@@ -1,0 +1,329 @@
+{
+  "schema": "atto-diagnostic-catalog-v1",
+  "owner": "rs",
+  "source_revision": "5428eae679dc4732df1b4ae7d56b8f83bdde9804",
+  "definitions": [
+    {
+      "code": "E_RS_ACTOR",
+      "title": "Actor",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ACTOR"
+    },
+    {
+      "code": "E_RS_CONST",
+      "title": "Const",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_CONST"
+    },
+    {
+      "code": "E_RS_COPY",
+      "title": "Copy",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY"
+    },
+    {
+      "code": "E_RS_COPY_AOT_WITNESS",
+      "title": "Copy aot witness",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_AOT_WITNESS"
+    },
+    {
+      "code": "E_RS_COPY_DEEP_UNSUPPORTED",
+      "title": "Copy deep unsupported",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_DEEP_UNSUPPORTED"
+    },
+    {
+      "code": "E_RS_COPY_OVERRIDE",
+      "title": "Copy override",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_OVERRIDE"
+    },
+    {
+      "code": "E_RS_DROP_CONTEXT",
+      "title": "Drop context",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_DROP_CONTEXT"
+    },
+    {
+      "code": "E_RS_DROP_UNSUPPORTED",
+      "title": "Drop unsupported",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_DROP_UNSUPPORTED"
+    },
+    {
+      "code": "E_RS_DURABLE_HOOK_OVERRIDE",
+      "title": "Durable hook override",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_DURABLE_HOOK_OVERRIDE"
+    },
+    {
+      "code": "E_RS_DURABLE_RUNTIME_UNAVAILABLE",
+      "title": "Durable runtime unavailable",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_DURABLE_RUNTIME_UNAVAILABLE"
+    },
+    {
+      "code": "E_RS_EFFECT",
+      "title": "Effect",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_EFFECT"
+    },
+    {
+      "code": "E_RS_ENTRY",
+      "title": "Entry",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ENTRY"
+    },
+    {
+      "code": "E_RS_FREEZE_PROOF",
+      "title": "Freeze proof",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_FREEZE_PROOF"
+    },
+    {
+      "code": "E_RS_GENERATOR_CYCLE",
+      "title": "Generator cycle",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_CYCLE"
+    },
+    {
+      "code": "E_RS_GENERATOR_OWNERSHIP",
+      "title": "Generator ownership",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GENERATOR_OWNERSHIP"
+    },
+    {
+      "code": "E_RS_IMMUTABLE",
+      "title": "Immutable",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_IMMUTABLE"
+    },
+    {
+      "code": "E_RS_INIT_FLOW",
+      "title": "Init flow",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INIT_FLOW"
+    },
+    {
+      "code": "E_RS_INIT_ONCE",
+      "title": "Init once",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INIT_ONCE"
+    },
+    {
+      "code": "E_RS_INIT_READ",
+      "title": "Init read",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INIT_READ"
+    },
+    {
+      "code": "E_RS_INTEGER_RANGE",
+      "title": "Integer range",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_INTEGER_RANGE"
+    },
+    {
+      "code": "E_RS_IO_SHADOW",
+      "title": "Io shadow",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_IO_SHADOW"
+    },
+    {
+      "code": "E_RS_ISOLATION",
+      "title": "Isolation",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_ISOLATION"
+    },
+    {
+      "code": "E_RS_LOOP",
+      "title": "Loop",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_LOOP"
+    },
+    {
+      "code": "E_RS_MATCH",
+      "title": "Match",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_MATCH"
+    },
+    {
+      "code": "E_RS_NESTING",
+      "title": "Nesting",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NESTING"
+    },
+    {
+      "code": "E_RS_NEW_REQUIRED",
+      "title": "New required",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_NEW_REQUIRED"
+    },
+    {
+      "code": "E_RS_OWNERSHIP",
+      "title": "Ownership",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_OWNERSHIP"
+    },
+    {
+      "code": "E_RS_PERSIST_HOOKS",
+      "title": "Persist hooks",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PERSIST_HOOKS"
+    },
+    {
+      "code": "E_RS_PERSIST_RUNTIME_UNAVAILABLE",
+      "title": "Persist runtime unavailable",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PERSIST_RUNTIME_UNAVAILABLE"
+    },
+    {
+      "code": "E_RS_PERSIST_SIGNATURE",
+      "title": "Persist signature",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PERSIST_SIGNATURE"
+    },
+    {
+      "code": "E_RS_PIN_UNSUPPORTED",
+      "title": "Pin unsupported",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PIN_UNSUPPORTED"
+    },
+    {
+      "code": "E_RS_PRIVATE",
+      "title": "Private",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PRIVATE"
+    },
+    {
+      "code": "E_RS_PURE",
+      "title": "Pure",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PURE"
+    },
+    {
+      "code": "E_RS_RESERVED",
+      "title": "Reserved",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RESERVED"
+    },
+    {
+      "code": "E_RS_RETURN",
+      "title": "Return",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_RETURN"
+    },
+    {
+      "code": "E_RS_SHARE",
+      "title": "Share",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SHARE"
+    },
+    {
+      "code": "E_RS_SIGNATURE",
+      "title": "Signature",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SIGNATURE"
+    },
+    {
+      "code": "E_RS_SOURCE_LIMIT",
+      "title": "Source limit",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_SOURCE_LIMIT"
+    },
+    {
+      "code": "E_RS_STATE_BORROW",
+      "title": "State borrow",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_STATE_BORROW"
+    },
+    {
+      "code": "E_RS_TELEMETRY_ALIAS",
+      "title": "Telemetry alias",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_TELEMETRY_ALIAS"
+    },
+    {
+      "code": "E_RS_UNBOUND",
+      "title": "Unresolved value name",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNBOUND"
+    },
+    {
+      "code": "E_RS_UNKNOWN_TYPE",
+      "title": "Unknown type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNKNOWN_TYPE"
+    },
+    {
+      "code": "E_RS_UNSUPPORTED_TYPE",
+      "title": "Unsupported type",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNSUPPORTED_TYPE"
+    },
+    {
+      "code": "E_RS_UNWIND_EFFECT",
+      "title": "Unwind effect",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNWIND_EFFECT"
+    },
+    {
+      "code": "E_RS_WEAK_UNSUPPORTED",
+      "title": "Weak unsupported",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_WEAK_UNSUPPORTED"
+    },
+    {
+      "code": "E_RS_YIELD",
+      "title": "Yield",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_YIELD"
+    }
+  ]
+}

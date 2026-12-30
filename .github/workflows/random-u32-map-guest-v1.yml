@@ -1,0 +1,39 @@
+name: Actual shared RNG map Rust-to-Wasm guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/random_u32_map_guest.rs'
+      - 'tests/fixtures/random-u32-map-guest-v1.atto'
+      - 'tests/fixtures/philox-word-at-v1.atto'
+      - '.github/workflows/random-u32-map-guest-v1.yml'
+  push:
+    branches: [test/random-u32-map-guest-v1]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-source Atto guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 78d3541c39677d2e67fbb63eb150a30c8706c09b
+          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
+          rustc --version
+          node --version
+          cargo test --locked --test random_u32_map_guest -- --nocapture | tee "$RUNNER_TEMP/random-guest.log"
+          grep -Fx 'RANDOM_U32_MAP_GUEST_PASS cases=14' "$RUNNER_TEMP/random-guest.log"
+          grep -Fx 'PHILOX_WORD_AT_GUEST_PASS cases=26' "$RUNNER_TEMP/random-guest.log"
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/random-guest.log"
+          git diff --exit-code HEAD --

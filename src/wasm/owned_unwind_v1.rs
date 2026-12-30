@@ -10,42 +10,61 @@ use std::collections::{BTreeMap,BTreeSet};
 const I32:u8=0x7f;
 const I64:u8=0x7e;
 const MAX:usize=8;
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,Debug)]
 enum Stage { Body(u32), Cleanup(u32), Recover(u32) }
 impl Stage { fn slot(self)->u32 { match self {Self::Body(n)|Self::Cleanup(n)|Self::Recover(n)=>n} } }
+#[derive(Debug)]
 struct Plan { stages:Vec<Stage>, literal:i64 }
 mod resource_flow;
 
-// This closed ABI requires every body and cleanup stage to consume its
-// receipt. Recovery may be skipped. These are stage obligations, not a
-// general classification of Future<T>. Keep the lexical checks as well.
-fn verify_plan(plan: &Plan, formals: usize) -> Result<(), &'static str> {
-    use resource_flow::{check, Event, Node, Policy};
-    if formals == 0 || formals > MAX || plan.stages.len() != formals {
-        return Err("E_RESOURCE_GRAPH");
+// Only the validator can construct the value accepted by the emitter.
+mod verified {
+    use super::{resource_flow::*, Plan, Stage, MAX};
+
+    #[derive(Debug)]
+    pub(super) struct CheckedPlan(Plan);
+
+    impl CheckedPlan {
+        pub(super) fn plan(&self) -> &Plan { &self.0 }
     }
-    let mut policy = vec![Policy::Linear; formals];
-    let mut graph = Vec::with_capacity(formals + 1);
-    for (index, stage) in plan.stages.iter().copied().enumerate() {
-        let slot = (stage.slot() as usize).checked_sub(1).ok_or("E_RESOURCE_GRAPH")?;
-        if slot >= formals {
+
+    pub(super) fn verify_plan(plan: Plan, formals: usize) -> Result<CheckedPlan, &'static str> {
+        if formals == 0 || formals > MAX || plan.stages.len() != formals {
             return Err("E_RESOURCE_GRAPH");
         }
-        if matches!(stage, Stage::Recover(_)) {
-            if index + 1 != formals || !matches!(plan.stages.first(), Some(Stage::Body(_))) {
+        let body = matches!(plan.stages.first(), Some(Stage::Body(_)));
+        let mut seen = [false; MAX];
+        let mut policy = vec![Policy::Linear; formals];
+        let mut graph = Vec::with_capacity(formals + 2);
+        for (index, stage) in plan.stages.iter().copied().enumerate() {
+            let slot = (stage.slot() as usize).checked_sub(1).ok_or("E_RESOURCE_GRAPH")?;
+            if slot >= formals || (matches!(stage, Stage::Body(_)) && index != 0) {
                 return Err("E_RESOURCE_GRAPH");
             }
-            policy[slot] = Policy::Affine;
+            if std::mem::replace(&mut seen[slot], true) {
+                return Err("E_MOVED");
+            }
+            if matches!(stage, Stage::Recover(_)) {
+                if !body || index + 1 != formals {
+                    return Err("E_RESOURCE_GRAPH");
+                }
+                // Only an unsuperseded body raise activates the await.
+                // The bypass edge skips both activation and consumption.
+                policy[slot] = Policy::LinearOnAcquire;
+                graph.push(Node { event: Event::Acquire(slot), edges: vec![index + 1] });
+            }
+            let mut edges = vec![graph.len() + 1];
+            if matches!(plan.stages.get(index + 1), Some(Stage::Recover(_))) {
+                edges.push(formals + 1);
+            }
+            graph.push(Node { event: Event::Consume(slot), edges });
         }
-        let mut edges = vec![index + 1];
-        if matches!(plan.stages.get(index + 1), Some(Stage::Recover(_))) {
-            edges.push(formals);
-        }
-        graph.push(Node { event: Event::Consume(slot), edges });
+        graph.push(Node { event: Event::Exit, edges: Vec::new() });
+        check(&policy, &graph)?;
+        Ok(CheckedPlan(plan))
     }
-    graph.push(Node { event: Event::Exit, edges: Vec::new() });
-    check(&policy, &graph)
 }
+use verified::{verify_plan, CheckedPlan};
 
 struct Parser { t:Vec<Token>, at:usize, formals:BTreeMap<String,u32>, consumed:BTreeSet<u32> }
 impl Parser {
@@ -82,7 +101,7 @@ impl Parser {
         }
         Err(self.err("E_INTEGER_RANGE","signed i64 literal required"))
     }
-    fn parse(mut self)->Result<Plan,Diagnostic>{
+    fn parse(mut self)->Result<CheckedPlan,Diagnostic>{
         self.word("pub")?;self.word("suspends")?;self.word("fnc")?;self.word("run")?;self.need(Tok::LParen)?;
         loop {
             if self.formals.len()>=MAX{return Err(self.err("E_PENDING_UNWIND_PROFILE","formal quota exceeded"))}
@@ -117,9 +136,8 @@ impl Parser {
         }
         let mut stages=Vec::new();stages.extend(body);stages.extend(defers.into_iter().rev());stages.extend(recovery);
         let plan = Plan { stages, literal };
-        verify_plan(&plan, self.formals.len())
-            .map_err(|code| self.err(code, "invalid owned Future stage obligations"))?;
-        Ok(plan)
+        verify_plan(plan, self.formals.len())
+            .map_err(|code| self.err(code, "invalid owned Future stage obligations"))
     }
 }
 // Private mutable globals. No memory is exported or allocated.
@@ -170,7 +188,8 @@ fn advance(c:&mut Vec<u8>,p:&Plan,next:usize){
     si(c,PC,next as i32+1);ret(c,1)
 }
 type FnDef=(&'static str,Vec<u8>,Vec<u8>,Vec<u8>);
-fn emit(p:&Plan)->Vec<u8>{
+fn emit(checked:&CheckedPlan)->Vec<u8>{
+    let p = checked.plan();
     let mut funcs:Vec<FnDef>=Vec::new();
     // Internal merge(rank,error) helper; preserve dominant failure and ordered suppression.
     let mut c=vec![0];
@@ -269,11 +288,42 @@ mod ownership_tests {
     }
 
     #[test]
+    fn all_stage_words_through_the_abi_limit() {
+        // Independent grammar: Cleanup+ | Body Cleanup* Recover?
+        // Use descending receipt numbers to decouple order from slot IDs.
+        for n in 1..=super::MAX {
+            for mut word in 0..3usize.pow(n as u32) {
+                let mut stages = Vec::new();
+                for slot in (1..=n as u32).rev() {
+                    stages.push([Body(slot), Cleanup(slot), Recover(slot)][word % 3]);
+                    word /= 3;
+                }
+                let mut rest = stages.as_slice();
+                let has_body = matches!(rest, [Body(_), ..]);
+                if has_body { rest = &rest[1..]; }
+                while let [Cleanup(_), tail @ ..] = rest { rest = tail; }
+                let valid = rest.is_empty() || (has_body && matches!(rest, [Recover(_)]));
+                assert_eq!(verify_plan(Plan { stages, literal: 0 }, n).is_ok(), valid);
+            }
+        }
+    }
+
+    #[test]
     fn reject_corrupt_plans_before_emission() {
         let plan = |stages| Plan { stages, literal: 0 };
-        assert_eq!(verify_plan(&plan(vec![Body(1), Cleanup(1)]), 2), Err("E_MOVED"));
-        assert_eq!(verify_plan(&plan(vec![Body(1)]), 2), Err("E_RESOURCE_GRAPH"));
-        assert_eq!(verify_plan(&plan(vec![Body(0)]), 1), Err("E_RESOURCE_GRAPH"));
-        assert_eq!(verify_plan(&plan(vec![Recover(1)]), 1), Err("E_RESOURCE_GRAPH"));
+        let error = |stages, n| verify_plan(plan(stages), n).unwrap_err();
+        assert_eq!(error(vec![Body(1), Cleanup(1)], 2), "E_MOVED");
+        assert_eq!(error(vec![Body(1), Recover(1)], 2), "E_MOVED");
+        assert_eq!(error(vec![Body(1)], 2), "E_RESOURCE_GRAPH");
+        for stages in [
+            vec![Body(0)], vec![Body(2)], vec![Recover(1)],
+            vec![Body(1), Body(2)], vec![Cleanup(1), Body(2)],
+            vec![Cleanup(1), Recover(2)], vec![Body(1), Recover(2), Cleanup(3)],
+            vec![Body(1), Body(2), Recover(3)],
+        ] {
+            let n = stages.len();
+            assert_eq!(error(stages, n), "E_RESOURCE_GRAPH");
+        }
+        assert!(verify_plan(plan(vec![Cleanup(2), Cleanup(1)]), 2).is_ok());
     }
 }

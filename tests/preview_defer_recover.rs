@@ -20,6 +20,47 @@ fn reject(code: &str, s: &str) {
 }
 
 #[test]
+fn canonical_bang_throw_raise_compile_with_typed_error_guest_eh() {
+    // Unlike trap! (Result pending), throw! and raise! already reuse
+    // the Error(message)-checked AST and guest EH tags in this bounded
+    // top-level Rust/Wasm slice. Real guest traces are checked separately.
+    pass(r#"
+        fnc fail(): int throws(Error) { throw! Error("bang throw"); }
+        pub fnc main(): int {
+            try { return fail(); }
+            catch (Error err) { return 7; }
+            finally { stdio.println("finally"); }
+        }
+    "#);
+    pass(r#"
+        fnc fail(): int raises(Error) { raise! Error("bang raise"); }
+        fnc f(): int {
+            recover |err, cursor| -> { return 9; };
+            return fail();
+        }
+        pub fnc main(): int { return f(); }
+    "#);
+}
+
+#[test]
+fn canonical_exception_bangs_never_erase_error_type_or_result_identity() {
+    reject("E_TYPE", r#"
+        pub fnc main(): int { throw! 7; }
+    "#);
+    reject("E_TYPE", r#"
+        pub fnc main(): int { raise! "untyped"; }
+    "#);
+    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"
+        pub fnc main(): int { return trap! 7; }
+    "#);
+    // Never pretend a fatal guest panic can be implemented by ordinary
+    // catch, host exceptions, or the Rust/Wasm Error/Result path.
+    reject("E_UNSUPPORTED", r#"
+        pub fnc main(): int { panic! Error("fatal"); }
+    "#);
+}
+
+#[test]
 fn exact_published_defer_recover_preview_compiles_to_guest_wasm() {
     pass(SITE);
 }
@@ -892,4 +933,61 @@ fn sequential_affine_error_take_rejects_every_moved_source_observation() {
         try { throw Error("original"); }
         catch (Error err) { val Error b = take! err; return 0; }
     }"#);
+}
+
+#[test]
+fn braceless_defer_and_bound_empty_lambda_share_cleanup_lowering() {
+    pass(r#"
+        fnc cleanup(): void { stdio.println("cleanup"); }
+        pub fnc main(): int {
+            defer cleanup();
+            defer stdio.println("direct");
+            defer (|int value| -> || -> { stdio.println(value); })(5);
+            return 42;
+        }
+    "#);
+}
+
+#[test]
+fn unsupported_braceless_cleanup_stays_fail_closed() {
+    // A non-susp callable rejects await before the braceless-defer profile.
+    reject("E_SUSPEND", r#"pub fnc main(): int {
+        defer await 42;
+        return 40;
+    }"#);
+    reject("E_UNSUPPORTED", r#"
+        fnc cleanup(): void { stdio.println("cleanup"); }
+        pub fnc main(): int { defer cleanup; return 42; }
+    "#);
+    reject("E_UNBOUND", r#"pub fnc main(): int {
+        let mut int count = 0;
+        defer count = 2;
+        return 40;
+    }"#);
+    reject("E_UNWIND_EFFECT", r#"
+        fnc cleanup(): Result<int,string> { return Ok(42); }
+        pub fnc main(): int { defer cleanup(); return 40; }
+    "#);
+}
+
+#[test]
+fn canonical_bang_exception_pipeline_keeps_typed_unwind_boundary() {
+    pass(r#"pub fnc main(): int {
+        recover 42 |> (|int x| -> |err, ctx| -> { return x; });
+        raise! new Error("original");
+    }"#);
+    pass(r#"pub fnc main(): int {
+        try { throw! Error("ordinary"); }
+        catch (Error err) { return 42; }
+    }"#);
+    reject("E_TYPE", r#"pub fnc main(): int { raise! "not Error"; }"#);
+    reject("E_BANG_KEYWORD_WHITESPACE", r#"pub fnc main(): int { raise!new Error("bad"); }"#);
+    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"pub fnc main(): int { trap! 7; return 42; }"#);
+    for src in [
+        r#"pub fnc main(): int { raise!! new Error("bad"); }"#,
+        r#"pub fnc main(): int { raise !new Error("bad"); }"#,
+        r#"pub fnc main(): int { panic! Error("bad"); }"#,
+    ] {
+        assert!(compile(src).is_err(), "unsupported exception form emitted Wasm: {src}");
+    }
 }

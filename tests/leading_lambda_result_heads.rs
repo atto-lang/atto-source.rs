@@ -126,3 +126,39 @@ fn const_capture_profile_rejects_nonliteral_mutable_and_escaping_bindings() {
         assert!(atto_compiler::compile(&src).is_err(), "{src}");
     }
 }
+
+#[test]
+fn v2_typed_direct_calls_preserve_computed_arguments_and_terminal_arithmetic() {
+    // Typed direct call arguments are checked by the ordinary function
+    // checker, not inferred from literals. Runtime trap cases must compile
+    // here; the shared Wasm execution lane owns the checked trap oracle.
+    for prefix in ["<int>", "int •"] {
+        for (head, terminal) in [
+            ("|int x| -> x*2", "f(10)+f(11)"),
+            ("|int x,int y| -> x-y", "f(3*7,1+3)"),
+            ("|int x| -> x", "f(3)+f(2)*f(13)"),
+            ("|int x| -> x", "f(100)-(f(70)-f(1))"),
+            ("|int x| -> x", "f(-9223372036854775808)"),
+            ("|int x| -> x+1", "f(9223372036854775806)"),
+            ("|int x| -> x+1", "f(9223372036854775807)"),
+            ("|int x| -> x", "f(9223372036854775807)+f(1)-f(1)"),
+            ("|int x,int y| -> x", "f(42,9223372036854775807+1)"),
+        ] {
+            let src = format!("pub fnc main(): int {{ const f = {prefix} {head}; return {terminal}; }}");
+            let ast = Parser::new(lexer::lex(&src).unwrap()).parse_program().unwrap();
+            let ir = atto_compiler::check::check(&ast).unwrap_or_else(|d| panic!("{src}: {d}"));
+            assert!(!ir.heap && ir.imports.is_empty(), "{src}");
+            let bytes = atto_compiler::compile(&src).unwrap_or_else(|d| panic!("{src}: {d}"));
+            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
+            assert_eq!(atto_compiler::compile(&src).unwrap(), bytes);
+        }
+        for (head, terminal) in [
+            ("|int x| -> x", "f()"),
+            ("|int x| -> x", "f(true)"),
+            ("|int x,int x| -> x", "f(1,2)"),
+        ] {
+            let src = format!("pub fnc main(): int {{ const f = {prefix} {head}; return {terminal}; }}");
+            assert!(atto_compiler::compile(&src).is_err(), "{src}");
+        }
+    }
+}

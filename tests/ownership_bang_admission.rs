@@ -49,3 +49,15 @@ fn nested_comments_obey_the_explicit_depth_budget() {
     assert!(error.message.contains("block comment nesting exceeds 64"));
     assert!(compile(&too_deep).is_err());
 }
+
+#[test]
+fn compact_copy_is_rejected_by_current_separator_contract() {
+    let error = compile("pub fnc main(): int { return copy!42; }").unwrap_err();
+    assert_eq!(error.code, "E_BANG_KEYWORD_WHITESPACE");
+    for word in ["copy", "take", "move", "borrow", "share", "pin", "drop"] {
+        assert_eq!(lex(&format!("{word}!value")).unwrap_err().code, "E_BANG_KEYWORD_WHITESPACE");
+        assert!(lex(&format!("{word}! value")).is_ok());
+        assert!(lex(&format!("{word}!=value")).is_ok());
+        assert!(lex(&format!("{word}!eq value")).is_ok());
+    }
+}

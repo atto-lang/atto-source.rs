@@ -1,6 +1,6 @@
 //! Trusted host-only temporal adapter. No raw pointer/borrow escapes, all accesses
 //! re-resolve under one mutex because slab growth may relocate backing storage.
-use crate::actor_slab_heap::{ActorSlabHeap, Config, ScopedHandle32, SlabError};
+use crate::actor_slab_heap::{ActorSlabHeap, Config, ScopedHandle32, SlabError, SlabMemoryPressureV1};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,28 @@ impl State {
         }
         Ok(())
     }
+}
+/// Logical payload accounting, sampled atomically under the temporal heap lock.
+/// Backing capacity is distinct: it can exceed payload bytes after reclamation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUsage {
+    pub open: bool,
+    pub live_payload_bytes: usize,
+    pub retiring_payload_bytes: usize,
+    pub charged_payload_bytes: usize,
+    pub slab_backing_capacity_bytes: usize,
+    pub active_loans: usize,
+}
+/// Metadata only; no guest addresses or payloads. Errors mean unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPhaseV1 { Open, Draining, Retired }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemorySnapshotV1 {
+    pub phase: MemoryPhaseV1,
+    pub pressure: Option<SlabMemoryPressureV1>,
+    pub live_slots: usize,
+    pub draining_slots: usize,
+    pub active_leases: usize,
 }
 pub struct TemporalHeap { state:Arc<Mutex<State>> }
 pub struct Lease { state:Arc<Mutex<State>>, index:usize, handle:ScopedHandle32, mode:Mode }
@@ -125,6 +147,59 @@ impl TemporalHeap {
     pub fn slab_backing_capacity_bytes(&self)->Result<usize,Error>{
         lock(&self.state)?.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))
     }
+    /// Includes draining slots until their last loan settles and slab free succeeds.
+    /// This is not RSS, allocator overhead, or a new admission budget.
+    pub fn memory_usage(&self)->Result<MemoryUsage,Error>{
+        let s=lock(&self.state)?;
+        let (mut live,mut retiring)=(0usize,0usize);
+        for slot in s.slots.iter().flatten(){
+            let counter=if slot.draining{&mut retiring}else{&mut live};
+            *counter=counter.checked_add(slot.extent).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        }
+        let charged=live.checked_add(retiring).ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        let backing=s.slab.aggregate_backing_capacity_bytes().ok_or(Error::Slab(SlabError::BudgetExceeded))?;
+        Ok(MemoryUsage{open:s.open,live_payload_bytes:live,retiring_payload_bytes:retiring,
+            charged_payload_bytes:charged,slab_backing_capacity_bytes:backing,active_loans:s.active})
+    }
+    /// Coherent at the existing lifecycle mutex linearization point. Includes
+    /// pinned draining blocks in live charge; no total actor or RSS claim.
+    pub fn memory_snapshot_v1(&self) -> Result<MemorySnapshotV1, Error> {
+        let s = lock(&self.state)?;
+        let mut live = 0usize;
+        let mut draining = 0usize;
+        let mut active = 0usize;
+        for slot in s.slots.iter().flatten() {
+            if (slot.writer && slot.readers != 0)
+                || (slot.draining && slot.readers == 0 && !slot.writer) {
+                return Err(Error::Poisoned);
+            }
+            if slot.draining { draining += 1; } else { live += 1; }
+            active = active.checked_add(slot.readers)
+                .and_then(|n| n.checked_add(if slot.writer { 1 } else { 0 }))
+                .ok_or(Error::Poisoned)?;
+        }
+        if active != s.active || active > s.cap || (!s.open && live != 0) {
+            return Err(Error::Poisoned);
+        }
+        if s.slab.is_retired() {
+            if s.open || live != 0 || draining != 0 || active != 0 {
+                return Err(Error::Poisoned);
+            }
+            return Ok(MemorySnapshotV1 { phase: MemoryPhaseV1::Retired,
+                pressure: None, live_slots: 0, draining_slots: 0, active_leases: 0 });
+        }
+        let pressure = s.slab.slab_memory_pressure_v1().ok_or(Error::Poisoned)?;
+        let slots = live.checked_add(draining).ok_or(Error::Poisoned)?;
+        if u64::try_from(slots).ok() != Some(pressure.live_objects)
+            || (!s.open && draining == 0) {
+            return Err(Error::Poisoned);
+        }
+        Ok(MemorySnapshotV1 {
+            phase: if s.open { MemoryPhaseV1::Open } else { MemoryPhaseV1::Draining },
+            pressure: Some(pressure), live_slots: live, draining_slots: draining,
+            active_leases: active,
+        })
+    }
     pub fn counts(&self)->Result<(bool,usize,usize),Error>{let s=lock(&self.state)?;Ok((s.open,s.slab.stats().live_objects,s.active))}
 }
 impl Drop for TemporalHeap { fn drop(&mut self){let _=self.stop();} }
@@ -165,6 +240,73 @@ impl Drop for Lease {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+    #[test]
+    fn memory_snapshot_preserves_pinned_charge_across_stop() {
+        let h = heap();
+        let a = h.allocate(100).unwrap();
+        let b = h.allocate(4097).unwrap();
+        let lease = h.acquire(&a, Mode::Read).unwrap();
+        let before = h.memory_snapshot_v1().unwrap();
+        assert_eq!(before.phase, MemoryPhaseV1::Open);
+        assert_eq!((before.live_slots, before.draining_slots, before.active_leases), (2, 0, 1));
+        h.destroy(&a).unwrap();
+        let draining = h.memory_snapshot_v1().unwrap();
+        assert_eq!((draining.live_slots, draining.draining_slots), (1, 1));
+        assert_eq!(draining.pressure, before.pressure);
+        h.stop().unwrap();
+        let stopped = h.memory_snapshot_v1().unwrap();
+        assert_eq!(stopped.phase, MemoryPhaseV1::Draining);
+        assert_eq!((stopped.live_slots, stopped.draining_slots, stopped.active_leases), (0, 1, 1));
+        assert!(stopped.pressure.unwrap().live_block_bytes >= 100);
+        assert!(h.acquire(&b, Mode::Read).is_err());
+        drop(lease);
+        let retired = h.memory_snapshot_v1().unwrap();
+        assert_eq!(retired.phase, MemoryPhaseV1::Retired);
+        assert_eq!(retired.pressure, None);
+        h.stop().unwrap();
+        assert_eq!(h.memory_snapshot_v1().unwrap(), retired);
+    }
+
+    #[test]
+    fn memory_snapshot_rejects_inconsistent_lease_ledger() {
+        let h = heap();
+        let a = h.allocate(16).unwrap();
+        let lease = h.acquire(&a, Mode::Read).unwrap();
+        { let mut s = lock(&h.state).unwrap(); s.active = 0; }
+        assert_eq!(h.memory_snapshot_v1(), Err(Error::Poisoned));
+        { let mut s = lock(&h.state).unwrap(); s.active = 1; }
+        drop(lease);
+        assert_eq!(h.memory_snapshot_v1().unwrap().active_leases, 0);
+    }
+
+    #[test]
+    fn memory_snapshot_races_with_stop_and_release() {
+        for _ in 0..64 {
+            let h = heap();
+            let a = h.allocate(16).unwrap();
+            let lease = h.acquire(&a, Mode::Read).unwrap();
+            let gate = Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    gate.wait();
+                    for _ in 0..128 {
+                        let s = h.memory_snapshot_v1().unwrap();
+                        if let Some(p) = s.pressure {
+                            assert_eq!(p.live_objects, (s.live_slots + s.draining_slots) as u64);
+                            assert!(p.live_block_bytes <= p.committed_bytes);
+                        } else {
+                            assert_eq!(s.phase, MemoryPhaseV1::Retired);
+                        }
+                    }
+                });
+                gate.wait();
+                h.stop().unwrap();
+                drop(lease);
+            });
+            assert_eq!(h.memory_snapshot_v1().unwrap().phase, MemoryPhaseV1::Retired);
+        }
+    }
+
     fn heap()->TemporalHeap {
         let mut c=Config::new(65536,65536);c.commit_granule=4096;c.handle_capacity=2;c.handle_generation_bits=2;
         TemporalHeap::new(c,2,2).unwrap()
@@ -395,6 +537,30 @@ mod tests {
         }
         println!("PROMOTION_ROLLBACK_PASS post_copy=64 retry=64");
     }
+    #[test] fn memory_usage_tracks_pinned_retirement_and_stale_identity(){
+        for n in 1..=64usize {
+            let h=heap();
+            let a=h.allocate(n).unwrap();
+            let b=h.allocate(n+1).unwrap();
+            let loan=h.acquire(&a,Mode::Read).unwrap();
+            let before=h.memory_usage().unwrap();
+            assert_eq!((before.live_payload_bytes,before.retiring_payload_bytes,before.charged_payload_bytes,before.active_loans),(2*n+1,0,2*n+1,1));
+            h.destroy(&a).unwrap();
+            let draining=h.memory_usage().unwrap();
+            assert_eq!((draining.live_payload_bytes,draining.retiring_payload_bytes,draining.charged_payload_bytes),(n+1,n,2*n+1));
+            assert!(h.destroy(&a).is_err());
+            assert_eq!(h.memory_usage().unwrap(),draining);
+            h.stop().unwrap();
+            let stopped=h.memory_usage().unwrap();
+            assert!(!stopped.open);
+            assert_eq!((stopped.live_payload_bytes,stopped.retiring_payload_bytes,stopped.charged_payload_bytes,stopped.active_loans),(0,n,n,1));
+            assert!(h.acquire(&b,Mode::Read).is_err());
+            assert_eq!(h.memory_usage().unwrap(),stopped);
+            drop(loan);
+            let end=h.memory_usage().unwrap();
+            assert_eq!((end.live_payload_bytes,end.retiring_payload_bytes,end.charged_payload_bytes,end.active_loans),(0,0,0,0));
+        }
+    }
     #[test] fn concurrent_stop(){
         for _ in 0..100 {
             let h=heap();let x=h.allocate(1).unwrap();let _y=h.allocate(1).unwrap();
@@ -411,4 +577,53 @@ mod tests {
         }
         println!("RUST_TEMPORAL_PASS dual_reader_stop=100");
     }
+    #[test]
+    fn pinned_payload_charge_peer_release_order() {
+        for n in 1..=64usize {
+            for reverse in [false, true] {
+                let mut c = Config::new(65536, 65536);
+                c.commit_granule = 4096;
+                c.handle_capacity = 3;
+                let h = TemporalHeap::new(c, 3, 3).unwrap();
+                let a = h.allocate(n).unwrap();
+                let b = h.allocate(n + 1).unwrap();
+                let _peer = h.allocate(n + 2).unwrap();
+                let r1 = h.acquire(&a, Mode::Read).unwrap();
+                let r2 = h.acquire(&a, Mode::Read).unwrap();
+                let mut w = h.acquire(&b, Mode::Write).unwrap();
+                w.write(0, 42).unwrap();
+                let snapshot = || {
+                    let m = h.memory_usage().unwrap();
+                    (m.open, m.live_payload_bytes, m.retiring_payload_bytes,
+                     m.charged_payload_bytes, m.active_loans)
+                };
+                assert_eq!(snapshot(), (true, 3*n+3, 0, 3*n+3, 3));
+                h.destroy(&a).unwrap();
+                assert_eq!(snapshot(), (true, 2*n+3, n, 3*n+3, 3));
+                h.stop().unwrap();
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                assert!(h.acquire(&b, Mode::Read).is_err());
+                assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 3));
+                if reverse {
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                    assert_eq!(snapshot(), (false, 0, n, n, 2));
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n, n, 1));
+                    drop(r1);
+                } else {
+                    drop(r1);
+                    assert_eq!(snapshot(), (false, 0, 2*n+1, 2*n+1, 2));
+                    assert_eq!(r2.read(0).unwrap(), 0);
+                    drop(r2);
+                    assert_eq!(snapshot(), (false, 0, n+1, n+1, 1));
+                    assert_eq!(w.read(0).unwrap(), 42);
+                    drop(w);
+                }
+                assert_eq!(snapshot(), (false, 0, 0, 0, 0));
+            }
+        }
+        println!("PINNED_PAYLOAD_CHARGE_PASS cases=128");
+    }
+
 }

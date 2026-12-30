@@ -41,13 +41,14 @@ pub(crate) fn elaborate(tokens: Vec<Token>) -> R<Program> {
     // No imports, target declarations, alternate lowerers or source globals
     // can enter this standalone parsed, checked, bounded profile.
     let mut program = crate::parser::Parser::for_implicit_local_loan_profile(tokens).parse_program()?;
-    if !program.actors.is_empty() || !program.enums.is_empty()
+    if !program.contracts.is_empty() || !program.actors.is_empty() || !program.enums.is_empty()
         || program.actor_interface.is_some() || !program.array_types.is_empty() {
         return Err(deny(Pos::default(), "ordinary closed class/scalar program required"));
     }
     let mut p = Profile { classes: BTreeSet::new(), names: program.type_names.clone(), fuel: 4096 };
     for class in &program.classes {
-        if class.state_container || class.ctor.is_some() || !class.methods.is_empty()
+        if !class.bases.is_empty() || !class.implements.is_empty()
+            || class.state_container || class.ctor.is_some() || !class.methods.is_empty()
             || class.fields.is_empty() || !p.classes.insert(class.name.clone()) {
             return Err(deny(class.pos, "literal scalar-field ordinary class required"));
         }
@@ -170,6 +171,22 @@ impl Profile {
             ExprKind::Member(base,_) if matches!(&base.kind,ExprKind::Var(n) if matches!(locals.get(n),Some(Local::Object{..})))=>Ok(()),
             ExprKind::Binary(_,a,b)=>{self.expression(a,locals,depth+1)?;self.expression(b,locals,depth+1)},
             _=>Err(deny(e.pos,"unsupported expression")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_only_profile_excludes_contracts_and_inherited_layouts() {
+        for decl in [
+            "define interface Face as read(): int; end",
+            "define class C extends Parent as pub let int n = 1; end",
+            "define class C implements Face as pub let int n = 1; end",
+        ] {
+            let source = format!("{decl} pub fnc main(): int {{ return 1; }}");
+            let error = crate::compile_implicit_local_loans_v1(&source).unwrap_err();
+            assert_eq!(error.code, "E_LOCAL_LOAN_PROFILE", "{decl}: {error}");
         }
     }
 }

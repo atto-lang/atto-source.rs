@@ -817,3 +817,124 @@ mod array_slot_authority_regression {
         }
     }
 }
+
+#[cfg(test)]
+mod array_slot_tests {
+    use super::*;
+
+    fn storage(layout: Storage, values: &[i64]) -> I64RecordArray {
+        I64RecordArray::from_rows(layout, 1,
+            &values.iter().map(|x| vec![*x]).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn shared_array_detachment_is_symmetric_for_every_layout() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            let mut a = I64ArraySlot::new(storage(layout, &[20, 7, 8]), true);
+            let mut b = a.shallow_copy();
+            let mut c = b.shallow_copy();
+            assert_eq!(a.set(0, 0, 21), Err(ArraySlotError::ReadOnly));
+            assert_eq!(b.add_checked(0, 0, 1), Err(ArraySlotError::ReadOnly));
+            assert!(matches!(c.row_mut(0), Err(ArraySlotError::ReadOnly)));
+            assert!(matches!(a.column_mut(0), Err(ArraySlotError::ReadOnly)));
+            b.replace(storage(layout, &[20, 9])).unwrap();
+            b.set(0, 0, 22).unwrap();
+            assert_eq!(a.get(0, 0), Ok(20));
+            assert_eq!(c.get(0, 0), Ok(20));
+            assert_eq!(b.get(0, 0), Ok(22));
+            assert_eq!(a.len(), 3);
+            assert_eq!(b.len(), 2);
+            assert_eq!(a.set(0, 0, 9), Err(ArraySlotError::ReadOnly));
+            assert_eq!(c.set(0, 0, 9), Err(ArraySlotError::ReadOnly));
+            a.replace(storage(layout, &[30])).unwrap();
+            a.set(0, 0, 31).unwrap();
+            c.row_mut(0).unwrap().set(0, 32).unwrap();
+            assert_eq!(c.get(0, 0), Ok(32));
+            assert_eq!(a.get(0, 0), Ok(31));
+            assert_eq!(b.get(0, 0), Ok(22));
+        }
+    }
+
+    #[test]
+    fn deep_copy_and_scope_release_do_not_mutate_shared_storage() {
+        let mut a = I64ArraySlot::new(storage(Storage::Soa, &[20, 1]), true);
+        {
+            let b = a.shallow_copy();
+            let mut deep = b.deep_copy().unwrap();
+            deep.column_mut(0).unwrap().as_contiguous_slice_mut().unwrap()[0] = 22;
+            assert_eq!(a.get(0, 0), Ok(20));
+            assert_eq!(b.get(0, 0), Ok(20));
+            assert_eq!(deep.get(0, 0), Ok(22));
+            assert_eq!(a.set(0, 0, 5), Err(ArraySlotError::ReadOnly));
+        }
+        a.add_checked(0, 0, 2).unwrap();
+        assert_eq!(a.row(0).unwrap().get(0), Ok(22));
+    }
+
+    #[test]
+    fn denied_replacements_do_not_release_aliases_and_fixed_slots_stay_fixed() {
+        let mut a = I64ArraySlot::new(storage(Storage::Aos, &[20]), true);
+        let mut b = a.shallow_copy();
+        assert_eq!(b.replace(storage(Storage::Soa, &[30])), Err(ArraySlotError::Shape));
+        let wrong_schema = I64RecordArray::from_rows(Storage::Aos, 2, &[vec![1, 2]]).unwrap();
+        assert_eq!(b.replace(wrong_schema), Err(ArraySlotError::Shape));
+        assert_eq!(a.set(0, 0, 7), Err(ArraySlotError::ReadOnly));
+        assert_eq!(b.get(0, 0), Ok(20));
+        drop(b);
+        a.set(0, 0, 7).unwrap();
+        let mut fixed = I64ArraySlot::new(storage(Storage::Aos, &[1]), false);
+        let mut fixed_copy = fixed.shallow_copy();
+        assert_eq!(fixed.replace(storage(Storage::Aos, &[2])), Err(ArraySlotError::FixedSlot));
+        assert_eq!(fixed_copy.replace(storage(Storage::Aos, &[3])), Err(ArraySlotError::FixedSlot));
+        drop(fixed_copy);
+        fixed.set(0, 0, 4).unwrap();
+        assert_eq!(fixed.get(0, 0), Ok(4));
+    }
+
+    #[test]
+    fn bounds_and_overflow_do_not_mutate_owned_storage() {
+        let mut a = I64ArraySlot::new(storage(Storage::Aosoa(4), &[i64::MAX]), true);
+        assert_eq!(a.set(1, 0, 42), Err(ArraySlotError::Storage(StorageError::Bounds)));
+        assert_eq!(a.add_checked(0, 0, 1), Err(ArraySlotError::Storage(StorageError::Overflow)));
+        assert_eq!(a.get(0, 0), Ok(i64::MAX));
+        a.replace(storage(Storage::Aosoa(4), &[])).unwrap();
+        assert!(a.is_empty());
+        assert_eq!(a.get(0, 0), Err(ArraySlotError::Storage(StorageError::Bounds)));
+        assert_eq!(a.deep_copy().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn deep_copy_preserves_reserved_capacity_and_initialized_prefix() {
+        for layout in [Storage::Aos, Storage::Soa, Storage::Aosoa(4)] {
+            for capacity in 0..=9 {
+                for initialized in 0..=capacity {
+                    let mut storage = I64RecordArray::with_initialized_length(layout, 2, capacity, initialized).unwrap();
+                    for row in 0..initialized {
+                        storage.set(row, 0, 17 + row as i64).unwrap();
+                        storage.set(row, 1, 30 + row as i64).unwrap();
+                    }
+                    let mut a = I64ArraySlot::new(storage, true);
+                    let alias = a.shallow_copy();
+                    let mut independent = alias.deep_copy().unwrap();
+                    assert_eq!(independent.storage.capacity(), capacity);
+                    assert_eq!(independent.len(), initialized);
+                    assert_eq!(independent.storage.physical_words(), a.storage.physical_words());
+                    assert_eq!(independent.get(initialized, 0), Err(ArraySlotError::Storage(StorageError::Bounds)));
+                    if initialized < capacity {
+                        let owned = std::rc::Rc::get_mut(&mut independent.storage).unwrap();
+                        assert_eq!(owned.append_zeroed_row(), Ok(initialized));
+                        assert_eq!(owned.get(initialized, 0), Ok(0));
+                        assert_eq!(owned.get(initialized, 1), Ok(0));
+                    }
+                    if initialized > 0 {
+                        assert_eq!(a.set(0, 0, 99), Err(ArraySlotError::ReadOnly));
+                        independent.set(0, 0, 99).unwrap();
+                        assert_eq!(alias.get(0, 0), Ok(17));
+                    }
+                    assert_eq!(a.len(), initialized);
+                    assert_eq!(alias.len(), initialized);
+                }
+            }
+        }
+    }
+}

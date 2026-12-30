@@ -38,3 +38,13 @@ fn negative_markers_are_not_global_reserved_identifiers() {
     let source = "pub fnc main(): int { val int nos = 20; val int nosusp = 22; return nos + nosusp; }";
     compile(source).expect("existing identifiers must remain valid");
 }
+
+#[test]
+fn positive_duplicate_colors_reject_before_body_lowering() {
+    for a in ["susp", "suspends", "⧖", "∂"] {
+        for b in ["susp", "suspends", "⧖", "∂"] {
+            let source = format!("pub {a} {b} fnc main(): int {{ return 42; }}");
+            assert_eq!(compile(&source).unwrap_err().code, "E_DUPLICATE_EFFECT", "{source}");
+        }
+    }
+}
