@@ -236,6 +236,12 @@ fn local(capture: &str, body: &str, caller: &str) -> String {
 
 #[test]
 fn immutable_local_callback_snapshot() {
+    for binding in ["@offset = 1;", "@ offset = 1;"] {
+        reject(
+            &local(binding, "return callback(x);", "return apply(adjust,41);"),
+            "E_CONST_SIGIL_TYPE",
+        );
+    }
     for binding in [
         "val offset = 1;",
         "const offset = 1;",
