@@ -308,6 +308,8 @@ struct Parser {
     trees: Vec<Re>,
     patterns: BTreeMap<String, Vec<Pattern>>,
     arrays: BTreeSet<String>,
+    // Private total projections are specialized at each descriptor use.
+    projections: BTreeMap<String, (usize, usize)>,
 }
 impl Parser {
     fn peek(&self) -> &Tok {
@@ -405,8 +407,67 @@ impl Parser {
             Err(BAD)
         }
     }
+    fn projection(&mut self) -> R<()> {
+        if self.projections.len() >= 32 {
+            return Err(LIMIT);
+        }
+        self.word("define")?;
+        self.word("fnc")?;
+        let function = self.name()?;
+        self.take(Tok::LParen)?;
+        let mut params = vec![];
+        loop {
+            if params.len() >= 16 {
+                return Err(LIMIT);
+            }
+            self.word("Pattern")?;
+            params.push(self.name()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.take(Tok::RParen)?;
+        self.take(Tok::Colon)?;
+        self.word("Pattern")?;
+        self.take(Tok::LBrace)?;
+        self.word("return")?;
+        let result = self.id()?;
+        let slot = params
+            .iter()
+            .position(|p| *p == result)
+            .ok_or("E_PATTERN_RETURN")?;
+        self.take(Tok::Semi)?;
+        self.take(Tok::RBrace)?;
+        for param in &params {
+            self.names.remove(param);
+        }
+        self.projections.insert(function, (params.len(), slot));
+        Ok(())
+    }
     fn descriptor(&mut self) -> R<Pattern> {
+        self.descriptor_at(0)
+    }
+    fn descriptor_at(&mut self, depth: usize) -> R<Pattern> {
+        if depth > 32 {
+            return Err(LIMIT);
+        }
         let name = self.id()?;
+        if let Some(&(arity, slot)) = self.projections.get(&name) {
+            self.take(Tok::LParen)?;
+            let mut selected = None;
+            for i in 0..arity {
+                if i != 0 {
+                    self.take(Tok::Comma)?;
+                }
+                // Type-check every operand, including unselected arguments.
+                let arg = self.descriptor_at(depth + 1)?;
+                if i == slot {
+                    selected = Some(arg);
+                }
+            }
+            self.take(Tok::RParen)?;
+            return selected.ok_or(BAD);
+        }
         match name.as_str() {
             "regex!" => {
                 let id = self.id()?;
@@ -493,6 +554,11 @@ impl Parser {
                 self.patterns.insert(name, parts);
             }
             self.take(Tok::Semi)?;
+        }
+        while matches!(self.peek(), Tok::Ident(s) if s == "define")
+            && matches!(self.tokens.get(self.at + 1).map(|t| &t.tok), Some(Tok::Ident(s)) if s == "fnc")
+        {
+            self.projection()?;
         }
         self.word("define")?;
         self.word("pub")?;
@@ -590,6 +656,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
         trees: vec![],
         patterns: BTreeMap::new(),
         arrays: BTreeSet::new(),
+        projections: BTreeMap::new(),
     };
     p.parse().map_err(|code| {
         Diagnostic::new(

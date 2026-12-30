@@ -166,6 +166,25 @@ try {
   assert.equal(isolated(2n),7n);
   assert.equal(compile(guest('1*|2','12'))(),0n);
   assert.equal(compile(guest('(?:1*|2)3','123'))(),0n);
+  const projected=fixture.replace('define pub fnc',
+    'define fnc pick_pattern(Pattern left, Pattern right): Pattern { return right; }\n'+
+    'define fnc keep_pattern(Pattern item): Pattern { return item; }\ndefine pub fnc')
+    .replace('ps[2] ->','pick_pattern(ps[1], keep_pattern(ps[2])) ->')
+    .replace('p ->','keep_pattern(p) ->');
+  const badCalls=[
+    projected.replace('ps[1]', 'ps[3]'),
+    projected.replace('ps[1]', 'regex! missing'),
+    projected.replace('ps[1], ', ''),
+    projected.replace('keep_pattern(p)', 'keep_pattern(p, p)'),
+    projected.replace('return right;', 'return missing;'),
+    projected.replace('Pattern left', 'Pattern right'),
+    projected.replace('return right;', 'return left;'),
+    projected.replace('keep_pattern(p)', 'keep_pattern('.repeat(34)+'p'+')'.repeat(34)),
+    projected.replace('keep_pattern(p)', 'keep_pattern(ps[2])')
+  ];
+  const projection=compile(projected);
+  for(const n of [-1n,0n,42n])assert.equal(projection(n),n<0n?7n:42n);
+  for(const source of badCalls)compile(source,/E_(REGEX|PATTERN)_/);
   // One compiled module per pattern. Each call receives a distinct i64.
   let differential=0;
   for(const pattern of ['1*|2','(1*|2)3','(1|2)*3','(1?)*2','(1|12)+','1{1,3}2?',
